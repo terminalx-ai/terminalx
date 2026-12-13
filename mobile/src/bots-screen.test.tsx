@@ -23,7 +23,7 @@ vi.mock("react-native", () => {
     TextInput: ({ accessibilityLabel, value, onChangeText }: any) => <input aria-label={accessibilityLabel} value={value} onChange={(event) => onChangeText(event.currentTarget.value)} />,
     RefreshControl: () => null, Platform: { OS: "ios" }, Alert: { alert: mocks.alert },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-    Pressable: ({ children, onPress, accessibilityLabel, disabled }: any) => <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{typeof children === "function" ? children({ pressed: false }) : children}</button>,
+    Pressable: ({ children, onPress, accessibilityLabel, disabled, testID }: any) => <button data-testid={testID} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{typeof children === "function" ? children({ pressed: false }) : children}</button>,
   };
 });
 vi.mock("@mobile/ui/primitives", () => ({
@@ -133,4 +133,81 @@ it("shows nothing of the bots from a Mac that does not offer them", async () => 
   await show();
   expect(container.textContent).toContain("Bots are off");
   expect(container.textContent).not.toContain("NEEDS YOU");
+});
+
+it("supports By bot expandable multi-session rows, + quick new session, and By status live grouping", async () => {
+  mocks.app.sessions = [
+    {
+      id: "s-slack",
+      title: "Slack #eng-bots",
+      project: "p",
+      worktree: "w",
+      modified: "2026-11-21T09:50:00Z",
+      tabs: [{ id: "t-slack", harness: "claude", status: "completed", markedUnread: true }],
+    },
+  ];
+  mocks.app.api.botHome = vi.fn(async (botId: string) => ({
+    bot: botId === "b1" ? bot("b1", "Atlas") : bot("b2", "Iris", { roleTitle: "UX designer", roleTemplateId: "ux-designer" }),
+    items: { botId, revision: 1, unreadable: 0, items: [] },
+    chats:
+      botId === "b1"
+        ? [
+            { sessionId: "s-home", tabId: "t-home", title: "Home chat", modified: "2026-11-21T10:00:00Z", home: true, duty: false, running: false },
+            { sessionId: "s-gh", tabId: "t-gh", title: "GitHub PR #418", modified: "2026-11-21T09:55:00Z", home: false, duty: false, running: true },
+            { sessionId: "s-slack", tabId: "t-slack", title: "Slack #eng-bots", modified: "2026-11-21T09:50:00Z", home: false, duty: false, running: false },
+          ]
+        : [
+            { sessionId: "s-iris-home", tabId: "t-iris", title: "Home chat", modified: "2026-11-21T09:00:00Z", home: true, duty: false, running: false },
+          ],
+    duties: [],
+    role: { text: "", cut: false },
+  }));
+
+  await show();
+  // Atlas has Needs you -> auto-expanded with indented concurrent sessions (Home, GitHub, Slack)
+  expect(container.querySelector("[data-testid='bot-sessions-b1']")).toBeTruthy();
+  const atlasSessionsText = container.querySelector("[data-testid='bot-sessions-b1']")?.textContent ?? "";
+  expect(atlasSessionsText).toContain("Home chat");
+  expect(atlasSessionsText).toContain("GitHub PR #418");
+  expect(atlasSessionsText).toContain("GitHub");
+  expect(atlasSessionsText).toContain("Running");
+  expect(atlasSessionsText).toContain("Slack #eng-bots");
+  expect(atlasSessionsText).toContain("Unread");
+
+  // Iris is paused -> collapsed by default, toggles open on chevron tap
+  expect(container.querySelector("[data-testid='bot-sessions-b2']")).toBeNull();
+  await act(async () => { (container.querySelector("[data-testid='bot-expand-b2']") as HTMLButtonElement).click(); });
+  expect(container.querySelector("[data-testid='bot-sessions-b2']")).toBeTruthy();
+
+  // + quick-new-session button navigates to bot detail in compose mode
+  await act(async () => { (container.querySelector("[data-testid='bot-new-session-b1']") as HTMLButtonElement).click(); });
+  expect(mocks.push).toHaveBeenCalledWith({
+    pathname: "/bot/[botId]",
+    params: { botId: "b1", name: "Atlas", compose: "1" },
+  });
+
+  // Switch to By status mode -> Needs attention, Running, Idle groups with compact bot tags
+  await act(async () => { (container.querySelector("[data-testid='bots-group-by-status']") as HTMLButtonElement).click(); });
+  expect(container.querySelector("[data-testid='status-group-needs-attention']")?.textContent).toContain("NEEDS ATTENTION");
+  expect(container.querySelector("[data-testid='status-group-needs-attention']")?.textContent).toContain("Atlas");
+  expect(container.querySelector("[data-testid='status-group-running']")?.textContent).toContain("RUNNING");
+  expect(container.querySelector("[data-testid='status-group-running']")?.textContent).toContain("GitHub PR #418");
+  expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("IDLE");
+  expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("Iris");
+});
+
+it("uses the 5 canonical Onyx status colors in ui/bots.tsx", async () => {
+  const { botStatusColor } = await import("@mobile/ui/bots");
+  const samplePalette = {
+    warning: "#d6a744",
+    info: "#5b8def",
+    danger: "#db695f",
+    muted: "#a0a0a6",
+    faint: "#6b6b72",
+  } as any;
+  expect(botStatusColor("needsYou", samplePalette)).toBe("#d6a744");
+  expect(botStatusColor("working", samplePalette)).toBe("#5b8def");
+  expect(botStatusColor("failed", samplePalette)).toBe("#db695f");
+  expect(botStatusColor("paused", samplePalette)).toBe("#a0a0a6");
+  expect(botStatusColor("quiet", samplePalette)).toBe("#6b6b72");
 });

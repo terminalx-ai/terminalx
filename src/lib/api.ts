@@ -2683,8 +2683,9 @@ export const botsApi = {
   list: () => invoke<BotList>("bot_list"),
   get: (id: string) => invoke<Bot>("bot_get", { id }),
   templates: () => invoke<BotRoleTemplate[]>("bot_templates"),
-  /** Hire a bot: a role and a name, everything else on its default. */
-  create: (roleTemplateId: string, name: string) => invoke<Bot>("bot_create", { roleTemplateId, name }),
+  /** Hire a bot: a role and a name, with optional initial overrides. */
+  create: (roleTemplateId: string, name: string, options?: import("@/types/bots").BotCreateOptions) =>
+    invoke<Bot>("bot_create", options ? { roleTemplateId, name, options } : { roleTemplateId, name }),
   update: (id: string, patch: BotPatch) => invoke<Bot>("bot_update", { id, patch }),
   /** The bot's home folder goes to the app's trash. */
   remove: (id: string) => invoke<void>("bot_delete", { id }),

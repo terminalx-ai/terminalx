@@ -1,0 +1,321 @@
+import { useEffect, useRef, useState } from "react";
+import type { Bot, BotChat, BotTeamLine, NeedsYouEntry } from "@mobile/data/bots";
+import type { HostApi, SessionSummary } from "@mobile/data/host-api";
+import type { BotStatusKind } from "@mobile/ui/bots";
+
+export type BotSessionOrigin =
+  | "home"
+  | "slack"
+  | "telegram"
+  | "github"
+  | "linear"
+  | "duty"
+  | "chat";
+
+export type BotSessionState = "needsYou" | "running" | "unread" | "failed" | "idle";
+
+export interface BotSessionRowItem {
+  key: string;
+  botId: string;
+  sessionId: string | null;
+  tabId: string | null;
+  title: string;
+  origin: BotSessionOrigin;
+  originLabel: string;
+  status: BotSessionState;
+  modified: string;
+  home: boolean;
+  duty: boolean;
+  unread: boolean;
+  /** True when synthesized from overview/team state before `bots.home` chats are loaded. */
+  synthetic?: boolean;
+  questionPreview?: string;
+}
+
+export interface BotSessionStatusGroups {
+  needsAttention: BotSessionRowItem[];
+  running: BotSessionRowItem[];
+  idle: BotSessionRowItem[];
+}
+
+/** Derives the app origin badge for a bot session from its metadata or title. */
+export function deriveSessionOrigin(
+  chat: Pick<BotChat, "home" | "duty" | "title">,
+): BotSessionOrigin {
+  if (chat.home) return "home";
+  const title = chat.title ?? "";
+  if (/\bslack\b|^#[a-z0-9_-]+/i.test(title)) return "slack";
+  if (/\btelegram\b|\bt\.me\b/i.test(title)) return "telegram";
+  if (/\bgithub\b|\bpr\s*#\d+/i.test(title)) return "github";
+  if (/\blinear\b|\b[A-Z]{2,5}-\d+\b/.test(title)) return "linear";
+  if (chat.duty) return "duty";
+  return "chat";
+}
+
+/** Human-readable compact origin label shown on indented session rows. */
+export function sessionOriginLabel(origin: BotSessionOrigin): string {
+  switch (origin) {
+    case "home":
+      return "Home";
+    case "slack":
+      return "Slack";
+    case "telegram":
+      return "Telegram";
+    case "github":
+      return "GitHub";
+    case "linear":
+      return "Linear";
+    case "duty":
+      return "Duty";
+    case "chat":
+      return "Chat";
+  }
+}
+
+const STATUS_RANK: Record<BotSessionState, number> = {
+  needsYou: 0,
+  failed: 1,
+  running: 2,
+  unread: 3,
+  idle: 4,
+};
+
+function summaryState(summary: SessionSummary | undefined): {
+  running: boolean;
+  unread: boolean;
+  failed: boolean;
+} {
+  if (!summary) return { running: false, unread: false, failed: false };
+  const running = summary.tabs.some((tab) => tab.status === "in_progress");
+  const unread = summary.tabs.some((tab) => Boolean(tab.markedUnread));
+  const rowStatus = summary.rowStatus as { state?: string; status?: string; failed?: boolean } | undefined;
+  const failed = Boolean(
+    rowStatus?.failed ||
+      rowStatus?.state === "failed" ||
+      rowStatus?.state === "error" ||
+      rowStatus?.status === "failed" ||
+      rowStatus?.status === "error",
+  );
+  return { running, unread, failed };
+}
+
+/**
+ * Combines a bot's `BotChat[]` (from `bots.home`), cross-bot `NeedsYouEntry[]`,
+ * `BotTeamLine`, and live `SessionSummary[]` into normalized, sorted session rows.
+ */
+export function buildBotSessions({
+  bot,
+  chats,
+  needsYouEntries,
+  needsYouCount,
+  teamLine,
+  appSessions,
+}: {
+  bot: Bot;
+  chats: readonly BotChat[];
+  needsYouEntries: readonly NeedsYouEntry[];
+  needsYouCount: number;
+  teamLine: BotTeamLine | undefined;
+  appSessions: readonly SessionSummary[];
+}): BotSessionRowItem[] {
+  const sessionsById = new Map(appSessions.map((s) => [s.id, s]));
+  const botEntries = needsYouEntries.filter((e) => e.botId === bot.id);
+  const agentQuestionBySession = new Map<string, Extract<NeedsYouEntry, { kind: "agentQuestion" }>>();
+  let hasItemQuestion = false;
+  let firstItemQuestionText: string | undefined;
+  let firstItemQuestionAt = "";
+
+  for (const entry of botEntries) {
+    if (entry.kind === "agentQuestion") {
+      agentQuestionBySession.set(entry.sessionId, entry);
+    } else if (entry.kind === "item") {
+      hasItemQuestion = true;
+      if (!firstItemQuestionText) {
+        firstItemQuestionText = entry.item.question?.text ?? entry.item.title;
+        firstItemQuestionAt = entry.at;
+      }
+    }
+  }
+
+  const rows: BotSessionRowItem[] = [];
+  const seenSessionIds = new Set<string>();
+
+  for (const chat of chats) {
+    seenSessionIds.add(chat.sessionId);
+    const live = summaryState(sessionsById.get(chat.sessionId));
+    const agentQ = agentQuestionBySession.get(chat.sessionId);
+    const needsHere = Boolean(agentQ) || (chat.home && (hasItemQuestion || needsYouCount > 0));
+    const origin = deriveSessionOrigin(chat);
+    const status: BotSessionState = needsHere
+      ? "needsYou"
+      : live.failed
+        ? "failed"
+        : chat.running || live.running
+          ? "running"
+          : live.unread
+            ? "unread"
+            : "idle";
+
+    rows.push({
+      key: `${bot.id}:${chat.sessionId}`,
+      botId: bot.id,
+      sessionId: chat.sessionId,
+      tabId: chat.tabId,
+      title: chat.home ? "Home chat" : chat.title,
+      origin,
+      originLabel: sessionOriginLabel(origin),
+      status,
+      modified: chat.modified || agentQ?.at || "",
+      home: chat.home,
+      duty: chat.duty,
+      unread: live.unread,
+      questionPreview: agentQ?.questions[0]?.question ?? (chat.home ? firstItemQuestionText : undefined),
+    });
+  }
+
+  // Surface any live agentQuestion sessions that weren't yet returned in `chats`.
+  for (const entry of botEntries) {
+    if (entry.kind !== "agentQuestion" || seenSessionIds.has(entry.sessionId)) continue;
+    seenSessionIds.add(entry.sessionId);
+    const origin = deriveSessionOrigin({ home: false, duty: false, title: entry.sessionTitle });
+    rows.push({
+      key: `${bot.id}:${entry.sessionId}`,
+      botId: bot.id,
+      sessionId: entry.sessionId,
+      tabId: entry.tabId,
+      title: entry.sessionTitle || "Session",
+      origin,
+      originLabel: sessionOriginLabel(origin),
+      status: "needsYou",
+      modified: entry.at,
+      home: false,
+      duty: false,
+      unread: false,
+      questionPreview: entry.questions[0]?.question,
+    });
+  }
+
+  // Fallback synthetic Home session so expandable Bot rows & `By status` work cleanly
+  // before `bots.home` resolves or when `bots.home` is absent on older hosts/mocks.
+  if (rows.length === 0) {
+    const status: BotSessionState =
+      !bot.paused && (hasItemQuestion || needsYouCount > 0)
+        ? "needsYou"
+        : !bot.paused && Boolean(teamLine?.working)
+          ? "running"
+          : "idle";
+    rows.push({
+      key: `${bot.id}:home`,
+      botId: bot.id,
+      sessionId: null,
+      tabId: null,
+      title: !bot.paused && teamLine?.working ? teamLine.working : "Home chat",
+      origin: "home",
+      originLabel: "Home",
+      status,
+      modified:
+        firstItemQuestionAt ||
+        teamLine?.workingSince ||
+        bot.paused?.at ||
+        bot.modified ||
+        "",
+      home: true,
+      duty: false,
+      unread: false,
+      synthetic: true,
+      questionPreview: firstItemQuestionText,
+    });
+  }
+
+  rows.sort((a, b) => {
+    const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    if (rank !== 0) return rank;
+    if (a.home !== b.home) return a.home ? -1 : 1;
+    return b.modified.localeCompare(a.modified);
+  });
+
+  return rows;
+}
+
+/** Whether a Bot card should auto-expand in `By bot` mode (active `Needs you`, `Working`, or `Failed`). */
+export function shouldAutoExpandBot(
+  statusKind: BotStatusKind,
+  sessions: readonly BotSessionRowItem[],
+): boolean {
+  if (statusKind === "needsYou" || statusKind === "working" || statusKind === "failed") {
+    return true;
+  }
+  return sessions.some(
+    (s) => s.status === "needsYou" || s.status === "running" || s.status === "failed",
+  );
+}
+
+/** Groups sessions across all bots into the 3 live status buckets for `By status` mode. */
+export function groupBotSessionsByStatus(
+  sessions: readonly BotSessionRowItem[],
+): BotSessionStatusGroups {
+  const needsAttention: BotSessionRowItem[] = [];
+  const running: BotSessionRowItem[] = [];
+  const idle: BotSessionRowItem[] = [];
+
+  for (const session of sessions) {
+    if (session.status === "needsYou" || session.status === "failed") {
+      needsAttention.push(session);
+    } else if (session.status === "running") {
+      running.push(session);
+    } else {
+      idle.push(session);
+    }
+  }
+
+  return { needsAttention, running, idle };
+}
+
+/**
+ * Lazily reads each bot's active `chats` via `api.botHome(botId)` so the Bots tab
+ * can show concurrent indented sessions (Home, Slack, Telegram, GitHub, Linear, Duty).
+ * Gracefully no-ops when `api.botHome` is unavailable or returns an error.
+ */
+export function useBotsSessionsByBot(
+  api: HostApi | null | undefined,
+  bots: readonly Bot[],
+  enabled: boolean,
+  epoch: number,
+): Record<string, BotChat[]> {
+  const [chatsByBot, setChatsByBot] = useState<Record<string, BotChat[]>>({});
+  const botIdsKey = bots.map((b) => b.id).join(",");
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    const gen = ++genRef.current;
+    if (!enabled || !api || typeof api.botHome !== "function" || !botIdsKey) {
+      return;
+    }
+    const ids = botIdsKey.split(",").filter(Boolean);
+    void Promise.all(
+      ids.map(async (id) => {
+        try {
+          const home = await api.botHome(id);
+          return [id, home.chats] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((results) => {
+      if (gen !== genRef.current) return;
+      const next: Record<string, BotChat[]> = {};
+      let any = false;
+      for (const entry of results) {
+        if (entry) {
+          next[entry[0]] = entry[1];
+          any = true;
+        }
+      }
+      if (any) {
+        setChatsByBot((prev) => ({ ...prev, ...next }));
+      }
+    });
+  }, [api, botIdsKey, enabled, epoch]);
+
+  return chatsByBot;
+}

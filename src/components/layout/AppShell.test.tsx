@@ -684,6 +684,30 @@ describe("a bot's view (PRO-468)", () => {
     expect(screen.queryByTestId("session")).toBeNull();
   });
 
+  it("renders BotView on the exact non-home child session selected from the bot sidebar tree", async () => {
+    const slackChat = {
+      id: "slack-1",
+      kind: "quick",
+      projectPath: "/scratch/slack-1",
+      cwd: "/bots/b1",
+      title: "Investigate deploy flake",
+      tabs: [],
+      activeTab: null,
+      bot: { id: "b1" },
+      botChannel: { kind: "slack", label: "#eng-ops", url: "https://slack.example/eng-ops" },
+    };
+    runShortcut.bots = true;
+    botStore.listed = [{ id: "b1" }];
+    sessionStore.sessions = [home as never, slackChat as never];
+    sessionStore.selectedSessionId = "slack-1" as never;
+    sessionStore.view = "welcome";
+    render(<AppShell />);
+    const bot = await screen.findByTestId("bot-view");
+    expect(bot.getAttribute("data-bot")).toBe("b1");
+    expect(bot.getAttribute("data-chat")).toBe("slack-1");
+    expect(screen.queryByTestId("session")).toBeNull();
+  });
+
   it("opens a bot's view on its home chat from openBot", async () => {
     runShortcut.bots = true;
     botStore.listed = [{ id: "b1" }];

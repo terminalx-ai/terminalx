@@ -606,32 +606,115 @@ pub fn resolve(selector: &str) -> Result<Bot> {
     }
 }
 
+/// Optional initial configuration when hiring a bot. Any field left out uses
+/// the role template's or app's default (including `template.recommended_access`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotCreateOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<BotAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_in: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_text: Option<String>,
+}
+
 /// Hire a bot: a role and a name are all it asks for (PRO-459). Everything
-/// else starts on the defaults, and its home is made from the role template.
+/// else starts on the template's and app's defaults, and its home is made from
+/// the role template.
 pub fn create(sink: &dyn EventSink, role_template_id: &str, name: &str) -> Result<Bot> {
+    create_with_options(sink, role_template_id, name, BotCreateOptions::default())
+}
+
+/// Hire a bot with optional initial configuration overrides.
+pub fn create_with_options(sink: &dyn EventSink, role_template_id: &str, name: &str, options: BotCreateOptions) -> Result<Bot> {
     require_enabled()?;
     let template = templates::find(role_template_id).ok_or_else(|| {
         let known: Vec<&str> = templates::all().iter().map(|template| template.id).collect();
         refused(format!("No role template {role_template_id}. The roles are: {}.", known.join(", ")))
     })?;
     let name = clean_name(name)?;
+    let access = match options.access {
+        Some(access) => {
+            refuse_unless!(!matches!(access, BotAccess::Other(_)), "Unknown access {}. Use full, askOutward or readReport.", access.as_str());
+            access
+        }
+        None => template.recommended_access.clone(),
+    };
+    let harness = match options.harness {
+        Some(harness) => {
+            let harness = harness.trim().to_owned();
+            refuse_unless!(crate::harness::binary_of(&harness).is_some(), "Unknown agent {harness}.");
+            refuse_unless!(chat::takes_bot_instructions(&harness), "A bot runs on Claude Code or Codex for now: {harness} cannot be given its role and memory.");
+            harness
+        }
+        None => DEFAULT_HARNESS.into(),
+    };
+    let model = options.model.map(|model| model.trim().to_owned()).unwrap_or_default();
+    let effort = options.effort.as_deref().map(str::trim).filter(|effort| !effort.is_empty()).map(str::to_owned);
+    let works_in = match options.works_in {
+        Some(works_in) => {
+            let mut places: Vec<String> = Vec::new();
+            for place in works_in.iter().map(|place| place.trim()).filter(|place| !place.is_empty()) {
+                if !places.iter().any(|known| known == place) {
+                    places.push(place.into());
+                }
+            }
+            refuse_unless!(!places.is_empty(), "A bot works somewhere: `{PERSONAL}` when it works for you alone.");
+            places
+        }
+        None => personal(),
+    };
+    let initial_role = match options.role_text.as_deref() {
+        Some(text) if !text.trim().is_empty() => {
+            refuse_unless!(
+                text.len() as u64 <= memory::ROLE_LIMIT,
+                "A role is at most {} KB, the most a conversation reads. Move the rest to a topic file under memory/.",
+                memory::ROLE_LIMIT / 1024
+            );
+            let formatted = format!("{}\n", text.trim());
+            refuse_unless!(
+                formatted.len() as u64 <= memory::ROLE_LIMIT,
+                "A role is at most {} KB, the most a conversation reads. Move the rest to a topic file under memory/.",
+                memory::ROLE_LIMIT / 1024
+            );
+            formatted
+        }
+        _ => role_text(&template),
+    };
+    let reports_to_opt = options.reports_to.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let id = uuid::Uuid::now_v7().to_string();
     let now = crate::store::index::now();
-    let home = bot_store::create_home(&id, &role_text(&template), &memory_text())?;
+    let home = bot_store::create_home(&id, &initial_role, &memory_text())?;
     let saved = change(sink, |bots| {
+        let reports_to = match reports_to_opt.as_deref() {
+            Some(target) => {
+                refuse_unless!(target == OWNER || bots.iter().any(|other| other.id == target), "A bot reports to you or to another bot; {target} is neither.");
+                target.to_owned()
+            }
+            None => owner(),
+        };
         let bot = Bot {
             slug: unique_slug(&slugify(&name), bots, None),
             id: id.clone(),
             name,
             role_title: template.title.into(),
             role_template_id: template.id.into(),
-            harness: DEFAULT_HARNESS.into(),
-            model: String::new(),
-            effort: None,
-            access: BotAccess::Full,
+            harness,
+            model,
+            effort,
+            access,
             runs_on: BotRunsOn::ThisMac,
-            reports_to: owner(),
-            works_in: personal(),
+            reports_to,
+            works_in,
             paused: None,
             who_can_ask: Vec::new(),
             memory_off: false,
@@ -649,6 +732,21 @@ pub fn create(sink: &dyn EventSink, role_template_id: &str, name: &str) -> Resul
         log::warn!("bot {id}'s history was not started at hire: {error:#}");
     }
     saved
+}
+
+/// Hire a bot with optional overrides and provision its home chat and default duties.
+fn hire_with_options(sink: &dyn EventSink, role_template_id: &str, name: &str, options: BotCreateOptions) -> Result<Bot> {
+    let bot = create_with_options(sink, role_template_id, name, options)?;
+    if let Err(error) = chat::home_chat(sink, &bot.id) {
+        log::warn!("bot {} was hired without its home chat: {error:#}", bot.id);
+    }
+    if let Err(error) = duties::from_template(sink, &bot) {
+        log::warn!("bot {} was hired without its role's duties: {error:#}", bot.id);
+    }
+    if let Err(error) = builtins::ensure(sink, &bot, true) {
+        log::warn!("bot {} was hired without its built-in duties: {error:#}", bot.id);
+    }
+    Ok(bot)
 }
 
 pub fn update(sink: &dyn EventSink, id: &str, patch: BotPatch) -> Result<Bot> {
@@ -1031,7 +1129,13 @@ pub fn call(sink: &dyn EventSink, operation: &str, params: &Value) -> Result<Val
         "get" => serde_json::to_value(get(string("id")?)?)?,
         "templates" => serde_json::to_value(role_templates()?)?,
         // A hire makes the bot's home chat too (PRO-468).
-        "create" => serde_json::to_value(chat::hire(sink, string("roleTemplateId")?, string("name")?)?)?,
+        "create" => {
+            let options: BotCreateOptions = match params.get("options") {
+                None | Some(Value::Null) => BotCreateOptions::default(),
+                Some(value) => serde_json::from_value(value.clone()).map_err(|error| refused(format!("Invalid create options: {error}")))?,
+            };
+            serde_json::to_value(hire_with_options(sink, string("roleTemplateId")?, string("name")?, options)?)?
+        }
         "update" => {
             let patch: BotPatch = serde_json::from_value(params["patch"].clone()).map_err(|error| refused(format!("Invalid change: {error}")))?;
             // Set by the runtime's control route, which alone takes requests from outside this process.

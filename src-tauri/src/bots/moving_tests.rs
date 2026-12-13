@@ -23,6 +23,12 @@ fn other_runtime() -> tempfile::TempDir {
     dir
 }
 
+fn disable_bots_here() {
+    let mut settings = crate::store::settings::load();
+    settings.experimental.bots = false;
+    crate::store::settings::save(&settings).unwrap();
+}
+
 fn hire() -> Bot {
     let bot = super::super::create(&sink(), "cto", "Atlas").unwrap();
     super::super::duties::from_template(&sink(), &bot).unwrap();
@@ -54,6 +60,7 @@ fn a_moved_bot_takes_its_role_memory_items_and_duties_and_rests_where_it_left() 
 
     // The other runtime takes it in, with Bots off there until now.
     let _there = other_runtime();
+    disable_bots_here();
     assert!(!crate::bots::enabled());
     let imported = import(&sink(), bundle, Some("user-1")).unwrap();
     assert!(crate::bots::enabled());
@@ -182,6 +189,7 @@ fn a_refused_bundle_turns_nothing_on_and_moves_nothing_aside() {
     assert!(!crate::store::root().unwrap().join("trash").join("bots-replaced").exists());
 
     let _there = other_runtime();
+    disable_bots_here();
     let mut bundle = export_from_scratch(&bot);
     bundle.files.push(BundleFile { tree: "nowhere".into(), path: "x".into(), data: String::new() });
     assert!(import(&sink(), bundle, None).is_err());

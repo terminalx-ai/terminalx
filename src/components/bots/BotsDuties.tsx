@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ChevronRight, Loader2 } from "@/icons";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useAutomationStore } from "@/lib/automations";
 import { relativeNext } from "@/lib/automationSchedule";
@@ -7,10 +7,13 @@ import { WEEKDAYS, clock, dutyAt } from "@/lib/botCalendar";
 import { clockOf, dutiesOf, runAt, runOutcome, wakeOf, wakesOn } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
 import { showBotsTeam } from "@/lib/botsPage";
+import { sessionSpend } from "@/lib/runFamily";
+import * as sessionsLib from "@/lib/sessions";
 import type { Automation } from "@/types/automations";
 import type { Bot } from "@/types/bots";
 import type { DutyInput } from "@/types/botDuties";
 import { BotAvatar } from "./BotAvatar";
+import { BotDuty } from "./BotDuty";
 import { BotDutyEditor } from "./BotDutyEditor";
 import { useDutyRuns, useDutyState, wakeIcon } from "./BotDuties";
 import { DutiesCalendar, DutiesViewSwitch, type DutiesView, type Slot } from "./DutiesCalendar";
@@ -18,21 +21,33 @@ import { DutiesCalendar, DutiesViewSwitch, type DutiesView, type Slot } from "./
 /** The view last chosen here, kept while the app runs. */
 let lastView: DutiesView = "calendar";
 
-type Editing = { bot: Bot; duty: Automation | null; initial: DutyInput | null };
+type Screen =
+  | { kind: "overview" }
+  | { kind: "duty"; bot: Bot; dutyId: string; made?: Automation }
+  | { kind: "edit"; bot: Bot; duty: Automation | null; initial: DutyInput | null };
 
 /**
  * The Bots page's duties (PRO-473, design 23.13), reached from its Calendar button: every bot's duties as a week, or
- * as a list. A duty is added or changed here in the same editor as on a bot's Duties tab, through the same guarded
- * route; adding one at a clicked hour starts it there.
+ * as a list. Clicking a duty opens its `BotDuty` detail view (with run logs opening their sessions), and Edit opens
+ * `BotDutyEditor`; adding one at a clicked hour opens the editor there.
  */
-export function BotsDuties() {
+export function BotsDuties({ onOpenSession }: { onOpenSession?: (sessionId: string) => void } = {}) {
   const store = useBotStore();
   const automations = useAutomationStore();
   const [view, setView] = useState<DutiesView>(lastView);
-  const [editing, setEditing] = useState<Editing | null>(null);
+  const [screen, setScreen] = useState<Screen>({ kind: "overview" });
   // Where a new duty goes while its bot is being chosen.
   const [choosing, setChoosing] = useState<{ slot: Slot } | null>(null);
   const bots = store.bots;
+
+  const openSession = useCallback(
+    (sessionId: string) => {
+      if (onOpenSession) onOpenSession(sessionId);
+      else sessionsLib.selectSession?.(sessionId);
+    },
+    [onOpenSession],
+  );
+
   const choose = (next: DutiesView) => {
     lastView = next;
     setView(next);
@@ -43,27 +58,57 @@ export function BotsDuties() {
       return;
     }
     setChoosing(null);
-    setEditing({ bot, duty: null, initial: slot ? dutyAt(slot.day, slot.minute, slot.timezone) : null });
+    setScreen({ kind: "edit", bot, duty: null, initial: slot ? dutyAt(slot.day, slot.minute, slot.timezone) : null });
   };
-  // A duty not (or no longer) among the automations opens nothing, never a new one.
-  const open = (bot: Bot, dutyId: string) => {
-    const duty = automations.automations.find((value) => value.id === dutyId && value.bot?.id === bot.id);
-    if (duty) setEditing({ bot, duty, initial: null });
+  // Clicking an existing duty opens its BotDuty detail view, not the raw editor.
+  const open = (bot: Bot, dutyId: string, made?: Automation) => {
+    const duty = made ?? automations.automations.find((value) => value.id === dutyId && value.bot?.id === bot.id);
+    if (duty) setScreen({ kind: "duty", bot, dutyId: duty.id, made });
   };
 
   const lead = (
     <>
-      <button type="button" onClick={() => showBotsTeam()} className="rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="bots-duties-back">Bots</button>
-      <ChevronRight className="size-3.5 text-faint" />
+      <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bots-duties-back">
+        <ArrowLeft /> Bots
+      </Button>
       <h1 className="text-sm font-semibold text-foreground">Duties this week</h1>
       <DutiesViewSwitch value={view} onChange={choose} />
     </>
   );
 
-  if (editing) {
+  if (screen.kind === "edit") {
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="bots-duties">
-        <DutyEditor key={`${editing.bot.id}:${editing.duty?.id ?? "new"}`} editing={editing} bots={bots} onClose={() => setEditing(null)} />
+        <DutyEditor
+          key={`${screen.bot.id}:${screen.duty?.id ?? "new"}`}
+          bot={screen.bot}
+          duty={screen.duty}
+          initial={screen.initial}
+          bots={bots}
+          onClose={(saved) => {
+            if (saved) open(screen.bot, saved.id, saved);
+            else if (screen.duty) setScreen({ kind: "duty", bot: screen.bot, dutyId: screen.duty.id });
+            else setScreen({ kind: "overview" });
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (screen.kind === "duty") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="bots-duties">
+        <DutyDetail
+          key={`${screen.bot.id}:${screen.dutyId}`}
+          bot={screen.bot}
+          dutyId={screen.dutyId}
+          made={screen.made}
+          bots={bots}
+          onBack={() => setScreen({ kind: "overview" })}
+          onEdit={(duty) => setScreen({ kind: "edit", bot: screen.bot, duty, initial: null })}
+          onOpenSession={openSession}
+          onOpenDuty={(id, duty) => open(screen.bot, id, duty)}
+        />
       </div>
     );
   }
@@ -84,7 +129,7 @@ export function BotsDuties() {
         </div>
       )}
       {view === "calendar" ? (
-        <DutiesCalendar bots={bots} lead={lead} onAdd={add} onOpenDuty={open} />
+        <DutiesCalendar bots={bots} lead={lead} onAdd={add} onOpenDuty={open} onOpenSession={openSession} />
       ) : (
         <>
           <div className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2">
@@ -98,16 +143,84 @@ export function BotsDuties() {
   );
 }
 
+/** One duty's detail page (`BotDuty`) inside `BotsDuties`, wired to live runs, spend, and session opening. */
+function DutyDetail({
+  bot,
+  dutyId,
+  made,
+  bots,
+  onBack,
+  onEdit,
+  onOpenSession,
+  onOpenDuty,
+}: {
+  bot: Bot;
+  dutyId: string;
+  made?: Automation;
+  bots: readonly Bot[];
+  onBack: () => void;
+  onEdit: (duty: Automation) => void;
+  onOpenSession: (sessionId: string) => void;
+  onOpenDuty: (id: string, duty?: Automation) => void;
+}) {
+  const automations = useAutomationStore();
+  const sessions = sessionsLib.useSessionStore().sessions;
+  const listed = automations.automations.find((value) => value.id === dutyId && value.bot?.id === bot.id) ?? null;
+  const duty = listed ?? (made?.id === dutyId ? made : null);
+  const runs = useDutyRuns(duty ? [duty] : []);
+  const stateKey = duty ? `${duty.id}:${duty.modified}:${duty.lastRunAt ?? ""}` : dutyId;
+  const { state, reload } = useDutyState(bot.id, stateKey);
+  const spent = useCallback(
+    (sessionId: string) => sessionSpend(sessions.find((session) => session.id === sessionId)),
+    [sessions],
+  );
+  const leadName = useCallback((id: string) => bots.find((other) => other.id === id)?.name ?? null, [bots]);
+
+  useEffect(() => {
+    if (!duty && automations.loaded) onBack();
+  }, [duty, automations.loaded, onBack]);
+
+  if (!duty) return null;
+  return (
+    <BotDuty
+      bot={bot}
+      bots={bots}
+      duty={duty}
+      runs={runs[duty.id] ?? []}
+      state={state}
+      spent={spent}
+      leadName={leadName}
+      onBack={onBack}
+      onEdit={() => onEdit(duty)}
+      onOpenSession={onOpenSession}
+      onOpenDuty={onOpenDuty}
+      onChanged={reload}
+    />
+  );
+}
+
 /** The duty editor, with the bot's home read as its Duties tab reads it, so a new duty's check is placed there too. */
-function DutyEditor({ editing, bots, onClose }: { editing: Editing; bots: readonly Bot[]; onClose: () => void }) {
-  const { state } = useDutyState(editing.bot.id, editing.duty?.id ?? "new");
+function DutyEditor({
+  bot,
+  duty,
+  initial,
+  bots,
+  onClose,
+}: {
+  bot: Bot;
+  duty: Automation | null;
+  initial: DutyInput | null;
+  bots: readonly Bot[];
+  onClose: (saved: Automation | null) => void;
+}) {
+  const { state } = useDutyState(bot.id, duty?.id ?? "new");
   return (
     <BotDutyEditor
-      bot={editing.bot}
+      bot={bot}
       bots={bots}
-      duty={editing.duty}
-      initial={editing.initial ?? undefined}
-      home={state?.home ?? editing.duty?.projectPath ?? null}
+      duty={duty}
+      initial={initial ?? undefined}
+      home={state?.home ?? duty?.projectPath ?? null}
       onClose={onClose}
     />
   );

@@ -3,7 +3,7 @@ import type { Automation, AutomationRun } from "@/types/automations";
 
 vi.mock("@/lib/api", () => ({ invoke: vi.fn() }));
 
-const { checkFound, checkRunsHomeFile, lastRun, shownOnAutomations, dutiesOf, dutyInputOf, dutySpend, inQuietHours, isDuty, reportsToLabel, runOutcome, runTook, todayCounts, tookText } = await import("./botDuties");
+const { REPORT_TARGETS, checkFound, checkRunsHomeFile, lastRun, shownOnAutomations, dutiesOf, dutyInputOf, dutySpend, inQuietHours, isDuty, reportsToLabel, runOutcome, runTook, todayCounts, tookText } = await import("./botDuties");
 
 const now = new Date("2026-11-21T15:00:00");
 const at = (hours: number, minutes = 0) => new Date(2026, 10, 21, hours, minutes).toISOString();
@@ -24,10 +24,13 @@ describe("a bot's duties (PRO-471)", () => {
 
   it("say where they report, keeping a target a newer app wrote", () => {
     const bots = [{ id: "lead", name: "Atlas" }];
+    expect(REPORT_TARGETS.every((target) => target.ready)).toBe(true);
     expect(reportsToLabel("terminalx", { reportsTo: "lead" }, bots)).toBe("TerminalX");
     expect(reportsToLabel("lead", { reportsTo: "lead" }, bots)).toBe("Atlas");
     expect(reportsToLabel("lead", { reportsTo: "owner" }, bots)).toBe("TerminalX (it reports to you)");
-    expect(reportsToLabel("slack", { reportsTo: "owner" }, bots)).toBe("Slack (TerminalX here)");
+    expect(reportsToLabel("slack", { reportsTo: "owner" }, bots)).toBe("Slack");
+    expect(reportsToLabel("telegram", { reportsTo: "owner" }, bots)).toBe("Telegram");
+    expect(reportsToLabel("pullRequest", { reportsTo: "owner" }, bots)).toBe("The pull request");
     expect(reportsToLabel("carrier-pigeon", { reportsTo: "owner" }, bots)).toBe("carrier-pigeon (TerminalX here)");
     expect(dutyInputOf(duty("d", { bot: { id: "b1", reportsTo: "carrier-pigeon" }, prompt: "p", schedule: {} as never, enabled: false })).reportsTo).toBe("carrier-pigeon");
   });

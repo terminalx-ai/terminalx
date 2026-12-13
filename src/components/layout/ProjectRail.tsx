@@ -32,11 +32,12 @@ import { ChatListSidebar } from "./ChatListSidebar";
 /**
  * Visibility switches for sidebar navigation entries, row density, and chrome.
  *
- * Features hidden from the default streamlined sidebar (Overview, Issues, Bots,
+ * Features hidden from the default streamlined sidebar (Overview, Issues,
  * top-level worker sessions, project-header overview navigation, row spinners/pills,
  * draft preview lines, legacy row extras, nav keycaps, pinned header card, and the
  * extra account footer bar) stay intact in code and can be re-enabled through this
- * config or persisted overrides at any time.
+ * config or persisted overrides at any time. Bots is enabled by default whenever
+ * `experimentalSwitches?.bots === true`.
  */
 export interface SidebarVisibilityConfig {
   showOverview: boolean;
@@ -57,7 +58,7 @@ export interface SidebarVisibilityConfig {
 export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: false,
   showIssues: false,
-  showBots: false,
+  showBots: true,
   showCustomizations: true,
   showWorkerSessions: false,
   projectHeaderOpensOverview: false,
@@ -189,10 +190,10 @@ export function useAutomationNavStatus(): { running: boolean; failures: number; 
 }
 
 /**
- * Top destinations in the left sidebar: New session (primary bordered pill), Automations, and
- * Customizations by default. Home & Search live in the compact 38px SidebarTitlebar. Overview,
- * Issues, and Bots stay wired and hidden behind `SidebarVisibilityConfig` so every underlying
- * feature remains intact and restorable.
+ * Top destinations in the left sidebar: New session (primary bordered pill), Bots (when
+ * experimental Bots is enabled), Automations, and Customizations by default. Home & Search live
+ * in the compact 38px SidebarTitlebar. Overview and Issues stay wired and hidden behind
+ * `SidebarVisibilityConfig` so every underlying feature remains intact and restorable.
  */
 export function AppDestinations({
   onOpenHome,

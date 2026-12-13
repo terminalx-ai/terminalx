@@ -1,7 +1,12 @@
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "@mobile/ui/theme";
 
-export const MONO_FONT = Platform.select({ ios: "Menlo", default: "monospace" });
+export const MONO_FONT =
+  typeof Platform.select === "function"
+    ? Platform.select({ ios: "Menlo", default: "monospace" })
+    : Platform.OS === "ios"
+      ? "Menlo"
+      : "monospace";
 
 /**
  * Accessible pill toggle switch styled to match Superdesign 38.01–38.04 across Dark & Light Den themes.

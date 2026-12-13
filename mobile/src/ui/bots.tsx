@@ -1,11 +1,53 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { BookOpen, Bot as BotGlyph, Bug, CircleQuestionMark, ClipboardList, Compass, Eye, PenTool, Rocket, ShieldCheck } from "lucide-react-native";
-import { answerOrder, questionKey, type Bot, type BotItem } from "../data/bots";
+import { answerOrder, questionKey, type Bot, type BotItem, type TeamTone } from "../data/bots";
 import type { HostApi } from "../data/host-api";
 import { screenMessage } from "../transport/connection-errors";
 import { Button, Card } from "./primitives";
 import { useTheme, type Palette } from "./theme";
+
+/**
+ * The 5 canonical Onyx Bot status kinds (V2.1 / SuperDesign 45.06 & 45.07):
+ * - `needsYou`: warning amber
+ * - `working`: info blue
+ * - `failed`: danger red
+ * - `paused`: muted
+ * - `quiet`: faint
+ */
+export type BotStatusKind = "needsYou" | "working" | "failed" | "paused" | "quiet";
+
+/** Canonical Onyx semantic color for each of the 5 bot statuses. */
+export function botStatusColor(kind: BotStatusKind, palette: Palette): string {
+  switch (kind) {
+    case "needsYou": return palette.warning;
+    case "working": return palette.info;
+    case "failed": return palette.danger;
+    case "paused": return palette.muted;
+    case "quiet": return palette.faint;
+  }
+}
+
+/** Human-readable canonical status label. */
+export function botStatusLabel(kind: BotStatusKind): string {
+  switch (kind) {
+    case "needsYou": return "Needs you";
+    case "working": return "Working";
+    case "failed": return "Failed";
+    case "paused": return "Paused";
+    case "quiet": return "Quiet";
+  }
+}
+
+/** Maps a `teamStatus()` tone to the canonical 5-state Onyx `BotStatusKind`. */
+export function teamToneToStatusKind(tone: TeamTone): BotStatusKind {
+  switch (tone) {
+    case "needs": return "needsYou";
+    case "working": return "working";
+    case "paused": return "paused";
+    case "quiet": return "quiet";
+  }
+}
 
 /** Each role template's mark (23.08 draws a compass for the CTO, a pen for the designer); a role it does not know, a bot. */
 const MARKS: Record<string, typeof Compass> = {
@@ -29,14 +71,30 @@ function markColor(roleTemplateId: string, palette: Palette): string {
   }
 }
 
-/** A bot's mark on a tinted square, with a dot when it is working or paused. */
-export function BotAvatar({ bot, size = 40, dot }: { bot: Pick<Bot, "roleTemplateId" | "name">; size?: number; dot?: "working" | "paused" | null }) {
+/** A bot's mark on a tinted square, with a canonical Onyx status dot when notable. */
+export function BotAvatar({ bot, size = 40, dot }: { bot: Pick<Bot, "roleTemplateId" | "name">; size?: number; dot?: BotStatusKind | null }) {
   const { palette } = useTheme();
   const Mark = MARKS[bot.roleTemplateId] ?? BotGlyph;
   const color = markColor(bot.roleTemplateId, palette);
   return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.28, backgroundColor: `${color}26` }]}>
     <Mark size={size * 0.5} color={color} strokeWidth={1.8} />
-    {dot ? <View style={[styles.dot, { borderColor: palette.card, backgroundColor: dot === "working" ? palette.accent : palette.muted }]} /> : null}
+    {dot ? <View testID={`bot-avatar-dot-${dot}`} style={[styles.dot, { borderColor: palette.card, backgroundColor: botStatusColor(dot, palette) }]} /> : null}
+  </View>;
+}
+
+/** Compact canonical Onyx status dot (Needs you = amber, Working = blue, Failed = red, Paused = muted, Quiet = faint). */
+export function BotStatusDot({ kind, size = 8, testID }: { kind: BotStatusKind; size?: number; testID?: string }) {
+  const { palette } = useTheme();
+  return <View testID={testID} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: botStatusColor(kind, palette) }} />;
+}
+
+/** Canonical Onyx tinted status pill for bot rows and session rows. */
+export function BotStatusPill({ kind, label, testID }: { kind: BotStatusKind; label?: string; testID?: string }) {
+  const { palette } = useTheme();
+  const color = botStatusColor(kind, palette);
+  return <View testID={testID} style={[styles.statusPill, { backgroundColor: `${color}20`, borderColor: `${color}40` }]}>
+    <View style={[styles.statusPillDot, { backgroundColor: color }]} />
+    <Text numberOfLines={1} style={[styles.statusPillText, { color }]}>{label ?? botStatusLabel(kind)}</Text>
   </View>;
 }
 
@@ -144,6 +202,9 @@ export function Asker({ bot }: { bot: Pick<Bot, "roleTemplateId" | "name"> }) {
 const styles = StyleSheet.create({
   avatar: { alignItems: "center", justifyContent: "center" },
   dot: { position: "absolute", right: -2, bottom: -2, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
+  statusPill: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  statusPillDot: { width: 6, height: 6, borderRadius: 3 },
+  statusPillText: { fontSize: 11, fontWeight: "600" },
   heading: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: 4, marginTop: 8 },
   headingText: { fontSize: 12, fontWeight: "700", letterSpacing: 0.8 },
   section: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, marginLeft: 4, marginTop: 8 },

@@ -12,8 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { botsApi, errorMessage } from "@/lib/api";
-import { chatAppName, refreshChatApps, setChatApps, useChatApps } from "@/lib/botChatApps";
+import { errorMessage } from "@/lib/api";
+import { chatAppName, connectChatApp, disconnectChatApp, linkChatApp, refreshChatApps, setChatAppAlsoSends, unlinkChatApp, useChatApps } from "@/lib/botChatApps";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
 import { relativeTime } from "@/lib/time";
@@ -38,7 +38,7 @@ export function chatAppRow(bot: Pick<Bot, "name">, service: ChatAppService, view
   return { state: view.state === "connecting" ? "Connecting…" : "Connected", on: view.state !== "connecting", detail: places.length ? `${where} · ${how}` : `${view.account?.name ?? ""} · ${where}` };
 }
 
-const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 font-mono text-xs outline-none focus:border-ring";
+const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none focus:border-ring";
 
 const STEPS: Record<ChatAppService, { title: string; steps: string[]; fields: { key: string; label: string; placeholder: string }[] }> = {
   telegram: {
@@ -81,17 +81,15 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
   const [made, setMade] = useState<ChatAppMadeCode | null>(null);
   const steps = STEPS[service];
 
-  const act = async (what: string, run: () => Promise<BotChatAppsView | unknown>) => {
+  const act = async (what: string, run: () => Promise<BotChatAppsView | null | unknown>) => {
     setBusy(what);
     setError(null);
     try {
       const answer = await run();
       if (answer && typeof answer === "object" && "services" in answer) {
-        const view = answer as BotChatAppsView;
-        if (view.made?.service === service) setMade(view.made);
-        setChatApps(bot.id, view);
+        const nextView = answer as BotChatAppsView;
+        if (nextView.made?.service === service) setMade(nextView.made);
       }
-      else await refreshChatApps(bot.id);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -100,15 +98,15 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
   };
   const connect = () => act("connect", async () => {
     const tokens = Object.fromEntries(steps.fields.map((field) => [field.key, (values[field.key] ?? "").trim()]));
-    await botsApi.chatAppConnect(bot.id, service, tokens);
+    const nextView = await connectChatApp(bot.id, service, tokens);
     setValues({});
-    return botsApi.chatApps(bot.id);
+    return nextView;
   });
   const ready = steps.fields.every((field) => (values[field.key] ?? "").trim().length > 0);
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent width="max-w-[30rem]" className="p-4" data-testid={`bot-chat-app-dialog-${service}`}>
+      <DialogContent width="max-w-[30rem]" className="rounded-[20px] p-5" data-testid={`bot-chat-app-dialog-${service}`}>
         <DialogTitle className="mr-8 text-sm font-semibold">{shown?.connected ? `${name} · ${shown.account?.name ?? ""}` : `Connect ${name}`}</DialogTitle>
         <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
           {`Messages from a chat you link reach ${bot.name}; its replies, reports and questions come back there. Messages from any other chat are refused and never reach it.`}
@@ -158,7 +156,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                     <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
                       <span className="min-w-0 flex-1 truncate">{link.direct ? "Direct chat" : link.name}</span>
                       <span className="shrink-0 text-xs text-faint">{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
-                      <Button variant="ghost" size="xs" disabled={!!busy} onClick={() => void act(`unlink:${link.chat}`, () => botsApi.chatAppUnlink(bot.id, service, link.chat))} aria-label={`Unlink ${link.direct ? "the direct chat" : link.name}`}>Unlink</Button>
+                      <Button variant="ghost" size="xs" disabled={!!busy} onClick={() => void act(`unlink:${link.chat}`, () => unlinkChatApp(bot.id, service, link.chat))} aria-label={`Unlink ${link.direct ? "the direct chat" : link.name}`}>Unlink</Button>
                     </li>
                   ))}
                 </ul>
@@ -182,7 +180,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void act("link", () => botsApi.chatAppLink(bot.id, service))} data-testid="bot-chat-app-link">
+                <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void act("link", () => linkChatApp(bot.id, service))} data-testid="bot-chat-app-link">
                   {busy === "link" && <Loader2 className="animate-spin" />}{shown.code ? "Make a new code" : "Link a chat"}
                 </Button>
                 {shown.code && <span className="text-xs text-faint">A code made earlier still waits; a new one replaces it.</span>}
@@ -204,7 +202,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                     destructive: true,
                   });
                   if (!yes) return;
-                  await act("disconnect", () => botsApi.chatAppDisconnect(bot.id, service));
+                  await act("disconnect", () => disconnectChatApp(bot.id, service));
                 }}
                 data-testid="bot-chat-app-disconnect"
               >
@@ -255,7 +253,7 @@ export function AlsoSendsTo({ botId }: { botId: string }) {
   const toggle = (service: string, on: boolean) => {
     const next = on ? [...chosen, service] : chosen.filter((known) => known !== service);
     setBusy(true);
-    void botsApi.chatAppAlsoSends(botId, next).then((answer) => setChatApps(botId, answer), () => void refreshChatApps(botId)).finally(() => setBusy(false));
+    void setChatAppAlsoSends(botId, next).catch(() => void refreshChatApps(botId)).finally(() => setBusy(false));
   };
   const first = chosen[0];
   const Icon = first ? CHAT_APP_ICON[first as ChatAppService] ?? Send : Send;

@@ -828,6 +828,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_bots() -> bool {
+    cfg!(unix)
+}
+
 /// Orchestration runs are temporarily hidden and forced off for all users
 /// (including existing settings files that previously saved `true`) until
 /// the UX is redesigned. Still validates that the JSON value is a boolean.
@@ -881,9 +885,11 @@ pub struct ExperimentalSettings {
     /// GitLab merge requests in the side panel for a project whose remote is
     /// on GitLab. Off, such a project offers local merges only, as before.
     pub gitlab: bool,
-    /// Bots (PRO-459): AI employees with standing roles. Off, the app shows
-    /// nothing of them, its bot commands refuse, and `terminalx bots` says
-    /// the feature is off.
+    /// Bots (PRO-459): AI employees with standing roles. Defaults on for Unix
+    /// (macOS/Linux); off on Windows where bot access cannot be isolated yet.
+    /// Off, the app shows nothing of them, its bot commands refuse, and
+    /// `terminalx bots` says the feature is off.
+    #[serde(default = "default_bots")]
     pub bots: bool,
     /// Matrix working indicator (PRO-172): animated status grid for working
     /// sessions in the sidebar and Overview, still under reduced motion.
@@ -936,7 +942,7 @@ impl Default for ExperimentalSettings {
             custom_agents: false,
             jira: false,
             gitlab: false,
-            bots: false,
+            bots: default_bots(),
             matrix_working_indicator: false,
             agent_tools_mcp: true,
             agent_session_tools_mcp: false,
@@ -1353,7 +1359,7 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":cfg!(unix),"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false}));
         assert!(legacy.experimental.computer_use_own_app, "computerUseOwnApp defaults on");
         let own_app_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"computerUseOwnApp":false}})).unwrap();
         assert!(!own_app_off.experimental.computer_use_own_app);
@@ -1373,7 +1379,9 @@ mod tests {
         assert!(!legacy.experimental.matrix_working_indicator);
         let matrix: Settings = serde_json::from_value(serde_json::json!({"experimental":{"matrixWorkingIndicator":true}})).unwrap();
         assert!(matrix.experimental.matrix_working_indicator && !matrix.experimental.native_codex);
-        assert!(!legacy.experimental.bots);
+        assert_eq!(legacy.experimental.bots, cfg!(unix), "bots defaults on for Unix and off elsewhere");
+        let bots_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"bots":false}})).unwrap();
+        assert!(!bots_off.experimental.bots);
         let bots: Settings = serde_json::from_value(serde_json::json!({"experimental":{"bots":true}})).unwrap();
         assert!(bots.experimental.bots && !bots.experimental.orchestrator_runs && !bots.experimental.native_codex);
         assert!(!legacy.experimental.session_cost);

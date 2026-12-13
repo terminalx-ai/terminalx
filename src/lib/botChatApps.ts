@@ -46,6 +46,55 @@ export function setChatApps(id: string, view: BotChatAppsView) {
   notify();
 }
 
+function isChatAppsView(value: unknown): value is BotChatAppsView {
+  return !!value && typeof value === "object" && Array.isArray((value as BotChatAppsView).services);
+}
+
+/** Connect a chat app service with the owner's tokens and refresh the store's view. */
+export async function connectChatApp(id: string, service: string, tokens: Record<string, string>): Promise<BotChatAppsView | null> {
+  await botsApi.chatAppConnect(id, service, tokens);
+  try {
+    const view = await botsApi.chatApps(id);
+    setChatApps(id, view);
+    return view;
+  } catch {
+    await refreshChatApps(id);
+    return entries.get(id)?.view ?? null;
+  }
+}
+
+/** Disconnect a chat app service and update the store's view. */
+export async function disconnectChatApp(id: string, service: string): Promise<BotChatAppsView | null> {
+  const answer = await botsApi.chatAppDisconnect(id, service);
+  if (isChatAppsView(answer)) {
+    setChatApps(id, answer);
+    return answer;
+  }
+  await refreshChatApps(id);
+  return entries.get(id)?.view ?? null;
+}
+
+/** Generate a one-time link code for `service` and update the store's view. */
+export async function linkChatApp(id: string, service: string): Promise<BotChatAppsView> {
+  const view = await botsApi.chatAppLink(id, service);
+  setChatApps(id, view);
+  return view;
+}
+
+/** Unlink a chat on `service` and update the store's view. */
+export async function unlinkChatApp(id: string, service: string, chat: string): Promise<BotChatAppsView> {
+  const view = await botsApi.chatAppUnlink(id, service, chat);
+  setChatApps(id, view);
+  return view;
+}
+
+/** Update which chat apps a bot's home chat also sends to and update the store's view. */
+export async function setChatAppAlsoSends(id: string, services: string[]): Promise<BotChatAppsView> {
+  const view = await botsApi.chatAppAlsoSends(id, services);
+  setChatApps(id, view);
+  return view;
+}
+
 export function useChatApps(id: string | null): BotChatAppsView | null {
   const view = useSyncExternalStore(
     __subscribe_listeners,

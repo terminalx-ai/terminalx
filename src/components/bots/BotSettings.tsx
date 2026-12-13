@@ -9,7 +9,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
-import { botsApi, errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus, type OrganizationSummary } from "@/lib/api";
+import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus, type OrganizationSummary } from "@/lib/api";
+import { useBotChannels } from "@/lib/botChannels";
 import { getBotStore, updateBot, useBotStore } from "@/lib/bots";
 import { cn } from "@/lib/cn";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -17,7 +18,7 @@ import { readOrganizationRoster } from "@/lib/organizationRoster";
 import type { OrganizationMember } from "@/lib/organizationMembers";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { relativeTime } from "@/lib/time";
-import type { BotChannelsView, BotMention, BotPost } from "@/types/botChannels";
+import type { BotMention, BotPost } from "@/types/botChannels";
 import { effectiveAccess, runsOnPlace, type Bot, type BotAccess, type BotAsker, type BotAskerMay, type BotPatch } from "@/types/bots";
 import { BOT_IDLE_SUSPEND_MINUTES, bringBotBack, moveBot, type MoveStep } from "@/lib/botMove";
 import { useCloudChoices, useMachineChoices, usePlaceName, type PlaceChoice } from "./useBotPlace";
@@ -224,7 +225,7 @@ function RunsOn({ bot }: { bot: Bot }) {
       )}
       {choosing === "back" && elsewhere && (
         <Dialog open onOpenChange={(next) => { if (!next) setChoosing(null); }}>
-          <DialogContent width="max-w-[26rem]" className="p-4" data-testid="bot-bring-back">
+          <DialogContent width="max-w-[26rem]" className="rounded-[20px] p-5" data-testid="bot-bring-back">
             <DialogTitle className="mr-8 truncate text-sm font-semibold">Bring {bot.name} back to {thisComputer}?</DialogTitle>
             <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
               {`Its role, memory, duties and items come back from ${here}, with what it learned there. Its duties then run only while ${thisComputer} is awake. Its chats there stay there.`}
@@ -249,7 +250,7 @@ function MoveDialog({ bot, kind, onClose, onMove }: { bot: Bot; kind: "cloud" | 
   const what = kind === "cloud" ? "cloud workspace" : "machine";
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent width="max-w-[28rem]" className="p-4" data-testid="bot-move-dialog">
+      <DialogContent width="max-w-[28rem]" className="rounded-[20px] p-5" data-testid="bot-move-dialog">
         <DialogTitle className="mr-8 truncate text-sm font-semibold">Move {bot.name} to a {what}</DialogTitle>
         <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
           {kind === "cloud"
@@ -477,29 +478,9 @@ function Channels({ bot }: { bot: Bot }) {
       />
       {appRow("slack", "Slack", "bot-channel-slack", Hash)}
       {appRow("telegram", "Telegram", "bot-channel-chat-app", Send)}
-      {/* WhatsApp's Cloud API delivers only by webhook to a public address: it needs a relay, which this build has not. */}
-      <ListRow icon={Send} name="WhatsApp" state="Not connected" on={false} detail={`Message ${bot.name} on WhatsApp`} action={later("WhatsApp")} testId="bot-channel-whatsapp" />
       {open && <ChatAppDialog bot={bot} service={open} onClose={() => setOpen(null)} />}
     </ListBox>
   );
-}
-
-/** The channels view of `id`, read now and every minute while shown: mentions arrive between reads of the page. */
-function useChannelsView(id: string): BotChannelsView | null {
-  const [view, setView] = useState<BotChannelsView | null>(null);
-  useEffect(() => {
-    let live = true;
-    setView(null);
-    // A runtime that does not know the call yet answers with an error: the list is then not shown.
-    const read = () => Promise.resolve().then(() => botsApi.channels(id)).then((value) => live && setView(value), () => live && setView(null));
-    void read();
-    const timer = window.setInterval(() => void read(), 60_000);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-    };
-  }, [id]);
-  return view;
 }
 
 const MENTION_STATE: Record<string, string> = { waiting: "Waiting", delivered: "In a chat", notAccepted: "Not accepted", failed: "Didn't reach it" };
@@ -516,7 +497,7 @@ function threadName(thread: BotMention["thread"]): string {
  * shown here with why, so the owner can add them.
  */
 function ChannelActivity({ bot }: { bot: Bot }) {
-  const view = useChannelsView(bot.id);
+  const view = useBotChannels(bot.id);
   if (!view) return null;
   type Row = { at: string; mention?: BotMention; post?: BotPost };
   const rows: Row[] = [...view.mentions.map((mention) => ({ at: mention.at, mention })), ...view.posts.map((post) => ({ at: post.at, post }))]
@@ -629,7 +610,7 @@ function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange:
   );
 }
 
-const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-transparent px-2 text-xs outline-none focus:border-ring";
+const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-background px-2 text-xs outline-none focus:border-ring";
 
 /** A person's GitHub login: a comment of theirs that mentions the bot on GitHub reaches it. Saved with the list. */
 function GithubLoginDialog({ bot, asker, onClose, onSave }: { bot: Bot; asker: BotAsker; onClose: () => void; onSave: (github: string) => void }) {
@@ -639,7 +620,7 @@ function GithubLoginDialog({ bot, asker, onClose, onSave }: { bot: Bot; asker: B
   const name = asker.name || asker.id;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent width="max-w-[26rem]" className="p-4">
+      <DialogContent width="max-w-[26rem]" className="rounded-[20px] p-5">
         <DialogTitle className="mr-8 truncate text-sm font-semibold" title={`${name}'s GitHub login`}>{name}'s GitHub login</DialogTitle>
         <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
           {`When ${name} mentions @${bot.slug} on a pull request or issue, ${bot.name} takes it as theirs. On Linear they are known by their email.`}

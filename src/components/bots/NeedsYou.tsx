@@ -154,7 +154,7 @@ export function ItemQuestionCard({ bot, item, onOpen }: { bot: Bot; item: BotIte
   const plan = item.question.purpose === "startRun" ? (item.runViews ?? []).find((run) => run.id === item.question?.run && !run.gone) : undefined;
   return (
     <article className="flex min-w-0 gap-3 px-4 py-3" data-testid="needs-you-card" aria-label={`${bot.name} asks: ${item.question.text}`}>
-      <CircleQuestionMark className="mt-0.5 size-4 shrink-0 text-accent" />
+      <CircleQuestionMark className="mt-0.5 size-4 shrink-0 text-warning" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <QuestionText text={item.question.text} />
@@ -210,7 +210,7 @@ function QuestionText({ text }: { text: string }) {
 }
 
 /** A question card open in one of the bot's sessions: answered here when it has one choice to make, else opened. */
-export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; entry: Extract<NeedsYouEntry, { kind: "agentQuestion" }>; compact?: boolean }) {
+export function AgentQuestionCard({ bot, entry, compact = false, openLabel = "Open" }: { bot: Bot; entry: Extract<NeedsYouEntry, { kind: "agentQuestion" }>; compact?: boolean; openLabel?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const first = entry.questions[0];
@@ -229,7 +229,7 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
   const more = entry.questions.length > 1 ? ` (+${entry.questions.length - 1} more)` : "";
   return (
     <article className={cn("flex min-w-0 gap-3", compact ? "items-center px-3 py-2" : "px-4 py-3")} data-testid="needs-you-agent-question" aria-label={`${bot.name} asks: ${title}`}>
-      {compact ? <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" /> : <MessageSquare className="mt-0.5 size-4 shrink-0 text-accent" />}
+      {compact ? <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" /> : <MessageSquare className="mt-0.5 size-4 shrink-0 text-warning" />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <p className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={title}>{title}{more}</p>
@@ -250,7 +250,7 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
       </div>
       {compact && (
         <div className="flex shrink-0 items-center gap-2">
-          <Button size="xs" variant="outline" onClick={open}>Open</Button>
+          <Button size="xs" variant="outline" onClick={open} data-testid="needs-you-open">{openLabel}</Button>
           <span className="w-8 text-right text-xs text-faint">{waited(entry.at)}</span>
         </div>
       )}
@@ -259,12 +259,12 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
 }
 
 /** One row of the Bots page's Needs you queue (23.02): the question, whose it is, the recommended answer and Open. */
-export function NeedsYouRow({ bot, entry }: { bot: Bot; entry: NeedsYouEntry }) {
-  if (entry.kind === "agentQuestion") return <AgentQuestionCard bot={bot} entry={entry} compact />;
-  return <ItemRow bot={bot} item={entry.item} />;
+export function NeedsYouRow({ bot, entry, openLabel = "Open" }: { bot: Bot; entry: NeedsYouEntry; openLabel?: string }) {
+  if (entry.kind === "agentQuestion") return <AgentQuestionCard bot={bot} entry={entry} compact openLabel={openLabel} />;
+  return <ItemRow bot={bot} item={entry.item} openLabel={openLabel} />;
 }
 
-function ItemRow({ bot, item }: { bot: Bot; item: BotItem }) {
+function ItemRow({ bot, item, openLabel = "Open" }: { bot: Bot; item: BotItem; openLabel?: string }) {
   const [questionRef, questionCut] = useCutOff<HTMLParagraphElement>(item.question?.text ?? "");
   return (
     <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2" data-testid="needs-you-row" data-bot={bot.id}>
@@ -275,7 +275,7 @@ function ItemRow({ bot, item }: { bot: Bot; item: BotItem }) {
       </div>
       <div className="flex min-w-0 max-w-full items-center gap-2">
         <RecommendedOnly bot={bot} item={item} questionCut={questionCut !== false} />
-        <Button size="xs" variant="outline" onClick={() => openBotItem(bot.id, item.number, openBot)} data-testid="needs-you-open">Open</Button>
+        <Button size="xs" variant="outline" onClick={() => openBotItem(bot.id, item.number, openBot)} data-testid="needs-you-open">{openLabel}</Button>
         <span className="w-8 shrink-0 text-right text-xs text-faint" title={item.question?.asked}>{item.question ? waited(item.question.asked) : ""}</span>
       </div>
     </article>

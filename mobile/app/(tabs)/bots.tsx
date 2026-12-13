@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import { ChevronRight, Ellipsis, Pause, Play, Plus } from "lucide-react-native";
+import { ChevronDown, ChevronRight, Ellipsis, Pause, Play, Plus } from "lucide-react-native";
 import { ago, entryQuestion, teamStatus, type Bot, type NeedsYouEntry } from "@mobile/data/bots";
 import {
   countPendingHandoffs,
@@ -9,6 +9,15 @@ import {
   useBotsFleetManage,
 } from "@mobile/data/use-bots-manage";
 import { BotManageSheet } from "@mobile/components/bots/BotManageSheet";
+import {
+  buildBotSessions,
+  groupBotSessionsByStatus,
+  shouldAutoExpandBot,
+  useBotsSessionsByBot,
+  type BotSessionRowItem,
+} from "@mobile/components/bots/bot-sessions";
+import { BotSessionRow } from "@mobile/components/bots/BotSessionRow";
+import { BotSegmentedControl } from "@mobile/components/bots/BotToggleSwitch";
 import { buildMoveTargets, resolveBotsManageApi } from "@mobile/components/bots/helpers";
 import { useApp } from "@mobile/state/AppProvider";
 import { useBotsOverview, useNow } from "@mobile/state/bots";
@@ -20,8 +29,12 @@ import {
   BotAvatar,
   BotQuestionCard,
   BotSection,
+  BotStatusDot,
   NeedsYouHeading,
+  botStatusColor,
+  teamToneToStatusKind,
   useBotAnswer,
+  type BotStatusKind,
 } from "@mobile/ui/bots";
 import { BotQuestionSheet } from "@mobile/ui/BotQuestionSheet";
 import { GlassIconButton } from "@mobile/ui/glass";
@@ -30,10 +43,17 @@ import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 
+type BotsViewMode = "byBot" | "byStatus";
+
 /**
- * The Bots tab (23.08 + PRO-638 / 38.01): what needs you across every bot first,
- * fleet controls (Resume all, Pause all, + Hire Bot when `botsManage` is supported
- * on a Driver device), then the team with quick Edit/Move/Delete management.
+ * The Bots tab (V2.1 / SuperDesign 45.06 + PRO-638):
+ * - Header with `By bot | By status` toggle alongside `+ New` / `Pause all` / `Resume all`.
+ * - Promoted `Needs you` triage queue at top when pending.
+ * - `By bot`: expandable multi-session Bot cards (auto-expanding bots with `Needs you` or running
+ *   sessions) showing indented concurrent sessions (Home, Slack, Telegram, GitHub, Linear, Duty)
+ *   with live status indicators, app origin badges, and `+` quick-new-session action.
+ * - `By status`: live session groups (`Needs attention`, `Running`, `Idle`) with compact bot tags.
+ * - Canonical 5 Onyx status colors (`Needs you` amber, `Working` blue, `Failed` red, `Paused` muted, `Quiet` faint).
  */
 function BotsScreen() {
   const app = useApp();
@@ -51,12 +71,22 @@ function BotsScreen() {
   const pull = usePullRefresh(async () => {
     await Promise.all([overview.refresh(), fleet.supported ? fleet.refresh() : Promise.resolve()]);
   });
+  const [viewMode, setViewMode] = useState<BotsViewMode>("byBot");
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [open, setOpen] = useState<{ botId: string; number: number } | null>(null);
   const [managingBotId, setManagingBotId] = useState<string | null>(null);
   const [pausing, setPausing] = useState(false);
   const [resuming, setResuming] = useState(false);
+
   const value = overview.value;
-  const bots = useMemo(() => new Map((value?.bots.bots ?? []).map((bot) => [bot.id, bot])), [value]);
+  const team = value?.bots.bots ?? [];
+  const bots = useMemo(() => new Map(team.map((bot) => [bot.id, bot])), [team]);
+  const chatsByBot = useBotsSessionsByBot(
+    app.api,
+    team,
+    Boolean(host && overview.offered === true && team.length > 0),
+    app.connectionEpoch,
+  );
   const now = useNow();
   const words = useHostWords();
 
@@ -80,7 +110,6 @@ function BotsScreen() {
   }
 
   const entries = (value?.needsYou.entries ?? []).filter((entry) => bots.has(entry.botId));
-  const team = value?.bots.bots ?? [];
   const counts = new Map((value?.needsYou.counts ?? []).map((count) => [count.botId, count]));
   const lines = new Map((value?.team ?? []).map((line) => [line.botId, line]));
   const everyPaused = team.length > 0 && team.every((bot) => bot.paused);
@@ -89,6 +118,32 @@ function BotsScreen() {
   const canAuthor = fleet.supported && fleet.canDrive;
   const handoffCounts = countPendingHandoffs(fleet.handoffs);
   const moveTargets = buildMoveTargets(app.hosts, host.id, words.This);
+  const appSessions = app.sessions ?? [];
+
+  const botModels = team.map((bot) => {
+    const count = counts.get(bot.id);
+    const line = lines.get(bot.id);
+    const status = teamStatus(bot, line, count?.needsYou ?? 0, now);
+    const sessions = buildBotSessions({
+      bot,
+      chats: chatsByBot[bot.id] ?? [],
+      needsYouEntries: entries,
+      needsYouCount: count?.needsYou ?? 0,
+      teamLine: line,
+      appSessions,
+    });
+    const hasFailed = Boolean(count?.error) || sessions.some((s) => s.status === "failed");
+    const statusKind: BotStatusKind =
+      hasFailed && status.tone !== "needs" && !bot.paused
+        ? "failed"
+        : teamToneToStatusKind(status.tone);
+    const autoExpand = shouldAutoExpandBot(statusKind, sessions);
+    const expanded = expandedOverrides[bot.id] ?? autoExpand;
+    return { bot, status, statusKind, sessions, expanded };
+  });
+
+  const allSessions = botModels.flatMap((m) => m.sessions);
+  const statusGroups = groupBotSessionsByStatus(allSessions);
 
   const openEntry = (entry: NeedsYouEntry) => {
     if (entry.kind === "item") return setOpen({ botId: entry.botId, number: entry.item.number });
@@ -102,6 +157,37 @@ function BotsScreen() {
         title: entry.sessionTitle,
       },
     });
+  };
+
+  const openBotDetail = (bot: Bot) => {
+    router.push({
+      pathname: "/bot/[botId]",
+      params: { botId: bot.id, name: bot.name },
+    });
+  };
+
+  const openBotNewSession = (bot: Bot) => {
+    router.push({
+      pathname: "/bot/[botId]",
+      params: { botId: bot.id, name: bot.name, compose: "1" },
+    });
+  };
+
+  const openBotSession = (bot: Bot, session: BotSessionRowItem) => {
+    router.push({
+      pathname: "/bot/[botId]",
+      params: {
+        botId: bot.id,
+        name: bot.name,
+        ...(session.sessionId ? { sessionId: session.sessionId } : {}),
+        ...(session.tabId ? { tabId: session.tabId } : {}),
+        ...(session.title ? { sessionTitle: session.title } : {}),
+      },
+    });
+  };
+
+  const toggleExpand = (botId: string, currentlyExpanded: boolean) => {
+    setExpandedOverrides((prev) => ({ ...prev, [botId]: !currentlyExpanded }));
   };
 
   const pauseAll = () =>
@@ -205,7 +291,7 @@ function BotsScreen() {
             ]}
           >
             <Plus size={15} color={palette.accentInk} strokeWidth={2.2} />
-            <Text style={[styles.hirePillText, { color: palette.accentInk }]}>Hire Bot</Text>
+            <Text style={[styles.hirePillText, { color: palette.accentInk }]}>New</Text>
           </Pressable>
         ) : null}
       </View>
@@ -230,15 +316,24 @@ function BotsScreen() {
         <EmptyState busy title="Loading bots" detail={`Reading the team from ${words.your}.`} />
       ) : null}
 
+      {value && team.length > 0 ? (
+        <View testID="bots-view-toggle-bar" style={styles.viewToggleRow}>
+          <BotSegmentedControl<BotsViewMode>
+            accessibilityLabel="Group bots view"
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { key: "byBot", label: "By bot", testID: "bots-group-by-bot" },
+              { key: "byStatus", label: "By status", testID: "bots-group-by-status" },
+            ]}
+          />
+        </View>
+      ) : null}
+
       {value && fleet.supported && team.length > 0 ? (
         <Card testID="fleet-status-strip" style={styles.fleetStrip}>
           <View style={styles.fleetStripLeft}>
-            <View
-              style={[
-                styles.fleetDot,
-                { backgroundColor: activeCount > 0 ? palette.success : palette.muted },
-              ]}
-            />
+            <BotStatusDot kind={activeCount > 0 ? "working" : "paused"} />
             <Text numberOfLines={1} style={[styles.fleetSummary, { color: palette.ink }]}>
               {`${activeCount} active · ${pausedCount} paused`}
             </Text>
@@ -319,60 +414,93 @@ function BotsScreen() {
       ) : null}
 
       {value ? (
-        <>
-          <BotSection>
-            {team.length === 1 ? "Team · 1 bot" : `Team · ${team.length} bots`}
-          </BotSection>
-          {team.length ? (
-            <Card>
-              {team.map((bot, index) => (
-                <TeamRow
-                  key={bot.id}
-                  bot={bot}
-                  first={index === 0}
-                  status={teamStatus(
-                    bot,
-                    lines.get(bot.id),
-                    counts.get(bot.id)?.needsYou ?? 0,
-                    now,
-                  )}
-                  canManage={canAuthor}
-                  onManage={() => setManagingBotId(bot.id)}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/bot/[botId]",
-                      params: { botId: bot.id, name: bot.name },
-                    })
-                  }
-                />
-              ))}
-            </Card>
-          ) : canAuthor ? (
-            <View testID="bots-empty-hire" style={styles.emptyWrap}>
-              <EmptyState
-                title="No bots yet"
-                detail="Hire your first bot from a template or custom role right from your phone."
+        team.length ? (
+          viewMode === "byBot" ? (
+            <>
+              <BotSection>
+                {team.length === 1 ? "Team · 1 bot" : `Team · ${team.length} bots`}
+              </BotSection>
+              <View style={styles.botCardStack}>
+                {botModels.map(({ bot, status, statusKind, sessions, expanded }) => (
+                  <ExpandableBotCard
+                    key={bot.id}
+                    bot={bot}
+                    status={status}
+                    statusKind={statusKind}
+                    sessions={sessions}
+                    expanded={expanded}
+                    now={now}
+                    canManage={canAuthor}
+                    onToggleExpand={() => toggleExpand(bot.id, expanded)}
+                    onPressBot={() => openBotDetail(bot)}
+                    onNewSession={() => openBotNewSession(bot)}
+                    onManage={() => setManagingBotId(bot.id)}
+                    onPressSession={(session) => openBotSession(bot, session)}
+                  />
+                ))}
+              </View>
+            </>
+          ) : (
+            <View testID="bots-by-status-view" style={styles.statusGroupStack}>
+              <StatusSessionGroup
+                testID="status-group-needs-attention"
+                title="Needs attention"
+                kind="needsYou"
+                sessions={statusGroups.needsAttention}
+                bots={bots}
+                now={now}
+                onPressSession={(bot, session) => openBotSession(bot, session)}
               />
-              <Button
-                testID="empty-hire-bot-button"
-                label="Hire Bot"
-                disabled={!connected}
-                icon={(color) => <Plus size={16} color={color} strokeWidth={2.2} />}
-                onPress={openHireBot}
+              <StatusSessionGroup
+                testID="status-group-running"
+                title="Running"
+                kind="working"
+                sessions={statusGroups.running}
+                bots={bots}
+                now={now}
+                onPressSession={(bot, session) => openBotSession(bot, session)}
+              />
+              <StatusSessionGroup
+                testID="status-group-idle"
+                title="Idle"
+                kind="quiet"
+                sessions={statusGroups.idle}
+                bots={bots}
+                now={now}
+                onPressSession={(bot, session) => openBotSession(bot, session)}
               />
             </View>
-          ) : fleet.supported && !fleet.canDrive ? (
-            <EmptyState
-              title="No bots yet"
-              detail="This paired device is view-only. Pair as a Driver to hire or manage bots."
-            />
-          ) : (
-            <EmptyState
-              title="No bots yet"
-              detail={`Hire one on ${words.your}, from Bots in the sidebar.`}
-            />
-          )}
-        </>
+          )
+        ) : (
+          <>
+            <BotSection>Team · 0 bots</BotSection>
+            {canAuthor ? (
+              <View testID="bots-empty-hire" style={styles.emptyWrap}>
+                <EmptyState
+                  title="No bots yet"
+                  detail="Hire your first bot from a template or custom role right from your phone."
+                />
+                <Button
+                  testID="empty-hire-bot-button"
+                  label="Hire Bot"
+                  disabled={!connected}
+                  icon={(color) => <Plus size={16} color={color} strokeWidth={2.2} />}
+                  onPress={openHireBot}
+                />
+              </View>
+            ) : fleet.supported && !fleet.canDrive ? (
+              <EmptyState
+                title="No bots yet"
+                detail="This paired device is view-only. Pair as a Driver to hire or manage bots."
+              />
+            ) : (
+              <EmptyState
+                title="No bots yet"
+                detail={`Hire one on ${words.your}, from Bots in the sidebar.`}
+              />
+            )}
+          </>
+        )
       ) : null}
 
       {overview.error && value ? (
@@ -478,77 +606,197 @@ function NewestQuestion({
   );
 }
 
-/** A bot on the team: its mark, name and role, what it is doing and since when. */
-function TeamRow({
+/**
+ * Expandable multi-session Bot card (`By bot` mode, SuperDesign 45.06):
+ * - Header: chevron toggle, role avatar with canonical 5-state dot, Name + Role, status line,
+ *   `+` quick-new-session button, and optional `⋯` manage button.
+ * - Expanded body: indented concurrent sessions with live status dots & app origin badges.
+ */
+function ExpandableBotCard({
   bot,
-  first,
   status,
+  statusKind,
+  sessions,
+  expanded,
+  now,
   canManage,
+  onToggleExpand,
+  onPressBot,
+  onNewSession,
   onManage,
-  onPress,
+  onPressSession,
 }: {
   bot: Bot;
-  first: boolean;
   status: ReturnType<typeof teamStatus>;
+  statusKind: BotStatusKind;
+  sessions: readonly BotSessionRowItem[];
+  expanded: boolean;
+  now: number;
   canManage: boolean;
+  onToggleExpand(): void;
+  onPressBot(): void;
+  onNewSession(): void;
   onManage(): void;
-  onPress(): void;
+  onPressSession(session: BotSessionRowItem): void;
 }) {
   const { palette } = useTheme();
-  const tone = status.tone === "needs" ? palette.warning : palette.muted;
+  const statusColor = botStatusColor(statusKind, palette);
+  const avatarDot: BotStatusKind | null = statusKind === "quiet" ? null : statusKind;
+
   return (
-    <View
-      style={[
-        styles.teamOuter,
-        !first && {
-          borderTopWidth: StyleSheet.hairlineWidth,
-          borderTopColor: palette.border,
-        },
-      ]}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${bot.name}, ${bot.roleTitle}. ${status.text}`}
-        onPress={onPress}
-        style={({ pressed }) => [styles.team, pressed && { backgroundColor: palette.selected }]}
-      >
-        <BotAvatar
-          bot={bot}
-          size={40}
-          dot={
-            status.tone === "working"
-              ? "working"
-              : status.tone === "paused"
-                ? "paused"
-                : null
-          }
-        />
-        <View style={styles.teamText}>
-          <Text numberOfLines={1} style={[styles.teamName, { color: palette.ink }]}>
-            {bot.name}
-            <Text style={[styles.teamRole, { color: palette.muted }]}>{`  ${bot.roleTitle}`}</Text>
-          </Text>
-          <Text numberOfLines={1} style={[styles.teamStatus, { color: tone }]}>
-            {status.text}
-          </Text>
-        </View>
-        {status.at ? <Text style={[styles.time, { color: palette.muted }]}>{status.at}</Text> : null}
-      </Pressable>
-      {canManage ? (
+    <Card testID={`bot-card-${bot.id}`}>
+      <View style={styles.teamOuter}>
         <Pressable
-          testID={`manage-bot-${bot.id}`}
+          testID={`bot-expand-${bot.id}`}
           accessibilityRole="button"
-          accessibilityLabel={`Manage ${bot.name}`}
-          onPress={onManage}
+          accessibilityLabel={
+            expanded
+              ? `Collapse ${bot.name} sessions`
+              : `Expand ${bot.name} sessions`
+          }
+          accessibilityState={{ expanded }}
+          onPress={onToggleExpand}
           hitSlop={6}
-          style={({ pressed }) => [
-            styles.manageBtn,
-            { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
+          style={({ pressed }) => [styles.chevronBtn, pressed && { opacity: 0.6 }]}
+        >
+          {expanded ? (
+            <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
+          ) : (
+            <ChevronRight size={16} color={palette.muted} strokeWidth={2} />
+          )}
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${bot.name}, ${bot.roleTitle}. ${status.text}`}
+          onPress={onPressBot}
+          style={({ pressed }) => [styles.team, pressed && { backgroundColor: palette.selected }]}
+        >
+          <BotAvatar bot={bot} size={38} dot={avatarDot} />
+          <View style={styles.teamText}>
+            <Text numberOfLines={1} style={[styles.teamName, { color: palette.ink }]}>
+              {bot.name}
+              <Text style={[styles.teamRole, { color: palette.muted }]}>
+                {`  ${bot.roleTitle}`}
+              </Text>
+            </Text>
+            <View style={styles.statusLineRow}>
+              <BotStatusDot kind={statusKind} size={6} />
+              <Text numberOfLines={1} style={[styles.teamStatus, { color: statusColor }]}>
+                {status.text}
+              </Text>
+            </View>
+          </View>
+          {status.at ? (
+            <Text style={[styles.time, { color: palette.muted }]}>{status.at}</Text>
+          ) : null}
+        </Pressable>
+
+        <View style={styles.rowActions}>
+          <Pressable
+            testID={`bot-new-session-${bot.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`New session with ${bot.name}`}
+            onPress={onNewSession}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.manageBtn,
+              { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
+            ]}
+          >
+            <Plus size={15} color={palette.ink} strokeWidth={2} />
+          </Pressable>
+          {canManage ? (
+            <Pressable
+              testID={`manage-bot-${bot.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Manage ${bot.name}`}
+              onPress={onManage}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.manageBtn,
+                { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
+              ]}
+            >
+              <Ellipsis size={16} color={palette.muted} />
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      {expanded && sessions.length > 0 ? (
+        <View
+          testID={`bot-sessions-${bot.id}`}
+          style={[
+            styles.sessionsWrap,
+            { borderTopColor: palette.border, backgroundColor: `${palette.raised}66` },
           ]}
         >
-          <Ellipsis size={16} color={palette.muted} />
-        </Pressable>
+          {sessions.map((session, idx) => (
+            <BotSessionRow
+              key={session.key}
+              session={session}
+              now={now}
+              indented
+              first={idx === 0}
+              onPress={() => onPressSession(session)}
+            />
+          ))}
+        </View>
       ) : null}
+    </Card>
+  );
+}
+
+/** Live status bucket for `By status` mode (`Needs attention`, `Running`, `Idle`). */
+function StatusSessionGroup({
+  testID,
+  title,
+  kind,
+  sessions,
+  bots,
+  now,
+  onPressSession,
+}: {
+  testID: string;
+  title: string;
+  kind: BotStatusKind;
+  sessions: readonly BotSessionRowItem[];
+  bots: ReadonlyMap<string, Bot>;
+  now: number;
+  onPressSession(bot: Bot, session: BotSessionRowItem): void;
+}) {
+  const { palette } = useTheme();
+  if (sessions.length === 0) return null;
+  const headingColor = botStatusColor(kind, palette);
+
+  return (
+    <View testID={testID} style={styles.statusGroup}>
+      <View style={styles.statusGroupHead}>
+        <BotStatusDot kind={kind} size={8} />
+        <Text
+          accessibilityRole="header"
+          style={[styles.statusGroupTitle, { color: headingColor }]}
+        >
+          {`${title.toUpperCase()} · ${sessions.length}`}
+        </Text>
+      </View>
+      <Card>
+        {sessions.map((session, index) => {
+          const bot = bots.get(session.botId);
+          if (!bot) return null;
+          return (
+            <BotSessionRow
+              key={session.key}
+              session={session}
+              now={now}
+              first={index === 0}
+              botTag={bot}
+              onPress={() => onPressSession(bot, session)}
+            />
+          );
+        })}
+      </Card>
     </View>
   );
 }
@@ -559,8 +807,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    minHeight: 38,
-    paddingHorizontal: 11,
+    minHeight: 36,
+    paddingHorizontal: 10,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -568,12 +816,13 @@ const styles = StyleSheet.create({
   hirePill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    minHeight: 38,
-    paddingHorizontal: 13,
+    gap: 4,
+    minHeight: 36,
+    paddingHorizontal: 12,
     borderRadius: 999,
   },
   hirePillText: { fontSize: 13, fontWeight: "700" },
+  viewToggleRow: { marginTop: -2 },
   fleetStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -584,7 +833,6 @@ const styles = StyleSheet.create({
   },
   fleetStripLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
   fleetStripRight: { flexDirection: "row", alignItems: "center", gap: 8 },
-  fleetDot: { width: 8, height: 8, borderRadius: 4 },
   fleetSummary: { fontSize: 13, fontWeight: "600" },
   fleetSpend: { fontSize: 12, fontVariant: ["tabular-nums"] },
   badgePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
@@ -595,27 +843,41 @@ const styles = StyleSheet.create({
   agentHead: { flexDirection: "row", alignItems: "center", gap: 8 },
   agentQuestion: { fontSize: 16, fontWeight: "600", lineHeight: 22 },
   agentSession: { fontSize: 13 },
-  teamOuter: { flexDirection: "row", alignItems: "center", paddingRight: 10 },
+  botCardStack: { gap: 10 },
+  teamOuter: { flexDirection: "row", alignItems: "center", paddingLeft: 6, paddingRight: 10 },
+  chevronBtn: {
+    width: 28,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   team: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 14,
+    gap: 10,
+    paddingHorizontal: 6,
     paddingVertical: 12,
   },
+  rowActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   manageBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     alignItems: "center",
     justifyContent: "center",
   },
-  teamText: { flex: 1, gap: 2 },
-  teamName: { fontSize: 16, fontWeight: "600" },
-  teamRole: { fontSize: 14, fontWeight: "400" },
-  teamStatus: { fontSize: 14 },
-  time: { fontSize: 13, fontVariant: ["tabular-nums"] },
+  teamText: { flex: 1, gap: 3 },
+  teamName: { fontSize: 15, fontWeight: "600" },
+  teamRole: { fontSize: 13, fontWeight: "400" },
+  statusLineRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  teamStatus: { flex: 1, fontSize: 13 },
+  time: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  sessionsWrap: { borderTopWidth: StyleSheet.hairlineWidth },
+  statusGroupStack: { gap: 14 },
+  statusGroup: { gap: 8 },
+  statusGroupHead: { flexDirection: "row", alignItems: "center", gap: 7, marginLeft: 4 },
+  statusGroupTitle: { fontSize: 12, fontWeight: "700", letterSpacing: 0.7 },
   emptyWrap: { gap: 12 },
   error: { fontSize: 13, textAlign: "center" },
 });

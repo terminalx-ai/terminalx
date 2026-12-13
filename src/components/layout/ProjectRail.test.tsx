@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
-import { AppDestinations } from "./ProjectRail";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
+import { AppDestinations, DEFAULT_SIDEBAR_VISIBILITY } from "./ProjectRail";
 
 vi.mock("./SessionSidebar", () => ({ SessionSidebar: () => null }));
 vi.mock("./ChatListSidebar", () => ({ ChatListSidebar: () => null }));
@@ -15,10 +16,41 @@ vi.mock("@/lib/organizationVisibility", () => ({ useOrganizationVisibility: () =
 beforeEach(() => {
   sessionView = "agents";
   setPrefs({ shortcuts: {} });
+  resetExperimentalSettingsForTests();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetExperimentalSettingsForTests();
+});
 
-it("keeps streamlined default destinations (New session, Automations, Plugins) and hides Overview, Issues, and Bots", () => {
+it("defaults showBots to true and shows Bots between New session and Automations when experimental Bots is enabled", () => {
+  expect(DEFAULT_SIDEBAR_VISIBILITY.showBots).toBe(true);
+  noteExperimentalSettings({
+    nativeCodex: false,
+    orchestratorRuns: false,
+    localVmTasks: false,
+    experimentalChatTerminalHandoff: false,
+    experimentalLegacyPtyAgent: false,
+    worktreeFromRemoteMain: true,
+    antigravityClaudeGptLimits: false,
+    bots: true,
+  });
+  render(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={vi.fn()}
+    />,
+  );
+  const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  expect(labels).toEqual(["New session", "Bots", "Automations", "Plugins"]);
+});
+
+it("keeps streamlined default destinations (New session, Automations, Plugins) and hides Overview, Issues, and Bots when experimental Bots is off", () => {
   const onOpenSkills = vi.fn();
   render(
     <AppDestinations
