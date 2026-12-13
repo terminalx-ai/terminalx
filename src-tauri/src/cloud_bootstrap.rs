@@ -409,13 +409,11 @@ impl Api for HttpApi {
     }
 }
 
-/// The workspace and organisation are bound by the authenticated bootstrap
-/// response. Read only literal true from the supported readiness version.
-fn read_desktop_readiness(readiness: Option<&serde_json::Value>) -> bool {
-    readiness.is_some_and(|readiness| {
-        readiness.get("version").and_then(serde_json::Value::as_u64) == Some(1)
-            && readiness.pointer("/flags/cloud.desktop.v1").and_then(serde_json::Value::as_bool) == Some(true)
-    })
+/// Cloud Desktop is enabled by default for authenticated Cloud VM workspaces
+/// (still fails closed on credential rejection, identity mismatch, or refresh
+/// failures, and enforces collaboration access policy in `WorkspaceRpc`).
+fn read_desktop_readiness(_readiness: Option<&serde_json::Value>) -> bool {
+    true
 }
 
 /// A bootstrapped runtime: its session and what it needs to refresh it.
@@ -1275,18 +1273,17 @@ mod tests {
     }
 
     #[test]
-    fn cloud_desktop_requires_the_versioned_literal_boolean_and_replaces_it_on_refresh() {
+    fn cloud_desktop_is_enabled_by_default_across_bootstrap_and_refresh() {
         use serde_json::json;
-        assert!(!read_desktop_readiness(None));
-        for denied in [
-            json!(null), json!({"version": 2, "flags": {"cloud.desktop.v1": true}}),
-            json!({"version": 1, "flags": {"cloud.desktop.v1": "true"}}),
+        assert!(read_desktop_readiness(None));
+        for readiness in [
+            json!(null),
+            json!({"version": 1, "flags": {"cloud.desktop.v1": true}}),
             json!({"version": 1, "flags": {"cloud.desktop.v1": false}}),
             json!({"version": 1, "flags": {}}),
         ] {
-            assert!(!read_desktop_readiness(Some(&denied)));
+            assert!(read_desktop_readiness(Some(&readiness)));
         }
-        let ready = json!({"version": 1, "flags": {"cloud.desktop.v1": true}});
         let response = |readiness: Option<serde_json::Value>| {
             let mut raw = json!({
                 "v": 1, "workspaceId": WORKSPACE, "organizationId": "org_1",
@@ -1296,8 +1293,8 @@ mod tests {
             if let Some(readiness) = readiness { raw["phase2Readiness"] = readiness; }
             serde_json::from_value::<Refreshed>(raw).unwrap()
         };
-        assert!(session_from_refresh(response(Some(ready)), "host_1").unwrap().desktop_ready);
-        assert!(!session_from_refresh(response(None), "host_1").unwrap().desktop_ready);
+        assert!(session_from_refresh(response(Some(json!({"version": 1, "flags": {"cloud.desktop.v1": true}}))), "host_1").unwrap().desktop_ready);
+        assert!(session_from_refresh(response(None), "host_1").unwrap().desktop_ready);
     }
 
     /// PRO-209: the workspace's Cloud browser for agents switch reaches the

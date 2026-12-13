@@ -186,8 +186,8 @@ function openWorkspaceDesktop(
   }
   setPrefs({ panelOpen: true });
   showPanelTab("computer");
-  openCloudDesktop();
-  setTimeout(() => openCloudDesktop(), 0);
+  openCloudDesktop({ sideBySide: true });
+  setTimeout(() => openCloudDesktop({ sideBySide: true }), 0);
 }
 
 function OpenDesktopItem({ node, onOpen }: { node: CloudWorkspaceNode; onOpen: () => void }) {
