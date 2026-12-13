@@ -117,6 +117,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   // The id this draft is started under (#675): a retry after a lost reply finds the first session.
   const draftId = useRef<DraftId | null>(null);
   const loadedProjectTargets = useRef<Set<string>>(new Set());
@@ -136,6 +137,8 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
     let current = true;
     if (app.connectionStage !== "connected") return;
     loadedProjectTargets.current.clear();
+    setOptions(undefined);
+    setError(null);
 
     const checkLifecycle = async (): Promise<boolean> => {
       try {
@@ -166,7 +169,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
       });
 
     return () => { current = false; };
-  }, [app.api, app.connectionStage]);
+  }, [app.api, app.connectionStage, loadAttempt]);
 
   const selectedProjectId = choices?.where && "projectId" in choices.where ? choices.where.projectId : null;
   const selectedProject = selectedProjectId && options
@@ -299,7 +302,17 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
 
   if (app.connectionStage !== "connected") return <Screen title={title}><EmptyState title={`Connect to ${words.your}`} detail={`New sessions start on ${words.the}, over the encrypted connection.`} /></Screen>;
   if (options === undefined) return <Screen title={title}><EmptyState title="Loading" detail={`Reading projects and agents from ${words.your}.`} busy /></Screen>;
-  if (options === null || !choices) return <Screen title={title}><EmptyState title={`Not available on ${words.this}`} detail={error ?? `Update TerminalX on ${words.this} to start sessions from your phone.`} /></Screen>;
+  if (options === null || !choices) {
+    return (
+      <Screen title={title}>
+        <EmptyState
+          title={error ? "Could not load projects" : `Not available on ${words.this}`}
+          detail={error ?? `Update TerminalX on ${words.this} to start sessions from your phone.`}
+        />
+        {error ? <Button label="Try again" kind="secondary" onPress={() => setLoadAttempt((n) => n + 1)} /> : null}
+      </Screen>
+    );
+  }
 
   const agent = options.agents.find((candidate) => candidate.id === choices.agent) ?? null;
   const model = agent?.models.find((candidate) => candidate.id === choices.model) ?? null;

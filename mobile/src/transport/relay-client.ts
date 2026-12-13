@@ -187,16 +187,17 @@ export class RelayClient {
     return this.connectPromise;
   }
 
-  request<T>(method: string, params?: unknown, timeoutMs = 30_000): Promise<RpcCallResult<T>> {
+  request<T>(method: string, params?: unknown, timeoutMs?: number): Promise<RpcCallResult<T>> {
     if (!this.authenticated || !this.session || !this.socket || this.socket.readyState !== this.socket.OPEN) {
       return Promise.reject(new Error("Relay connection unavailable"));
     }
+    const effectiveTimeoutMs = timeoutMs ?? (method === "sessions.options" ? 90_000 : 30_000);
     const id = `mobile-${Date.now()}-${++this.requestCounter}`;
     return new Promise<RpcCallResult<T>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`RPC timed out: ${method}`));
-      }, timeoutMs);
+      }, effectiveTimeoutMs);
       this.pending.set(id, { resolve: (result) => resolve(result as RpcCallResult<T>), reject, timer });
       this.sendRequestFrame(id, method, params);
     });
