@@ -224,7 +224,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const harnessName = store.harnesses.find((harness) => harness.id === bot.harness)?.name ?? bot.harness;
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-chat" aria-label={`${bot.name}, ${bot.roleTitle}`}>
+    <main className="@container/bot-chat flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-chat" aria-label={`${bot.name}, ${bot.roleTitle}`}>
       <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset} />
       <BotHeader
         bot={bot}
@@ -243,8 +243,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
       />
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="shrink-0 px-4 py-2 text-xs" />}
 
-      <div className="@container/bot-chat flex min-h-0 flex-1 flex-col @md/bot-chat:flex-row">
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Chat">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @md/bot-chat:flex-row">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" aria-label="Chat">
           {bot.paused && (
             <PausedBanner
               bot={bot}
@@ -273,16 +273,18 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
             <ErrorBoundary key={open.id} label="the chat">
               <HandoffStrip bot={bot} chatId={open.id} />
               <RunPlanCards bot={bot} chatId={open.id} chats={chats} />
-              <SessionView
-                session={open}
-                sidebarOpen
-                onToggleSidebar={onToggleSidebar}
-                chrome={{
-                  compact: true,
-                  noNewTab: true,
-                  leading: <span className="truncate px-1 text-sm text-foreground">{botChatTitle(open, !!open.bot?.home)}</span>,
-                }}
-              />
+              <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                <SessionView
+                  session={open}
+                  sidebarOpen
+                  onToggleSidebar={onToggleSidebar}
+                  chrome={{
+                    compact: true,
+                    noNewTab: true,
+                    leading: <span className="truncate px-1 text-sm text-foreground">{botChatTitle(open, !!open.bot?.home)}</span>,
+                  }}
+                />
+              </div>
             </ErrorBoundary>
           ) : homeFailed ? (
             <p className="px-6 py-8 text-sm text-muted-foreground">The home chat could not be opened. Start a new chat, or open the bot again.</p>
