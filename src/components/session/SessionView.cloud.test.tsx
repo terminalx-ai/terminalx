@@ -496,21 +496,21 @@ async function openConnected(authority: "manage" | "participate" = "manage", opt
 }
 
 describe("cloud desktop center tab", () => {
-  it("is held when only another organisation is ready", async () => {
-    mocks.privacyReady = true;
+  it("stays held until data privacy readiness is known, and offers Desktop by default once ready", async () => {
+    mocks.privacyReady = false;
     mocks.readiness = { "other-org": ["cloud.desktop.v1"] };
     await openConnected();
     expect(screen.queryByRole("tab", { name: "Desktop" })).toBeNull();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 
-  it("shows Desktop when the connected runtime advertises cloud-desktop/1 even without org phase2 readiness", async () => {
+  it("shows Desktop by default for Cloud VMs even without org phase2 readiness and stays opt-in until clicked", async () => {
     mocks.privacyReady = true;
     mocks.readiness = {};
-    runtime.pendingDesktopOpen = true;
     await openConnected();
     expect(screen.getByRole("tab", { name: "Desktop" })).toBeTruthy();
     expect(screen.getByTestId("cloud-desktop-side-by-side-btn")).toBeTruthy();
+    expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 
   it("keeps the pending Desktop stream across center-tab switches", async () => {

@@ -784,12 +784,8 @@ export const SessionView = memo(function SessionView({
   const { status: desktopAccount } = useAccount();
   const privacy = useDataPrivacy();
   const desktopTabsId = useId();
-  const cloudDesktopReady = !!cloud && (
-    phase2Ready(desktopAccount, cloud.orgId, "cloudDesktop")
-    || (cloud.connected && !!cloud.client?.hasCapability("cloud-desktop/1"))
-  );
   const desktopScope = cloud && !machine && !compact && !start && !cloud.locked
-    && privacy.ready && !privacy.enabled && cloudDesktopReady
+    && privacy.ready && !privacy.enabled
     ? `${desktopAccount.context?.account ?? desktopAccount.identity?.email}:${cloud.orgId}:${cloud.workspaceId}:${session.id}` : null;
   const [desktopView, setDesktopView] = useState<{ scope: string; shown: boolean } | null>(null);
   const desktopMounted = !!desktopScope && desktopView?.scope === desktopScope;
@@ -863,12 +859,6 @@ export const SessionView = memo(function SessionView({
     expandDesktop,
     releaseCenterDesktop,
   ]);
-  useEffect(() => {
-    if (!desktopScope) return;
-    const open = () => setDesktopView({ scope: desktopScope, shown: true });
-    window.addEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
-    return () => window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
-  }, [desktopScope]);
   const local = backend.caps.local;
   const optimistic = isOptimisticSessionId(session.id);
   const isGit = useSessionIsGit(session, local && !optimistic);
@@ -883,6 +873,21 @@ export const SessionView = memo(function SessionView({
   const [pieceColumn, setPieceColumn] = useState<HTMLDivElement | null>(null);
   const prefs = usePrefs();
   const zenMode = !compact && prefs.zenMode;
+  useEffect(() => {
+    if (!desktopScope) return;
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<{ sideBySide?: boolean } | undefined>).detail;
+      if (detail?.sideBySide && !compact && !zenMode) {
+        setDesktopView(null);
+        setPrefs({ panelOpen: true });
+        showPanelTab("computer");
+        return;
+      }
+      setDesktopView({ scope: desktopScope, shown: true });
+    };
+    window.addEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
+    return () => window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
+  }, [desktopScope, compact, zenMode]);
   const store = useSessionStore();
   // A cloud workspace session's tabs in the strip and panes (#1325): the runtime's agent tabs and shells, laid out per
   // viewer on this computer. A machine session keeps its own strip and terminal dock (21.08), the floating window its

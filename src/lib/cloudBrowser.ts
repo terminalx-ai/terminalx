@@ -120,6 +120,6 @@ export function useCloudDesktopAgent(client: AgentClient | null, workspaceKey: s
 /** The chat's "Open Desktop tab" on a cloud browser card; SessionView listens. */
 export const OPEN_CLOUD_DESKTOP_EVENT = "terminalx:open-cloud-desktop";
 
-export function openCloudDesktop(): void {
-  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_DESKTOP_EVENT));
+export function openCloudDesktop(options?: { sideBySide?: boolean }): void {
+  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_DESKTOP_EVENT, { detail: options }));
 }
