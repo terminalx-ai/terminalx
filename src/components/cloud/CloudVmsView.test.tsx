@@ -1,0 +1,496 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
+import type { CloudCatalogState } from "@/lib/cloudCatalog";
+import type { CloudDashboardSession } from "@/lib/cloudDashboard";
+import type { SettingsTab } from "@/components/settings/SettingsPage";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { CloudVmsView } from "./CloudVmsView";
+
+const mocks = vi.hoisted(() => {
+  const leaseRelease = vi.fn();
+  const fakeClient = {
+    connection: { state: "connected" },
+    hasCapability: () => true,
+    onNotification: () => () => undefined,
+    call: vi.fn(async () => ({})),
+  };
+  const fakeConnection = { client: fakeClient };
+  const fakeState = { state: "connected" as const };
+  const fakeLease = {
+    key: "cloud:org-1:ws-1",
+    connection: fakeConnection,
+    client: fakeClient,
+    current: () => fakeConnection,
+    state: () => fakeState,
+    ended: () => false,
+    release: leaseRelease,
+  };
+  return {
+    accountStatus: { state: "signed-out" } as AccountStatus,
+    catalog: {
+      owner: null,
+      revision: null,
+      loaded: true,
+      orgs: {},
+      createMemory: {},
+      notices: [],
+    } as CloudCatalogState,
+    dashboardSessions: [] as CloudDashboardSession[],
+    refreshCloudCatalog: vi.fn(async () => undefined),
+    resumeCloudWorkspace: vi.fn(async () => undefined),
+    openNewCloudWorkspace: vi.fn(),
+    openCloudSetup: vi.fn(),
+    selectCloudSession: vi.fn(),
+    selectCloudWorkspace: vi.fn(),
+    showPanelTab: vi.fn(),
+    openCloudDesktop: vi.fn(),
+    setPrefs: vi.fn(),
+    retainCloudConnection: vi.fn(async () => fakeLease),
+    reconnectCloudWorkspace: vi.fn(),
+    leaseRelease,
+    fakeLease,
+    desktopPaneProps: [] as Record<string, unknown>[],
+    shareDialogProps: [] as Record<string, unknown>[],
+    lifecycleDialogProps: [] as Record<string, unknown>[],
+  };
+});
+
+vi.mock("@/lib/account", () => ({
+  useAccount: () => ({ status: mocks.accountStatus, ready: true, busy: false }),
+  getAccount: () => ({ status: mocks.accountStatus, ready: true, busy: false }),
+  subscribeAccount: () => () => undefined,
+}));
+
+vi.mock("@/lib/cloudCatalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/cloudCatalog")>();
+  return {
+    ...actual,
+    useCloudCatalog: () => mocks.catalog,
+    getCloudCatalog: () => mocks.catalog,
+    refreshCloudCatalog: mocks.refreshCloudCatalog,
+    resumeCloudWorkspace: mocks.resumeCloudWorkspace,
+  };
+});
+
+vi.mock("@/lib/cloudDashboard", () => ({
+  useCloudDashboard: () => mocks.dashboardSessions,
+}));
+
+vi.mock("@/lib/cloudConnections", () => ({
+  useCloudConnection: () => ({
+    state: "idle",
+    capabilities: null,
+    authority: null,
+    refs: 0,
+    waking: false,
+    woke: false,
+    reattaching: false,
+    connects: 0,
+  }),
+  retainCloudConnection: mocks.retainCloudConnection,
+  reconnectCloudWorkspace: mocks.reconnectCloudWorkspace,
+  subscribeCloudConnections: () => () => undefined,
+}));
+
+vi.mock("@/lib/cloudSetupFlow", () => ({
+  openCloudSetup: mocks.openCloudSetup,
+}));
+
+vi.mock("@/components/cloud/NewCloudWorkspaceDialog", () => ({
+  openNewCloudWorkspace: mocks.openNewCloudWorkspace,
+}));
+
+vi.mock("@/lib/sessions", () => ({
+  selectCloudSession: mocks.selectCloudSession,
+  selectCloudWorkspace: mocks.selectCloudWorkspace,
+}));
+
+vi.mock("@/lib/panelTab", () => ({
+  showPanelTab: mocks.showPanelTab,
+}));
+
+vi.mock("@/lib/cloudBrowser", () => ({
+  openCloudDesktop: mocks.openCloudDesktop,
+  useCloudDesktopAgent: () => null,
+}));
+
+vi.mock("@/lib/prefs", () => ({
+  setPrefs: mocks.setPrefs,
+}));
+
+vi.mock("@/components/cloud/CloudDesktopPane", () => ({
+  CloudDesktopPane: (props: Record<string, unknown>) => {
+    mocks.desktopPaneProps.push(props);
+    return (
+      <div
+        data-testid="mock-cloud-desktop-pane"
+        data-asleep={String(props.asleep)}
+        data-control={String(props.control)}
+        data-has-client={String(Boolean(props.client))}
+      />
+    );
+  },
+}));
+
+vi.mock("@/components/cloud/CloudShareDialog", () => ({
+  CloudShareDialog: (props: Record<string, unknown> & { onClose: () => void; name: string }) => {
+    mocks.shareDialogProps.push(props);
+    return (
+      <div data-testid="mock-cloud-share-dialog" data-workspace-name={props.name}>
+        <button type="button" onClick={props.onClose}>Close Share</button>
+      </div>
+    );
+  },
+}));
+
+vi.mock("@/components/cloud/WorkspaceActions", () => ({
+  WorkspaceLifecycleDialog: (props: { request: { item: CloudWorkspaceListItem; action: string }; onClose: () => void }) => {
+    mocks.lifecycleDialogProps.push(props);
+    return (
+      <div
+        data-testid="mock-lifecycle-dialog"
+        data-action={props.request.action}
+        data-workspace={props.request.item.workspace.id}
+      >
+        <button type="button" onClick={props.onClose}>Close Lifecycle</button>
+      </div>
+    );
+  },
+}));
+
+function makeWorkspace(overrides: Partial<CloudWorkspaceListItem["workspace"]> = {}): CloudWorkspaceListItem {
+  return {
+    workspace: {
+      id: "ws-1",
+      orgId: "org-1",
+      name: "alpha-dev",
+      number: 12,
+      provider: "fly",
+      state: "ready",
+      accessMode: "private",
+      createdAt: Date.now() - 3_600_000,
+      updatedAt: Date.now() - 60_000,
+      lastActivityAt: Date.now() - 60_000,
+      releaseDisposition: null,
+      createdBy: "user-me",
+      ownerName: "Me",
+      repositories: [
+        {
+          identity: "github.com/acme/web",
+          fullName: "acme/web",
+          primary: true,
+        } as never,
+      ],
+      launch: {
+        state: "running",
+        phase: "running",
+        workBranch: "feat/cloud-desktop",
+      } as never,
+      you: { role: "manager", canApprove: true, canManageShares: true },
+      sharedWith: 0,
+      ...overrides,
+    },
+    latestOperation: null,
+  };
+}
+
+function makeDashboardSession(overrides: Partial<CloudDashboardSession> = {}): CloudDashboardSession {
+  return {
+    id: "cloud:org-1:ws-1:sess-1",
+    key: "cloud:org-1:ws-1:sess-1",
+    kind: "cloud",
+    orgId: "org-1",
+    orgName: "Acme",
+    workspaceId: "ws-1",
+    workspaceName: "alpha-dev",
+    sessionId: "sess-1",
+    projectKey: "cloud:org-1:github.com/acme/web",
+    projectName: "acme/web",
+    repository: "github.com/acme/web",
+    projectPath: "cloud:org-1:github.com/acme/web",
+    title: "Fix desktop audio",
+    created: "2026-12-12T10:00:00.000Z",
+    modified: "2026-12-12T11:00:00.000Z",
+    lastMessageAt: "2026-12-12T11:00:00.000Z",
+    connected: true,
+    stopped: false,
+    fresh: true,
+    reportedAt: Date.now(),
+    tabs: [{ tabId: "t1", harness: "claude", title: "Main", status: "idle", requestIds: [], waitingOn: null, from: "live" }],
+    ...overrides,
+  } as CloudDashboardSession;
+}
+
+function renderView(props?: { onOpenSettings?: (tab?: SettingsTab) => void }) {
+  return render(
+    <TooltipProvider>
+      <CloudVmsView onOpenSettings={props?.onOpenSettings} />
+    </TooltipProvider>,
+  );
+}
+
+beforeEach(() => {
+  mocks.accountStatus = { state: "signed-out" } as AccountStatus;
+  mocks.catalog = {
+    viewerUserId: "user-me",
+    owner: null,
+    revision: null,
+    loaded: true,
+    orgs: {},
+    createMemory: {},
+    notices: [],
+  };
+  mocks.dashboardSessions = [];
+  mocks.desktopPaneProps.length = 0;
+  mocks.shareDialogProps.length = 0;
+  mocks.lifecycleDialogProps.length = 0;
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("CloudVmsView", () => {
+  it("renders signed-out onboarding state and routes Sign in to Account settings", () => {
+    const onOpenSettings = vi.fn();
+    renderView({ onOpenSettings });
+
+    expect(screen.getByTestId("cloud-vms-signed-out")).toBeTruthy();
+    expect(screen.getByText(/Cloud VMs with live Linux desktops/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("cloud-vms-sign-in"));
+    expect(onOpenSettings).toHaveBeenCalledWith("account");
+
+    fireEvent.click(screen.getByTestId("cloud-vms-setup-from-empty"));
+    expect(mocks.openCloudSetup).toHaveBeenCalledWith({ kind: "create" });
+  });
+
+  it("renders 0-VM empty state with New Cloud VM when compute is ready and Refresh works", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as AccountStatus;
+
+    renderView();
+    const empty = screen.getByTestId("cloud-vms-empty");
+    expect(empty.textContent).toContain("No Cloud VMs yet");
+
+    fireEvent.click(screen.getByTestId("cloud-vms-empty-primary"));
+    expect(mocks.openNewCloudWorkspace).toHaveBeenCalledWith(true);
+
+    fireEvent.click(screen.getByTestId("cloud-vms-empty-refresh"));
+    expect(mocks.refreshCloudCatalog).toHaveBeenCalledWith("org-1");
+  });
+
+  it("renders 0-VM empty state with Set up Cloud VMs when compute is not finished", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Beta", organizationId: "org-beta" },
+      organizations: [{ id: "org-beta", name: "Beta", slug: "beta", role: "owner", cloud: { enabled: false, flags: {} } }],
+    } as AccountStatus;
+
+    renderView();
+    const primary = screen.getByTestId("cloud-vms-empty-primary");
+    expect(primary.textContent).toContain("Set up Cloud VMs");
+
+    fireEvent.click(primary);
+    expect(mocks.openCloudSetup).toHaveBeenCalledWith({ kind: "resume", organizationId: "org-beta" });
+  });
+
+  it("renders live status strip, org scope selector, filter tabs, and cards without em-dash placeholders", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [
+        { id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } },
+        { id: "org-2", name: "Labs", slug: "labs", role: "member", cloud: { enabled: true, flags: {} } },
+      ],
+    } as AccountStatus;
+
+    const runningMine = makeWorkspace({ id: "ws-1", orgId: "org-1", name: "alpha-dev", state: "ready", accessMode: "private" });
+    const sharedRunning = makeWorkspace({
+      id: "ws-2",
+      orgId: "org-1",
+      name: "shared-staging",
+      number: 19,
+      state: "ready",
+      accessMode: "organization",
+      createdBy: "user-teammate",
+      ownerName: "Sam",
+      sharedWith: 2,
+      you: { role: "driver", canApprove: true },
+    });
+    const suspendedOtherOrg = makeWorkspace({
+      id: "ws-3",
+      orgId: "org-2",
+      name: "labs-sandbox",
+      number: 4,
+      state: "suspended",
+      accessMode: "private",
+    });
+
+    mocks.catalog.orgs = {
+      "org-1": { orgId: "org-1", workspaces: [runningMine, sharedRunning], repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
+      "org-2": { orgId: "org-2", workspaces: [suspendedOtherOrg], repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
+    };
+    mocks.dashboardSessions = [
+      makeDashboardSession({ key: "cloud:org-1:ws-1:s1", workspaceId: "ws-1", orgId: "org-1" }),
+      makeDashboardSession({ key: "cloud:org-1:ws-1:s2", workspaceId: "ws-1", orgId: "org-1", modified: "2026-12-12T12:00:00.000Z" }),
+    ];
+
+    renderView();
+
+    const strip = screen.getByTestId("cloud-vms-status-strip");
+    expect(strip.textContent).toContain("2 running");
+    expect(strip.textContent).toContain("1 suspended");
+    expect(strip.textContent).toContain("1 shared");
+    expect(strip.textContent).toContain("2 active sessions");
+    expect(screen.getByTestId("cloud-vms-view").textContent).not.toContain("—");
+
+    // 3 VMs => search input stays hidden.
+    expect(screen.queryByTestId("cloud-vms-search")).toBeNull();
+
+    // All 3 cards visible initially.
+    expect(screen.getAllByTestId("cloud-vm-card")).toHaveLength(3);
+
+    // Filter: Running
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-running"));
+    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-1", "ws-2"]);
+
+    // Filter: Shared with me
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-shared"));
+    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-2"]);
+
+    // Filter: Suspended
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-suspended"));
+    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
+
+    // Reset to All and scope to org-2
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-all"));
+    fireEvent.change(screen.getByTestId("cloud-vms-org-scope"), { target: { value: "org-2" } });
+    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
+  });
+
+  it("shows search input when more than 3 VMs exist and filters by name or branch", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as AccountStatus;
+
+    mocks.catalog.orgs = {
+      "org-1": {
+        orgId: "org-1",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "alpha-web" }),
+          makeWorkspace({ id: "ws-2", name: "beta-api", launch: { state: "running", phase: "running", workBranch: "fix/oauth" } as never }),
+          makeWorkspace({ id: "ws-3", name: "gamma-ios" }),
+          makeWorkspace({ id: "ws-4", name: "delta-ml" }),
+        ],
+        repositories: null,
+        repositoriesAt: null,
+        quota: null,
+        fetchedAt: Date.now(),
+        source: "live",
+        error: null,
+        sessions: {},
+      },
+    };
+
+    renderView();
+    const search = screen.getByTestId("cloud-vms-search");
+    fireEvent.change(search, { target: { value: "oauth" } });
+    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-2"]);
+  });
+
+  it("supports Open Chat, Inline Desktop Drawer (retainCloudConnection + CloudDesktopPane + side-by-side), Share, Wake, and Stop", async () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as AccountStatus;
+
+    const runningVm = makeWorkspace({ id: "ws-1", name: "alpha-dev", state: "ready" });
+    const suspendedVm = makeWorkspace({ id: "ws-2", name: "sleepy-box", state: "suspended" });
+
+    mocks.catalog.orgs = {
+      "org-1": {
+        orgId: "org-1",
+        workspaces: [runningVm, suspendedVm],
+        repositories: null,
+        repositoriesAt: null,
+        quota: null,
+        fetchedAt: Date.now(),
+        source: "live",
+        error: null,
+        sessions: {},
+      },
+    };
+    mocks.dashboardSessions = [
+      makeDashboardSession({ key: "cloud:org-1:ws-1:older", workspaceId: "ws-1", lastMessageAt: "2026-12-12T10:00:00.000Z" }),
+      makeDashboardSession({ key: "cloud:org-1:ws-1:newest", workspaceId: "ws-1", lastMessageAt: "2026-12-12T13:00:00.000Z" }),
+    ];
+
+    renderView();
+
+    const cards = screen.getAllByTestId("cloud-vm-card");
+    const runningCard = cards[0];
+    const suspendedCard = cards[1];
+
+    // Open Chat on VM with sessions -> opens newest session
+    fireEvent.click(within(runningCard).getByTestId("cloud-vm-open-chat"));
+    expect(mocks.selectCloudSession).toHaveBeenCalledWith("cloud:org-1:ws-1:newest");
+
+    // Open Chat on VM with 0 sessions -> opens workspace
+    fireEvent.click(within(suspendedCard).getByTestId("cloud-vm-open-chat"));
+    expect(mocks.selectCloudWorkspace).toHaveBeenCalledWith("cloud:org-1:ws-2");
+
+    // Desktop button opens inline drawer and retains connection
+    fireEvent.click(within(runningCard).getByTestId("cloud-vm-desktop"));
+    expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
+    expect(mocks.retainCloudConnection).toHaveBeenCalledWith({ orgId: "org-1", workspaceId: "ws-1" }, "connect");
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-cloud-desktop-pane").getAttribute("data-has-client")).toBe("true");
+    });
+
+    // Open Chat + Desktop side-by-side button
+    fireEvent.click(screen.getByTestId("cloud-vm-open-side-by-side"));
+    expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
+    expect(mocks.selectCloudSession).toHaveBeenLastCalledWith("cloud:org-1:ws-1:newest");
+    expect(mocks.setPrefs).toHaveBeenCalledWith({ panelOpen: true });
+    expect(mocks.showPanelTab).toHaveBeenCalledWith("computer");
+    expect(mocks.openCloudDesktop).toHaveBeenCalled();
+    expect(mocks.leaseRelease).toHaveBeenCalled();
+
+    // Share button opens CloudShareDialog directly
+    fireEvent.click(within(runningCard).getByTestId("cloud-vm-share"));
+    expect(screen.getByTestId("mock-cloud-share-dialog").getAttribute("data-workspace-name")).toBe("alpha-dev");
+    fireEvent.click(screen.getByRole("button", { name: "Close Share" }));
+    expect(screen.queryByTestId("mock-cloud-share-dialog")).toBeNull();
+
+    // Stop button opens WorkspaceLifecycleDialog with action="stop"
+    fireEvent.click(within(runningCard).getByTestId("cloud-vm-stop"));
+    expect(screen.getByTestId("mock-lifecycle-dialog").getAttribute("data-action")).toBe("stop");
+    expect(screen.getByTestId("mock-lifecycle-dialog").getAttribute("data-workspace")).toBe("ws-1");
+    fireEvent.click(screen.getByRole("button", { name: "Close Lifecycle" }));
+
+    // Wake button on suspended VM calls resumeCloudWorkspace
+    await act(async () => {
+      fireEvent.click(within(suspendedCard).getByTestId("cloud-vm-wake"));
+    });
+    expect(mocks.resumeCloudWorkspace).toHaveBeenCalledWith(suspendedVm);
+
+    // Wake & Desktop button on suspended VM resumes VM and opens inline desktop drawer
+    mocks.resumeCloudWorkspace.mockClear();
+    await act(async () => {
+      fireEvent.click(within(suspendedCard).getByTestId("cloud-vm-desktop"));
+    });
+    expect(mocks.resumeCloudWorkspace).toHaveBeenCalledWith(suspendedVm);
+    expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("cloud-vm-desktop-close"));
+    expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
+  });
+});

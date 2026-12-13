@@ -49,7 +49,7 @@ export interface SessionStoreState {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud";
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
   newIssueRequested: boolean;
   /** A cross-workspace navigation request can open one automation directly. */
@@ -631,6 +631,11 @@ export function openAgents() {
 /** The Bots page (PRO-467), shown only while Settings → Experimental → Bots is on. */
 export function openBots() {
   set({ selectedSessionId: null, view: "bots", selectedAutomationId: null });
+}
+
+/** The Cloud VMs fleet & live desktop hub. */
+export function openCloudVms() {
+  set({ selectedSessionId: null, selectedCloudWorkspace: null, view: "cloud", selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
 /** Saved agent runs share the full workspace with issues and the dashboard. */

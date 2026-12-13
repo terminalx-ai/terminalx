@@ -8,7 +8,7 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -41,7 +41,9 @@ import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
 import { useCloudConnection } from "@/lib/cloudConnections";
 import { cloudSessionMark, openCloudSession, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
 import { cloudTabRows } from "@/lib/cloudSessionTabs";
-import { archiving, checkpointText, deletion, lifecycleErrorMessage, operationFailureText } from "@/lib/cloudLifecycle";
+import { archiving, checkpointText, deletion, lifecycleErrorMessage, machineRunning, operationFailureText } from "@/lib/cloudLifecycle";
+import { openCloudDesktop } from "@/lib/cloudBrowser";
+import { showPanelTab } from "@/lib/panelTab";
 import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
 import {
   cloudAgentRan,
@@ -169,6 +171,34 @@ function startNewCloudSession(projectKey: string) {
   setTimeout(() => document.querySelector<HTMLTextAreaElement>("textarea[data-new-session-prompt]")?.focus(), 0);
 }
 
+/** Jump straight from a running Cloud VM row to its latest session (or workspace) with its interactive Desktop open. */
+function openWorkspaceDesktop(
+  node: CloudWorkspaceNode,
+  sessions: readonly { key: string; archived?: boolean; modified?: string }[],
+) {
+  const latest = [...sessions]
+    .filter((session) => !session.archived)
+    .sort((a, b) => (Date.parse(b.modified ?? "") || 0) - (Date.parse(a.modified ?? "") || 0))[0];
+  if (latest) {
+    selectCloudSession(latest.key);
+  } else {
+    selectCloudWorkspace(node.key);
+  }
+  setPrefs({ panelOpen: true });
+  showPanelTab("computer");
+  openCloudDesktop();
+  setTimeout(() => openCloudDesktop(), 0);
+}
+
+function OpenDesktopItem({ node, onOpen }: { node: CloudWorkspaceNode; onOpen: () => void }) {
+  if (!machineRunning(node.item) || node.item.workspace.you?.role === "none") return null;
+  return (
+    <DropdownMenuItem onSelect={onOpen} data-testid="cloud-open-desktop-menu-item">
+      <Monitor /> Open desktop
+    </DropdownMenuItem>
+  );
+}
+
 // ---- projects --------------------------------------------------------------
 
 /** A cloud project, then its sessions under it, as a local project's are (02.04). */
@@ -209,6 +239,13 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
   const onlyConnection = useCloudConnection(only?.key ?? "");
   const onlyState = only ? deriveCloudActivity(only.item, { agentRan: onlyAgentRan, connection: onlyConnection.state }) : null;
   const extra = only ? extraRepositories(only.item) : null;
+  const dashboard = useCloudDashboard();
+  const onlyRunning = !!only && machineRunning(only.item) && only.item.workspace.you?.role !== "none";
+  const openDesktopFor = (node: CloudWorkspaceNode) =>
+    openWorkspaceDesktop(
+      node,
+      dashboard.filter((session) => session.orgId === node.item.workspace.orgId && session.workspaceId === node.item.workspace.id),
+    );
 
   return (
     <div role="group" aria-label={project.fullName} className="mb-2" data-testid="cloud-project-group" data-project={project.key}>
@@ -248,6 +285,18 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         {only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
         {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet />}
         <RowActions persistent open={menu.open} trailingInset="chevron">
+          {onlyRunning && only && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={`Open desktop for ${only.item.workspace.name}`}
+              aria-label={`Open desktop for ${only.item.workspace.name}`}
+              data-testid="cloud-open-desktop"
+              onClick={() => openDesktopFor(only)}
+            >
+              <Monitor />
+            </Button>
+          )}
           {/* A member is not shown a + that could only be refused; the menu's "New session" says why. */}
           {mayStart === true && (
             <WithTooltip label={`New session in ${project.fullName}`}>
@@ -288,6 +337,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel className="truncate">Workspace · {only.item.workspace.name}</DropdownMenuLabel>
+                  <OpenDesktopItem node={only} onOpen={() => openDesktopFor(only)} />
                   <OpenWorkspaceItem node={only} />
                   <WorkspaceActionItems item={only.item} onLifecycle={onLifecycle} run={run} />
                 </>
@@ -302,6 +352,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
                         <Cloud /> <span className="truncate">{node.item.workspace.name}</span>
                       </DropdownMenuSubTrigger>
                       <DropdownMenuSubContent className="w-[17rem]">
+                        <OpenDesktopItem node={node} onOpen={() => openDesktopFor(node)} />
                         <OpenWorkspaceItem node={node} />
                         <WorkspaceActionItems item={node.item} onLifecycle={onLifecycle} run={run} />
                       </DropdownMenuSubContent>
@@ -509,6 +560,14 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   if (!named) return rows;
   const selected = store.selectedCloudWorkspace === node.key;
   const extra = extraRepositories(node.item);
+  const running = machineRunning(node.item) && workspace.you?.role !== "none";
+  const openDesktop = () =>
+    openWorkspaceDesktop(
+      node,
+      every.length
+        ? every
+        : dashboard.filter((session) => session.orgId === workspace.orgId && session.workspaceId === workspace.id),
+    );
   return (
     <li data-testid="cloud-workspace-group" data-workspace={workspace.id}>
       <div
@@ -536,6 +595,18 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
         <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact quiet />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
         <RowActions persistent open={menu.open}>
+          {running && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={`Open desktop for ${workspace.name}`}
+              aria-label={`Open desktop for ${workspace.name}`}
+              data-testid="cloud-open-desktop"
+              onClick={openDesktop}
+            >
+              <Monitor />
+            </Button>
+          )}
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${workspace.name}`}>
@@ -544,6 +615,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[17rem]">
               {extraActions}
+              <OpenDesktopItem node={node} onOpen={openDesktop} />
               <WorkspaceActionItems item={node.item} onLifecycle={onLifecycle} run={run} />
             </DropdownMenuContent>
           </DropdownMenu>

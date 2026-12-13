@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Plus, Puzzle, Search } from "@/icons";
+import { Bot as BotIcon, CalendarClock, CircleDot, Cloud, Folder, Home, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -13,10 +13,12 @@ import { runShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { Kbd } from "@/components/ui/tooltip";
-import { updateProject, useSessionStore } from "@/lib/sessions";
+import { openCloudVms, updateProject, useSessionStore } from "@/lib/sessions";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bucketSessions, COLUMNS, type ColumnId } from "@/lib/dashboard";
+import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudDashboard } from "@/lib/cloudDashboard";
+import { isArchived as isCloudArchived, machineRunning as isCloudMachineRunning } from "@/lib/cloudLifecycle";
 import type { Project } from "@/types/session";
 import { PixelMascot, colorCss } from "./PixelMascot";
 import { ProjectIconPicker } from "@/components/settings/ProjectIconPicker";
@@ -42,6 +44,7 @@ import { ChatListSidebar } from "./ChatListSidebar";
 export interface SidebarVisibilityConfig {
   showOverview: boolean;
   showIssues: boolean;
+  showCloudVms: boolean;
   showBots: boolean;
   showCustomizations: boolean;
   showWorkerSessions: boolean;
@@ -58,6 +61,7 @@ export interface SidebarVisibilityConfig {
 export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: false,
   showIssues: false,
+  showCloudVms: true,
   showBots: true,
   showCustomizations: true,
   showWorkerSessions: false,
@@ -74,6 +78,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
 const LEGACY_DESTINATION_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: true,
   showIssues: true,
+  showCloudVms: true,
   showBots: true,
   showCustomizations: false,
   showWorkerSessions: true,
@@ -215,8 +220,23 @@ export function AppDestinations({
     : resolved;
   const store = useSessionStore();
   // The overview's totals count cloud sessions too (PRO-23 CS-19), like the overview itself.
+  const cloudCatalog = useCloudCatalog();
   const cloudSessions = useCloudDashboard();
   const cloud = useOrganizationVisibility();
+  const runningCloudVms = useMemo(() => {
+    const visibleIds = cloud.visibleIds ? [...cloud.visibleIds] : [];
+    const orgEntries = visibleIds.length
+      ? visibleIds.map((id) => cloudCatalog.orgs[id]).filter(Boolean)
+      : Object.values(cloudCatalog.orgs);
+    let count = 0;
+    for (const org of orgEntries) {
+      if (!org) continue;
+      for (const item of org.workspaces) {
+        if (!isCloudArchived(item.workspace) && isCloudMachineRunning(item)) count++;
+      }
+    }
+    return count;
+  }, [cloudCatalog.orgs, cloud.visibleIds]);
   const localFacts = useSessionRowFacts(store.sessions);
   const dashboardBuckets = useMemo(() => bucketSessions([
     ...store.sessions.map((session) => ({ ...session, rowStatus: localFacts[session.id] ?? session.rowStatus })),
@@ -250,12 +270,21 @@ export function AppDestinations({
   const botsWaiting = needsYouCount(botsNeeds, null);
   const botsTrouble = needsYouTrouble(botsNeeds, useNeedsYouError(), null);
   const bots = { id: "bots", label: "Bots", shortcut: "app.bots", icon: <BotIcon />, onOpen: () => runShortcut("app.bots"), count: botsOn && active !== "bots" && botsWaiting > 0 ? botsWaiting : undefined, dot: botsOn && active !== "bots" && botsTrouble ? { tone: "warning" as const, label: "Couldn't read what needs you" } : null } satisfies Destination;
+  const cloudVms: Destination = {
+    id: "cloud",
+    label: "Cloud VMs",
+    icon: <Cloud />,
+    onOpen: openCloudVms,
+    count: runningCloudVms > 0 ? runningCloudVms : undefined,
+    dot: runningCloudVms > 0 ? { tone: "add", label: runningCloudVms === 1 ? "1 running" : `${runningCloudVms} running` } : null,
+  };
   const destinations: Destination[] = legacyCall
     ? [
         newSession,
         home,
         ...(visibility.showOverview ? [overview] : []),
         search,
+        ...(visibility.showCloudVms ? [cloudVms] : []),
         ...(visibility.showBots && botsOn ? [bots] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
@@ -264,6 +293,7 @@ export function AppDestinations({
     : [
         newSession,
         ...(visibility.showOverview ? [overview] : []),
+        ...(visibility.showCloudVms ? [cloudVms] : []),
         ...(visibility.showBots && botsOn ? [bots] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
@@ -276,7 +306,7 @@ export function AppDestinations({
  * `status` is read out with the label; `dot` marks it when something there wants a look; `count` is shown beside it
  * in a list; `kbd` shows its shortcut's keys at the row's end when `showKeycaps` is enabled.
  */
-type Destination = { id: string; label: string; shortcut: ShortcutId; kbd?: boolean; primary?: boolean; icon: ReactNode; onOpen: () => void; status?: string; dot?: Dot; count?: number };
+type Destination = { id: string; label: string; shortcut?: ShortcutId; kbd?: boolean; primary?: boolean; icon: ReactNode; onOpen: () => void; status?: string; dot?: Dot; count?: number };
 
 /** The destinations as named rows: subtle bordered New session pill above clean flat borderless nav rows. */
 function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
@@ -310,7 +340,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
       {destinations.map((destination) => {
         const status = destination.status ?? destination.dot?.label;
         const pressed = active === destination.id;
-        const keys = showKeycaps && destination.kbd ? keycaps(destination.shortcut) : [];
+        const keys = showKeycaps && destination.kbd && destination.shortcut ? keycaps(destination.shortcut) : [];
         return (
           <Button
             key={destination.id}
@@ -331,7 +361,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                   ),
             )}
             aria-label={status ? `${destination.label}, ${status}` : destination.label}
-            aria-keyshortcuts={keymap[destination.shortcut].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined}
+            aria-keyshortcuts={destination.shortcut ? keymap[destination.shortcut].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined : undefined}
             aria-pressed={pressed}
             title={status}
             onClick={(event) => {
@@ -348,15 +378,20 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                 {destination.count ? (
                   <span
                     aria-hidden
+                    data-testid={destination.id === "cloud" ? "cloud-vms-running-count" : undefined}
                     className={cn(
                       "min-w-4 rounded-full px-1.5 text-center text-xs font-medium tabular-nums",
-                      destination.dot?.tone === "warning" ? "bg-warning/15 text-warning" : "bg-info/15 text-info",
+                      destination.dot?.tone === "warning"
+                        ? "bg-warning/15 text-warning"
+                        : destination.dot?.tone === "add"
+                          ? "bg-add/15 text-add"
+                          : "bg-info/15 text-info",
                     )}
                   >
                     {destination.count}
                   </span>
                 ) : destination.dot ? (
-                  <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : "bg-info animate-pulse-soft")} />
+                  <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : destination.dot.tone === "add" ? "bg-add" : "bg-info animate-pulse-soft")} />
                 ) : null}
                 {keys.length > 0 && <Kbd className="text-faint">{joinKeycaps(keys)}</Kbd>}
               </span>

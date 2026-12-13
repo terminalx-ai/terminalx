@@ -199,7 +199,7 @@ const fits = (layout) => ({
   await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
   const whileHeld = await dictation();
   await page.keyboard.up("AltRight");
-  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="idle"]').waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor({ state: "hidden" });
   const afterRelease = await dictation();
 
   // Another key while dictating ends it, and the release adds nothing.

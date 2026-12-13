@@ -82,7 +82,7 @@ async function settled(page, field) {
   // Option+Backspace: the word before the caret.
   await page.keyboard.press("Backspace");
   await page.keyboard.up("AltRight");
-  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="idle"]').waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor({ state: "hidden" });
   const afterDelete = await settled(page, field);
   failed += report(
     "a key pressed while holding Right Option to talk",

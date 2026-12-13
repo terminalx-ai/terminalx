@@ -117,7 +117,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
             </span>
           ) : "Bots"
         }
-        note={allPaused ? undefined : "Your AI team. Runs across your devices and organisations."}
+        note={allPaused ? undefined : "AI teammates across your devices and apps."}
         focus={focus}
         onFocused={focusTaken}
       >
