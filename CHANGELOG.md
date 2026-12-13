@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.63
+
+- Cloud VMs & Interactive Desktop: added a dedicated Cloud VMs fleet hub in the sidebar and command palette with organization scoping, live status filters, 1-click Open Chat, Desktop, Share, Wake/Stop, and live side-by-side interactive Linux desktop inside Cloud VM sessions (#1913, #1914, #1916).
+- Bots V2.1: enabled Bots by default with an expandable multi-session bot tree in the sidebar, unified live Status Groups, a chat-first bot workspace with toggleable Inspector (Work, Duties, Setup), Team Brief drawer, Quick Hire recommended access defaults, and mobile Bots V2.1 parity (#1913, #1916).
+- Chat composer & mobile parity: added a collapsible Tasks checklist panel above the mobile composer, 2-level expandable `Working for Xs` / `Worked for Xs` activity folds on mobile, reduced expanded work activity height to `360px` on desktop (`240px` on mobile), hid Read Aloud on mobile when local TTS is unavailable, and removed the inline code white border and listening text banner (#1913, #1916, #1917).
+- Immediate mid-turn steering & durable mobile outbox: follow-up messages steer active Antigravity, Codex (`turn/steer`), Claude, and Pi turns immediately instead of blocking in the local queue, and queued mobile sends persist across disconnects and auto-resend idempotently on reconnect (#1917).
+- Mobile New Session projects load cleanly without per-repo `gh` timeouts (#1915).
+
 ## 0.2.62
 
 - Sidebar sessions are grouped by live runtime status (#1908).
