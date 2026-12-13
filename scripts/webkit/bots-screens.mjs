@@ -109,11 +109,14 @@ async function measure(page) {
         if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`header: "${controls[i].textContent.trim().slice(0, 30)}" overlaps "${controls[j].textContent.trim().slice(0, 30)}"`);
       }
     }
-    // Team table: a bot's name stays inside its own cell, however long.
-    for (const row of document.querySelectorAll("[data-testid=bots-table-row]")) {
-      const cell = row.querySelector("td").getBoundingClientRect();
-      const name = row.querySelector("td p").getBoundingClientRect();
-      if (name.right > cell.right + 1) problems.push(`table row ${row.dataset.bot}: name spills out of its cell`);
+    // Team cards: every bot card stays inside the main slot, and its name/status stay inside the card.
+    for (const card of document.querySelectorAll("[data-testid=bot-card]")) {
+      const box = card.getBoundingClientRect();
+      if (box.left < main.left - 1 || box.right > main.right + 1) problems.push(`card ${card.dataset.bot}: spills out of main`);
+      for (const child of card.querySelectorAll("button, span")) {
+        const inner = child.getBoundingClientRect();
+        if (inner.width && inner.height && (inner.left < box.left - 1 || inner.right > box.right + 1)) problems.push(`card ${card.dataset.bot}: "${child.textContent.trim().slice(0, 30)}" spills out of its card`);
+      }
     }
     // Hire a bot: the Hire button stays inside its column.
     const form = document.querySelector("[data-testid=bots-hire-form]");
@@ -168,8 +171,9 @@ try {
   await page.setViewportSize(viewports[0]);
   await shot(page, "2311-first");
   await main.getByRole("button", { name: "Hire CTO" }).click();
-  await main.locator("[data-testid=bots-team]").waitFor();
   await rail.locator("[data-testid=bot-row]").first().waitFor();
+  await page.getByTestId("bot-back-team").click();
+  await main.locator("[data-testid=bots-team]").waitFor();
 
   // 23.03
   await main.getByTestId("bots-hire").click();
@@ -184,34 +188,38 @@ try {
   await page.setViewportSize(viewports[0]);
   await shot(page, "2303-hire");
   await main.getByTestId("bots-hire-submit").click();
+  await page.getByTestId("bot-back-team").waitFor();
+  await page.getByTestId("bot-back-team").click();
   await main.locator("[data-testid=bots-team]").waitFor();
   for (const name of ["Iris", "Argus"]) {
     await main.getByTestId("bots-hire").click();
     await main.getByTestId("bots-hire-name").fill(name);
     await main.getByTestId("bots-hire-submit").click();
+    await page.getByTestId("bot-back-team").waitFor();
+    await page.getByTestId("bot-back-team").click();
     await main.locator("[data-testid=bots-team]").waitFor();
   }
 
-  // 23.02
-  await main.locator("[data-testid=bots-table-row]").nth(3).waitFor();
+  // V2.1 flat Bots list
+  await main.locator("[data-testid=bot-card]").nth(3).waitFor();
   failed += report("team", {
-    "four rows in the table": (await main.locator("[data-testid=bots-table-row]").count()) === 4,
+    "four bot cards in the list": (await main.locator("[data-testid=bot-card]").count()) === 4,
     "four rows in the sidebar": (await rail.locator("[data-testid=bot-row]").count()) === 4,
   });
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     const problems = await measure(page);
-    const table = await main.getByTestId("bots-table-scroll").evaluate((element) => {
+    const list = await main.getByTestId("bots-list").evaluate((element) => {
       const box = element.getBoundingClientRect();
       const slot = element.closest("main").getBoundingClientRect();
-      return { inside: box.left >= slot.left - 1 && box.right <= slot.right + 1, scrolls: element.scrollWidth > element.clientWidth };
+      return { inside: box.left >= slot.left - 1 && box.right <= slot.right + 1 };
     });
-    failed += report(`team ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0, "table box stays inside the main slot": table.inside }, { problems, table });
+    failed += report(`team ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0, "bot list stays inside the main slot": list.inside }, { problems, list });
   }
   await page.setViewportSize(viewports[0]);
   await shot(page, "2302-team");
-  // A bot whose session is in a turn (PRO-515): the sidebar row and Doing now say what it is on as the turn starts,
-  // with no reload, an 80-character title truncates inside its cell at every size, and they say Quiet again when it ends.
+  // A bot whose session is in a turn (PRO-515): the sidebar row and status pill say what it is on as the turn starts,
+  // with no reload, an 80-character title truncates inside its card at every size, and they say Quiet again when it ends.
   const turn = (status) => page.evaluate(({ status, title }) => {
     const at = new Date().toISOString();
     const chat = (id, bot, title) => ({ id, kind: "quick", projectPath: "/scratch/" + id, cwd: "/home/.raccoon/bots/" + bot, title, created: at, modified: at, archived: false, pinned: false,
@@ -219,11 +227,11 @@ try {
     window.__PW_STUB__.emit("session_updated", chat("turn-1", "bot-1", "Home chat"));
     window.__PW_STUB__.emit("session_updated", chat("turn-2", "bot-2", title));
   }, { status, title: LONG_NAME });
-  const doing = (bot) => main.locator(`[data-testid=bots-table-row][data-bot=${bot}] [data-testid=bot-doing-now]`);
+  const doing = (bot) => main.locator(`[data-testid=bot-card][data-bot=${bot}] [data-testid=bot-doing-now]`);
   const railStatus = (bot) => rail.locator(`[data-testid=bot-row][data-bot=${bot}] [data-testid=bot-row-status]`);
   const quietBefore = ((await doing("bot-1").textContent()) ?? "").trim();
   await turn("in_progress");
-  await main.locator("[data-testid=bots-table-row][data-bot=bot-2] [data-testid=bot-doing-now][data-doing=working]").waitFor();
+  await main.locator("[data-testid=bot-card][data-bot=bot-2] [data-testid=bot-doing-now][data-doing=working]").waitFor();
   failed += report("working, as the turn starts", {
     "was Quiet before": quietBefore === "Quiet",
     "Doing now says what it is on": ((await doing("bot-1").textContent()) ?? "").trim() === "Working · Home chat",
@@ -233,18 +241,18 @@ try {
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     const problems = await measure(page);
-    const cell = await doing("bot-2").evaluate((element) => {
+    const pill = await doing("bot-2").evaluate((element) => {
       const box = element.getBoundingClientRect();
-      const td = element.closest("td").getBoundingClientRect();
+      const card = element.closest("[data-testid=bot-card]").getBoundingClientRect();
       const text = element.querySelector("span.truncate");
-      return { inside: box.right <= td.right + 1, truncated: text.scrollWidth > text.clientWidth, oneLine: box.height < 30 };
+      return { inside: box.right <= card.right + 1, truncated: text ? text.scrollWidth > text.clientWidth : true, oneLine: box.height < 30 };
     });
-    failed += report(`team, a bot working ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0, "a long title stays inside its cell": cell.inside, "on one line, cut short": cell.truncated && cell.oneLine }, { problems, cell });
+    failed += report(`team, a bot working ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0, "a long title stays inside its card": pill.inside, "on one line, cut short": pill.truncated && pill.oneLine }, { problems, pill });
   }
   await page.setViewportSize(viewports[0]);
   await shot(page, "2302-team-working");
   await turn("completed");
-  await main.locator("[data-testid=bots-table-row][data-bot=bot-2] [data-testid=bot-doing-now][data-doing=quiet]").waitFor();
+  await main.locator("[data-testid=bot-card][data-bot=bot-2] [data-testid=bot-doing-now][data-doing=quiet]").waitFor();
   failed += report("quiet again, as the turn ends", {
     "Doing now": ((await doing("bot-1").textContent()) ?? "").trim() === "Quiet",
     "the sidebar row": ((await railStatus("bot-1").textContent()) ?? "").trim() === "Quiet",

@@ -50,19 +50,21 @@ async fn next_you(events: &mut Notifications) -> Value {
 /// What the stand-in Claude was started with for a new session's first prompt.
 async fn launched(f: &Fixture, created: &Value) -> Vec<String> {
     assert!(created["startError"].is_null(), "the first prompt was not sent: {created}");
-    let session = index::get(created["sessionId"].as_str().unwrap()).unwrap();
-    let provider_id = session.tabs[0].provider_session_id.clone().expect("Claude conversation id");
     let marker = f._dir.path().join("agent.ran");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         if let Ok(args) = std::fs::read_to_string(&marker) {
             let args: Vec<String> = args.lines().map(str::to_string).collect();
-            if args.windows(2).any(|pair| pair[0] == "--session-id" && pair[1] == provider_id) {
+            if args.windows(2).any(|pair| pair[0] == "--input-format" && pair[1] == "stream-json") {
+                assert!(
+                    args.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1] == "user"),
+                    "S-04: unapproved checkout must launch structured Claude with --setting-sources user: {args:?}"
+                );
                 std::fs::remove_file(&marker).unwrap();
                 return args;
             }
         }
-        assert!(tokio::time::Instant::now() < deadline, "stand-in Claude did not record --session-id {provider_id}: {:?}", std::fs::read_to_string(&marker));
+        assert!(tokio::time::Instant::now() < deadline, "stand-in Claude did not record structured stream-json launch: {:?}", std::fs::read_to_string(&marker));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -83,8 +85,8 @@ async fn a_manager_on_a_participate_connection_starts_a_session_and_adds_a_tab()
     let create = json!({ "clientRequestId": "phone-create-1", "agent": "claude", "model": "", "mode": "manual", "title": "From the phone", "prompt": "Say hello" });
     let created = call(&f.rpc, &phone, "session.create", create.clone()).await.unwrap();
     let args = launched(&f, &created).await;
-    assert!(args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == "manual"), "{args:?}");
-    assert!(!args.iter().any(|arg| arg == "--dangerously-skip-permissions"), "{args:?}");
+    assert!(args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == "default"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "--dangerously-skip-permissions" || arg == "--allow-dangerously-skip-permissions"), "{args:?}");
     let session_id = created["sessionId"].as_str().unwrap().to_string();
     let session = index::get(&session_id).unwrap();
     assert_eq!((session.title.as_str(), session.tabs.len(), session.tabs[0].permission_mode.as_str()), ("From the phone", 1, "manual"));

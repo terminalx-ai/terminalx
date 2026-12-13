@@ -81,36 +81,39 @@ try {
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const view = await openSession(page, "bot-home", "Argus, Watcher");
-      await view.getByRole("tab", { name: "Duties" }).click();
-      const duties = view.getByTestId("bot-duties");
+      await view.getByTestId("inspector-tab-duties").click();
+      await view.getByTestId("inspector-manage-duties").click();
+      const drawer = page.getByTestId("bot-drawer-duties");
+      const duties = drawer.getByTestId("bot-duties");
       const table = duties.getByTestId("duties-table");
       await table.getByTestId("duty-row").nth(2).waitFor();
       await duties.getByTestId("duties-log").waitFor();
       await duties.getByText(/22:00–07:00/).waitFor();
+      await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
       if (shots) await page.screenshot({ path: `${shots}/bot-duties-${viewport.width}-${colorScheme}.png` });
       const window_ = { left: 0, top: 0, right: viewport.width, bottom: viewport.height };
-      const [viewBox, dutiesBox, tableBox, asideBox, tilesBox, addBox] = await Promise.all(
-        [view, duties, duties.getByTestId("duties-table-scroll"), duties.getByTestId("duties-aside"), duties.getByTestId("duty-wakes"), duties.getByTestId("duty-add")].map(box),
+      const [drawerBox, dutiesBox, tableBox, asideBox, tilesBox, addBox] = await Promise.all(
+        [drawer, duties, duties.getByTestId("duties-table-scroll"), duties.getByTestId("duties-aside"), duties.getByTestId("duty-wakes"), duties.getByTestId("duty-add")].map(box),
       );
       const tileBoxes = await Promise.all((await duties.getByTestId("duty-wake").all()).map(box));
       const statBoxes = await Promise.all((await duties.getByTestId("duties-stat").all()).map(box));
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
       const tableChecks = {
-        "the view fits the window": inside(viewBox, window_) && !overflow,
-        "the tab fits the view": dutiesBox.left >= viewBox.left - 0.5 && dutiesBox.right <= viewBox.right + 0.5,
+        "the drawer fits the window": inside(drawerBox, window_) && !overflow,
+        "the duties view fits the drawer": dutiesBox.left >= drawerBox.left - 0.5 && dutiesBox.right <= drawerBox.right + 0.5,
         "the table stands left of Today, the log and quiet hours": tableBox.right <= asideBox.left + 0.5 && !overlaps(tableBox, asideBox),
-        "Add a duty is above the table, inside the tab": addBox.bottom <= tableBox.top + 0.5 && inside(addBox, dutiesBox),
-        "the eight tiles sit below the table and do not overlap each other or Today": tileBoxes.length === 8 && tilesBox.top >= tableBox.bottom - 0.5 && disjoint(tileBoxes) && !overlaps(tilesBox, asideBox),
+        "Add a duty is above the table, inside the duties view": addBox.bottom <= tableBox.top + 0.5 && inside(addBox, dutiesBox),
+        "the seven tiles sit below the table and do not overlap each other or Today": tileBoxes.length === 7 && tilesBox.top >= tableBox.bottom - 0.5 && disjoint(tileBoxes) && !overlaps(tilesBox, asideBox),
         "the three counts stand side by side inside the right column": statBoxes.length === 3 && disjoint(statBoxes) && statBoxes.every((stat) => inside(stat, asideBox)),
         "a long duty name stays in its cell": await cellsFit(table),
         "the table needs no sideways scroll": await duties.getByTestId("duties-table-scroll").evaluate((scroll) => scroll.scrollWidth <= scroll.clientWidth + 1),
-        "the right column is inside the tab": asideBox.right <= dutiesBox.right + 0.5,
+        "the right column is inside the duties view": asideBox.right <= dutiesBox.right + 0.5,
       };
-      failed += report(`bot duties ${name}`, tableChecks, { viewBox, dutiesBox, tableBox, asideBox, tilesBox, addBox, errors });
+      failed += report(`bot duties ${name}`, tableChecks, { drawerBox, dutiesBox, tableBox, asideBox, tilesBox, addBox, errors });
 
       // A duty's page.
       await table.getByTestId("duty-row").first().click();
-      const dutyPage = view.getByTestId("bot-duty");
+      const dutyPage = drawer.getByTestId("bot-duty");
       await dutyPage.getByTestId("duty-note").waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-duty-${viewport.width}-${colorScheme}.png` });
       const heading = dutyPage.getByRole("heading", { level: 2 });
@@ -122,7 +125,7 @@ try {
       const buttons = await Promise.all((await dutyPage.getByTestId("duty-actions").getByRole("button").all()).map(box));
       const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
       const dutyChecks = {
-        "the page fits the view": inside({ ...pageBox, bottom: pageBox.top + 1 }, viewBox) && pageBox.right <= viewBox.right + 0.5 && !pageOverflow,
+        "the page fits the drawer": inside({ ...pageBox, bottom: pageBox.top + 1 }, drawerBox) && pageBox.right <= drawerBox.right + 0.5 && !pageOverflow,
         "Back and the actions share one band above the title": !overlaps(backBox, actionsBox) && backBox.bottom <= headingBox.top + 0.5 && actionsBox.bottom <= headingBox.top + 0.5,
         "the actions do not overlap each other and stay inside the page": disjoint(buttons) && buttons.every((button) => button.right <= pageBox.right + 0.5),
         "Pause, Duplicate and Run now are there": (await dutyPage.getByRole("button", { name: "Pause" }).count()) === 1 && (await dutyPage.getByRole("button", { name: "Duplicate" }).count()) === 1 && (await dutyPage.getByTestId("duty-run").count()) === 1,
@@ -138,12 +141,12 @@ try {
 
       // The editor, from the first step's Edit.
       await dutyPage.getByTestId("duty-edit").click();
-      const editor = view.getByTestId("duty-editor");
+      const editor = drawer.getByTestId("duty-editor");
       await editor.getByTestId("duty-save").waitFor();
       const [editorBox, saveBox, reportsBox] = await Promise.all([editor, editor.getByTestId("duty-save"), editor.getByTestId("duty-reports-to")].map(box));
       const targets = await Promise.all((await editor.getByTestId("duty-reports-to").getByRole("radio").all()).map(box));
       failed += report(`bot duty editor ${name}`, {
-        "the editor fits the view": editorBox.right <= viewBox.right + 0.5 && editorBox.left >= viewBox.left - 0.5,
+        "the editor fits the drawer": editorBox.right <= drawerBox.right + 0.5 && editorBox.left >= drawerBox.left - 0.5,
         "the Reports to choices do not overlap": targets.length === 5 && disjoint(targets) && targets.every((target) => inside(target, reportsBox)),
         "Save is inside the editor": saveBox.right <= editorBox.right + 0.5,
         "no page errors": errors.length === 0,

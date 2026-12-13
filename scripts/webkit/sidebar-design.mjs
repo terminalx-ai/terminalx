@@ -10,7 +10,7 @@
 // Set SCREENSHOTS to a directory to also save the captures.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { FOCUS_NEXT, launch, open, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.SCREENSHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -156,7 +156,7 @@ try {
     }
     await page.mouse.move(0, 0);
     await footer.getByRole("button", { name: "Settings", exact: true }).focus();
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(FOCUS_NEXT);
     const focusedInFooter = await footer.evaluate((node) => node.contains(document.activeElement) && document.activeElement.getAttribute("aria-label"));
     footerShift ||= JSON.stringify((await footerRow()).buttons) !== JSON.stringify(footerAtRest.buttons);
     const footerPrs = await footer.getByRole("button", { name: "Pull requests", exact: true }).evaluate((button) => ({

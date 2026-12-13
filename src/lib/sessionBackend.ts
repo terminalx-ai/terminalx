@@ -439,7 +439,7 @@ export interface SessionBackend {
   };
 }
 
-const LOCAL_CAPS: SessionBackendCaps = { local: true, write: true, steer: false, images: true, files: true, recovery: true, interrupt: true };
+const LOCAL_CAPS: SessionBackendCaps = { local: true, write: true, steer: true, images: true, files: true, recovery: true, interrupt: true };
 const OFFERED: TerminalViewOffer = { available: true, reason: null };
 
 /** The terminal view switch for `tab` on `backend`: every local tab has one. */

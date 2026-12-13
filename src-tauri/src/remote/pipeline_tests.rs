@@ -481,11 +481,22 @@ async fn a_handoff_opens_one_tab_with_its_first_prompt_and_reads_the_context_it_
     assert_eq!(session.tabs.len(), 2);
     let tab = session.tab(&tab_id).unwrap();
     assert_eq!((tab.harness.as_str(), tab.permission_mode.as_str()), ("claude", "plan"));
-    // The prompt launched the new tab's agent on its own conversation.
-    let provider_id = tab.provider_session_id.clone().expect("the new tab's conversation id");
+    // The prompt launched the new tab's agent via structured stdio in plan mode.
     let marker = f._dir.path().join("agent.ran");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !std::fs::read_to_string(&marker).is_ok_and(|args| args.lines().collect::<Vec<_>>().windows(2).any(|pair| pair == ["--session-id", provider_id.as_str()])) {
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(&marker) {
+            let args: Vec<_> = raw.lines().collect();
+            if args.windows(2).any(|pair| pair == ["--input-format", "stream-json"])
+                && args.windows(2).any(|pair| pair == ["--permission-mode", "plan"])
+            {
+                assert!(
+                    args.windows(2).any(|pair| pair == ["--setting-sources", "user"]),
+                    "S-04: unapproved checkout must launch structured Claude with --setting-sources user: {args:?}"
+                );
+                break;
+            }
+        }
         assert!(tokio::time::Instant::now() < deadline, "the handoff's tab did not launch: {:?}", std::fs::read_to_string(&marker));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

@@ -52,17 +52,25 @@ export function folds(call: ToolCall): boolean {
   return !call.result?.safetyCheck && !call.result?.images?.length;
 }
 
-const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell"]);
+const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell", "run_command", "run_shell_command", "execute", "commandExecution", "terminal"]);
+function stripToolPrefix(name: string): string {
+  const trimmed = name.trim();
+  const dunder = trimmed.lastIndexOf("__");
+  const afterDunder = dunder >= 0 ? trimmed.slice(dunder + 2) : trimmed;
+  const colon = afterDunder.lastIndexOf(":");
+  return colon >= 0 ? afterDunder.slice(colon + 1) : afterDunder;
+}
 type CallKind = "command" | "read" | "edit" | "search" | "web" | "agent" | "plan" | "question" | "tool";
 function callKind(call: ToolCall): CallKind {
-  if (call.toolType === "shell" || SHELL_NAMES.has(call.name)) return "command";
-  if (call.toolType === "file_read") return "read";
-  if (call.toolType === "file_edit" || call.toolType === "file_write") return "edit";
-  if (call.toolType === "search") return "search";
-  if (call.toolType === "web") return "web";
-  if (call.toolType === "subagent_spawn") return "agent";
-  if (call.toolType === "plan") return "plan";
-  if (call.toolType === "question") return "question";
+  const base = stripToolPrefix(call.name);
+  if (call.toolType === "shell" || SHELL_NAMES.has(base)) return "command";
+  if (call.toolType === "file_read" || base === "Read" || base === "read" || base === "read_file" || base === "view_file") return "read";
+  if (call.toolType === "file_edit" || call.toolType === "file_write" || base === "Edit" || base === "Write" || base === "edit" || base === "edit_file" || base === "write_file" || base === "apply_patch") return "edit";
+  if (call.toolType === "search" || base === "Grep" || base === "search" || base === "grep_search") return "search";
+  if (call.toolType === "web" || base === "WebFetch" || base === "WebSearch" || base === "fetch" || base === "search_web") return "web";
+  if (call.toolType === "subagent_spawn" || base === "Agent" || base === "Task" || base === "invoke_subagent") return "agent";
+  if (call.toolType === "plan" || base === "TodoWrite" || base === "update_steps" || base === "update_plan") return "plan";
+  if (call.toolType === "question" || base === "AskUserQuestion" || base === "ask_question") return "question";
   return "tool";
 }
 
@@ -107,24 +115,26 @@ const inputOf = (call: ToolCall): Record<string, unknown> => call.input && typeo
  * when the call names nothing.
  */
 export function callCommand(call: ToolCall): string | undefined {
-  const command = inputOf(call).command;
+  const input = inputOf(call);
+  const command = input.command ?? input.CommandLine;
   if (Array.isArray(command) && command.every((part) => typeof part === "string") && command.length) {
     // `["bash", "-lc", "<line>"]` is how Codex runs a shell line: the line is the command.
     const shellLine = command.length === 3 && /(^|\/)(ba|z)?sh$/.test(command[0]) && /^-l?c$/.test(command[1]);
     return shellLine ? command[2] : command.join(" ");
   }
+  if (typeof command === "string" && command.trim()) return command;
   return callTarget(call);
 }
 
 /**
  * The agent's plain words for a call: what it said the command does (Claude's
- * `description`) or why it ran it (Codex's `justification`), else the call's
- * title when that says more than the command does, else what kind of call it
- * was ("Ran a command").
+ * `description`, Antigravity's `toolSummary`) or why it ran it (Codex's
+ * `justification`), else the call's title when that says more than the command
+ * does, else what kind of call it was ("Ran a command").
  */
 export function callDescription(call: ToolCall): string {
   const input = inputOf(call);
-  for (const name of ["description", "justification"]) {
+  for (const name of ["toolSummary", "description", "justification", "summary", "title"]) {
     const value = input[name];
     if (typeof value === "string" && value.trim()) return value.trim();
   }

@@ -142,7 +142,7 @@ fn status(app: &AppHandle, window: &str) -> ConnectionState {
     // runtime pinned another key asks that runtime what a restart would stop
     // (PRO-508), which a runtime found not responding is not asked.
     let why = matches!(status, ConnectionState::Connected { .. })
-        .then(|| runtime.as_deref().and_then(|runtime| runtime.unproven_shown(crate::bots::enabled_cached()))).flatten();
+        .then(|| runtime.as_deref().and_then(|runtime| runtime.unproven_shown(crate::bots::containment_active()))).flatten();
     unproven(status, why)
 }
 

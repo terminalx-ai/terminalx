@@ -1399,7 +1399,7 @@ export function groupTargets(calls: ToolCall[]): string[] {
 
 export function callTarget(call: ToolCall): string | undefined {
   const input = (call.input ?? {}) as Record<string, unknown>;
-  for (const key of ["file_path", "path", "notebook_path", "pattern", "command", "cmd", "query", "url"]) {
+  for (const key of ["file_path", "path", "Path", "TargetFile", "notebook_path", "DirectoryPath", "SearchPath", "pattern", "command", "CommandLine", "cmd", "query", "Query", "url", "Url"]) {
     const value = input[key];
     if (typeof value === "string" && value.trim()) return value;
   }

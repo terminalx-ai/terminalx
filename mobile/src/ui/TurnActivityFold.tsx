@@ -25,12 +25,42 @@ import { RunningStepsBox, summarizeTurnSteps, type RunningStepItem } from "./Run
 export const MOBILE_ACTIVITY_MAX_HEIGHT = 240;
 
 const MAX_OUTPUT_CHARS = 4_000;
-const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell", "run_command"]);
+const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell", "run_command", "run_shell_command", "execute", "commandExecution", "terminal"]);
 const LIST_DIR_NAMES = new Set(["list_dir", "ListDir", "find_by_name", "Glob", "LS"]);
-const READ_NAMES = new Set(["Read", "read_file", "view_file", "view_file_outline", "view_code_item"]);
-const EDIT_NAMES = new Set(["Edit", "Write", "MultiEdit", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content"]);
-const SEARCH_NAMES = new Set(["Grep", "grep_search", "Search", "Ripgrep"]);
-const WEB_NAMES = new Set(["WebFetch", "WebSearch", "search_web", "read_url_content"]);
+const READ_NAMES = new Set(["Read", "read", "read_file", "view_file", "view_file_outline", "view_code_item", "read_resource"]);
+const EDIT_NAMES = new Set(["Edit", "Write", "MultiEdit", "edit", "write", "edit_file", "write_file", "apply_patch", "fileChange", "replace_file_content", "multi_replace_file_content", "NotebookEdit"]);
+const SEARCH_NAMES = new Set(["Grep", "grep_search", "Search", "search", "Ripgrep", "codebase_search", "ToolSearch", "tool_search"]);
+const WEB_NAMES = new Set(["WebFetch", "WebSearch", "fetch", "search_web", "web_search", "webSearch", "read_url_content"]);
+const GENERIC_FALLBACKS = new Set([
+  "used a tool",
+  "used tool",
+  "running tool",
+  "ran a command",
+  "read a file",
+  "edited a file",
+  "searched once",
+  "looked something up on the web",
+  "started an agent",
+  "updated the plan",
+  "asked a question",
+]);
+
+const NAMED_TOOL_VERBS: Record<string, { running: string; done: string }> = {
+  update_steps: { running: "Updating checklist", done: "Updated checklist" },
+  TodoWrite: { running: "Updating checklist", done: "Updated checklist" },
+  update_plan: { running: "Updating plan", done: "Updated plan" },
+  manage_task: { running: "Managing task", done: "Checked task" },
+  manage_swarm: { running: "Updating swarm", done: "Updated swarm" },
+  swarm: { running: "Updating swarm", done: "Updated swarm" },
+  post_message: { running: "Posting to board", done: "Posted to board" },
+  read_board: { running: "Reading swarm board", done: "Read swarm board" },
+  swarm_wait: { running: "Waiting on swarm", done: "Waited on swarm" },
+  ask_question: { running: "Asking question", done: "Asked question" },
+  AskUserQuestion: { running: "Asking question", done: "Asked question" },
+  schedule: { running: "Scheduling task", done: "Scheduled task" },
+  send_message: { running: "Sending message", done: "Sent message" },
+  manage_subagents: { running: "Managing agents", done: "Checked agents" },
+};
 
 /** Format elapsed seconds matching desktop chat composer ("2s", "1m 14s", "1h 2m"). */
 export function formatElapsedSeconds(totalSeconds: number): string {
@@ -63,8 +93,43 @@ export type ActivityToolCategory = "command" | "list_dir" | "read" | "edit" | "s
 
 function normalizeName(name: string): string {
   const trimmed = name.trim();
-  const idx = trimmed.lastIndexOf("__");
-  return idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
+  const dunder = trimmed.lastIndexOf("__");
+  const afterDunder = dunder >= 0 ? trimmed.slice(dunder + 2) : trimmed;
+  const colon = afterDunder.lastIndexOf(":");
+  return colon >= 0 ? afterDunder.slice(colon + 1) : afterDunder;
+}
+
+function humanizeToolName(name: string): string {
+  const base = normalizeName(name);
+  if (!base || base.toLowerCase() === "tool" || base.toLowerCase() === "mcptoolcall") return "";
+  const spaced = base
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : "";
+}
+
+function shortenPathPreview(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.includes("/") || trimmed.includes(" ")) return trimmed;
+  const parts = trimmed.split("/").filter(Boolean);
+  if (parts.length <= 3) return trimmed;
+  return parts.slice(-2).join("/");
+}
+
+function structuredToolSummary(call: ToolCall): string | null {
+  const input = call.input && typeof call.input === "object" ? (call.input as Record<string, unknown>) : null;
+  if (input) {
+    for (const key of ["toolSummary", "description", "justification", "summary", "title"]) {
+      const value = input[key];
+      if (typeof value === "string" && value.trim()) return commandFirstLine(value).line;
+    }
+  }
+  const title = call.title?.trim();
+  if (title && title !== call.name && !GENERIC_FALLBACKS.has(title.toLowerCase())) {
+    return commandFirstLine(title).line;
+  }
+  return null;
 }
 
 export function classifyToolCall(call: ToolCall): ActivityToolCategory {
@@ -99,12 +164,42 @@ const VERB_LABELS: Record<ActivityToolCategory, { running: string; done: string 
 export function activityCallTitle(call: ToolCall): { verb: string; preview: string | null; running: boolean; failed: boolean } {
   const running = !call.result && !call.abandoned;
   const failed = Boolean(call.result?.isError);
+  const base = normalizeName(call.name);
   const category = classifyToolCall(call);
-  const verb = running ? VERB_LABELS[category].running : VERB_LABELS[category].done;
+  const summary = structuredToolSummary(call);
   const cmd = callCommand(call);
-  const desc = callDescription(call);
-  const rawPreview = cmd ? commandFirstLine(cmd).line : desc !== verb ? desc : null;
-  const preview = rawPreview && rawPreview.toLowerCase() !== verb.toLowerCase() ? rawPreview : null;
+  const namedVerb = NAMED_TOOL_VERBS[base];
+
+  let verb: string;
+  if (namedVerb) {
+    verb = running ? namedVerb.running : namedVerb.done;
+  } else if (category !== "tool") {
+    verb = running ? VERB_LABELS[category].running : VERB_LABELS[category].done;
+  } else if (summary) {
+    verb = summary;
+  } else {
+    const humanized = humanizeToolName(call.name);
+    verb = humanized || (running ? VERB_LABELS.tool.running : VERB_LABELS.tool.done);
+  }
+
+  let rawPreview: string | null = null;
+  if (category === "read" || category === "edit" || category === "list_dir") {
+    rawPreview = cmd ? shortenPathPreview(commandFirstLine(cmd).line) : summary;
+  } else if (category === "command") {
+    rawPreview = summary ?? (cmd ? commandFirstLine(cmd).line : null);
+  } else if (cmd) {
+    rawPreview = commandFirstLine(cmd).line;
+  } else if (summary && summary.toLowerCase() !== verb.toLowerCase()) {
+    rawPreview = summary;
+  } else {
+    const desc = callDescription(call);
+    if (!GENERIC_FALLBACKS.has(desc.toLowerCase()) && desc.toLowerCase() !== verb.toLowerCase()) {
+      rawPreview = desc;
+    }
+  }
+  const preview = rawPreview && !GENERIC_FALLBACKS.has(rawPreview.toLowerCase()) && rawPreview.toLowerCase() !== verb.toLowerCase()
+    ? rawPreview
+    : null;
   return { verb, preview, running, failed };
 }
 

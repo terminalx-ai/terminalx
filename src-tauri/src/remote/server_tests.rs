@@ -2400,6 +2400,7 @@ async fn attaching_to_an_agent_terminal_replays_its_screen_and_never_restarts_th
 const NATIVE_TERMINAL_CODEX: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 printf '%s\n' "$*" >> "$here/launches"
+while [ "$1" = "-c" ]; do shift 2; done
 case "$1" in
   --version) echo "codex-cli 0.166.0"; exit 0 ;;
   --help) printf '%s\n' "Usage: codex [OPTIONS]" "      --no-daemon  Keep this session to itself"; exit 0 ;;
