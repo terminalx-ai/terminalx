@@ -1128,7 +1128,7 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/nextest.zip" "https://get.nexte.st/$NEXTEST_VERSION/x86_64-pc-windows-msvc.zip"
           echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.zip" | sha256sum --check
-          unzip -o -q "$RUNNER_TEMP/nextest.zip" -d "${CARGO_HOME:-$HOME/.cargo}/bin"
+          powershell.exe -NoProfile -Command "Expand-Archive -Force '$(cygpath -w "$RUNNER_TEMP/nextest.zip")' '$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}/bin")'"
           cargo nextest --version
       - name: Windows library tests
         if: runner.os == 'Windows' && github.event_name != 'push'

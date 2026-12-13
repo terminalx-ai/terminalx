@@ -180,7 +180,7 @@ async function sweep(page, view, { narrow, shoot }) {
   const seen = new Map();
   const problems = [];
   const shot = new Set();
-  for (let step = 0; step < 60; step++) {
+  for (let step = 0; step < 160; step++) {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
     const found = await page.evaluate(({ narrow }) => {
       const scroller = document.querySelector("[data-chat-scroller]");

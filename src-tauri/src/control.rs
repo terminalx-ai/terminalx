@@ -3412,7 +3412,7 @@ impl ControlService {
                 Ok(None) => {}
             }
             // Reuse already-checked non-pane placement without re-walking the process tree (P-58).
-            if crate::bots::enabled_cached() {
+            if crate::bots::containment_active() {
                 if let Some(claimed_id) = params["caller"]["session"].as_str() {
                     if let Ok(entry) = index::get(claimed_id) {
                         if crate::bots::chat::acting_bot(&entry).is_some() {
@@ -4520,8 +4520,8 @@ impl Caller {
     }
 
     fn gate_with_window(&self, command: &str, params: &Value, window: Option<(i32, u64)>) -> Result<(), ControlError> {
-        // Check gone/unplaced peer early when Bots is enabled (or caller carries a scoped token).
-        if crate::bots::enabled() || self.cap.is_some() {
+        // Check gone/unplaced peer early when Bot containment is active (or caller carries a scoped token).
+        if crate::bots::containment_active() || self.cap.is_some() {
             if self.gone {
                 return Err(gone());
             }

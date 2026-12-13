@@ -132,7 +132,14 @@ async function measurePopup(page, selector) {
 async function popups(page, drawer) {
   const results = {};
   const close = async (selector) => {
-    await page.keyboard.press("Escape");
+    if (selector === "[role=dialog]") {
+      const child = page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first();
+      const closeBtn = child.locator("button[aria-label='Close'], button:has-text('Cancel')").first();
+      if (await closeBtn.count()) await closeBtn.click();
+      else await page.keyboard.press("Escape");
+    } else {
+      await page.keyboard.press("Escape");
+    }
     await page.waitForFunction((selector) => {
       const open = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
       return open.length === 0;
