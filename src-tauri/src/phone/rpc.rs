@@ -2994,8 +2994,11 @@ const OPTIONS_OPEN_PR_LIMIT: usize = 50;
 
 fn phone_projects_filtered(only_project_id: Option<&str>) -> Result<Vec<Value>> {
     let (projects, last) = store::projects::list()?;
-    let network_ok = crate::data_privacy::require_network().is_ok();
-    let gh_ok = network_ok && crate::github::available();
+    // Git branches and open GitHub PRs are fetched lazily for one selected project
+    // (`sessions.options` with `projectId`) so the initial unfiltered project list
+    // returns immediately even with dozens of local repositories.
+    let load_git_targets = only_project_id.is_some();
+    let gh_ok = load_git_targets && crate::data_privacy::require_network().is_ok() && crate::github::available();
     Ok(projects.iter().filter(|project| !project.archived).filter_map(|project| {
         let public_id = store::projects::public_id(&project.path);
         if let Some(wanted) = only_project_id {
@@ -3024,7 +3027,7 @@ fn phone_projects_filtered(only_project_id: Option<&str>) -> Result<Vec<Value>> 
                 obj.insert("logoDataUrl".into(), json!(data_url));
             }
         }
-        if is_git {
+        if is_git && load_git_targets {
             let repo_path = Path::new(&project.path);
             let default_branch = crate::git::default_branch(repo_path);
             let branches: Vec<Value> = crate::git::list_branches(repo_path)
@@ -7099,7 +7102,14 @@ mod tests {
         assert_eq!(arch_row["archived"], true);
         assert_eq!(arch_row["manualStatus"], "done");
 
-        // `sessions.options` returns git branches & defaultBranch without leaking host paths.
+        // Initial unfiltered `sessions.options` omits per-repo branches/PRs so listing many repos never times out.
+        let summary_projects = phone_projects_filtered(None).unwrap();
+        let summary = summary_projects.iter().find(|item| item["id"] == store::projects::public_id(&project.path)).unwrap();
+        assert_eq!(summary["git"], true);
+        assert!(summary.get("branches").is_none());
+        assert!(summary.get("openPrs").is_none());
+
+        // `sessions.options` scoped to one project returns git branches & defaultBranch without leaking host paths.
         let projects = phone_projects_filtered(Some(&store::projects::public_id(&project.path))).unwrap();
         assert_eq!(projects.len(), 1);
         let p = &projects[0];
