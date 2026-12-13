@@ -503,6 +503,7 @@ const NATIVE_LAUNCH_CASE: &str = "TERMINALX_TEST_NATIVE_LAUNCH_CASE";
 const LAUNCH_CODEX: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 printf '%s\n' "$*" >> "$here/launches"
+while [ "$1" = "-c" ]; do shift 2; done
 case "$1" in
   --version) cat "$here/version"; exit 0 ;;
   --help) printf '%s\n' "Usage: codex [OPTIONS]" "      --no-daemon  Keep this session to itself"; exit 0 ;;

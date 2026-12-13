@@ -202,14 +202,53 @@ function conversation(sessionId: string, tabId: string, ending: "working" | "que
     events.push(recentEvent(1, {
       type: "tool_call_started",
       callId: readCallId,
-      name: "read_file",
-      toolType: "file_read",
-      input: { path: "src/styles/app.css" },
+      name: "default_api:read_file",
+      toolType: "other",
+      input: { Path: "src/styles/app.css" },
     }));
     events.push(recentEvent(1, {
       type: "tool_call_completed",
       callId: readCallId,
       result: { text: "[data-chat-scrollbox=\"activity\"] { max-height: min(360px, 45dvh); }", isError: false },
+    }));
+    const acpExecId = `${tabId}-acp-exec-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: acpExecId,
+      name: "execute",
+      toolType: "other",
+      input: { command: 'git grep -n "Steering" src/ src-tauri/src/' },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: acpExecId,
+      result: { text: "src/components/session/TabView.tsx:1829: const harnessCanSteer = ...", isError: false },
+    }));
+    const acpCmdId = `${tabId}-acp-cmd-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: acpCmdId,
+      name: "default_api:run_command",
+      toolType: "other",
+      input: { CommandLine: "xcrun devicectl list devices", toolSummary: "List physical iOS devices" },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: acpCmdId,
+      result: { text: "iPhone 17 Pro Max (16EC2243-E956-5D19-A519-8A29AE89DE44)", isError: false },
+    }));
+    const acpTaskId = `${tabId}-acp-task-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: acpTaskId,
+      name: "default_api:manage_task",
+      toolType: "other",
+      input: { Action: "status", TaskId: "task-3075" },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: acpTaskId,
+      result: { text: "DONE (exit 0)", isError: false },
     }));
   }
   if (ending === "question") events.push(event(1, { type: "questions_asked", requestId: `${tabId}-ask`, toolUseId: `${tabId}-ask-tool`, questions: [{ question: "Merge now, or wait for the macOS job?", header: "Merge", multiSelect: false, freeText: false, options: [{ label: "Merge now" }, { label: "Wait for it" }] }] }));

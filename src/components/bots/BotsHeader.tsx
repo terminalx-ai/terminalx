@@ -16,7 +16,7 @@ export function BotsHeader({ title, note, focus = false, onFocused, children }: 
       <div className="mx-auto flex min-h-8 w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2">
         <h1 ref={heading} tabIndex={-1} className="text-sm font-semibold text-foreground outline-none">{title}</h1>
         {note && <p className="min-w-0 flex-1 truncate text-xs text-faint">{note}</p>}
-        {children && <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>}
+        {children && <div className="ml-auto flex flex-wrap items-center gap-2">{children}</div>}
       </div>
     </header>
   );

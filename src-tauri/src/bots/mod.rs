@@ -441,6 +441,43 @@ pub fn enabled_cached() -> bool {
     on
 }
 
+/// Whether `bots.json` holds at least one bot (or an unreadable record from a
+/// newer build). Fast-pathed on a single `stat` of `bots.json` plus this
+/// process's store write counter so it picks up changes from any process
+/// immediately without re-parsing JSON on every keystroke.
+pub fn has_any_bots_cached() -> bool {
+    type MetaKey = (std::path::PathBuf, u64, Option<std::time::SystemTime>, u64);
+    static CACHE: std::sync::Mutex<Option<(MetaKey, bool)>> = std::sync::Mutex::new(None);
+    let Ok(root) = crate::store::root() else { return false };
+    let path = root.join("bots.json");
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    let key: MetaKey = (path, bot_store::writes(), meta.modified().ok(), meta.len());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_key, any)) = cache.as_ref() {
+        if *cached_key == key {
+            return *any;
+        }
+    }
+    let any = match bot_store::snapshot() {
+        Ok(snapshot) => !snapshot.bots.is_empty() || !snapshot.unreadable.is_empty(),
+        // Conservative on a malformed file: keep containment active.
+        Err(_) => true,
+    };
+    *cache = Some((key, any));
+    any
+}
+
+/// Whether bot-containment guards (window proof and unplaced-process default
+/// deny) should be enforced. Bots ships enabled by default on Unix so the UI
+/// and `bots.*` commands work out of the box, but when zero bots exist no
+/// process can belong to a bot; containment activates the moment the first bot
+/// is created or imported.
+pub fn containment_active() -> bool {
+    enabled_cached() && has_any_bots_cached()
+}
+
 pub fn require_enabled() -> Result<()> {
     if enabled() { Ok(()) } else { Err(BotError::Off.into()) }
 }

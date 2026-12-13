@@ -53,8 +53,10 @@ try {
     const count = await alerts.count();
     const stack = page.locator("[data-notice-stack]");
     const collapsedState = await stack.getAttribute("data-notice-stack-state");
-    // Hover the clubbed bottom-right deck so both error toasts expand into an unobstructed vertical list.
+    // Hover the clubbed bottom-right deck and keep focus inside it so both error toasts stay expanded
+    // into an unobstructed vertical list even if layout lifts the stack during animation.
     await stack.hover();
+    await alerts.last().getByRole("button", { name: "Copy error" }).focus();
     await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
     await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
     const layout = await page.evaluate(() => {

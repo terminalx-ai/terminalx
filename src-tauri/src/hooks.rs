@@ -1000,7 +1000,11 @@ impl FramePool {
         let should_spawn = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             state.jobs.push_back(Box::new(job));
-            if state.idle_workers > 0 {
+            // Only rely on existing idle workers when there are enough idle workers to cover
+            // every queued job; otherwise a rapid second submission before the first woken
+            // worker decrements `idle_workers` can starve behind a blocking job (e.g. a
+            // permission hook waiting while `permissions.list` is queued).
+            if state.idle_workers >= state.jobs.len() {
                 self.wake.notify_one();
                 false
             } else {

@@ -580,12 +580,12 @@ impl ClaudeStreamParser {
                     let rem = snapshot_remainder(already, &full_text).to_string();
                     if !rem.is_empty() {
                         already.push_str(&rem);
-                        self.begun_current_turn = true;
-                        out.events.push(StructuredEvent::TokenDelta {
-                            text: rem,
-                            block_id: Some(key),
-                        });
                     }
+                    self.begun_current_turn = true;
+                    out.events.push(StructuredEvent::AssistantMessage {
+                        text: full_text,
+                        block_id: Some(key),
+                    });
                 }
             }
             "user" => {
@@ -1214,15 +1214,16 @@ mod tests {
             }]
         );
 
-        // Full assistant snapshot with only "!" remaining emits only "!".
+        // Full assistant snapshot commits the completed message as AssistantMessage
+        // (persisted as Payload::AssistantText, replacing the streaming delta block).
         let snap = parser.parse_line(
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world!"}]}}"#,
             105,
         );
         assert_eq!(
             snap.events,
-            vec![StructuredEvent::TokenDelta {
-                text: "!".into(),
+            vec![StructuredEvent::AssistantMessage {
+                text: "Hello world!".into(),
                 block_id: Some("1".into()),
             }]
         );

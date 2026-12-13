@@ -113,12 +113,33 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const [startedId, setStartedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [inspectorTab, setInspectorTab] = useState<BotInspectorTab>("work");
   const [openItem, setOpenItem] = useState<number | null>(null);
   const [drawer, setDrawer] = useState<InspectorDrawer | null>(null);
   const activeBotId = useRef(botId);
   activeBotId.current = botId;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let wasWide = window.innerWidth >= 1024;
+    let collapsedByWidth = false;
+    const onResize = () => {
+      const isWide = window.innerWidth >= 1024;
+      if (wasWide && !isWide) {
+        setInspectorOpen((prev) => {
+          collapsedByWidth = prev;
+          return false;
+        });
+      } else if (!wasWide && isWide && collapsedByWidth) {
+        collapsedByWidth = false;
+        setInspectorOpen(true);
+      }
+      wasWide = isWide;
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     setError(null);
@@ -243,7 +264,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
       />
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="shrink-0 px-4 py-2 text-xs" />}
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @md/bot-chat:flex-row">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @[720px]/bot-chat:flex-row">
         <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" aria-label="Chat">
           {bot.paused && (
             <PausedBanner

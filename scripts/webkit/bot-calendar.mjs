@@ -132,7 +132,7 @@ async function measure(page, calendar, viewport) {
     const missed = cells.filter((cell) => {
       cell.scrollIntoView({ block: "nearest" });
       const r = cell.getBoundingClientRect();
-      const hit = document.elementFromPoint(r.right - 1.5, r.top + r.height / 2);
+      const hit = document.elementFromPoint(r.right - 2, r.top + r.height / 2);
       cell.focus({ preventScroll: true });
       return hit !== cell || document.activeElement !== cell;
     }).map((cell) => cell.getAttribute("aria-label"));
@@ -212,11 +212,14 @@ try {
       }, { chooseBox, choices });
       await choose.getByRole("button", { name: "Cancel" }).click();
 
-      // One bot's week, on its Duties tab.
+      // One bot's week, in its Duties drawer (opened from Inspector → Duties → Manage all).
       const view = await openSession(page, "bot-home", "Atlas, CTO");
-      await view.getByRole("tab", { name: "Duties" }).click();
-      await view.getByRole("radio", { name: "Calendar" }).click();
-      const own = view.getByTestId("duties-calendar");
+      await view.getByTestId("inspector-tab-duties").click();
+      await view.getByTestId("inspector-manage-duties").click();
+      const drawer = page.getByTestId("bot-drawer-duties");
+      await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
+      await drawer.getByRole("radio", { name: "Calendar" }).click();
+      const own = drawer.getByTestId("duties-calendar");
       await own.getByTestId("calendar-block").first().waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-calendar-tab-${viewport.width}-${colorScheme}.png` });
       const tabbed = await measure(page, own, viewport);

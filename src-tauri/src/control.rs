@@ -644,7 +644,7 @@ impl ControlService {
                 // A desktop launch that could not pin the window's key (Keychain
                 // could not be read then): bots are held by placement alone here,
                 // which the window says (PRO-489 review, low).
-                if crate::bots::enabled_cached() && window.unpinned() {
+                if crate::bots::containment_active() && window.unpinned() {
                     registered["pinned"] = json!(false);
                     registered["message"] = json!(UNPINNED);
                 }
@@ -3412,7 +3412,7 @@ impl ControlService {
                 Ok(None) => {}
             }
             // Reuse already-checked non-pane placement without re-walking the process tree (P-58).
-            if crate::bots::enabled_cached() {
+            if crate::bots::containment_active() {
                 if let Some(claimed_id) = params["caller"]["session"].as_str() {
                     if let Ok(entry) = index::get(claimed_id) {
                         if crate::bots::chat::acting_bot(&entry).is_some() {
@@ -3444,7 +3444,7 @@ impl ControlService {
                     ));
                 }
             }
-            if crate::bots::enabled_cached() && !matches!(command, "runtime.attach" | "runtime.detach") {
+            if crate::bots::containment_active() && !matches!(command, "runtime.attach" | "runtime.detach") {
                 return Err(ControlError::new(
                     "person_required",
                     format!("While Bots is on, {command} requires the recognised TerminalX window, a person's terminal, or verified owner consent."),
@@ -3507,7 +3507,7 @@ fn window_only(what: &str) -> ControlError {
 /// caller is placed as for session writes: never from a bot's session, nor
 /// from a process in no pane with no terminal of its own.
 fn refuse_unless_the_window(manager: &SessionManager, window: Option<(i32, u64)>, keyed: bool) -> Result<(), ControlError> {
-    if !crate::bots::enabled_cached() {
+    if !crate::bots::containment_active() {
         return Ok(());
     }
     refuse_unless_window_or_person(manager, window, keyed, None, "act for a paired phone or a share")
@@ -3524,7 +3524,7 @@ fn refuse_unless_the_window(manager: &SessionManager, window: Option<(i32, u64)>
 /// when the caller is gone, and when it could not be placed. With Bots off
 /// nothing is looked at.
 fn refuse_bot_runtime_call(manager: &SessionManager, command: &str, params: &Value, window: Option<(i32, u64)>, keyed: bool) -> Result<(), ControlError> {
-    if !crate::bots::enabled_cached() {
+    if !crate::bots::containment_active() {
         return Ok(());
     }
     // A caller in a bot's session reads its own bot's work list here and no other, as `terminalx bots items` does;
@@ -4520,8 +4520,8 @@ impl Caller {
     }
 
     fn gate_with_window(&self, command: &str, params: &Value, window: Option<(i32, u64)>) -> Result<(), ControlError> {
-        // Check gone/unplaced peer early when Bots is enabled (or caller carries a scoped token).
-        if crate::bots::enabled() || self.cap.is_some() {
+        // Check gone/unplaced peer early when Bot containment is active (or caller carries a scoped token).
+        if crate::bots::containment_active() || self.cap.is_some() {
             if self.gone {
                 return Err(gone());
             }
@@ -4662,7 +4662,7 @@ impl Caller {
     /// their own (not the recognised desktop window, e.g. a detached helper
     /// process left behind with `setsid`, S-16).
     fn gate_unplaced(&self, command: &str, params: &Value) -> Result<(), ControlError> {
-        if !crate::bots::enabled() || !self.unplaced_without_terminal() {
+        if !crate::bots::containment_active() || !self.unplaced_without_terminal() {
             return Ok(());
         }
         // Always allow verified read-only commands and pausing bots.
@@ -7103,6 +7103,9 @@ mod tests {
     #[cfg_attr(windows, ignore = "Bots are off on Windows")]
     fn the_cli_keeps_bots_only_while_the_switch_is_on() {
         let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.bots = false;
+        crate::store::settings::save(&settings).unwrap();
         let (service, sink) = headless_service();
         let mut heard = sink.subscribe();
         let ask = |command: &str, params: Value| service.execute(command, params, "r");
@@ -8409,7 +8412,10 @@ mod tests {
     fn window_register_refuses_agent_tabs_runtime_children_and_unproven_callers_with_bots_off_s37() {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::store::temp_home();
-        assert!(!crate::bots::enabled(), "Bots must be off by default for S-37 test");
+        let mut settings = crate::store::settings::load();
+        settings.experimental.bots = false;
+        crate::store::settings::save(&settings).unwrap();
+        assert!(!crate::bots::enabled(), "Bots must be off for S-37 test");
         let (service, _sink) = headless_service();
         let lifetime = crate::local_runtime::Lifetime::new(Duration::from_secs(60));
         let service = service.with_local_lifetime(lifetime.clone());
@@ -8470,7 +8476,10 @@ mod tests {
     #[test]
     fn orchestration_worker_identity_resolved_from_pid_and_token_even_with_bots_off_s08() {
         let _home = crate::store::temp_home();
-        assert!(!crate::bots::enabled(), "Bots must be off by default for S-08 test");
+        let mut settings = crate::store::settings::load();
+        settings.experimental.bots = false;
+        crate::store::settings::save(&settings).unwrap();
+        assert!(!crate::bots::enabled(), "Bots must be off for S-08 test");
         let (service, sink) = headless_service();
         let lifetime = crate::local_runtime::Lifetime::new(Duration::from_secs(60));
         let service = service.with_local_lifetime(lifetime);

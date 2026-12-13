@@ -660,6 +660,20 @@ export function TabView({
         && !/^\s*[/!]/.test(text)
         && goalCommand(text) === null
       ) {
+        if (local) {
+          const pressedAt = Date.now();
+          let drawnAt: number | undefined;
+          afterPaint(() => { drawnAt = Date.now(); });
+          const out = await backend.send(tab.id, text, images, { pressedAt });
+          const answeredAt = Date.now();
+          for (const ev of out.events) applyEvent(ev);
+          if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+          const seq = out.events.find((ev) => ev.payload.type === "user_message")?.seq;
+          if (seq != null) {
+            afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
+          }
+          return;
+        }
         await backend.steer(tab.id, text);
         return;
       }
@@ -1812,8 +1826,9 @@ export function TabView({
     [canAskSideQuestion, session.id, session.cwd, tab.id, tab.harness, tab.model],
   );
 
-  const composerCanSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live);
-  const canSteer = !!(composerCanSteer && (!backend.changeHeldQueue || followUps === "hold"));
+  const harnessCanSteer = harnesses.find((h) => h.id === tab.harness)?.caps?.steer ?? true;
+  const composerCanSteer = !!(backend.caps.steer && harnessCanSteer && backend.caps.write && !gate?.blocked);
+  const canSteer = !!(composerCanSteer && live && (!backend.changeHeldQueue || followUps === "hold"));
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 

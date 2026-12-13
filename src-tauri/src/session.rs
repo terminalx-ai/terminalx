@@ -2482,6 +2482,10 @@ impl SessionManager {
             provider.as_str(),
             &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE)],
         ));
+        if *provider == ProviderKind::Claude && !crate::harness::claude::trust::is_trusted(cwd) {
+            extra_args.push("--setting-sources".to_string());
+            extra_args.push("user".to_string());
+        }
         if *provider == ProviderKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
             env.entry("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_owned()).or_insert_with(|| "1".into());
         }
@@ -2566,11 +2570,23 @@ impl SessionManager {
         });
 
         let resolved_binary = match &provider {
-            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
+            ProviderKind::Claude => {
+                #[cfg(test)]
+                let pinned = crate::harness::claude::pty::test_program_override();
+                #[cfg(not(test))]
+                let pinned = None;
+                pinned.or_else(|| crate::binpath::resolve(provider.default_binary()))
+            }
+            ProviderKind::Codex | ProviderKind::Pi => {
                 crate::binpath::resolve(provider.default_binary())
             }
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
+        if provider == ProviderKind::Claude {
+            if let Err(err) = crate::harness::claude::trust::prepare(&entry.cwd) {
+                log::warn!("prepare the Claude Code config for {}: {err:#}", entry.cwd);
+            }
+        }
         let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
         let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args(
             &provider,
@@ -9469,18 +9485,21 @@ impl SessionManager {
         // model of the tab's name.
         let route_model = route.and_then(|route| route.model.clone());
         let added_dirs = tab.added_dirs();
-        let command = claude::pty::launch_command(claude::pty::LaunchOptions {
-            provider_session_id: &provider_id,
-            resume,
-            fork_from: fork_from.as_deref(),
-            model: route_model.as_deref().unwrap_or(&tab.model),
-            effort: tab.effort.as_deref(),
-            permission_mode: &tab.permission_mode,
-            title: tab.title.as_deref(),
-            settings: &settings,
-            added_dirs: &added_dirs,
-            mcp_config: mcp_config.as_deref(),
-        })
+        let command = claude::pty::launch_command_with_trust(
+            claude::pty::LaunchOptions {
+                provider_session_id: &provider_id,
+                resume,
+                fork_from: fork_from.as_deref(),
+                model: route_model.as_deref().unwrap_or(&tab.model),
+                effort: tab.effort.as_deref(),
+                permission_mode: &tab.permission_mode,
+                title: tab.title.as_deref(),
+                settings: &settings,
+                added_dirs: &added_dirs,
+                mcp_config: mcp_config.as_deref(),
+            },
+            claude::trust::is_trusted(&entry.cwd),
+        )
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
 
         // The CLI's first-run screens — onboarding's theme picker on a fresh

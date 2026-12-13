@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.terminalx.next.mobile",
-      "buildNumber": "7",
+      "buildNumber": "9",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": true,
         "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair.",
@@ -42,7 +42,7 @@
     },
     "android": {
       "package": "com.terminalx.next.mobile",
-      "versionCode": 7,
+      "versionCode": 9,
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

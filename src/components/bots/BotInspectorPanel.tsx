@@ -181,7 +181,7 @@ export function BotInspectorPanel({
     <aside
       aria-label={`${bot.name} inspector`}
       data-testid="bot-inspector-panel"
-      className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-hairline bg-card/40 @md/bot-chat:h-full @md/bot-chat:max-h-none @md/bot-chat:w-[312px] @md/bot-chat:border-t-0 @md/bot-chat:border-l"
+      className="absolute inset-y-0 right-0 z-30 flex h-full min-h-0 w-[min(312px,100%)] shrink-0 flex-col overflow-hidden border-l border-hairline bg-card shadow-xl @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-[312px] @[720px]/bot-chat:bg-card/40 @[720px]/bot-chat:shadow-none"
     >
       <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-hairline px-2.5">
         <div role="tablist" aria-label={`${bot.name} inspector sections`} className="flex min-w-0 items-center gap-0.5">

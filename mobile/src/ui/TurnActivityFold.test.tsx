@@ -286,4 +286,91 @@ describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read
       (globalThis as any).SpeechSynthesisUtterance = prevUtterance;
     }
   });
+
+  it("renders human-readable verbs and summaries for ACP/Antigravity tools instead of Used tool / Used a tool", async () => {
+    const turn: Turn = {
+      key: "turn-acp",
+      seq: 30,
+      ts: "2026-12-13T10:00:00.000Z",
+      completed: { status: "ok", ts: "2026-12-13T10:00:08.000Z", seq: 35 },
+      work: [
+        {
+          kind: "tool",
+          key: "k-exec",
+          call: makeCall({
+            callId: "acp-1",
+            name: "default_api:run_command",
+            toolType: "other",
+            input: { CommandLine: "xcrun devicectl list devices", toolSummary: "List physical devices" },
+            result: { text: "iPhone 17 Pro Max", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-exec2",
+          call: makeCall({
+            callId: "acp-2",
+            name: "execute",
+            toolType: "other",
+            input: { command: 'git grep -n "Steering" src/' },
+            result: { text: "src/components/session/TabView.tsx:1829", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-read",
+          call: makeCall({
+            callId: "acp-3",
+            name: "default_api:read_file",
+            toolType: "other",
+            input: { Path: "/workspace/app/mobile/src/ui/TurnActivityFold.tsx" },
+            result: { text: "export function TurnActivityFold", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-task",
+          call: makeCall({
+            callId: "acp-4",
+            name: "default_api:manage_task",
+            toolType: "other",
+            input: { Action: "status", TaskId: "task-3075" },
+            result: { text: "RUNNING", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-custom",
+          call: makeCall({
+            callId: "acp-5",
+            name: "mcp__terminalx__workspace_diff",
+            toolType: "other",
+            input: {},
+            result: { text: "0 files changed", isError: false },
+          }),
+        },
+      ],
+      toolCount: 5,
+      editedFiles: 0,
+      live: false,
+    };
+
+    await act(async () => {
+      root.render(<TurnActivityFold turn={turn} items={turn.work} steps={[]} focus={null} />);
+    });
+
+    await tap(byId("turn-activity-fold-header"));
+    const body = byId("turn-activity-fold-body");
+    expect(body).not.toBeNull();
+    const text = body!.textContent ?? "";
+    expect(text).not.toContain("Used tool");
+    expect(text).not.toContain("Used a tool");
+    expect(text).toContain("Ran command");
+    expect(text).toContain("List physical devices");
+    expect(text).toContain('git grep -n "Steering" src/');
+    expect(text).toContain("Read file");
+    expect(text).toContain("ui/TurnActivityFold.tsx");
+    expect(text).toContain("Checked task");
+    expect(text).toContain("Workspace diff");
+  });
 });

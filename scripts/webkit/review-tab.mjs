@@ -132,7 +132,17 @@ try {
       if (!scroller || !section || loadedAbove < 1 || scroller.scrollTop <= 1000) return false;
       const offset = Math.round(section.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
       const atEnd = scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 2;
-      return Math.abs(offset) <= 2 || (atEnd && offset >= 0);
+      const aligned = Math.abs(offset) <= 2 || (atEnd && offset >= 0);
+      if (!aligned) {
+        root.__landedStable = null;
+        return false;
+      }
+      const key = `${loadedAbove}:${Math.round(scroller.scrollTop)}`;
+      if (root.__landedStable?.key !== key) {
+        root.__landedStable = { key, since: performance.now() };
+        return false;
+      }
+      return performance.now() - root.__landedStable.since >= 150;
     }, null, { timeout: 10_000 });
     const reviewTabs = await page.getByRole("tab", { name: /^Review · / }).count();
     // The files just above it have loaded and grown by now; the tests' header is still at the top.
