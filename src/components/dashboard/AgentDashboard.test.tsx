@@ -20,7 +20,7 @@ import { AppDestinations } from "@/components/layout/ProjectRail";
 const state = vi.hoisted(() => ({ sessions: [] as SessionEntry[], select: vi.fn() }));
 vi.mock("@/components/layout/SessionSidebar", () => ({ SessionSidebar: () => null }));
 vi.mock("@/components/layout/ChatListSidebar", () => ({ ChatListSidebar: () => null }));
-vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ sessions: state.sessions, loaded: true, projects: [], harnesses: [] }), selectSession: state.select, openNewSession: vi.fn() }));
+vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ sessions: state.sessions, loaded: true, projects: [], harnesses: [] }), selectSession: state.select, openNewSession: vi.fn(), openCloudVms: vi.fn() }));
 vi.mock("@/lib/summaries", () => ({ useSessionSummaries: () => ({ get: () => undefined, loading: false }) }));
 vi.mock("@/lib/cloudDashboard", () => ({ useCloudDashboard: () => [], isCloudDashboardSession: () => false }));
 vi.mock("@/lib/organizationVisibility", () => ({ useOrganizationVisibility: () => ({ visibleIds: new Set() }) }));

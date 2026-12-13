@@ -394,7 +394,7 @@ const DEFAULTS: Prefs = {
   richComposer: false,
   aiEditor: true,
   optionAsMeta: true,
-  followUps: "hold",
+  followUps: "now",
   lastProject: null,
   lastAgent: "claude",
   lastAgentChosen: false,
@@ -572,7 +572,7 @@ function load(legacyOnly = false): Prefs {
     prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
-    prefs.followUps = prefs.followUps === "now" ? "now" : "hold";
+    prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
     prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
     prefs.soundVolume = typeof prefs.soundVolume === "number" && Number.isFinite(prefs.soundVolume)

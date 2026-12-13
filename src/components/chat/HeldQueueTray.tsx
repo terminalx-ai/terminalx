@@ -267,9 +267,9 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             if (e.key === "ArrowDown" && index < count - 1) move(item.id, queue.items[index + 2]?.id ?? null);
           }}
           className={cn("group/held -mx-1.5 flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-inset ring-warning/40")}>
-          {count > 1 && !moveOff && (
-            <button type="button" aria-label={`Drag follow-up ${index + 1}`} title="Drag to reorder (Alt+Up and Alt+Down from the keyboard)" disabled={locked}
-              tabIndex={-1} draggable={!locked && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
+          {count > 1 && (
+            <button type="button" aria-label={`Drag follow-up ${index + 1}`} title={moveOff ?? "Drag to reorder (Alt+Up and Alt+Down from the keyboard)"} disabled={locked || !!moveOff}
+              tabIndex={-1} draggable={!locked && !moveOff && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
               onDragEnd={() => setDragging(null)} className="-ml-1 shrink-0 cursor-grab text-faint opacity-0 transition-opacity group-hover/held:opacity-70 focus-visible:opacity-100 disabled:pointer-events-none"><GripVertical className="size-3.5" /></button>
           )}
           {count > 1 && <span className="w-4 shrink-0 font-mono text-2xs tabular-nums text-faint">{index + 1}</span>}
