@@ -6245,6 +6245,7 @@ mod tests {
             Arc::new(Default::default()), Arc::new(Default::default()), endpoint.clone(),
         );
         let service = ControlService::headless(sink.clone(), manager, endpoint.clone(), "test".into());
+        service.execute("bots.create", json!({"role": "cto", "name": "Atlas"}), "r").unwrap();
         // What the runtime answered each frame, by its id, whether or not its sender could still read it.
         let (answered, answers) = std::sync::mpsc::channel::<(String, Value)>();
         let answered = std::sync::Mutex::new(answered);
