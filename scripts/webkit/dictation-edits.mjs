@@ -119,7 +119,7 @@ async function settled(page, field) {
 
 async function openMic(page) {
   await page.keyboard.press("Meta+Shift+D");
-  await page.getByText("Listening. Speak, then press the mic again.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
 }
 
 /** Close the mic; the recogniser finishes the last utterance as `text`. */
@@ -128,8 +128,7 @@ async function closeMic(page, text = "") {
     window.__settled = text;
   }, text);
   await page.keyboard.press("Meta+Shift+D");
-  await page.getByText(/^Listening\./).waitFor({ state: "detached" });
-  await page.getByText("Finishing…", { exact: true }).waitFor({ state: "detached" });
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="idle"]').waitFor();
 }
 
 // Select all, Cut and Undo are the engine's own editing keys, not the app's shortcuts, so they are the host's: ⌘ on a

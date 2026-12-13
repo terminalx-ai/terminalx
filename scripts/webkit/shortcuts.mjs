@@ -196,15 +196,15 @@ const fits = (layout) => ({
   await page.clock.resume();
 
   await page.keyboard.down("AltRight");
-  await page.getByText("Listening. Speak, then release the key.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
   const whileHeld = await dictation();
   await page.keyboard.up("AltRight");
-  await page.getByText("Listening. Speak, then release the key.", { exact: true }).waitFor({ state: "detached" });
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="idle"]').waitFor();
   const afterRelease = await dictation();
 
   // Another key while dictating ends it, and the release adds nothing.
   await page.keyboard.down("AltRight");
-  await page.getByText("Listening. Speak, then release the key.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
   await page.keyboard.press("KeyB");
   await page.waitForTimeout(200);
   await page.keyboard.up("AltRight");
@@ -213,7 +213,7 @@ const fits = (layout) => ({
 
   // ⇧⌘D still toggles.
   await page.keyboard.press("Meta+Shift+D");
-  await page.getByText("Listening. Speak, then press the mic again.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
   await page.keyboard.press("Meta+Shift+D");
   await page.waitForTimeout(200);
   const afterToggle = await dictation();

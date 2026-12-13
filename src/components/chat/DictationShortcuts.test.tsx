@@ -94,7 +94,7 @@ describe("holding Right Option to dictate into the composer", () => {
     render(<Composer />);
     hold(screen.getByLabelText("Message"));
     expect(startDictation).toHaveBeenCalledWith("tab-1");
-    expect(screen.getByText("Listening. Speak, then release the key.")).toBeTruthy();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
     expect(screen.getByRole("button", { name: "Stop dictating" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.keyUp(screen.getByLabelText("Message"), { key: "Alt", code: "AltRight" });
     expect(stopDictation).toHaveBeenCalledTimes(1);
@@ -144,7 +144,8 @@ describe("holding Right Option to dictate into the composer", () => {
     render(<Composer />);
     fireEvent.keyDown(document.body, { key: "D", code: "KeyD", ctrlKey: true, shiftKey: true });
     expect(startDictation).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Listening. Speak, then press the mic again.")).toBeTruthy();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop dictating" }).getAttribute("aria-pressed")).toBe("true");
     hold();
     fireEvent.keyUp(document.body, { key: "Alt", code: "AltRight" });
     expect(stopDictation).not.toHaveBeenCalled();

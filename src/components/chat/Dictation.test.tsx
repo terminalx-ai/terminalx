@@ -118,7 +118,10 @@ describe("dictating into a composer", () => {
 
     await send({ kind: "error", message, settings });
 
-    expect(screen.getByText(message)).toBeTruthy();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(message);
+    expect(alert.className).toContain("bg-popover");
+    expect(alert.className).not.toContain("bg-destructive/");
     fireEvent.click(screen.getByRole("button", { name: /Open System Settings/i }));
     expect(openUrl).toHaveBeenCalledWith(url);
   });
@@ -317,7 +320,7 @@ describe("the reader's own edits while dictating (#428)", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "mic" }));
     });
-    expect(screen.getByText("Finishing…")).toBeTruthy();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
     await erase(0, 13);
     await send({ kind: "final", text: "Fix the build.", segment: 0 }, { kind: "stopped" });
     expect(box().value).toBe("");
@@ -427,16 +430,16 @@ describe("a local model's words in the composer (#754)", () => {
     await send({ kind: "transcribing" });
   }
 
-  it("shows each streamed partial while the listening row is up, then settles on the final without repeating a word", async () => {
+  it("streams each partial directly into the composer without a status banner above it, then settles on the final", async () => {
     await open();
     await listen(true);
     for (const raw of STREAMED) {
       await send(partial(raw));
       expect(box().value).toBe(raw);
-      expect(screen.getByText("Listening. Speak, then press the mic again.")).toBeTruthy();
+      expect(screen.queryByTestId("dictation-status")).toBeNull();
     }
     await stop();
-    expect(screen.getByText("Finishing…")).toBeTruthy();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
     expect(box().value).toBe(STREAMED[2]);
     await send(final(FINAL), { kind: "stopped" });
     expect(box().value).toBe(FINAL);
@@ -470,24 +473,23 @@ describe("a local model's words in the composer (#754)", () => {
     expect(box().value).toBe("Notes: then write the unit tests for it.");
   });
 
-  it("says words appear when you stop for a model that cannot stream, and still delivers its final", async () => {
+  it("still delivers the final without a status banner for a model that cannot stream", async () => {
     await open("Notes:");
     await listen(false);
-    expect(screen.getByText("Listening. Words appear when you stop.")).toBeTruthy();
-    expect(screen.queryByText("Listening. Speak, then press the mic again.")).toBeNull();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
     expect(box().value).toBe("Notes:");
     await stop();
-    expect(screen.getByText("Finishing…")).toBeTruthy();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
     await send(final(FINAL), { kind: "stopped" });
     expect(box().value).toBe(`Notes: ${FINAL}`);
   });
 
-  it("says so when the stream breaks part way, and the whole recording's final replaces what had streamed", async () => {
+  it("handles a mid-stream fallback cleanly, and the whole recording's final replaces what had streamed", async () => {
     await open();
     await listen(true);
     await send(partial(STREAMED[0]));
     await send({ kind: "listening", live: false });
-    expect(screen.getByText("Listening. Words appear when you stop.")).toBeTruthy();
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
     expect(box().value).toBe(STREAMED[0]);
     await stop();
     await send(final(FINAL), { kind: "stopped" });
@@ -510,6 +512,8 @@ describe("a local model's words in the composer (#754)", () => {
     await stop();
     await send(final("Fix the build."), { kind: "stopped" });
     await listen(true);
-    expect(screen.getByText("Listening. Speak, then press the mic again.")).toBeTruthy();
+    await send(partial("Second run"));
+    expect(box().value).toBe("Fix the build. Second run");
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
   });
 });

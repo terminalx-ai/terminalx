@@ -73,7 +73,7 @@ async function settled(page, field) {
 {
   const { page, field } = await sessionComposer();
   await page.keyboard.down("AltRight");
-  await page.getByText("Listening. Speak, then release the key.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
   await hear(page, "Fix the build");
   const dictated = await settled(page, field);
   await page.evaluate(() => {
@@ -82,8 +82,7 @@ async function settled(page, field) {
   // Option+Backspace: the word before the caret.
   await page.keyboard.press("Backspace");
   await page.keyboard.up("AltRight");
-  await page.getByText(/^Listening\./).waitFor({ state: "detached" });
-  await page.getByText("Finishing…", { exact: true }).waitFor({ state: "detached" });
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="idle"]').waitFor();
   const afterDelete = await settled(page, field);
   failed += report(
     "a key pressed while holding Right Option to talk",
