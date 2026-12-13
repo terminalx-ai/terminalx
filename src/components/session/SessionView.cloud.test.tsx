@@ -504,6 +504,15 @@ describe("cloud desktop center tab", () => {
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 
+  it("shows Desktop when the connected runtime advertises cloud-desktop/1 even without org phase2 readiness", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = {};
+    runtime.pendingDesktopOpen = true;
+    await openConnected();
+    expect(screen.getByRole("tab", { name: "Desktop" })).toBeTruthy();
+    expect(screen.getByTestId("cloud-desktop-side-by-side-btn")).toBeTruthy();
+  });
+
   it("keeps the pending Desktop stream across center-tab switches", async () => {
     mocks.privacyReady = true;
     mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
@@ -570,6 +579,40 @@ describe("cloud desktop center tab", () => {
     expect(pane.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
     fireEvent.click(desktop);
     expect(screen.getByTestId("cloud-desktop")).toBe(pane);
+  });
+
+  it("opens Cloud Desktop side-by-side beside active chat and keeps only one VNC stream across Expand and Side-by-side switches", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
+    runtime.pendingDesktopOpen = true;
+    await openConnected();
+
+    // Wait for the cloud right panel to be mounted with its fileSource.
+    await screen.findByTestId("right-panel-new-tab-hub");
+    expect(screen.queryByTestId("cloud-desktop")).toBeNull();
+
+    // Open live Desktop side-by-side beside the active chat.
+    fireEvent.click(screen.getByTestId("cloud-desktop-side-by-side-btn"));
+    expect(screen.getByTestId("panel-core-tab-computer").textContent).toBe("Desktop");
+    expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
+    await waitFor(() => expect(runtime.methods("desktop.open")).toHaveLength(1));
+    expect(screen.getAllByTestId("cloud-desktop")).toHaveLength(1);
+    expect(screen.getAllByTestId("fixture-desktop-vnc")).toHaveLength(1);
+
+    // Expand from Right Panel to full-canvas Desktop tab: only one CloudDesktopPane stays mounted.
+    fireEvent.click(screen.getByTestId("cloud-desktop-expand-toggle"));
+    expect(screen.getByTestId("cloud-desktop-expanded-notice")).toBeTruthy();
+    expect(screen.getAllByTestId("cloud-desktop")).toHaveLength(1);
+    expect(screen.getAllByTestId("fixture-desktop-vnc")).toHaveLength(1);
+    await waitFor(() => expect(runtime.methods("desktop.open")).toHaveLength(2));
+
+    // Switch back to Side-by-side from the full-canvas control bar: center unmounts and Right Panel mounts one stream.
+    fireEvent.click(screen.getByTestId("cloud-desktop-expand-toggle"));
+    expect(screen.queryByTestId("cloud-desktop-expanded-notice")).toBeNull();
+    expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
+    expect(screen.getAllByTestId("cloud-desktop")).toHaveLength(1);
+    expect(screen.getAllByTestId("fixture-desktop-vnc")).toHaveLength(1);
+    await waitFor(() => expect(runtime.methods("desktop.open")).toHaveLength(3));
   });
 });
 

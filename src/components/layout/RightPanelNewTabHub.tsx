@@ -232,6 +232,7 @@ export interface RightPanelNewTabHubProps {
   hasPorts: boolean;
   portsCount: number;
   hasComputer: boolean;
+  isCloudDesktop?: boolean;
   hasTerminals: boolean;
   canOpenLocalShell?: boolean;
   showLegacyBottomDock?: boolean;
@@ -337,6 +338,7 @@ export function RightPanelNewTabHub({
   hasPorts,
   portsCount,
   hasComputer,
+  isCloudDesktop = false,
   hasTerminals,
   canOpenLocalShell = false,
   showLegacyBottomDock = false,
@@ -406,6 +408,16 @@ export function RightPanelNewTabHub({
           shortcut: "panel.files",
           onSelect: () => onOpenCoreTab("files"),
         },
+        ...(hasComputer && isCloudDesktop
+          ? [{
+              id: "computer",
+              testId: "hub-open-computer",
+              label: "Desktop",
+              keywords: "computer desktop vm screen browser vnc",
+              icon: Monitor,
+              onSelect: () => onOpenCoreTab("computer"),
+            }]
+          : []),
         {
           id: "terminal",
           testId: "hub-open-terminal",
@@ -462,7 +474,7 @@ export function RightPanelNewTabHub({
       ];
       return items;
     },
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
   const secondaryActions = useMemo<LauncherActionRow[]>(() => {
@@ -514,7 +526,7 @@ export function RightPanelNewTabHub({
         onSelect: () => onOpenCoreTab("ports"),
       });
     }
-    if (hasComputer) {
+    if (hasComputer && !isCloudDesktop) {
       items.push({
         id: "computer",
         testId: "hub-open-computer",
@@ -526,7 +538,7 @@ export function RightPanelNewTabHub({
       });
     }
     return items;
-  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, onOpenCoreTab, onOpenHubTab]);
+  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, isCloudDesktop, onOpenCoreTab, onOpenHubTab]);
 
   const visibleActions = useMemo(() => {
     if (!normalizedQuery) return primaryActions;

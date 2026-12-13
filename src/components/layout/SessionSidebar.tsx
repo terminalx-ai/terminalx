@@ -1,6 +1,7 @@
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
 import { pinwheelForStatus, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
-import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
+import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
+import { botChatTitle } from "@/components/bots/BotChatRow";
 import { thisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
@@ -43,7 +44,7 @@ import {
 import { openSessionShare } from "@/lib/localSharing";
 import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
-import { listedUnderBot } from "@/lib/botChats";
+import { listedUnderBot, type BotSessionSource } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { hasEscapeOverlay, registerHotkey, useShortcutKeys } from "@/lib/hotkeys";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -529,7 +530,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
   const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].filter((button) => {
     if (button.tabIndex < 0) return false;
     if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading'], [data-testid='machines-heading']")) return false;
-    if (button.getAttribute("data-testid") === "lead-fold") return false;
+    if (button.getAttribute("data-testid") === "lead-fold" || button.getAttribute("data-testid") === "bot-fold") return false;
     // Skip trailing project collapse buttons (the project name button already participates).
     if (button.querySelector("[data-testid='project-fold']")) return false;
     return true;
@@ -779,7 +780,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
           />
         ) : (
         <>
-        {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
+        {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading
           label={hasSections ? "Sections" : groupBy === "repo" ? "Repos" : groupBy === "environment" ? "Environments" : "Projects"}
@@ -2465,6 +2466,7 @@ export function ConversationRow({
   linkTo,
   inArchive = false,
   worker = false,
+  botBadge = null,
 }: {
   session: SessionEntry;
   sortId?: string;
@@ -2493,6 +2495,8 @@ export function ConversationRow({
   inArchive?: boolean;
   /** Drawn under its lead (PRO-281): named by its piece, marked by its piece's state, with its model's tier. */
   worker?: boolean;
+  /** Compact bot-name badge + source icon when a bot session appears inside unified StatusGroups (SuperDesign 45.09). */
+  botBadge?: { name: string; roleTemplateId: string; source: BotSessionSource } | null;
 }) {
   const sort = useSidebarSortable(sortId);
   const visibility = useSidebarVisibility();
@@ -2517,7 +2521,11 @@ export function ConversationRow({
   if (family) named = "title";
   const statusDescriptionId = useId();
   // A row under its lead goes by its piece, else its session's own title: never its tab's, the brief's first line (PRO-364).
-  const title = worker ? workerTitle(session, found) : conversationTitle(session);
+  const title = worker
+    ? workerTitle(session, found)
+    : session.bot
+      ? botChatTitle(session, !!session.bot.home)
+      : conversationTitle(session);
   const draft = useSessionDraft(peers);
   const unread = peers.some(isUnread) || (folded && !!summary?.unread);
   // The sessions the row stands for, picked as one for the bulk bar (#718).
@@ -2632,6 +2640,20 @@ export function ConversationRow({
               <span id={statusDescriptionId} hidden>{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground")}>{title}</span>
+              {botBadge && (
+                <span
+                  data-testid="row-bot-badge"
+                  data-bot-source={botBadge.source}
+                  title={`${botBadge.name} · ${botSourceLabel(botBadge.source)}`}
+                  className={cn(
+                    "inline-flex max-w-[110px] shrink-0 items-center gap-1 rounded-full bg-surface-subtle px-1.5 py-0.5 text-2xs font-medium text-muted-foreground ring-1 ring-inset ring-hairline",
+                    yieldsToRowActions,
+                  )}
+                >
+                  <BotSourceIcon source={botBadge.source} className="size-2.5 shrink-0" />
+                  <span className="truncate">{botBadge.name}</span>
+                </span>
+              )}
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
               {statusPill && (
@@ -2702,7 +2724,7 @@ export function ConversationRow({
             {visibility.showDraftPreview && <DraftPreview text={draft} />}
           </button>)}
           <RowActions open={menu.open}>
-            <ArchiveRowButton session={session} title={title} />
+            {!session.bot?.home && <ArchiveRowButton session={session} title={title} />}
             {session.archived && <UnarchiveButton session={session} title={title} />}
             {inArchive && session.archived && <DeleteArchivedButton session={session} title={title} />}
             <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -2713,10 +2735,10 @@ export function ConversationRow({
           </RowActions>
         </div>
         </ContextMenuTrigger>
-        <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} />
+        <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </AsyncContextMenu>
         <DropdownMenuContent align="end" className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
-          <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} />
+          <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>
       {family && leadExpanded && family.rows.length > 0 && (

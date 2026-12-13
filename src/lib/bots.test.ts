@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     resume: vi.fn(),
     pauseAll: vi.fn(),
     resumeAll: vi.fn(),
+    dismissResume: vi.fn(),
     roleRead: vi.fn(),
     roleWrite: vi.fn(),
   },
@@ -37,7 +38,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const { hasRoleDraft, keepRoleDraft, resetRoleDraftsForTests } = await import("./botMemory");
-const { bootBots, shutBots, getBotStore, createBot, updateBot, deleteBot, pauseBot, resumeBot, pauseAllBots, resumeAllBots, loadBotTemplates, resetBotsForTests } = await import("./bots");
+const { bootBots, shutBots, getBotStore, createBot, updateBot, deleteBot, pauseBot, resumeBot, dismissResume, pauseAllBots, resumeAllBots, loadBotTemplates, resetBotsForTests } = await import("./bots");
 
 const bot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({
   id, slug: name.toLowerCase(), name, roleTitle: "CTO", roleTemplateId: "cto", harness: "claude", model: "", access: "full", runsOn: "thisMac",
@@ -160,12 +161,17 @@ describe("the bots' store (PRO-466)", () => {
     mocks.api.pause.mockResolvedValue(bot("1", "Kestrel", { paused }));
     await pauseBot("1");
     expect(getBotStore().bots[0].paused).toEqual(paused);
+    mocks.api.dismissResume.mockResolvedValue(bot("1", "Kestrel", { paused }));
+    await dismissResume("1");
+    expect(mocks.api.dismissResume).toHaveBeenCalledWith("1");
+    expect(getBotStore().bots[0].resumeRequest).toBeUndefined();
     mocks.api.resume.mockResolvedValue(bot("1", "Kestrel"));
     await resumeBot("1");
     expect(getBotStore().bots[0].paused).toBeUndefined();
 
-    mocks.api.create.mockResolvedValue(bot("2", "Iris"));
-    await createBot("ux-designer", "Iris");
+    mocks.api.create.mockResolvedValue(bot("2", "Iris", { access: "askOutward" }));
+    await createBot("ux-designer", "Iris", { access: "askOutward", harness: "codex" });
+    expect(mocks.api.create).toHaveBeenCalledWith("ux-designer", "Iris", { access: "askOutward", harness: "codex" });
     mocks.api.pauseAll.mockResolvedValue(listOf(6, [bot("1", "Kestrel", { paused }), bot("2", "Iris", { paused })]));
     expect(await pauseAllBots()).toHaveLength(2);
     expect(getBotStore().bots.every((value) => value.paused)).toBe(true);

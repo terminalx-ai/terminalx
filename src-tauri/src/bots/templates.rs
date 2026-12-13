@@ -40,6 +40,8 @@ pub struct RoleTemplate {
     pub role: &'static str,
     pub skills: &'static [&'static str],
     pub duties: Vec<TemplateDuty>,
+    /// Default access level recommended when hiring this role.
+    pub recommended_access: crate::bots::BotAccess,
 }
 
 fn duty(id: &'static str, title: &'static str, description: &'static str, wake: DutyWake) -> TemplateDuty {
@@ -64,6 +66,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("take-problems", "Take problems from the other bots", "Receive a failure or a question from another bot and decide what it needs.", DutyWake::Bot),
                 duty("review-plans", "Review plans", "Review a pull request's plan and scope when it opens.", DutyWake::Github { event: "pull_request.opened" }),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
         RoleTemplate {
             id: "chief-of-staff",
@@ -76,6 +79,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("chase-quiet-work", "Chase quiet work", "Each weekday afternoon, ask after work that has gone quiet.", schedule("0 15 * * 1-5")),
                 duty("file-requests", "File requests", "Turn a request you send into an issue with a goal and a done condition.", DutyWake::Message),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
         RoleTemplate {
             id: "ux-designer",
@@ -87,6 +91,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("review-interface-changes", "Review interface changes", "Compare a pull request's screens with the designs when it opens.", DutyWake::Github { event: "pull_request.opened" }),
                 duty("layout-sweep", "Layout sweep", "Once a week, look through the app for jumbled, overlapping or clipped interface.", schedule("0 10 * * 1")),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
         RoleTemplate {
             id: "qa-engineer",
@@ -99,6 +104,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("reproduce-bugs", "Reproduce bugs", "Try to reproduce a new bug report and add the steps.", DutyWake::Linear { event: "issue.created" }),
                 duty("nightly-regression", "Nightly regression", "Each night, run the regression checks on the default branch.", schedule("0 2 * * *")),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
         RoleTemplate {
             id: "release-manager",
@@ -110,6 +116,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("release-readiness", "Release readiness", "Once a week, list what has merged since the last release and what is still open.", schedule("0 10 * * 4")),
                 duty("after-release-watch", "After-release watch", "When a release is published, watch for breakage and report it.", DutyWake::Github { event: "release.published" }),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
         RoleTemplate {
             id: "docs-writer",
@@ -121,6 +128,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("docs-for-merged-changes", "Docs for merged changes", "When a pull request merges, update the docs its change touches.", DutyWake::Github { event: "pull_request.merged" }),
                 duty("stale-docs-sweep", "Stale docs sweep", "Once a week, look for documentation that no longer matches the code.", schedule("0 11 * * 3")),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
         RoleTemplate {
             id: "security-auditor",
@@ -132,6 +140,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("audit-pull-requests", "Audit pull requests", "Read a pull request for security problems when it opens.", DutyWake::Github { event: "pull_request.opened" }),
                 duty("dependency-audit", "Dependency audit", "Once a week, read dependency changes and known advisories.", schedule("0 9 * * 1")),
             ],
+            recommended_access: crate::bots::BotAccess::ReadReport,
         },
         RoleTemplate {
             id: "watcher",
@@ -144,6 +153,7 @@ pub fn all() -> Vec<RoleTemplate> {
                 duty("watch-pull-requests", "Watch pull requests", "Every half hour, look for pull requests that are waiting, conflicting or forgotten.", schedule("*/30 * * * *")),
                 duty("watch-stalled-sessions", "Watch stalled sessions", "Every quarter hour, look for runs and sessions that have stopped moving.", schedule("*/15 * * * *")),
             ],
+            recommended_access: crate::bots::BotAccess::Full,
         },
     ]
 }
@@ -183,7 +193,9 @@ mod tests {
             let value = serde_json::to_value(&template).unwrap();
             let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
             keys.sort_unstable();
-            assert_eq!(keys, ["description", "duties", "id", "role", "skills", "title"], "{}", template.id);
+            assert_eq!(keys, ["description", "duties", "id", "recommendedAccess", "role", "skills", "title"], "{}", template.id);
+            let expected_access = if template.id == "security-auditor" { crate::bots::BotAccess::ReadReport } else { crate::bots::BotAccess::Full };
+            assert_eq!(template.recommended_access, expected_access, "{}", template.id);
             for duty in value["duties"].as_array().unwrap() {
                 let mut keys: Vec<&str> = duty.as_object().unwrap().keys().map(String::as_str).collect();
                 keys.sort_unstable();

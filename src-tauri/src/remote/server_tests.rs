@@ -1818,7 +1818,7 @@ fn genuine_blank_session_still_initializes_its_own_root() {
 
 #[test]
 fn the_desktops_native_codex_setting_reaches_a_workspace_session_under_a_macs_rules() {
-    use crate::store::index::AgentTransport::{ExperimentalCodexStdio as Native, Pty};
+    use crate::store::index::AgentTransport::{ExperimentalCodexStdio as Native, Pty, StructuredStdio};
     let _home = crate::store::temp_home();
     let mut f = fixture();
     let manager = SessionManager::new(
@@ -1833,10 +1833,18 @@ fn the_desktops_native_codex_setting_reaches_a_workspace_session_under_a_macs_ru
     };
     let issue = json!({"provider":"github","id":"1","identifier":"#1","title":"Fix it","url":"https://github.com/acme/api/issues/1"});
     assert_eq!(transport(json!({"agent":"codex","nativeCodex":true})), Native);
-    assert_eq!(transport(json!({"agent":"codex"})), Pty, "the setting off, or an older desktop");
-    assert_eq!(transport(json!({"agent":"codex","mode":"manual","nativeCodex":true})), Pty, "Ask every time");
-    assert_eq!(transport(json!({"agent":"claude","nativeCodex":true})), Pty);
+    assert_eq!(transport(json!({"agent":"codex"})), StructuredStdio, "interactive cloud sessions default to structured stdio");
+    assert_eq!(transport(json!({"agent":"codex","mode":"manual","nativeCodex":true})), StructuredStdio, "Ask every time uses structured stdio");
+    assert_eq!(transport(json!({"agent":"claude","nativeCodex":true})), StructuredStdio);
     assert_eq!(transport(json!({"agent":"codex","nativeCodex":true,"issue":issue,"pipeline":false})), Pty, "an issue's session");
+
+    // Opting into legacy PTY agent mode restores PTY defaults when nativeCodex is off.
+    let mut settings = crate::store::settings::load();
+    settings.experimental.experimental_legacy_pty_agent = true;
+    crate::store::settings::save(&settings).unwrap();
+    assert_eq!(transport(json!({"agent":"codex"})), Pty, "legacy PTY opt-out");
+    assert_eq!(transport(json!({"agent":"codex","mode":"manual","nativeCodex":true})), Pty, "Ask every time under legacy PTY opt-out");
+    assert_eq!(transport(json!({"agent":"claude","nativeCodex":true})), Pty, "Claude under legacy PTY opt-out");
 }
 
 #[tokio::test(flavor = "multi_thread")]

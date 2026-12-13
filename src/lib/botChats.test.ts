@@ -1,9 +1,30 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import { renderHook, waitFor } from "@testing-library/react";
+import type { Automation } from "@/types/automations";
+import type { Bot } from "@/types/bots";
 import type { SessionEntry } from "@/types/session";
 
-vi.mock("@/lib/api", () => ({ botsApi: { homeChat: vi.fn(), newChat: vi.fn() } }));
+const spentTodayMock = vi.fn();
+vi.mock("@/lib/api", () => ({ botsApi: { homeChat: vi.fn(), newChat: vi.fn(), spentToday: spentTodayMock } }));
 
-const { actingBotOf, botAfterChatClosed, botChats, botOf, botPlaces, botViewFor, chatPlace, chatSource, listedUnderBot, spentTodayLabel, usageKey } = await import("./botChats");
+const {
+  actingBotOf,
+  allBotSessions,
+  botAfterChatClosed,
+  botChats,
+  botLastActive,
+  botOf,
+  botPlaces,
+  botSessionSource,
+  botViewFor,
+  chatPlace,
+  chatSource,
+  listedUnderBot,
+  spentTodayLabel,
+  usageKey,
+  useFleetSpend,
+} = await import("./botChats");
 
 const session = (id: string, extra: Partial<SessionEntry> = {}): SessionEntry => ({
   id, kind: "quick", projectPath: `/scratch/${id}`, cwd: "/bots/b1", title: id, created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z",
@@ -135,5 +156,77 @@ describe("the place a bot's chat works in (PRO-483)", () => {
     expect(chatPlace(session("c", { bot: { id: "b1" } }), bot)).toBe("acme");
     // A place the bot no longer works in is none: the chat keeps only what goes with the bot.
     expect(chatPlace(session("d", { bot: { id: "b1", org: "kestrel" } }), bot)).toBeNull();
+  });
+});
+
+describe("multi-session & fleet helpers", () => {
+  const tab = (status: "idle" | "in_progress" | "completed" | "waiting", costUsd?: number) => ({
+    id: `t-${status}`,
+    harness: "claude",
+    model: "",
+    permissionMode: "plan",
+    status,
+    created: "",
+    modified: "",
+    usage: costUsd !== undefined ? { models: [{ model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd }], updated: "" } : undefined,
+  });
+
+  it("derives botSessionSource from bot, channel, duty, and handoff metadata/title", () => {
+    expect(botSessionSource(session("h", { bot: { id: "b1", home: true } }))).toBe("home");
+    expect(botSessionSource(session("s", { bot: { id: "b1" }, botChannel: { kind: "slack", label: "#eng", url: "" } }))).toBe("slack");
+    expect(botSessionSource(session("t", { bot: { id: "b1" }, botChannel: { kind: "telegram", label: "Ops", url: "" } }))).toBe("telegram");
+    expect(botSessionSource(session("g", { bot: { id: "b1" }, botChannel: { kind: "github", label: "org/repo#1", url: "" } }))).toBe("github");
+    expect(botSessionSource(session("l", { bot: { id: "b1" }, botChannel: { kind: "linear", label: "PRO-1", url: "" } }))).toBe("linear");
+    expect(botSessionSource(session("d", { bot: { id: "b1" }, botDuty: { id: "d1" } }))).toBe("duty");
+    expect(botSessionSource(session("ho1", { bot: { id: "b1" }, title: "Hand-off from Atlas: Audit keys" }))).toBe("handoff");
+    expect(botSessionSource(session("ho2", { bot: { id: "b1" }, title: "From your item hand-off: Rotate keys" }))).toBe("handoff");
+    expect(botSessionSource(session("c", { bot: { id: "b1" }, title: "Chat with Sentry" }))).toBe("chat");
+  });
+
+  it("computes botLastActive across active sessions and duties, ignoring other bots and archived sessions", () => {
+    const s1 = session("s1", { bot: { id: "b1" }, created: "2026-11-20T08:00:00Z", modified: "2026-11-20T09:00:00Z" });
+    const s2 = session("s2", { botStarted: { id: "b1" }, created: "2026-11-20T10:00:00Z", modified: "" });
+    const archived = session("arch", { bot: { id: "b1" }, archived: true, modified: "2026-11-20T23:00:00Z" });
+    const other = session("other", { bot: { id: "b2" }, modified: "2026-11-20T22:00:00Z" });
+    const d1 = { id: "d1", bot: { id: "b1", reportsTo: "terminalx" }, lastRunAt: "2026-11-20T12:30:00Z" } as Automation;
+    const d2 = { id: "d2", bot: { id: "b2", reportsTo: "terminalx" }, lastRunAt: "2026-11-20T19:00:00Z" } as Automation;
+
+    expect(botLastActive([s1, s2, archived, other], [d1, d2], "b1")).toBe("2026-11-20T12:30:00Z");
+    expect(botLastActive([s1, s2, archived, other], [], "b1")).toBe("2026-11-20T10:00:00Z");
+    expect(botLastActive([archived, other], [d2], "b1")).toBeNull();
+  });
+
+  it("sorts allBotSessions by urgency (waiting -> in_progress -> home -> others) then recency", () => {
+    const idleOld = session("idle-old", { bot: { id: "b1" }, modified: "2026-11-20T08:00:00Z", tabs: [tab("idle")] as never });
+    const idleNew = session("idle-new", { bot: { id: "b1" }, modified: "2026-11-20T11:00:00Z", tabs: [tab("idle")] as never });
+    const home = session("home", { bot: { id: "b1", home: true }, modified: "2026-11-20T07:00:00Z", tabs: [tab("idle")] as never });
+    const workingDuty = session("duty-work", { bot: { id: "b1" }, botDuty: { id: "d1" }, modified: "2026-11-20T09:00:00Z", tabs: [tab("in_progress")] as never });
+    const waitingSlack = session("slack-wait", { bot: { id: "b1" }, botChannel: { kind: "slack", label: "#ops", url: "" }, modified: "2026-11-20T06:00:00Z", tabs: [tab("waiting")] as never });
+    const started = session("started", { botStarted: { id: "b1" }, modified: "2026-11-20T12:00:00Z", tabs: [tab("idle")] as never });
+    const archived = session("archived", { bot: { id: "b1" }, archived: true, modified: "2026-11-20T15:00:00Z", tabs: [tab("waiting")] as never });
+
+    const ordered = allBotSessions([idleOld, started, archived, home, workingDuty, idleNew, waitingSlack], "b1");
+    expect(ordered.map((entry) => entry.id)).toEqual(["slack-wait", "duty-work", "home", "started", "idle-new", "idle-old"]);
+  });
+
+  it("fetches live fleet spend per bot and refreshes when usageKey changes", async () => {
+    spentTodayMock.mockReset();
+    spentTodayMock.mockImplementation(async (id: string) => ({ usd: id === "b1" ? 1.25 : 2.5, day: "2026-11-20" }));
+    const bots = [{ id: "b1" }, { id: "b2" }] as Bot[];
+    const initialSessions = [session("s1", { bot: { id: "b1" }, tabs: [tab("idle", 1.25)] as never })];
+
+    const { result, rerender } = renderHook(({ sessions }) => useFleetSpend(bots, sessions), {
+      initialProps: { sessions: initialSessions },
+    });
+
+    await waitFor(() => expect(result.current.total).toBeCloseTo(3.75));
+    expect(result.current.byBot).toEqual({ b1: 1.25, b2: 2.5 });
+
+    spentTodayMock.mockImplementation(async (id: string) => ({ usd: id === "b1" ? 2.0 : 2.5, day: "2026-11-20" }));
+    const nextSessions = [session("s1", { bot: { id: "b1" }, tabs: [tab("idle", 2.0)] as never })];
+    rerender({ sessions: nextSessions });
+
+    await waitFor(() => expect(result.current.total).toBeCloseTo(4.5));
+    expect(result.current.byBot).toEqual({ b1: 2.0, b2: 2.5 });
   });
 });

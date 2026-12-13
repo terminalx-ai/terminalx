@@ -1,7 +1,7 @@
 import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { thisComputer } from "@/lib/platform";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { archiveSession, conversationTitle, deleteSession, renameConversation, selectCloudWorkspace, setActiveTab, setShowArchived } from "@/lib/sessions";
+import { archiveSession, conversationTitle, deleteSession, openCloudVms, renameConversation, selectCloudWorkspace, setActiveTab, setShowArchived } from "@/lib/sessions";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -1060,6 +1060,15 @@ export function CommandPalette({
           run: () => Promise.resolve(action.run()).then(() => {}, (cause) => console.error("add project failed", cause)),
         }, ["add project new open clone create folder repository github quick start"]),
       ),
+      indexPaletteItem({
+        id: "command:cloud-vms",
+        group: "commands" as const,
+        primary: "Open Cloud VMs",
+        secondary: "Manage cloud workspaces and open live interactive Linux desktops",
+        recentAt: 2,
+        icon: Cloud,
+        run: () => openCloudVms(),
+      }, ["cloud vm desktop browser novnc multiplayer fleet"]),
       // Narrows the palette to cloud sessions (by kind, not by the word "cloud"). Choosing one only selects it.
       ...(cloud.live
         ? [indexPaletteItem({ id: "command:cloud-go", group: "commands" as const, primary: "Go to cloud session…", secondary: "List the sessions in your organizations' cloud workspaces", recentAt: 1, icon: Cloud, keepOpen: true, run: () => { setScope("cloud"); setQuery(""); setSelected(0); } }, ["cloud workspace session open"])]

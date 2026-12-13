@@ -56,7 +56,7 @@ const { sessionStore } = vi.hoisted(() => ({
     selectedSessionId: null,
     selectedAutomationId: null as string | null,
     selectedCloudWorkspace: null as string | null,
-    view: "new" as "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "skills",
+    view: "new" as "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "skills" | "cloud",
     showArchived: false,
     selectedProject: "/repo" as string | null,
     workspaces: {
@@ -128,6 +128,7 @@ vi.mock("@/components/machines/MachineMain", () => ({ MachineMain: ({ machineKey
 vi.mock("@/components/machines/MachineSessionHost", () => ({ MachineSessionHost: ({ sessionKey }: { sessionKey: string }) => <div data-testid="machine-session" data-key={sessionKey} /> }));
 vi.mock("@/components/session/CloudSessionHost", () => ({ CloudSessionHost: ({ sessionKey }: { sessionKey: string }) => <div data-testid="cloud-session" data-key={sessionKey} /> }));
 vi.mock("@/components/cloud/CloudWorkspaceMain", () => ({ CloudWorkspaceMain: ({ workspaceKey }: { workspaceKey: string }) => <main data-testid="cloud-workspace-main" data-key={workspaceKey} /> }));
+vi.mock("@/components/cloud/CloudVmsView", () => ({ CloudVmsView: () => <div data-testid="cloud-vms-view" /> }));
 vi.mock("@/lib/orchestration", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/orchestration")>()),
   showRunView: runShortcut.showRunView,
@@ -684,6 +685,30 @@ describe("a bot's view (PRO-468)", () => {
     expect(screen.queryByTestId("session")).toBeNull();
   });
 
+  it("renders BotView on the exact non-home child session selected from the bot sidebar tree", async () => {
+    const slackChat = {
+      id: "slack-1",
+      kind: "quick",
+      projectPath: "/scratch/slack-1",
+      cwd: "/bots/b1",
+      title: "Investigate deploy flake",
+      tabs: [],
+      activeTab: null,
+      bot: { id: "b1" },
+      botChannel: { kind: "slack", label: "#eng-ops", url: "https://slack.example/eng-ops" },
+    };
+    runShortcut.bots = true;
+    botStore.listed = [{ id: "b1" }];
+    sessionStore.sessions = [home as never, slackChat as never];
+    sessionStore.selectedSessionId = "slack-1" as never;
+    sessionStore.view = "welcome";
+    render(<AppShell />);
+    const bot = await screen.findByTestId("bot-view");
+    expect(bot.getAttribute("data-bot")).toBe("b1");
+    expect(bot.getAttribute("data-chat")).toBe("slack-1");
+    expect(screen.queryByTestId("session")).toBeNull();
+  });
+
   it("opens a bot's view on its home chat from openBot", async () => {
     runShortcut.bots = true;
     botStore.listed = [{ id: "b1" }];
@@ -1132,4 +1157,14 @@ describe("the star reminder", () => {
     expect(slot.closest("[data-inset-sheet]")).toBeNull();
     expect(slot.closest(".absolute, .fixed")).toBeNull();
   });
+});
+
+it("routes view === 'cloud' to CloudVmsView with a quiet titlebar", async () => {
+  sessionStore.view = "cloud";
+  sessionStore.selectedSessionId = null;
+  sessionStore.selectedCloudWorkspace = null;
+  const { container } = render(<AppShell />);
+  expect(await screen.findByTestId("cloud-vms-view")).toBeTruthy();
+  const header = container.querySelector("main header");
+  expect(header?.textContent).not.toContain("New session");
 });

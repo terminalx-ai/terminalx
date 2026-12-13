@@ -418,82 +418,59 @@ export function useDictationShortcuts(dictation: Dictation, enabled = true) {
  * What the listening row says. A model that gives no live words says so, so
  * an empty composer reads as "not yet" rather than "not heard".
  */
-function listeningLabel(state: DictationState, held: boolean): string {
-  if (state.phase === "starting") return "Opening the microphone…";
-  if (state.phase === "finishing") return "Finishing…";
-  if (state.live === false) return held ? "Listening. Words appear when you release the key." : "Listening. Words appear when you stop.";
-  return held ? "Listening. Speak, then release the key." : "Listening. Speak, then press the mic again.";
-}
-
 /** What the Rust side says in place of the key, which only this side knows (it can be rebound). */
 const DICTATION_SHORTCUT = "the dictation shortcut";
 
-/** The error row and the listening row, above the composer box. */
+/** Error banner above the composer box, rendered on an opaque surface so it never interferes with the chat behind it. */
 export function DictationStatus({ dictation }: { dictation: Dictation }) {
-  const { state, dictating } = dictation;
+  const { state } = dictation;
   // A key to press again, so the chord rather than a key held to talk.
   const chord = useKeymap()["composer.dictate"].find((binding) => bindingKind(binding) !== "hold");
   const shortcut = chord ? joinKeycaps(keycaps(chord)) : "";
   const message = state.error && shortcut ? state.error.replace(DICTATION_SHORTCUT, shortcut) : state.error;
-  return (
-    <>
-      {state.error && state.target === null && state.settings === "microphone" && (
-        // A narrow composer puts the actions under the words rather than squeezing them into a column. Neither asks for
-        // more than the row has: in a composer under about 200px (760px window at 150% zoom) the words take the row's
-        // width and the button's label shortens, where a fixed minimum pushed both through the row's edge.
-        // In a composer under 24rem, where the actions always stand under the words, the row is a column instead, and in
-        // a chat too short for it and the composer (760×600 at 150% zoom) it shrinks: the words scroll, the actions stay.
-        <div role="alert" data-dictation-error className="mb-2 flex min-h-0 flex-wrap items-start gap-x-2.5 gap-y-2 rounded-lg border border-destructive/35 bg-destructive/[0.07] px-3 py-2.5 @max-[24rem]:flex-col @max-[24rem]:flex-nowrap @max-[24rem]:items-stretch @max-[24rem]:gap-y-1.5 @max-[24rem]:py-2">
-          {/* The icon and the words, as one: where they meet the actions on one row is where they did when they were apart. */}
-          <div className="flex min-w-[min(13.625rem,100%)] flex-1 items-start gap-x-2.5 @max-[24rem]:min-h-[2.75rem] @max-[24rem]:flex-[0_1_auto] @max-[24rem]:overflow-y-auto overscroll-contain scrollbar-thin" data-dictation-error-words>
-            <MicOff className="mt-0.5 size-4 shrink-0 text-destructive" />
-            <div className="min-w-[min(12rem,100%)] flex-1 @max-[24rem]:min-w-0">
-              <div className="text-xs font-medium">Microphone access is off for TerminalX</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{message}</div>
-            </div>
-          </div>
-          <div className="ml-auto flex max-w-full min-w-0 items-center gap-2 @max-[24rem]:shrink-0">
-            <Button size="sm" className="min-w-0 shrink" onClick={() => void openUrl(PRIVACY_SETTINGS_URLS.microphone)}><span className="truncate">Open System Settings</span></Button>
-            <button type="button" aria-label="Dismiss" className="shrink-0 rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground" onClick={clearDictationError}>
-              <X className="size-3.5" />
-            </button>
+  if (!state.error || state.target !== null) return null;
+  if (state.settings === "microphone") {
+    return (
+      // A narrow composer puts the actions under the words rather than squeezing them into a column. Neither asks for
+      // more than the row has: in a composer under about 200px (760px window at 150% zoom) the words take the row's
+      // width and the button's label shortens, where a fixed minimum pushed both through the row's edge.
+      // In a composer under 24rem, where the actions always stand under the words, the row is a column instead, and in
+      // a chat too short for it and the composer (760×600 at 150% zoom) it shrinks: the words scroll, the actions stay.
+      <div role="alert" data-dictation-error className="relative z-10 mb-2 flex min-h-0 flex-wrap items-start gap-x-2.5 gap-y-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2.5 shadow-surface @max-[24rem]:flex-col @max-[24rem]:flex-nowrap @max-[24rem]:items-stretch @max-[24rem]:gap-y-1.5 @max-[24rem]:py-2">
+        {/* The icon and the words, as one: where they meet the actions on one row is where they did when they were apart. */}
+        <div className="flex min-w-[min(13.625rem,100%)] flex-1 items-start gap-x-2.5 @max-[24rem]:min-h-[2.75rem] @max-[24rem]:flex-[0_1_auto] @max-[24rem]:overflow-y-auto overscroll-contain scrollbar-thin" data-dictation-error-words>
+          <MicOff className="mt-0.5 size-4 shrink-0 text-destructive" />
+          <div className="min-w-[min(12rem,100%)] flex-1 @max-[24rem]:min-w-0">
+            <div className="text-xs font-medium text-foreground">Microphone access is off for TerminalX</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">{message}</div>
           </div>
         </div>
-      )}
-      {state.error && state.target === null && state.settings !== "microphone" && (
-        <div className="mb-2 flex items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <span className="flex-1">{state.error}</span>
-          {state.settings && (
-            <button
-              type="button"
-              className="inline-flex shrink-0 items-center gap-1 underline-offset-2 hover:underline"
-              onClick={() => void openUrl(PRIVACY_SETTINGS_URLS[state.settings!])}
-            >
-              Open System Settings
-              <ExternalLink className="size-3" />
-            </button>
-          )}
-          <button type="button" className="underline-offset-2 hover:underline" onClick={clearDictationError}>
-            Dismiss
+        <div className="ml-auto flex max-w-full min-w-0 items-center gap-2 @max-[24rem]:shrink-0">
+          <Button size="sm" className="min-w-0 shrink" onClick={() => void openUrl(PRIVACY_SETTINGS_URLS.microphone)}><span className="truncate">Open System Settings</span></Button>
+          <button type="button" aria-label="Dismiss" className="shrink-0 rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground" onClick={clearDictationError}>
+            <X className="size-3.5" />
           </button>
         </div>
-      )}
-      {dictating && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="dictation-status"
-          data-dictation-phase={state.phase}
-          className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground"
+      </div>
+    );
+  }
+  return (
+    <div role="alert" data-dictation-error className="relative z-10 mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2 text-xs text-destructive shadow-surface">
+      <span className="flex-1">{state.error}</span>
+      {state.settings && (
+        <button
+          type="button"
+          className="inline-flex shrink-0 items-center gap-1 underline-offset-2 hover:underline"
+          onClick={() => void openUrl(PRIVACY_SETTINGS_URLS[state.settings!])}
         >
-          <span
-            aria-hidden
-            className={cn("size-2 shrink-0 rounded-full", state.phase === "listening" ? "bg-destructive animate-pulse-soft" : "bg-faint")}
-          />
-          <span>{listeningLabel(state, dictation.held)}</span>
-        </div>
+          Open System Settings
+          <ExternalLink className="size-3" />
+        </button>
       )}
-    </>
+      <button type="button" className="underline-offset-2 hover:underline" onClick={clearDictationError}>
+        Dismiss
+      </button>
+    </div>
   );
 }
 

@@ -17,6 +17,9 @@ vi.mock("@/lib/residentAgents", async (importOriginal) => ({
 }));
 
 import { ResidentPersonasSection } from "./ResidentPersonasSection";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
+import { getBotsPage, resetBotsPageForTests } from "@/lib/botsPage";
+import { getSessionStore, openAutomations } from "@/lib/sessions";
 
 const PERSONAS: ResidentPersona[] = [
   {
@@ -73,7 +76,11 @@ beforeEach(() => {
   ]);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetExperimentalSettingsForTests();
+  resetBotsPageForTests();
+});
 
 describe("ResidentPersonasSection", () => {
   it("starts collapsed as a read-only preview and loads templates only when expanded", async () => {
@@ -232,5 +239,30 @@ describe("ResidentPersonasSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh resident personas" }));
     const occ = await screen.findByTestId("habit-occurrences-daily-triage");
     await waitFor(() => expect(occ.textContent).toContain("invalid cron expression"));
+  });
+
+  it("renders a Bots cross-link only when experimental Bots is enabled and opens Bots team on click", () => {
+    const { rerender } = render(<ResidentPersonasSection />);
+    expect(screen.queryByTestId("resident-personas-bots-link")).toBeNull();
+
+    noteExperimentalSettings({
+      nativeCodex: false,
+      orchestratorRuns: false,
+      localVmTasks: false,
+      experimentalChatTerminalHandoff: false,
+      experimentalLegacyPtyAgent: false,
+      worktreeFromRemoteMain: true,
+      antigravityClaudeGptLimits: false,
+      bots: true,
+    });
+    openAutomations();
+    rerender(<ResidentPersonasSection />);
+
+    const banner = screen.getByTestId("resident-personas-bots-link");
+    expect(banner.textContent).toMatch(/memory, duties, and Slack\/Telegram live in Bots/i);
+
+    fireEvent.click(within(banner).getByTestId("resident-personas-open-bots"));
+    expect(getSessionStore().view).toBe("bots");
+    expect(getBotsPage()).toEqual({ page: "team" });
   });
 });

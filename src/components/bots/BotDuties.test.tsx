@@ -108,7 +108,7 @@ describe("a bot's Duties tab (PRO-471, design 23.05)", () => {
     expect(await screen.findByText(/22:00–07:00: only urgent reports reach your notifications/)).toBeTruthy();
   });
 
-  it("counts today's checks, keeps nothing-new runs in the log, and offers every wake but the ones that need a connector", () => {
+  it("counts today's checks, keeps nothing-new runs in the log, and offers live wake tiles including Telegram without dead WhatsApp/Webhook tiles", () => {
     tab();
     const stats = screen.getAllByTestId("duties-stat").map((stat) => stat.textContent);
     expect(stats).toEqual(["4checks", "3nothing new", "1reports"]);
@@ -117,7 +117,7 @@ describe("a bot's Duties tab (PRO-471, design 23.05)", () => {
     expect(log.some((line) => line?.includes("Queue time on main · told atlas") && line.includes("$0.21"))).toBe(true);
     const tiles = screen.getAllByTestId("duty-wake") as HTMLButtonElement[];
     expect(tiles.map((tile) => [tile.querySelector("span > span")?.textContent, tile.disabled])).toEqual([
-      ["A schedule", false], ["GitHub", false], ["Linear", false], ["Slack", false], ["Telegram or WhatsApp", true], ["A webhook", true], ["Another bot", false], ["Wait until", false],
+      ["A schedule", false], ["GitHub", false], ["Linear", false], ["Slack", false], ["Telegram", false], ["Another bot", false], ["Wait until", false],
     ]);
   });
 
@@ -128,7 +128,7 @@ describe("a bot's Duties tab (PRO-471, design 23.05)", () => {
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_quiet_hours", { id: "b1", quietHours: null }));
   });
 
-  it("adds a duty on a schedule, with Slack, Telegram and a pull request shown but off", async () => {
+  it("adds a duty on a schedule, with Slack, Telegram and a pull request ready to select", async () => {
     tab();
     fireEvent.click(screen.getByTestId("duty-add"));
     const editor = screen.getByTestId("duty-editor");
@@ -137,7 +137,7 @@ describe("a bot's Duties tab (PRO-471, design 23.05)", () => {
     fireEvent.change(within(editor).getByPlaceholderText("Queue time on main"), { target: { value: "  Watch CI  " } });
     fireEvent.change(within(editor).getByPlaceholderText(/Say which jobs are slow/), { target: { value: "Say what broke." } });
     const targets = within(within(editor).getByTestId("duty-reports-to")).getAllByRole("radio") as HTMLButtonElement[];
-    expect(targets.map((target) => [target.textContent, target.disabled])).toEqual([["TerminalX", false], ["Atlas", false], ["Slack", true], ["Telegram", true], ["The pull request", true]]);
+    expect(targets.map((target) => [target.textContent, target.disabled])).toEqual([["TerminalX", false], ["Atlas", false], ["Slack", false], ["Telegram", false], ["The pull request", false]]);
     fireEvent.click(targets[1]);
     fireEvent.click(save);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.objectContaining({ id: "b1", dutyId: null })));
@@ -486,15 +486,24 @@ describe("a duty's page after review (PRO-492)", () => {
     expect(lastRunCard.textContent).toContain("Looking…");
   });
 
-  it("wraps disabled wake tiles in hoverable spans for tooltips (U-47)", () => {
-    mocks.bots = { ...mocks.bots, bots: [argus, atlas] };
-    mocks.automations = { ...mocks.automations, automations: [] };
-    render(<BotDuties bot={argus} onOpenSession={() => {}} />);
-    const disabledTiles = screen.getAllByTestId("duty-wake").filter((el) => (el as HTMLButtonElement).disabled);
-    expect(disabledTiles.length).toBeGreaterThan(0);
-    for (const tile of disabledTiles) {
-      expect(tile.parentElement?.tagName).toBe("SPAN");
-    }
+  it("opens Telegram link dialog from the Telegram wake tile and shows S-17 shell quarantine + dynamic runsOn place", async () => {
+    const quarantined = { ...stalled, quarantinedShellApproval: true } as Automation;
+    const cloudBot: Bot = { ...argus, runsOn: "cloud:org-1:ws-1" };
+    mocks.bots = { ...mocks.bots, bots: [cloudBot, atlas] };
+    mocks.automations = { ...mocks.automations, automations: [quarantined] };
+    render(<BotDuties bot={cloudBot} onOpenSession={() => {}} />);
+    expect(screen.getByTestId("duty-row-quarantined").textContent).toContain("Quarantined");
+
+    const telegramTile = screen.getAllByTestId("duty-wake").find((el) => el.textContent?.startsWith("Telegram"))!;
+    fireEvent.click(telegramTile);
+    expect(await screen.findByTestId("bot-chat-app-dialog-telegram")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Stalled sessions" }));
+    const page = screen.getByTestId("bot-duty");
+    expect(within(page).getByTestId("duty-quarantined-banner")).toBeTruthy();
+    expect((within(page).getByTestId("duty-run") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(page).getByTestId("duty-aside").textContent).toContain("A cloud workspace, in Argus's home");
   });
 
   it("renders keyboard-focusable buttons and event-driven states in BotsDuties list (U-45)", () => {
@@ -515,6 +524,8 @@ describe("a duty's page after review (PRO-492)", () => {
     expect(row.textContent).toContain("Next: on event");
     expect(row.textContent).not.toContain("Next: soon");
     fireEvent.click(button);
+    expect(screen.getByTestId("bot-duty")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("duty-edit"));
     expect(screen.getByTestId("duty-editor")).toBeTruthy();
   });
 });

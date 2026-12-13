@@ -610,8 +610,8 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Automations", "Plugins"]);
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Cloud VMs", "Automations", "Plugins"]);
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false]);
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
@@ -636,7 +636,7 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Automations", "Plugins", "Issues"]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]);
   });
 
   it("hides swarm and run worker sessions from the top-level sidebar list while keeping them in the session store", async () => {
@@ -2079,5 +2079,149 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     expect(screen.getByRole("menuitem", { name: "Conversation ID" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Project Name" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+  });
+});
+
+describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesign 45.01 / 45.05)", () => {
+  afterEach(async () => {
+    const botStore = await import("@/lib/bots");
+    const botsPage = await import("@/lib/botsPage");
+    const experimental = await import("@/lib/experimentalSettings");
+    botStore.resetBotsForTests();
+    botsPage.resetBotsPageForTests();
+    experimental.resetExperimentalSettingsForTests();
+    prefs.setPrefs({ sidebarSections: {} });
+  });
+
+  it("shows Bots destination and expandable per-bot session tree with status icons, source micro-labels, hover +, and Setup menu", async () => {
+    const botStore = await import("@/lib/bots");
+    const botsPage = await import("@/lib/botsPage");
+    const experimental = await import("@/lib/experimentalSettings");
+    experimental.noteExperimentalSettings({
+      nativeCodex: false,
+      orchestratorRuns: false,
+      localVmTasks: false,
+      experimentalChatTerminalHandoff: false,
+      experimentalLegacyPtyAgent: false,
+      worktreeFromRemoteMain: true,
+      antigravityClaudeGptLimits: false,
+      bots: true,
+    });
+
+    const now = new Date().toISOString();
+    const atlas = { id: "b1", slug: "atlas", name: "Atlas", roleTitle: "CTO", roleTemplateId: "cto", harness: "claude", model: "", access: "full", runsOn: "thisMac", reportsTo: "owner", worksIn: ["personal"], created: now, modified: now };
+    const iris = { id: "b2", slug: "iris", name: "Iris", roleTitle: "UX designer", roleTemplateId: "ux-designer", harness: "claude", model: "", access: "full", runsOn: "thisMac", reportsTo: "owner", worksIn: ["personal"], created: now, modified: now };
+    const createdChat = session("atlas-new", "/bots/b1", now, { title: "New Atlas chat", bot: { id: "b1" } });
+
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "bot_list") return { revision: 1, bots: [atlas, iris], unreadable: 0 };
+      if (command === "bot_new_chat") return createdChat;
+      return base(command, args);
+    });
+
+    await boot([
+      session("proj-1", "/repos/web", now, { branch: "main" }),
+      { ...session("atlas-home", "/bots/b1", now, { title: "Home chat", bot: { id: "b1", home: true } }), tabs: [{ id: "t1", title: "Home chat", harness: "claude", model: "", permissionMode: "auto", status: "idle" as const, created: now, modified: now }] },
+      { ...session("atlas-slack", "/bots/b1", now, { title: "Deploy flake", bot: { id: "b1" }, botChannel: { kind: "slack", label: "#eng-ops", url: "https://slack.example/eng-ops" } }), tabs: [{ id: "t2", title: "Deploy flake", harness: "claude", model: "", permissionMode: "auto", status: "in_progress" as const, created: now, modified: now }] },
+      { ...session("atlas-ask", "/bots/b1", now, { title: "PR #42 check", bot: { id: "b1" }, botChannel: { kind: "github", label: "acme/app#42", url: "https://github.com/acme/app/pull/42" } }), tabs: [{ id: "t3", title: "PR #42 check", harness: "claude", model: "", permissionMode: "auto", status: "waiting" as const, created: now, modified: now }] },
+      { ...session("atlas-duty", "/bots/b1", now, { title: "Nightly audit", bot: { id: "b1" }, botDuty: { id: "d1" } }), tabs: [{ id: "t4", title: "Nightly audit", harness: "claude", model: "", permissionMode: "auto", status: "completed" as const, created: now, modified: now }] },
+      { ...session("iris-home", "/bots/b2", now, { title: "Home chat", bot: { id: "b2", home: true } }), tabs: [{ id: "t5", title: "Home chat", harness: "claude", model: "", permissionMode: "auto", status: "idle" as const, created: now, modified: now }] },
+    ]);
+    await act(async () => botStore.bootBots());
+    mount();
+
+    // Bots destination and sidebar section are visible by default when experimental Bots is ON.
+    const destinations = screen.getByRole("toolbar", { name: "Destinations" });
+    expect(within(destinations).getByRole("button", { name: /^Bots/ })).toBeTruthy();
+    const botsSection = screen.getByTestId("bots-sidebar-section");
+
+    // Bot sessions are listed under Bots, never duplicated under Projects.
+    const projectGroup = screen.getByRole("group", { name: "web" });
+    expect(within(projectGroup).queryByText("Deploy flake")).toBeNull();
+    expect(within(projectGroup).getByText("Talk proj-1")).toBeTruthy();
+
+    // Atlas auto-expands because it has active (waiting / in_progress) sessions; Iris starts collapsed.
+    const atlasGroup = within(botsSection).getByRole("group", { name: "Atlas" });
+    const irisGroup = within(botsSection).getByRole("group", { name: "Iris" });
+    expect(within(atlasGroup).getAllByTestId("bot-session-row")).toHaveLength(4);
+    expect(within(irisGroup).queryAllByTestId("bot-session-row")).toHaveLength(0);
+
+    // Indented child rows show live runtime status icons and source app micro-labels.
+    const rowsById = new Map(
+      within(atlasGroup).getAllByTestId("bot-session-row").map((el) => [el.dataset.session!, el]),
+    );
+    expect(rowsById.get("atlas-ask")?.dataset.status).toBe("needs_attention");
+    expect(rowsById.get("atlas-ask")?.dataset.source).toBe("github");
+    expect(within(rowsById.get("atlas-ask")!).getByTestId("bot-session-source").textContent).toBe("GitHub · acme/app#42");
+    expect(rowsById.get("atlas-slack")?.dataset.status).toBe("running");
+    expect(rowsById.get("atlas-slack")?.dataset.source).toBe("slack");
+    expect(within(rowsById.get("atlas-slack")!).getByTestId("bot-session-source").textContent).toBe("Slack · #eng-ops");
+    expect(rowsById.get("atlas-duty")?.dataset.status).toBe("unread");
+    expect(rowsById.get("atlas-duty")?.dataset.source).toBe("duty");
+    expect(rowsById.get("atlas-home")?.dataset.status).toBe("idle");
+    expect(rowsById.get("atlas-home")?.dataset.source).toBe("home");
+
+    // Clicking an indented child session selects that exact session.
+    fireEvent.click(rowsById.get("atlas-slack")!);
+    expect(store.getSessionStore().selectedSessionId).toBe("atlas-slack");
+
+    // Expanding Iris persists via useFold.
+    fireEvent.click(within(irisGroup).getByTestId("bot-fold"));
+    expect(within(irisGroup).getAllByTestId("bot-session-row")).toHaveLength(1);
+    expect(prefs.getPrefs().sidebarSections["bot:b2"]).toBe("expanded");
+
+    // Hover + button starts a new chat with Atlas and selects it.
+    await act(async () => {
+      fireEvent.click(within(atlasGroup).getByTestId("bot-row-new-chat"));
+    });
+    expect(store.getSessionStore().selectedSessionId).toBe("atlas-new");
+
+    // Right-click Setup opens BotView with inspector on "setup".
+    fireEvent.contextMenu(within(atlasGroup).getByTestId("bot-row"));
+    const menu = await screen.findByTestId("bot-row-menu");
+    fireEvent.click(within(menu).getByTestId("bot-row-setup"));
+    expect(botsPage.getBotInspectorRequest()).toMatchObject({ botId: "b1", tab: "setup" });
+    expect(store.getSessionStore().view).toBe("bot");
+    expect(store.getSessionStore().selectedBotId).toBe("b1");
+  });
+
+  it("renders a 1-line empty prompt and inline Hire a bot CTA when 0 bots exist", async () => {
+    const botStore = await import("@/lib/bots");
+    const botsPage = await import("@/lib/botsPage");
+    const experimental = await import("@/lib/experimentalSettings");
+    experimental.noteExperimentalSettings({
+      nativeCodex: false,
+      orchestratorRuns: false,
+      localVmTasks: false,
+      experimentalChatTerminalHandoff: false,
+      experimentalLegacyPtyAgent: false,
+      worktreeFromRemoteMain: true,
+      antigravityClaudeGptLimits: false,
+      bots: true,
+    });
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === "bot_list" ? { revision: 0, bots: [], unreadable: 0 } : base(command, args),
+    );
+    await boot([]);
+    await act(async () => botStore.bootBots());
+    mount();
+
+    const empty = screen.getByTestId("bots-sidebar-empty");
+    expect(empty.textContent).toContain("No bots yet.");
+    fireEvent.click(within(empty).getByTestId("bots-sidebar-empty-hire"));
+    expect(botsPage.getBotsPage()).toEqual({ page: "hire", roleId: null });
+    expect(store.getSessionStore().view).toBe("bots");
+  });
+
+  it("never hides bot sessions when sidebarShowPlugins is turned off", async () => {
+    const { passesSidebarViewFilters } = await import("./SidebarTitlebar");
+    const now = new Date().toISOString();
+    const botChat = session("b-chat", "/bots/b1", now, { bot: { id: "b1", home: true } });
+    const botStarted = session("b-started", "/repos/web", now, { botStarted: { id: "b1" } });
+    const filterPrefs = { sidebarLastActivity: "any" as const, sidebarShowAutomations: true, sidebarShowPlugins: false };
+    expect(passesSidebarViewFilters(botChat, filterPrefs, null)).toBe(true);
+    expect(passesSidebarViewFilters(botStarted, filterPrefs, null)).toBe(true);
   });
 });

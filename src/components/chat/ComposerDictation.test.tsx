@@ -195,7 +195,7 @@ it("starts live voice transcription directly from the toolbar Mic button and sto
   const composer = box().closest("[data-composer-box]");
   expect(composer?.className).toContain("border-hairline");
   expect(composer?.className).not.toContain("border-destructive");
-  expect(screen.getByTestId("dictation-status").textContent).toContain("Listening. Speak, then press the mic again.");
+  expect(screen.queryByTestId("dictation-status")).toBeNull();
 
   await event({ kind: "partial", text: "deploy the fix", raw: "deploy the fix", segment: 0 });
   expect(box().value).toBe("deploy the fix");

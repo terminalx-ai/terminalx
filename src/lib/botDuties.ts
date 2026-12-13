@@ -63,16 +63,16 @@ export function dutiesOf(automations: readonly Automation[], botId: string): Aut
   return automations.filter((automation) => automation.bot?.id === botId).sort((a, b) => a.created.localeCompare(b.created));
 }
 
-/** The Reports to targets a duty may choose now, and the ones that come with the channel tickets. */
+/** The Reports to targets a duty may choose now. */
 export const REPORT_TARGETS: { id: DutyReportsTo; label: string; ready: boolean }[] = [
   { id: "terminalx", label: "TerminalX", ready: true },
   { id: "lead", label: "Its lead", ready: true },
-  { id: "slack", label: "Slack", ready: false },
-  { id: "telegram", label: "Telegram", ready: false },
-  { id: "pullRequest", label: "The pull request", ready: false },
+  { id: "slack", label: "Slack", ready: true },
+  { id: "telegram", label: "Telegram", ready: true },
+  { id: "pullRequest", label: "The pull request", ready: true },
 ];
 
-/** Where a duty reports, in words: TerminalX, the lead's name, or a target a newer app wrote as it is. */
+/** Where a duty reports, in words: TerminalX, the lead's name, a ready target's label, or a target a newer app wrote as it is. */
 export function reportsToLabel(reportsTo: DutyReportsTo | undefined, bot: Pick<Bot, "reportsTo">, bots: readonly Pick<Bot, "id" | "name">[]): string {
   if (!reportsTo || reportsTo === "terminalx") return "TerminalX";
   if (reportsTo === "lead") {
@@ -80,6 +80,7 @@ export function reportsToLabel(reportsTo: DutyReportsTo | undefined, bot: Pick<B
     return bots.find((other) => other.id === bot.reportsTo)?.name ?? "Its lead";
   }
   const known = REPORT_TARGETS.find((target) => target.id === reportsTo);
+  if (known?.ready) return known.label;
   return `${known?.label ?? reportsTo} (TerminalX here)`;
 }
 

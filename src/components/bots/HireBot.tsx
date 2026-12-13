@@ -1,17 +1,16 @@
 import { ThisComputer } from "@/lib/platform";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { Check, ChevronDown, ChevronRight, Cpu, Laptop, Loader2, MessageSquare, Search, Shield, Sparkles, Users, Waypoints } from "@/icons";
+import { ArrowLeft, Check, Cpu, Laptop, Loader2, MessageSquare, Search, Shield, Sparkles, Users, Waypoints } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
 import { createBot, loadBotTemplates, useBotStore } from "@/lib/bots";
 import { getBotsPage, showBotsTeam } from "@/lib/botsPage";
-import { getSessionStore, useSessionStore } from "@/lib/sessions";
+import { getSessionStore, openBot, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
-import type { BotRoleTemplate } from "@/types/bots";
+import type { BotAccess, BotRoleTemplate } from "@/types/bots";
 import { BotAvatar } from "./BotAvatar";
-import { accessLabel, roleDuties, wakeLabel, worksInLabel } from "./botLabels";
+import { accessLabel, botSlugPreview, roleDuties, wakeLabel, worksInLabel } from "./botLabels";
 import { wakeIcon } from "./FirstBot";
 
 /** The role list's groups (23.03). A role this build does not place goes under Other. */
@@ -21,17 +20,29 @@ const GROUPS: { label: string; roles: string[] }[] = [
   { label: "Guard", roles: ["security-auditor", "watcher"] },
 ];
 
+const ACCESS_TIERS: { value: BotAccess; title: string; note: string }[] = [
+  { value: "full", title: "Full access", note: "Edits, runs commands, and opens PRs without asking." },
+  { value: "askOutward", title: "Asks before acting outside", note: "Works locally; asks before pushing, commenting, or messaging." },
+  { value: "readReport", title: "Read & report", note: "Reads code and writes reports; never edits or runs external actions." },
+];
+
 export function groupRoles(templates: BotRoleTemplate[]): { label: string; templates: BotRoleTemplate[] }[] {
   const placed = new Set(GROUPS.flatMap((group) => group.roles));
-  const groups = GROUPS.map((group) => ({ label: group.label, templates: group.roles.map((id) => templates.find((template) => template.id === id)).filter((template): template is BotRoleTemplate => !!template) }));
+  const groups = GROUPS.map((group) => ({
+    label: group.label,
+    templates: group.roles
+      .map((id) => templates.find((template) => template.id === id))
+      .filter((template): template is BotRoleTemplate => !!template),
+  }));
   groups.push({ label: "Other", templates: templates.filter((template) => !placed.has(template.id)) });
   return groups.filter((group) => group.templates.length > 0);
 }
 
 /**
- * Hire a bot (23.03): the roles on the left, the picked role in the middle (what it does, its duties, skills, where it
- * reports), and on the right only a name, the Hire button and the defaults it starts with. Hiring asks for a role and a
- * name and nothing else (PRO-459).
+ * Hire a bot (V2.1 compact Quick Hire flow): grouped role selector with recommended access hints,
+ * role capabilities preview (without disabled fake toggles), name + live `@slug` preview,
+ * working access tier selector pre-selected to `role.recommendedAccess ?? "full"`,
+ * and direct navigation to the newly created bot's chat.
  */
 export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
   const store = useBotStore();
@@ -60,14 +71,11 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="bots-hire-page">
       <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2" data-testid="bots-header">
-        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
-          <button type="button" onClick={() => showBotsTeam()} className="rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
-            Bots
-          </button>
-          <ChevronRight className="size-3.5 text-faint" />
-          <h1 className="text-sm font-semibold text-foreground">Hire a bot</h1>
-        </nav>
-        <p className="min-w-0 flex-1 truncate text-xs text-faint">Pick a role and a name. Everything else starts from your defaults.</p>
+        <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bots-hire-back">
+          <ArrowLeft /> Bots
+        </Button>
+        <h1 className="text-sm font-semibold text-foreground">New Bot</h1>
+        <p className="min-w-0 flex-1 truncate text-xs text-faint">Pick a role, name it, and choose its working access.</p>
         <label className="ml-auto flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-hairline bg-input px-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
           <Search className="size-3.5 shrink-0 text-faint" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search roles" aria-label="Search roles" spellCheck={false} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
@@ -86,6 +94,7 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
               <ul className="flex flex-col gap-0.5">
                 {group.templates.map((template) => {
                   const picked = role?.id === template.id;
+                  const restricted = template.recommendedAccess && template.recommendedAccess !== "full" ? template.recommendedAccess : null;
                   return (
                     <li key={template.id}>
                       <button
@@ -98,7 +107,14 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
                       >
                         <BotAvatar roleTemplateId={template.id} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs text-foreground">{template.title}</span>
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-medium text-foreground">{template.title}</span>
+                            {restricted && (
+                              <span className="shrink-0 rounded-full border border-hairline bg-veil px-1.5 py-px text-2xs text-muted-foreground" data-testid="bots-hire-role-access">
+                                {restricted === "readReport" ? "Read & report" : accessLabel(restricted)}
+                              </span>
+                            )}
+                          </span>
                           <span className="block truncate text-xs text-faint">{template.description}</span>
                         </span>
                       </button>
@@ -158,7 +174,7 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
       </section>
       {role.duties.length > 0 && (
         <section>
-          <Heading note="all start off">Duties it comes with</Heading>
+          <Heading note="ready to switch on after hiring">Duties it comes with</Heading>
           <ul className="divide-y divide-hairline border-y border-hairline" data-testid="bots-hire-duties">
             {role.duties.map((duty) => {
               const Icon = wakeIcon(duty.wake);
@@ -167,7 +183,7 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
                   <Icon className="size-3.5 shrink-0 text-faint" />
                   <span className="min-w-0 truncate text-xs text-foreground">{duty.title}</span>
                   <span className="min-w-0 flex-1 truncate text-xs text-faint">{wakeLabel(duty.wake)}</span>
-                  <Switch size="md" checked={false} disabled aria-label={`${duty.title}: off until the bot is hired`} />
+                  <span className="shrink-0 rounded-full border border-hairline bg-veil px-2 py-0.5 text-2xs text-faint">Starts off</span>
                 </li>
               );
             })}
@@ -198,17 +214,19 @@ function RoleDetail({ role }: { role: BotRoleTemplate }) {
   );
 }
 
-/** The right column: a name, Hire, and what it starts with. */
+/** Compact functional Hire form: Name + live `@slug` preview, Working Access tier selector, and defaults summary. */
 function HireForm({ role }: { role: BotRoleTemplate }) {
   const sessions = useSessionStore();
+  const recommendedAccess: BotAccess = role.recommendedAccess ?? "full";
   const [name, setName] = useState("");
+  const [access, setAccess] = useState<BotAccess>(recommendedAccess);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   // Set while this form is on screen: a hire that finishes after the person went elsewhere does not take them back.
   const live = useRef(true);
   const trimmed = name.trim();
+  const slug = trimmed ? botSlugPreview(trimmed) : botSlugPreview(role.title);
 
   useEffect(() => {
     live.current = true;
@@ -217,16 +235,21 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
       live.current = false;
     };
   }, []);
-  // A refusal was about the role it was for.
-  useEffect(() => setError(null), [role.id]);
+
+  // Pre-select the role's recommended access level and clear role-specific errors when switching roles.
+  useEffect(() => {
+    setAccess(role.recommendedAccess ?? "full");
+    setError(null);
+  }, [role.id, role.recommendedAccess]);
+
   const agent = sessions.harnesses.find((harness) => harness.id === "claude")?.name ?? "Claude Code";
 
   const hire = () => {
     if (!trimmed || busy) return;
     setBusy(true);
-    createBot(role.id, trimmed).then(
-      () => {
-        if (live.current && getSessionStore().view === "bots" && getBotsPage().page === "hire") showBotsTeam(true);
+    createBot(role.id, trimmed, { access }).then(
+      (created) => {
+        if (live.current && getSessionStore().view === "bots" && getBotsPage().page === "hire") openBot(created.id);
         else if (live.current) setBusy(false);
       },
       (cause) => {
@@ -239,7 +262,7 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
 
   return (
     <form
-      className="flex w-full min-w-0 shrink-0 flex-col gap-3 @3xl/hire:w-[360px]"
+      className="flex w-full min-w-0 shrink-0 flex-col gap-4 @3xl/hire:w-[360px]"
       onSubmit={(event) => {
         event.preventDefault();
         hire();
@@ -247,41 +270,88 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
       data-testid="bots-hire-form"
     >
       <label className="flex flex-col gap-1.5">
-        <span className="text-xs text-foreground">Name</span>
+        <span className="flex items-baseline justify-between gap-2 text-xs text-foreground">
+          <span>Name</span>
+          <span className="font-mono text-2xs text-faint" data-testid="bots-hire-slug">
+            @{slug}
+          </span>
+        </span>
         <input
           ref={input}
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="What you'll call it"
+          placeholder={`e.g. ${role.title}`}
           spellCheck={false}
           autoComplete="off"
           className="h-9 rounded-lg border border-hairline bg-input px-3 text-sm outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
           data-testid="bots-hire-name"
         />
-        <span className="break-words text-xs text-faint">The name is the only thing to fill in. You can change the rest once it is hired.</span>
       </label>
+
+      <fieldset className="flex flex-col gap-1.5" data-testid="bots-hire-access">
+        <legend className="mb-1 flex items-center gap-1.5 text-xs text-foreground">
+          <Shield className="size-3.5 text-faint" /> Working access
+        </legend>
+        <div role="radiogroup" aria-label="Working access" className="flex flex-col gap-1.5">
+          {ACCESS_TIERS.map((tier) => {
+            const selected = access === tier.value;
+            const isRecommended = recommendedAccess === tier.value;
+            return (
+              <button
+                key={tier.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setAccess(tier.value)}
+                className={cn(
+                  "flex w-full min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  selected ? "border-accent/60 bg-selected" : "border-hairline bg-card/60 hover:border-hairline-strong hover:bg-card",
+                )}
+                data-testid={`bots-hire-access-${tier.value}`}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+                    selected ? "border-accent bg-accent text-accent-foreground" : "border-hairline-strong",
+                  )}
+                >
+                  {selected && <Check className="size-2.5" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
+                    <span>{tier.title}</span>
+                    {isRecommended && (
+                      <span className="rounded-full border border-hairline bg-veil px-1.5 py-px text-2xs font-normal text-muted-foreground">
+                        Recommended
+                      </span>
+                    )}
+                  </span>
+                  <span className="mt-0.5 block text-2xs leading-4 text-faint">{tier.note}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="rounded-md bg-destructive/10 px-3 py-2" />}
+
       <div>
-        <Button type="submit" variant="accent" size="sm" className="max-w-full" disabled={!trimmed || busy} data-testid="bots-hire-submit">
-          {busy ? <Loader2 className="animate-spin" /> : <Check />} <span className="min-w-0 truncate">{trimmed ? `Hire ${trimmed}` : "Hire"}</span>
+        <Button type="submit" variant="accent" size="sm" className="w-full" disabled={!trimmed || busy} data-testid="bots-hire-submit">
+          {busy ? <Loader2 className="animate-spin" /> : <Check />} <span className="min-w-0 truncate">{trimmed ? `Hire ${trimmed}` : "Hire bot"}</span>
         </Button>
       </div>
-      <div className="rounded-lg border border-hairline bg-card" data-testid="bots-hire-defaults">
-        <div className="flex items-center gap-2 px-3 py-2">
-          <p className="flex-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">Starts with your defaults</p>
-          <button type="button" onClick={() => setMore((value) => !value)} aria-expanded={more} className="inline-flex items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
-            More options <ChevronDown className={cn("size-3 transition-transform", more && "rotate-180")} />
-          </button>
-        </div>
+
+      <div className="rounded-lg border border-hairline bg-card/60" data-testid="bots-hire-defaults">
+        <p className="px-3 py-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">Starting defaults</p>
         <dl className="divide-y divide-hairline border-t border-hairline px-3">
           <Default icon={<Cpu />} label="Agent and model" value={`${agent} · its default model`} />
           <Default icon={<Laptop />} label="Runs on" value={ThisComputer} />
-          <Default icon={<Shield />} label="Access" value={accessLabel("full")} />
+          <Default icon={<Shield />} label="Access" value={accessLabel(access)} />
           <Default icon={<Users />} label="Reports to" value="You" />
-          {/* What the store gives every new bot (src-tauri bots `create`): it works for you alone. */}
           <Default icon={<Waypoints />} label="Works in" value={worksInLabel(["personal"])} />
         </dl>
-        {more && <p className="border-t border-hairline px-3 py-2 text-xs text-faint">Each of these can be changed on the bot once it is hired. Hiring asks for nothing more than a role and a name.</p>}
       </div>
     </form>
   );

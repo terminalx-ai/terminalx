@@ -750,8 +750,10 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
       root.render(<BotScreen />);
     });
 
-    // Switch to Role tab — desktop-only notice must be gone.
-    await clickTestId("bot-tab-role");
+    // Open Inspector -> Setup -> Role subsection — desktop-only notice must be gone.
+    await clickTestId("bot-inspector-button");
+    await clickTestId("inspector-tab-setup");
+    await clickTestId("setup-section-role");
     expect(container.textContent).not.toContain("The role is edited on");
     expect(byTestId("role-editor")).toBeTruthy();
     expect(byTestId("brief-editor")).toBeTruthy();
@@ -774,8 +776,8 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await clickTestId("brief-save");
     expect(calls.some((c) => c.method === "bots.writeBrief")).toBe(true);
 
-    // Memory tab: quick add note
-    await clickTestId("bot-tab-memory");
+    // Memory subsection: quick add note
+    await clickTestId("setup-section-memory");
     expect(byTestId("memory-editor")).toBeTruthy();
     await typeTestId("memory-quick-note-input", "Never expose chat tokens");
     await clickTestId("memory-quick-note-add");
@@ -794,7 +796,8 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
       root.render(<BotScreen />);
     });
 
-    await clickTestId("bot-tab-duties");
+    await clickTestId("bot-inspector-button");
+    await clickTestId("inspector-tab-duties");
     expect(container.textContent).not.toContain("Duties are added and changed on");
 
     // + New Duty -> /bot/duty
@@ -840,6 +843,14 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
       root.render(<BotScreen />);
     });
 
+    // Slim persistent header shows Name · Role, active session, live spend, and Inspector toggle
+    expect(byTestId("bot-detail-header")?.textContent).toContain("Atlas · CTO");
+    expect(byTestId("bot-header-spend")?.textContent).toContain("$4.82");
+
+    // Open Inspector -> Work tab (default)
+    await clickTestId("bot-inspector-button");
+    expect(byTestId("bot-inspector-sheet")).toBeTruthy();
+
     // Give work item
     await typeTestId("give-work-title", "Audit Relay 1 MiB frame chunking");
     await typeTestId("give-work-summary", "Add Vitest regression");
@@ -870,8 +881,9 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await clickTestId("item-reopen-39");
     expect(calls.some((c) => c.method === "bots.itemReopen" && c.params?.number === 39)).toBe(true);
 
-    // Settings tab: Handoffs, Spend, Quiet Hours, Chat Apps, Edit/Move/Delete
-    await clickTestId("bot-tab-settings");
+    // Setup -> Settings tab: Handoffs, Spend, Quiet Hours, Chat Apps, Edit/Move/Delete
+    await clickTestId("inspector-tab-setup");
+    await clickTestId("setup-section-settings");
 
     // Handoff inspect, stop & undelivered resend
     await clickTestId("handoff-inspect-14");
@@ -1071,12 +1083,113 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await act(async () => {
       root.render(<BotScreen />);
     });
-    await clickTestId("bot-tab-role");
+    await clickTestId("bot-inspector-button");
+    await clickTestId("inspector-tab-setup");
+    await clickTestId("setup-section-role");
     await typeTestId("role-input", "# Atlas local edit");
     await clickTestId("role-save");
     expect(byTestId("role-conflict")).toBeTruthy();
     await clickTestId("role-conflict-reload");
     expect(byTestId("role-conflict")).toBeNull();
     expect((byTestId("role-input") as HTMLInputElement).value).toBe("# Atlas v2");
+  });
+
+  it("defaults Bot Detail to Chat-first with inline Needs you card and Look around Suggestions Start/Dismiss in Inspector Work", async () => {
+    const { api, calls } = makeHostApi(
+      defaultRpcHandler({
+        "bots.suggestions": async () => ({
+          ok: true,
+          value: {
+            botId: "b1",
+            unreadable: 0,
+            suggestions: [
+              {
+                number: 1,
+                title: "Add retry backoff to relay reconnects",
+                why: "Observed 3 reconnect bursts during cellular handoff",
+                state: "open",
+                created: "2026-12-11T10:15:00Z",
+                from: { kind: "lookAround" },
+              },
+              {
+                number: 2,
+                title: "Prune stale E2E fixtures",
+                why: "4 unused snapshot fixtures remain from v0.1",
+                state: "open",
+                created: "2026-12-11T09:40:00Z",
+                from: { kind: "lookAround" },
+              },
+            ],
+          },
+        }),
+      }),
+    );
+    mocks.app.api = api;
+    mocks.home.value.chats = [
+      {
+        sessionId: "s-home",
+        tabId: "t-home",
+        title: "Home chat",
+        modified: "2026-12-11T10:20:00Z",
+        home: true,
+        duty: false,
+        running: true,
+      },
+    ];
+    mocks.home.value.items.items.unshift({
+      number: 51,
+      title: "Roll out relay chunking",
+      state: "needsYou",
+      askedBy: "owner",
+      addedBy: "b1",
+      created: "2026-12-11T10:18:00Z",
+      modified: "2026-12-11T10:22:00Z",
+      spentUsd: 0.35,
+      question: {
+        id: "q51",
+        text: "Enable chunking for all paired phones?",
+        answers: ["Wait", "Enable now"],
+        recommended: 1,
+        asked: "2026-12-11T10:22:00Z",
+      },
+    });
+
+    await act(async () => {
+      root.render(<BotScreen />);
+    });
+
+    // Default view is Chat-first with inline Needs you card and Inspector closed
+    expect(byTestId("bot-chat-first-view")).toBeTruthy();
+    expect(byTestId("bot-inspector-sheet")).toBeNull();
+    expect(byTestId("bot-inline-needs-you")?.textContent).toContain(
+      "Enable chunking for all paired phones?",
+    );
+    expect(byTestId("bot-header-session")?.textContent).toContain("Home chat");
+    expect(byTestId("bot-header-spend")?.textContent).toContain("$4.82");
+    expect(byTestId("bot-suggestions-teaser")?.textContent).toContain("2 Look around suggestions");
+
+    // Open Inspector via the Look around teaser -> surfaces Suggestions with 1-tap Start and Dismiss
+    await clickTestId("bot-suggestions-teaser");
+    expect(byTestId("bot-inspector-sheet")).toBeTruthy();
+    expect(byTestId("suggestion-card-1")?.textContent).toContain(
+      "Add retry backoff to relay reconnects",
+    );
+    expect(byTestId("suggestion-card-2")?.textContent).toContain("Prune stale E2E fixtures");
+
+    // 1-tap Start invokes bots.itemGive and removes started suggestion
+    await clickTestId("suggestion-start-1");
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "bots.itemGive" &&
+          c.params?.title === "Add retry backoff to relay reconnects" &&
+          c.params?.start === true,
+      ),
+    ).toBe(true);
+    expect(byTestId("suggestion-card-1")).toBeNull();
+
+    // 1-tap Dismiss removes suggestion #2 cleanly
+    await clickTestId("suggestion-dismiss-2");
+    expect(byTestId("suggestion-card-2")).toBeNull();
   });
 });

@@ -245,25 +245,81 @@ describe("the archive in the chat list (#718)", () => {
 });
 
 
-describe("a bot's chats (PRO-468)", () => {
-  afterEach(() => botStore.resetBotsForTests());
+describe("a bot's chats (PRO-468 & SuperDesign 45.09)", () => {
+  afterEach(async () => {
+    botStore.resetBotsForTests();
+    (await import("@/lib/experimentalSettings")).resetExperimentalSettingsForTests();
+  });
 
-  it("are under their bot, not in the list or the status layout, while the bot is listed", async () => {
+  it("keeps bot sessions under Bots in list layout and merges active bot sessions into unified live StatusGroups in status layout", async () => {
+    const experimental = await import("@/lib/experimentalSettings");
+    experimental.noteExperimentalSettings({
+      nativeCodex: false,
+      orchestratorRuns: false,
+      localVmTasks: false,
+      experimentalChatTerminalHandoff: false,
+      experimentalLegacyPtyAgent: false,
+      worktreeFromRemoteMain: true,
+      antigravityClaudeGptLimits: false,
+      bots: true,
+    });
     const bot = { id: "b1", slug: "atlas", name: "Atlas", roleTitle: "CTO", roleTemplateId: "cto", harness: "claude", model: "", access: "full", runsOn: "thisMac", reportsTo: "owner", worksIn: ["personal"], created: at(1), modified: at(1) };
     const listing = { revision: 1, bots: [bot], unreadable: 0 };
     const answer = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args?: unknown) => (command === "bot_list" ? listing : answer(command, args)));
-    await boot([session("plain", chatsPath, at(2)), session("home", chatsPath, at(3), { bot: { id: "b1", home: true } }), session("orphan", chatsPath, at(1), { bot: { id: "gone" } })]);
+    await boot([
+      session("plain", chatsPath, at(2)),
+      session("home", chatsPath, at(3), { title: "Home chat", bot: { id: "b1", home: true } }, "idle"),
+      session("slack-run", chatsPath, at(5), { title: "Deploy check", bot: { id: "b1" }, botChannel: { kind: "slack", label: "#eng-ops", url: "https://slack.example/eng-ops" } }, "in_progress"),
+      session("gh-ask", chatsPath, at(6), { title: "Approve PR #42", bot: { id: "b1" }, botChannel: { kind: "github", label: "acme/app#42", url: "https://github.com/acme/app/pull/42" } }, "waiting"),
+      session("duty-unread", chatsPath, at(4), { title: "Nightly audit", bot: { id: "b1" }, botDuty: { id: "d1" } }, "completed"),
+      session("bot-archived", chatsPath, at(1), { title: "Old bot chat", bot: { id: "b1" }, archived: true }, "idle"),
+      session("orphan", chatsPath, at(1), { bot: { id: "gone" } }),
+    ]);
     await act(async () => botStore.bootBots());
-    for (const layout of ["list", "status"] as const) {
-      prefs.setPrefs({ sidebarLayout: layout });
-      mount();
-      const titles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
-      expect(titles, layout).toContain("Talk plain");
-      expect(titles, "a chat whose bot is gone stays where it can be found").toContain("Talk orphan");
-      expect(titles, layout).not.toContain("Talk home");
-      cleanup();
-    }
+
+    // Flat list layout: bot sessions stay under BotsSidebarSection (never duplicated in the flat Sessions list).
+    prefs.setPrefs({ sidebarLayout: "list" });
+    mount();
+    expect(screen.getByTestId("bots-sidebar-section")).toBeTruthy();
+    const listTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    expect(listTitles).toContain("Talk plain");
+    expect(listTitles, "a chat whose bot is gone stays where it can be found").toContain("Talk orphan");
+    expect(listTitles).not.toContain("Home chat");
+    expect(listTitles).not.toContain("Talk slack-run");
+    cleanup();
+
+    // By-status layout (SuperDesign 45.09): active bot sessions seamlessly join Needs attention / Running / Unread / Idle
+    // with a compact bot-name badge + source icon, without duplicating BotsSidebarSection.
+    prefs.setPrefs({ sidebarLayout: "status" });
+    mount();
+    expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
+    expect(screen.getByRole("button", { name: "Needs attention 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Running 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unread 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Idle 3" })).toBeTruthy();
+
+    const needsGroup = document.querySelector<HTMLElement>('[data-status-group="needs_attention"]')!;
+    const needsBadge = within(needsGroup).getByTestId("row-bot-badge");
+    expect(needsBadge.textContent).toBe("Atlas");
+    expect(needsBadge.getAttribute("data-bot-source")).toBe("github");
+
+    const runningGroup = document.querySelector<HTMLElement>('[data-status-group="running"]')!;
+    const runningBadge = within(runningGroup).getByTestId("row-bot-badge");
+    expect(runningBadge.textContent).toBe("Atlas");
+    expect(runningBadge.getAttribute("data-bot-source")).toBe("slack");
+
+    const unreadGroup = document.querySelector<HTMLElement>('[data-status-group="unread"]')!;
+    expect(within(unreadGroup).getByTestId("row-bot-badge").getAttribute("data-bot-source")).toBe("duty");
+
+    // Archived bot sessions are not included in live status groups.
+    const statusTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    expect(statusTitles).toContain("Home chat");
+    expect(statusTitles).not.toContain("Talk bot-archived");
+
+    // Clicking a bot session in status layout selects that exact session.
+    fireEvent.click(within(runningGroup).getByRole("button", { name: "Talk slack-run" }));
+    expect(store.getSessionStore().selectedSessionId).toBe("slack-run");
   });
 });
 

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { botsApi } from "@/lib/api";
 import { keepRoleDraft, keepRoleDraftsOf, roleDraftsReachable } from "@/lib/botMemory";
-import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate } from "@/types/bots";
+import type { Bot, BotCreateOptions, BotList, BotPatch, BotPauseFrom, BotRoleTemplate } from "@/types/bots";
 
 /**
  * The bots (PRO-466), as every view sees them. Booted only while Settings →
@@ -144,9 +144,9 @@ export async function loadBotTemplates(): Promise<BotRoleTemplate[]> {
   return templates;
 }
 
-/** Hire a bot: a role and a name are all it asks for. */
-export function createBot(roleTemplateId: string, name: string) {
-  return changed(() => botsApi.create(roleTemplateId, name), upsert);
+/** Hire a bot: a role and a name, with optional initial overrides. */
+export function createBot(roleTemplateId: string, name: string, options?: BotCreateOptions) {
+  return changed(() => (options !== undefined ? botsApi.create(roleTemplateId, name, options) : botsApi.create(roleTemplateId, name)), upsert);
 }
 
 export function updateBot(id: string, patch: BotPatch) {
@@ -166,6 +166,11 @@ export function pauseBot(id: string, from: BotPauseFrom = "app") {
 
 export function resumeBot(id: string) {
   return changed(() => botsApi.resume(id), upsert);
+}
+
+/** Say no to a resume asked for from the `terminalx` CLI: the bot stays paused. */
+export function dismissResume(id: string) {
+  return changed(() => botsApi.dismissResume(id), upsert);
 }
 
 export async function pauseAllBots(from: BotPauseFrom = "app") {

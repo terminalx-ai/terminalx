@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Link, Loader2, Moon, Plus, Send, Users, Zap } from "@/icons";
+import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Loader2, Moon, Plus, Send, ShieldAlert, Users, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { OnyxTimePicker } from "@/components/ui/select";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
 import { relativeNext } from "@/lib/automationSchedule";
@@ -18,8 +17,9 @@ import type { Bot } from "@/types/bots";
 import type { DutyInput, DutyState, QuietHours } from "@/types/botDuties";
 import { dutyAt } from "@/lib/botCalendar";
 import { builtinOf } from "@/lib/botSuggestions";
-import { BotDuty } from "./BotDuty";
+import { BotDuty, isDutyShellQuarantined } from "./BotDuty";
 import { BotDutyEditor } from "./BotDutyEditor";
+import { ChatAppDialog } from "./BotChatApps";
 import type { WakeGroup } from "./BotDutyWake";
 import { DutiesCalendar, DutiesViewSwitch, type DutiesView } from "./DutiesCalendar";
 
@@ -29,16 +29,16 @@ type Screen = { kind: "list" } | { kind: "duty"; id: string } | { kind: "edit"; 
 let lastView: DutiesView = "list";
 
 /**
- * What wakes a bot, as the "Add a duty" tiles offer it (PRO-472). Each ready one opens the editor on its source;
- * Telegram or WhatsApp and webhooks need a connector, which comes with the channel tickets.
+ * What wakes a bot, as the "Add a duty" tiles offer it (PRO-472). Every tile is live:
+ * schedule, GitHub, Linear, Slack, Another bot and Wait until open the duty editor;
+ * Telegram connects or manages the bot's Telegram link so messages wake it cleanly.
  */
-const WAKES: { label: string; note: string; icon: typeof CalendarClock; group: WakeGroup | null }[] = [
+const WAKES: { label: string; note: string; icon: typeof CalendarClock; group?: WakeGroup; channel?: "telegram" }[] = [
   { label: "A schedule", note: "daily, hourly, cron", icon: CalendarClock, group: "schedule" },
   { label: "GitHub", note: "PR, check, alert, mention", icon: Github, group: "github" },
   { label: "Linear", note: "issue, comment, mention", icon: CircleDot, group: "linear" },
   { label: "Slack", note: "direct message, mention", icon: Hash, group: "slack" },
-  { label: "Telegram or WhatsApp", note: "a message to this bot", icon: Send, group: null },
-  { label: "A webhook", note: "any service that can POST", icon: Link, group: null },
+  { label: "Telegram", note: "a message to this bot", icon: Send, channel: "telegram" },
   { label: "Another bot", note: "handoff, question, status", icon: Users, group: "bot" },
   { label: "Wait until", note: "a URL, file or check changes", icon: Hourglass, group: "watch" },
 ];
@@ -83,6 +83,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
   const sessions = useSessionStore();
   const [screen, setScreen] = useState<Screen>({ kind: "list" });
   const [view, setView] = useState<DutiesView>(lastView);
+  const [telegramOpen, setTelegramOpen] = useState(false);
   const choose = (next: DutiesView) => {
     lastView = next;
     setView(next);
@@ -202,14 +203,20 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
               <tbody>
                 {duties.map((duty) => {
                   const last = lastRun(runs[duty.id] ?? []);
+                  const running = last?.status === "running" || last?.status === "pending";
+                  const failed = last?.status === "failed" || last?.status === "timedOut";
+                  const quarantined = isDutyShellQuarantined(duty);
                   const WakeIcon = wakeIcon(duty);
                   const wakes = wakesOn(duty, leadName);
                   return (
                     <tr key={duty.id} className="group cursor-pointer border-b border-hairline hover:bg-veil" onClick={() => setScreen({ kind: "duty", id: duty.id })} data-testid="duty-row" data-duty={duty.id}>
                       <td className="px-2 py-2.5 align-top">
-                        <button type="button" className="block max-w-full truncate text-left text-xs text-foreground outline-none group-hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={(event) => { event.stopPropagation(); setScreen({ kind: "duty", id: duty.id }); }}>
-                          {duty.name}
-                        </button>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <button type="button" className="block max-w-full truncate text-left text-xs text-foreground outline-none group-hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={(event) => { event.stopPropagation(); setScreen({ kind: "duty", id: duty.id }); }}>
+                            {duty.name}
+                          </button>
+                          {quarantined && <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-px text-2xs font-medium text-warning" title="Imported shell command quarantined pending approval" data-testid="duty-row-quarantined"><ShieldAlert className="size-2.5" /> Quarantined</span>}
+                        </div>
                         <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-faint">
                           <Zap className="size-3 shrink-0" />
                           <span className="truncate" title={duty.precheck?.command}>{builtinOf(duty) ? `Built in · ${builtinCheck(duty)}` : duty.precheck ? `First checks: ${duty.precheck.command}` : "No first check: the model looks each time"}</span>
@@ -218,8 +225,11 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
                       <td className="px-2 py-2.5 align-top text-muted-foreground"><span className="block truncate" title={wakes}><WakeIcon className="mr-1.5 inline size-3.5 align-[-2px]" />{wakes}</span></td>
                       <td className="px-2 py-2.5 align-top text-muted-foreground"><span className="block truncate" title={reportsToLabel(duty.bot?.reportsTo, bot, bots.bots)}><AppWindow className="mr-1.5 inline size-3.5 align-[-2px]" />{reportsToLabel(duty.bot?.reportsTo, bot, bots.bots)}</span></td>
                       <td className="px-2 py-2.5 align-top">
-                        <span className="block truncate text-foreground">{last ? `${runOutcome(last, leadName)} · ${clockOf(runAt(last))}` : "Never ran"}</span>
-                        <span className="block truncate text-xs text-faint">{duty.enabled ? (bot.paused ? (wakeOf(duty) ? "Paused: events wait" : "Paused with its bot") : wakeOf(duty) ? "Next: on event" : `Next: ${relativeNext(duty.nextRunAt) || "soon"}`) : "Off"}</span>
+                        <span className={cn("flex items-center gap-1 truncate", running ? "text-info" : failed ? "text-destructive" : "text-foreground")}>
+                          {running && <Loader2 className="size-3 shrink-0 animate-spin" />}
+                          <span className="truncate">{last ? `${runOutcome(last, leadName)} · ${clockOf(runAt(last))}` : "Never ran"}</span>
+                        </span>
+                        <span className={cn("block truncate text-xs", !duty.enabled ? "text-faint" : bot.paused ? "text-muted-foreground" : "text-faint")}>{duty.enabled ? (bot.paused ? (wakeOf(duty) ? "Paused: events wait" : "Paused with its bot") : wakeOf(duty) ? "Next: on event" : `Next: ${relativeNext(duty.nextRunAt) || "soon"}`) : "Off"}</span>
                       </td>
                     </tr>
                   );
@@ -230,27 +240,26 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
         )}
         <h3 className="mt-7 text-2xs font-medium tracking-[.06em] text-faint uppercase">Add a duty that wakes on</h3>
         <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-2" data-testid="duty-wakes">
-          {WAKES.map(({ label, note, icon: Icon, group }) => {
-            const ready = group !== null;
-            const tile = (
-              <button
-                key={label}
-                type="button"
-                disabled={!ready}
-                onClick={() => group && setScreen({ kind: "edit", id: null, start: group })}
-                className={cn("flex w-full min-w-0 items-start gap-2.5 rounded-lg border border-hairline bg-card px-3 py-2.5 text-left", ready ? "hover:bg-veil" : "cursor-not-allowed opacity-55")}
-                data-testid="duty-wake"
-              >
-                <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0">
-                  <span className="block truncate text-xs text-foreground">{label}</span>
-                  <span className="block truncate text-xs text-faint">{note}</span>
-                </span>
-              </button>
-            );
-            return ready ? tile : <WithTooltip key={label} label="Needs a connector"><span className="inline-flex w-full min-w-0">{tile}</span></WithTooltip>;
-          })}
+          {WAKES.map(({ label, note, icon: Icon, group, channel }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => {
+                if (group) setScreen({ kind: "edit", id: null, start: group });
+                else if (channel === "telegram") setTelegramOpen(true);
+              }}
+              className="flex w-full min-w-0 items-start gap-2.5 rounded-lg border border-hairline bg-card px-3 py-2.5 text-left hover:bg-veil"
+              data-testid="duty-wake"
+            >
+              <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0">
+                <span className="block truncate text-xs text-foreground">{label}</span>
+                <span className="block truncate text-xs text-faint">{note}</span>
+              </span>
+            </button>
+          ))}
         </div>
+        {telegramOpen && <ChatAppDialog bot={bot} service="telegram" onClose={() => setTelegramOpen(false)} />}
       </section>
 
       <aside className="flex w-[280px] min-w-0 shrink-0 flex-col gap-5" aria-label="Today" data-testid="duties-aside">

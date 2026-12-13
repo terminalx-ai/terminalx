@@ -8507,9 +8507,19 @@ pub async fn bot_templates(state: State<'_, AppState>) -> CmdResult<serde_json::
 /// answers (`bot_list`, `bots_pause_all`, `bots_resume_all`) and `bots_changed`
 /// carry the store's revision: the higher one is the newer list.
 #[tauri::command]
-pub async fn bot_create(window: tauri::WebviewWindow, state: State<'_, AppState>, role_template_id: String, name: String) -> CmdResult<crate::bots::Bot> {
+pub async fn bot_create(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    role_template_id: String,
+    name: String,
+    options: Option<crate::bots::BotCreateOptions>,
+) -> CmdResult<crate::bots::Bot> {
     require_main_window(&window)?;
-    bots_call(state, "create", serde_json::json!({"roleTemplateId": role_template_id, "name": name})).await
+    let mut params = serde_json::json!({"roleTemplateId": role_template_id, "name": name});
+    if let Some(options) = options {
+        params["options"] = serde_json::to_value(options).map_err(err)?;
+    }
+    bots_call(state, "create", params).await
 }
 
 #[tauri::command]

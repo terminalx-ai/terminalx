@@ -2468,7 +2468,20 @@ impl SessionManager {
             }
         }
 
-        let mut extra_args = crate::cloud_config::prompt_argv(provider.as_str(), &[Some(STEP_GUIDANCE)]);
+        let launch_key = format!("{session_id}/{tab_id}");
+        let cloud_cfg = crate::cloud_config::launch_config(provider.as_str(), &launch_key);
+        for (k, v) in cloud_cfg.env {
+            env.insert(k, v);
+        }
+
+        let mut extra_args = Vec::new();
+        if !cloud_cfg.args.trim().is_empty() {
+            extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
+        }
+        extra_args.extend(crate::cloud_config::prompt_argv(
+            provider.as_str(),
+            &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE)],
+        ));
         if *provider == ProviderKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
             env.entry("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_owned()).or_insert_with(|| "1".into());
         }
@@ -2559,13 +2572,70 @@ impl SessionManager {
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
         let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
-        let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
+        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args(
             &provider,
             &session_id,
             &tab_id,
             &entry.cwd,
             &permission_mode,
         );
+        // Attach cloud workspace grants / saved API keys / org routes (`cloud_grants`,
+        // `agent_keys`) after `cloud_config` so credentials always win — matching `start_cli`
+        // and `session_codex_stdio`.
+        let launch_key = format!("{session_id}/{tab_id}");
+        let asked = crate::session_ops::tab_account(tab);
+        let grant = crate::agent_keys::launch_grant_on(
+            provider.as_str(),
+            Path::new(&entry.cwd),
+            crate::agent_keys::Choice {
+                account: asked,
+                project: crate::session_ops::project_key(entry),
+            },
+        )
+        .unwrap_or_else(|err| {
+            log::warn!(
+                "load launch grant for structured stdio ({}/{}): {err:#}",
+                session_id,
+                tab_id
+            );
+            crate::cloud_grants::LaunchGrant::default()
+        });
+        if let Some(route) = grant.route.as_ref() {
+            if provider == ProviderKind::Codex && !route.codex_args.trim().is_empty() {
+                let mut route_args = codex_stdio::shell_words(&route.codex_args);
+                route_args.extend(extra_args);
+                extra_args = route_args;
+            }
+        }
+        if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
+            match crate::harness::codex::home::prepare_native(&entry.cwd, grant.codex_auth.clone())
+            {
+                Ok(codex_home) => {
+                    env.insert(
+                        "CODEX_HOME".to_string(),
+                        codex_home.to_string_lossy().into_owned(),
+                    );
+                }
+                Err(err) => {
+                    log::warn!(
+                        "prepare native Codex home with cloud grant for structured Codex launch: {err:#}"
+                    );
+                }
+            }
+        }
+        for (name, value) in &grant.env {
+            match value {
+                Some(v) => {
+                    env.insert(name.clone(), v.clone());
+                }
+                None => {
+                    env.remove(name);
+                }
+            }
+        }
+        if !grant.env.is_empty() || grant.codex_auth.is_some() || grant.route.is_some() {
+            crate::cloud_grants::record_launch(&launch_key, &grant);
+        }
         if !env.contains_key("PATH") {
             env.insert("PATH".to_string(), crate::binpath::login_path());
         }
@@ -2574,7 +2644,13 @@ impl SessionManager {
             store::settings::load_arc().experimental.agent_tools_mcp,
             &env,
         );
-        let account_key = "local".to_string();
+        let account_key = grant
+            .account
+            .clone()
+            .or_else(|| {
+                (grant.codex_auth.is_some() || !grant.env.is_empty()).then(|| "cloud".to_string())
+            })
+            .unwrap_or_else(|| "local".to_string());
         let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
             let agy_cfg =
                 crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
@@ -2586,6 +2662,11 @@ impl SessionManager {
         } else {
             (None, None, None)
         };
+        let effective_model = grant
+            .route
+            .as_ref()
+            .and_then(|route| route.model.clone())
+            .or_else(|| (!tab.model.is_empty()).then(|| tab.model.clone()));
 
         let config = StructuredSessionConfig {
             session_id,
@@ -2593,7 +2674,7 @@ impl SessionManager {
             provider: provider.clone(),
             cwd: PathBuf::from(&entry.cwd),
             binary: resolved_binary,
-            model: (!tab.model.is_empty()).then(|| tab.model.clone()),
+            model: effective_model,
             effort: tab.effort.clone(),
             permission_mode: Some(permission_mode),
             provider_session_id: tab.provider_session_id.clone(),

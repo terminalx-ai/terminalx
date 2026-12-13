@@ -119,7 +119,7 @@ async function settled(page, field) {
 
 async function openMic(page) {
   await page.keyboard.press("Meta+Shift+D");
-  await page.getByText("Listening. Speak, then press the mic again.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
 }
 
 /** Close the mic; the recogniser finishes the last utterance as `text`. */
@@ -128,8 +128,7 @@ async function closeMic(page, text = "") {
     window.__settled = text;
   }, text);
   await page.keyboard.press("Meta+Shift+D");
-  await page.getByText(/^Listening\./).waitFor({ state: "detached" });
-  await page.getByText("Finishing…", { exact: true }).waitFor({ state: "detached" });
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor({ state: "hidden" });
 }
 
 // Select all, Cut and Undo are the engine's own editing keys, not the app's shortcuts, so they are the host's: ⌘ on a
@@ -188,7 +187,7 @@ for (const [name, surface] of Object.entries(SURFACES)) {
 
 // Reset the shared session composer between sequential scenarios: close mic if open, clear draft and undo state.
 async function resetComposer(page, field) {
-  if (await page.getByText(/^Listening\./).count()) await closeMic(page, "");
+  if (await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').count()) await closeMic(page, "");
   await page.evaluate(() => {
     window.__settled = "";
     window.__settledRaw = undefined;
@@ -354,7 +353,7 @@ for (const close of [false, true]) {
     };
   });
   await page.keyboard.press("Meta+Shift+D");
-  await page.getByText("Listening. Words appear when you stop.", { exact: true }).waitFor();
+  await page.locator('[data-testid="composer-mic-button"][data-dictation-phase="listening"]').waitFor();
   const listening = await settled(page, field);
   await closeMic(page, "Fix the build.");
   const afterFinal = await settled(page, field);

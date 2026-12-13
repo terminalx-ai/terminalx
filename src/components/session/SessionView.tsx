@@ -9,8 +9,8 @@ import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
-import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowsExpand, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, Monitor, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
@@ -334,6 +334,23 @@ function CloudPanelPlaceholder({
   );
 }
 
+/** Releases any hidden full-canvas desktop stream before mounting the side-by-side stream so only one VNC stream is active at a time. */
+function SideBySideCloudDesktop({
+  centerMounted,
+  onReleaseCenter,
+  children,
+}: {
+  centerMounted: boolean;
+  onReleaseCenter: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    if (centerMounted) onReleaseCenter();
+  }, [centerMounted, onReleaseCenter]);
+  if (centerMounted) return null;
+  return <>{children}</>;
+}
+
 /**
  * A cloud session's right panel: Changes, Repo, PR and Files through the
  * workspace's runtime, with a repository picker when it has several. Until
@@ -341,7 +358,7 @@ function CloudPanelPlaceholder({
  * connects or wakes it. `checkFix` is a machine session's Fix errors, read
  * and sent on the machine (PRO-408); a cloud workspace's PR panel offers none.
  */
-function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEntry; cloud: CloudSessionModel; tab?: TabEntry; checkFix?: ReturnType<typeof useFixCheckErrors> }) {
+function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { session: SessionEntry; cloud: CloudSessionModel; tab?: TabEntry; checkFix?: ReturnType<typeof useFixCheckErrors>; cloudDesktop?: () => ReactNode }) {
   const log = useTabLogEvents(cloud.backend.logSessionId, tab?.id ?? "");
   const live = tab?.status === "in_progress" || tab?.status === "waiting";
   const unifiedTarget = useMemo<WorkspaceRpcTarget>(
@@ -447,6 +464,8 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
       readOnlyReason={cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
       ports={ports ? () => ports(true) : undefined}
       portsCount={portsCount}
+      computer={!!cloudDesktop}
+      cloudDesktop={cloudDesktop}
       dock={dock}
     />
     </Suspense>
@@ -765,8 +784,12 @@ export const SessionView = memo(function SessionView({
   const { status: desktopAccount } = useAccount();
   const privacy = useDataPrivacy();
   const desktopTabsId = useId();
+  const cloudDesktopReady = !!cloud && (
+    phase2Ready(desktopAccount, cloud.orgId, "cloudDesktop")
+    || (cloud.connected && !!cloud.client?.hasCapability("cloud-desktop/1"))
+  );
   const desktopScope = cloud && !machine && !compact && !start && !cloud.locked
-    && privacy.ready && !privacy.enabled && phase2Ready(desktopAccount, cloud.orgId, "cloudDesktop")
+    && privacy.ready && !privacy.enabled && cloudDesktopReady
     ? `${desktopAccount.context?.account ?? desktopAccount.identity?.email}:${cloud.orgId}:${cloud.workspaceId}:${session.id}` : null;
   const [desktopView, setDesktopView] = useState<{ scope: string; shown: boolean } | null>(null);
   const desktopMounted = !!desktopScope && desktopView?.scope === desktopScope;
@@ -776,12 +799,70 @@ export const SessionView = memo(function SessionView({
     setDesktopView((previous) => shown || previous?.scope === desktopScope
       ? { scope: desktopScope, shown } : previous);
   };
+  const dockDesktopSideBySide = useCallback(() => {
+    setDesktopView(null);
+    showPanelTab("computer");
+  }, []);
+  const expandDesktop = useCallback(() => {
+    if (!desktopScope) return;
+    setDesktopView({ scope: desktopScope, shown: true });
+  }, [desktopScope]);
+  const releaseCenterDesktop = useCallback(() => {
+    setDesktopView((previous) => (previous?.shown ? previous : null));
+  }, []);
   useEffect(() => {
     setDesktopView((previous) => previous?.scope === desktopScope ? previous : null);
   }, [desktopScope]);
   // PRO-209: an agent driving the cloud desktop's browser, and the card's "Open Desktop tab".
   const desktopAgent = useCloudDesktopAgent(desktopScope && cloud ? cloud.client : null,
     desktopScope && cloud ? cloudWorkspaceKey(cloud.orgId, cloud.workspaceId) : null);
+  const renderSideBySideDesktop = useMemo(() => {
+    if (!desktopScope || !cloud) return undefined;
+    return () => {
+      if (desktopShown) {
+        return (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center" data-testid="cloud-desktop-expanded-notice">
+            <Monitor className="size-5 text-muted-foreground" aria-hidden />
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">Desktop is expanded</p>
+              <p className="max-w-xs text-xs text-muted-foreground">
+                Viewing {cloud.workspaceName} in the main view. Dock it here to work side-by-side with chat.
+              </p>
+            </div>
+            <Button size="xs" variant="outline" onClick={dockDesktopSideBySide}>
+              Side-by-side
+            </Button>
+          </div>
+        );
+      }
+      return (
+        <SideBySideCloudDesktop centerMounted={desktopMounted} onReleaseCenter={releaseCenterDesktop}>
+          <CloudDesktopPane
+            key={`panel:${desktopScope}:${cloud.mayControlTerminals}`}
+            client={cloud.client}
+            asleep={cloud.asleep}
+            control={cloud.mayControlTerminals}
+            visible={!desktopShown}
+            agent={desktopAgent?.driving ?? null}
+            workspaceName={cloud.workspaceName}
+            compact
+            expanded={false}
+            onToggleExpand={expandDesktop}
+            onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })}
+          />
+        </SideBySideCloudDesktop>
+      );
+    };
+  }, [
+    desktopScope,
+    cloud,
+    desktopShown,
+    desktopMounted,
+    desktopAgent?.driving,
+    dockDesktopSideBySide,
+    expandDesktop,
+    releaseCenterDesktop,
+  ]);
   useEffect(() => {
     if (!desktopScope) return;
     const open = () => setDesktopView({ scope: desktopScope, shown: true });
@@ -1476,7 +1557,7 @@ export const SessionView = memo(function SessionView({
                 calmHeader={calmHeader}
                 hasBrowser={local && !cloud}
                 hasArtifacts={local && !cloud}
-                hasComputer={local && !cloud}
+                hasComputer={(local && !cloud) || !!desktopScope}
                 hasPorts={!!cloud?.ports.offered}
                 cloudTerminals={cloudTerminals}
                 className={cn(!calmHeader && cloud && HEADER_TIGHT)}
@@ -1565,24 +1646,40 @@ export const SessionView = memo(function SessionView({
         </div>}
         {/* Hidden, not unmounted, behind the Run view: the chat and its terminals stay as they are. */}
         <section className={cn("flex min-h-0 flex-1 flex-col", runShown && "hidden")}>
-          {desktopScope && <div role="tablist" aria-label="Cloud workspace view" className="flex shrink-0 gap-1 border-b border-hairline px-2">
-            {(["Session", "Desktop"] as const).map((label) => {
-              const isDesktop = label === "Desktop";
-              const active = isDesktop === desktopShown;
-              const identity = `${desktopTabsId}-${label}`;
-              return <button key={label} type="button" role="tab" id={identity}
-                aria-controls={`${identity}-panel`} aria-selected={active} tabIndex={active ? 0 : -1}
-                className={cn("border-b-2 px-3 py-1.5 text-xs", active ? "border-ring text-foreground" : "border-transparent text-muted-foreground")}
-                onClick={() => selectDesktop(isDesktop)}
-                onKeyDown={(event) => {
-                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                  event.preventDefault();
-                  const next = event.key === "Home" ? false : event.key === "End" ? true : !isDesktop;
-                  selectDesktop(next);
-                  document.getElementById(`${desktopTabsId}-${next ? "Desktop" : "Session"}`)?.focus();
-                }}>{label}</button>;
-            })}
-          </div>}
+          {desktopScope && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-2">
+              <div role="tablist" aria-label="Cloud workspace view" className="flex gap-1">
+                {(["Session", "Desktop"] as const).map((label) => {
+                  const isDesktop = label === "Desktop";
+                  const active = isDesktop === desktopShown;
+                  const identity = `${desktopTabsId}-${label}`;
+                  return <button key={label} type="button" role="tab" id={identity}
+                    aria-controls={`${identity}-panel`} aria-selected={active} tabIndex={active ? 0 : -1}
+                    className={cn("border-b-2 px-3 py-1.5 text-xs", active ? "border-ring text-foreground" : "border-transparent text-muted-foreground")}
+                    onClick={() => selectDesktop(isDesktop)}
+                    onKeyDown={(event) => {
+                      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                      event.preventDefault();
+                      const next = event.key === "Home" ? false : event.key === "End" ? true : !isDesktop;
+                      selectDesktop(next);
+                      document.getElementById(`${desktopTabsId}-${next ? "Desktop" : "Session"}`)?.focus();
+                    }}>{label}</button>;
+                })}
+              </div>
+              {!desktopShown && !compact && !zenMode && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="cloud-desktop-side-by-side-btn"
+                  className="h-6 gap-1.5 text-2xs text-muted-foreground hover:text-foreground"
+                  onClick={dockDesktopSideBySide}
+                >
+                  <Columns2 className="size-3" aria-hidden />
+                  <span>Side-by-side</span>
+                </Button>
+              )}
+            </div>
+          )}
           {canTransfer && cloud && activeTab && transferSessionId && transferRevision && (
             <div className="flex justify-end border-b border-hairline px-2">
               <CloudWorkspaceTransfer key={`${transferRevision}:${transferSessionId}:${activeTab.id}`}
@@ -1594,6 +1691,7 @@ export const SessionView = memo(function SessionView({
             className={cn("min-h-0 flex-1", desktopShown && "flex")}>
             {desktopMounted && <CloudDesktopPane key={`${desktopScope}:${cloud.mayControlTerminals}`}
               client={cloud.client} asleep={cloud.asleep} control={cloud.mayControlTerminals} visible={desktopShown} agent={desktopAgent?.driving ?? null}
+              workspaceName={cloud.workspaceName} expanded onToggleExpand={dockDesktopSideBySide}
               onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })} />}
           </div>}
           <div role={desktopScope ? "tabpanel" : undefined} id={desktopScope ? `${desktopTabsId}-Session-panel` : undefined}
@@ -1722,7 +1820,7 @@ export const SessionView = memo(function SessionView({
             <p className="text-xs text-muted-foreground">Changes, checks and files appear once the workspace is connected.</p>
           </div>
         </CloudPanelPlaceholder>
-      ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />)}
+      ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} cloudDesktop={renderSideBySideDesktop} />)}
       {!compact && !zenMode && prefs.panelOpen && !cloud &&
         (panelTab ? (
           <PanelHost session={session} tab={panelTab} checkFix={checkFix} />

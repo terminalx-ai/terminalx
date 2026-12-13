@@ -204,6 +204,9 @@ pub(crate) fn new_tab(claim: &Claim) -> crate::session_ops::NewTab {
     if claim.native_codex {
         crate::session_ops::native_codex(&mut tab, false);
     }
+    if tab.transport == crate::store::index::AgentTransport::Pty {
+        crate::session_ops::select_default_chat_transport(&mut tab, false);
+    }
     tab
 }
 

@@ -174,7 +174,7 @@ function Problem({ children, testId }: { children: ReactNode; testId?: string })
   return <p className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid={testId}>{children}</p>;
 }
 
-const fieldClass = "h-8 w-full min-w-0 rounded-md border border-hairline bg-input px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const fieldClass = "h-8 w-full min-w-0 rounded-md border border-hairline bg-background px-2.5 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 function kb(bytes: number) {
   return `${Math.ceil(bytes / 1024)} KB`;
@@ -350,7 +350,7 @@ function RoleEditor({ bot, view }: { bot: Bot; view: RoleMemory }) {
         spellCheck={false}
         readOnly={!role.editable}
         onChange={(event) => setDraft(event.target.value)}
-        className="mt-1 block h-[360px] w-full min-w-0 resize-y rounded-lg border border-hairline bg-input px-3 py-2.5 font-mono text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="mt-1 block h-[360px] w-full min-w-0 resize-y rounded-lg border border-hairline bg-background px-3 py-2.5 font-mono text-xs leading-relaxed outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
         data-testid="bot-role-text"
       />
       <div className="mt-2 flex items-center gap-2">
