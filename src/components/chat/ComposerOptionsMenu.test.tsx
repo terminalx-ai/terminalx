@@ -61,18 +61,29 @@ describe("ComposerOptionsMenu composer tools", () => {
     return screen.findByTestId("composer-plus-popover");
   };
 
-  it("shows an Autocorrect checkbox bound to the pref", async () => {
+  it("shows Spell check while typing and AI Editor grouped under Writing", async () => {
     const onToggleAutocorrect = vi.fn();
-    const { rerender } = render(<TooltipProvider><ComposerOptionsMenu autocorrect={false} onToggleAutocorrect={onToggleAutocorrect} /></TooltipProvider>);
+    const onOpenAiEditor = vi.fn();
+    const { rerender } = render(
+      <TooltipProvider>
+        <ComposerOptionsMenu autocorrect={false} onToggleAutocorrect={onToggleAutocorrect} onOpenAiEditor={onOpenAiEditor} />
+      </TooltipProvider>,
+    );
     await open();
+    expect(screen.getByRole("group", { name: "Writing" })).toBeTruthy();
+    expect(screen.getByTestId("composer-overflow-ai-editor").textContent).toContain("AI Editor");
     const row = screen.getByTestId("composer-option-autocorrect");
     expect(row.getAttribute("role")).toBe("menuitemcheckbox");
     expect(row.getAttribute("aria-checked")).toBe("false");
-    expect(row.textContent).toContain("Autocorrect");
+    expect(row.textContent).toContain("Spell check while typing");
     fireEvent.click(row);
     expect(onToggleAutocorrect).toHaveBeenCalledOnce();
     // A checkbox row keeps the menu open, so the new state shows in place.
-    rerender(<TooltipProvider><ComposerOptionsMenu autocorrect onToggleAutocorrect={onToggleAutocorrect} /></TooltipProvider>);
+    rerender(
+      <TooltipProvider>
+        <ComposerOptionsMenu autocorrect onToggleAutocorrect={onToggleAutocorrect} onOpenAiEditor={onOpenAiEditor} />
+      </TooltipProvider>,
+    );
     expect(screen.getByTestId("composer-option-autocorrect").getAttribute("aria-checked")).toBe("true");
   });
 

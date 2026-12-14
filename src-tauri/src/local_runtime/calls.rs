@@ -172,6 +172,10 @@ fn setup_panes(terminals: &crate::pty::Terminals, harness: &str) -> Vec<String> 
 }
 
 pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> Result<Value> {
+    if method == "setUnreadMany" {
+        let tabs: Vec<crate::store::index::UnreadTab> = serde_json::from_value(params["tabs"].clone())?;
+        return Ok(serde_json::to_value(manager.set_tabs_unread(&tabs, params["unread"].as_bool().context("unread must be a boolean")?)?)?);
+    }
     if method == "rowStatuses" {
         let ids: Vec<String> = serde_json::from_value(params["ids"].clone())?;
         let stored = crate::store::index::load()?;

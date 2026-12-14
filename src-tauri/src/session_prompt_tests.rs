@@ -209,7 +209,7 @@ fn revoked_sharing_cancels_the_waiting_writer_without_stalling_the_host_tab() {
     // No share survives: this is the delayed writer after the kill switch.
     let permit = crate::local_sharing::WritePermit { privacy:Default::default(), share_generation: String::new(), connection_id: "removed".into(), revision: 0, tab_epoch: 0 };
     rig.manager.type_prompt(&rig.rt, &rig.pane, "Undelivered guest input".into(), vec![], PromptDelivery {
-        collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: Some((permit, SESSION.into(), TAB.into(), seq)), stops: 0,
+        collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: Some((permit, SESSION.into(), TAB.into(), seq)), stops: 0, ..Default::default()
     });
     let deadline = Instant::now() + Duration::from_secs(2);
     while rig.delivery_pending() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(5)); }
@@ -885,7 +885,7 @@ impl Rig {
             (cli.ready.clone(), cli.awaiting_delivery.unwrap(), cli.input.stops)
         };
         ready.mark();
-        self.manager.type_prompt(&self.rt, &self.pane, text.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: None, stops });
+        self.manager.type_prompt(&self.rt, &self.pane, text.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: None, stops, ..Default::default() });
         seq
     }
 
@@ -2753,7 +2753,7 @@ sleep 600
         _ => unreachable!(),
     };
     ready.mark();
-    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0 });
+    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0, ..Default::default() });
 
     // The chat says the message is waiting, and why.
     rig.chat_says(&format!("waiting: {QUEUED}"));
@@ -2762,7 +2762,7 @@ sleep 600
     assert!(rig.compose(LATER, 0));
     assert!(rig.said().ends_with(&[format!("queued: {LATER}"), format!("waiting: {LATER}")]), "{:?}", rig.said());
     let later = rig.queued_seq(LATER);
-    rig.manager.type_prompt(&rig.rt, &rig.pane, LATER.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(later), queued: true, receipt: None, shared: None, stops: 0 });
+    rig.manager.type_prompt(&rig.rt, &rig.pane, LATER.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(later), queued: true, receipt: None, shared: None, stops: 0, ..Default::default() });
     std::fs::write(&told, b"").unwrap();
     assert_eq!(rig.pane_says(&["BOX-EMPTIED", "TYPED-INTO-RESTORED"]), "BOX-EMPTIED", "nothing is typed into a box that holds a prompt");
     assert_eq!(rig.pane_says(&["PROMPT-SUBMITTED", "CLEARED-A-ROW"]), "PROMPT-SUBMITTED", "an empty box needs no Ctrl+U");
@@ -2881,7 +2881,7 @@ sleep 600
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let rt = rig.rt.lock().unwrap();
-        if rt.recovery == Some(RecoveryKind::DeliveryUnconfirmed) && !rt.held_queue.items.is_empty() {
+        if !rt.held_queue.items.is_empty() && rt.held_queue.paused {
             break;
         }
         drop(rt);
@@ -2890,13 +2890,41 @@ sleep 600
     let rt = rig.rt.lock().unwrap();
     assert_eq!(
         rt.recovery,
-        Some(RecoveryKind::DeliveryUnconfirmed),
-        "occupied input timeout must surface actionable recovery instead of hanging forever"
+        None,
+        "moving an untyped prompt to the paused held queue must not stack a contradictory DeliveryUnconfirmed banner"
     );
+    assert_eq!(rt.status, TabStatus::Idle, "withdrawn prompt settles idle rather than locking the composer in waiting");
     assert!(rt.held_queue.paused, "fallback held queue must be paused");
+    assert!(rt.held_queue.error.as_deref().is_some_and(|e| e.contains("waited on a terminal prompt")));
     assert_eq!(rt.held_queue.items.len(), 1);
     assert_eq!(rt.held_queue.items[0].text, "bounded prompt");
     assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
+    drop(rt);
+
+    // Deleting the last paused/errored held item clears the stale error and pause state.
+    let item_id = rig.rt.lock().unwrap().held_queue.items[0].id.clone();
+    rig.manager.change_held(SESSION, TAB, crate::session::held::Change::Delete { id: item_id }).unwrap();
+    let rt = rig.rt.lock().unwrap();
+    assert!(rt.held_queue.items.is_empty());
+    assert!(!rt.held_queue.paused, "deleting the last held item clears pause");
+    assert_eq!(rt.held_queue.error, None, "deleting the last held item clears the timeout error");
+    drop(rt);
+
+    // A slash command cannot move to the held queue, so it still falls back to DeliveryUnconfirmed.
+    assert!(!rig.compose("/compact", 0), "sent slash command while idle");
+    let _slash_seq = rig.type_composed("/compact");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let rt = rig.rt.lock().unwrap();
+        if rt.recovery == Some(RecoveryKind::DeliveryUnconfirmed) {
+            break;
+        }
+        drop(rt);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let rt = rig.rt.lock().unwrap();
+    assert_eq!(rt.recovery, Some(RecoveryKind::DeliveryUnconfirmed), "unheld slash command still surfaces recovery");
+    assert!(rt.held_queue.items.is_empty(), "slash command is not placed in held queue");
 }
 
 /// Test 2 of #722: a transcript with two prompts that follow the same
@@ -3071,7 +3099,7 @@ fn a_message_waiting_on_the_input_box_is_withdrawn_when_the_reader_stops() {
         _ => unreachable!(),
     };
     ready.mark();
-    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0 });
+    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0, ..Default::default() });
     rig.chat_says(&format!("waiting: {QUEUED}"));
 
     assert!(rig.manager.interrupt(SESSION, TAB).unwrap(), "Escape went to the agent");
@@ -3664,4 +3692,166 @@ fn session_prompt_batch_10() {
     a_message_with_a_dropped_prompts_words_sent_from_the_chat_is_its_own();
     queued_messages_the_cli_sent_as_one_prompt_all_clear();
     a_prompt_an_idle_cli_recorded_shorter_or_edited_is_shown_once_as_changed();
+}
+
+#[test]
+fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
+    let rig = Rig::of(CliKind::Codex, "");
+    let root = rig._dir.path().to_str().unwrap();
+    let kept = rig._dir.path().join(READ_BY_THE_PANE);
+    std::fs::write(&kept, "").unwrap();
+
+    let entry: index::SessionEntry = serde_json::from_value(serde_json::json!({
+        "id": SESSION,
+        "projectPath": root,
+        "cwd": root,
+        "title": "Build Automation",
+        "created": index::now(),
+        "modified": index::now(),
+        "tabs": [{
+            "id": TAB,
+            "harness": "codex",
+            "permissionMode": "bypassPermissions",
+            "created": index::now(),
+        }]
+    }))
+    .unwrap();
+    let tab_pane = entry.tab(TAB).unwrap().pane_id();
+    index::save(&[entry]).unwrap();
+
+    let cmd = format!("cat > '{}'", kept.display());
+    rig.manager
+        .terminals
+        .spawn(
+            Arc::new(crate::sink::BroadcastSink::new(256)),
+            &tab_pane,
+            pty::PaneSpec {
+                cwd: root,
+                cols: 80,
+                rows: 24,
+                command: Some(&cmd),
+                env: &[],
+            },
+        )
+        .unwrap();
+    store::write_json(
+        &store::root().unwrap().join("devices.json"),
+        &serde_json::json!({
+            "devices": [{
+                "id": "driver",
+                "label": "Phone",
+                "platform": "ios",
+                "token": "driver-hash",
+                "scope": "driver",
+                "provenance": "explicit",
+                "bindingGeneration": 0,
+                "createdAt": index::now(),
+            }]
+        }),
+    )
+    .unwrap();
+
+    let lifetime = crate::local_runtime::Lifetime::new(Duration::from_secs(60));
+    let lease = lifetime
+        .command("runtime.attach", serde_json::json!({"protocol": 1}))
+        .unwrap();
+    let actor: crate::local_runtime::mobile::Actor = serde_json::from_value(serde_json::json!({
+        "epoch": lease["epoch"],
+        "lease": lease["lease"],
+        "generation": 1,
+        "userId": null,
+    }))
+    .unwrap();
+    rig.manager
+        .mobile
+        .register(&lifetime, actor.clone(), "phone", "driver")
+        .unwrap();
+    let permit = rig
+        .manager
+        .mobile
+        .permit(&actor, "phone", SESSION, TAB)
+        .unwrap();
+
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        if let Engine::Cli(cli) = &mut rt.engine {
+            cli.pane_id = tab_pane;
+            cli.ready.mark();
+        }
+    }
+
+    // 1. Mid-turn mobile send on a live Codex PTY tab (e.g. Build Automation
+    //    waiting in `request_user_input_async` + `sleep`) writes directly to
+    //    the PTY instead of returning `mobile::Busy` and deadlocking.
+    let outcome = rig
+        .manager
+        .send_mobile(
+            (SESSION, TAB),
+            "Go with Dudhatparesh signing identity".into(),
+            "Go with Dudhatparesh signing identity".into(),
+            Vec::new(),
+            permit.clone(),
+            None,
+        )
+        .expect("mid-turn mobile send should steer running PTY CLI instead of returning Busy");
+    assert!(outcome.queued, "CLI mid-turn prompt starts marked queued until absorbed");
+    let prompt_seq = outcome.events[0].seq;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let typed = loop {
+        let content = std::fs::read_to_string(&kept).unwrap_or_default();
+        if content.contains("Go with Dudhatparesh signing identity") || Instant::now() >= deadline {
+            break content;
+        }
+        std::thread::sleep(MOMENT);
+    };
+    assert!(
+        typed.contains("Go with Dudhatparesh signing identity"),
+        "expected PTY to receive mobile follow-up mid-turn, got: {typed:?}"
+    );
+
+    // 2. Canceling a mid-turn mobile/shared prompt clears both `echoed` and
+    //    `held` without closing the active turn.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rig.manager.cancel_shared_prompt(&mut rt, prompt_seq);
+        assert!(rt.turn_open, "canceling a mid-turn follow-up must keep the active turn open");
+        let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+        assert!(!cli.echoed.iter().any(|echo| echo.seq == prompt_seq));
+        assert!(!cli.held.contains(&prompt_seq));
+    }
+
+    // 3. When a permission ask is pending, mobile still gets `mobile::Busy`
+    //    so it never types a prompt into a live permission dialog.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.pending.insert(
+            "ask-1".into(),
+            PendingAsk {
+                tool_use_id: "tool-1".into(),
+                tool_name: "Bash".into(),
+                input: serde_json::json!({}),
+                suggestions: Vec::new(),
+            },
+        );
+    }
+    let blocked = rig
+        .manager
+        .send_mobile(
+            (SESSION, TAB),
+            "Should wait behind approval".into(),
+            "Should wait behind approval".into(),
+            Vec::new(),
+            permit,
+            None,
+        )
+        .expect_err("mobile send must return Busy while a permission ask is pending");
+    assert!(
+        blocked.is::<crate::local_runtime::mobile::Busy>(),
+        "expected mobile::Busy, got: {blocked:#}"
+    );
+
+    rig.manager.terminals.kill_all();
+    lifetime.command("runtime.detach", lease).unwrap();
 }

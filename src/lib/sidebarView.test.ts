@@ -66,6 +66,18 @@ describe("sidebar view choices", () => {
     expect(sidebarStatusOf(finished, { tabs: [{ status: "idle", activity: "needs_permission" }] })).toBe("needs_attention");
     // Stale coarse status on session.rowStatus does not override fresh non-empty session.tabs.
     expect(sidebarStatusOf(session("s3", { tabs: [tab("idle")], rowStatus: { tabs: [{ status: "waiting" }] } }))).toBe("idle");
+
+    // Completed hidden swarm worker tabs do not keep a read coordinator session in Unread.
+    expect(
+      sidebarStatusOf({
+        id: "s-swarm",
+        tabs: [
+          { status: "idle", title: "Start analysing bots", harness: "antigravity" },
+          { status: "completed", title: "@t3-orca-ux", swarmWorker: "t3-orca-ux", harness: "claude" },
+          { status: "completed", title: "@bots-mobile-v2", harness: "codex" },
+        ],
+      }),
+    ).toBe("idle");
   });
 
   it("classifies cloud rows using unread and pendingApprovals fields", () => {

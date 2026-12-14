@@ -137,6 +137,7 @@ export function VisualAnnotatorOverlay({
   const stageRef = useRef<HTMLDivElement>(null);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hoverReqIdRef = useRef(0);
+  const hoverTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   const updateAnnotations = useCallback(
@@ -160,6 +161,7 @@ export function VisualAnnotatorOverlay({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+      if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
     };
   }, []);
 
@@ -234,16 +236,31 @@ export function VisualAnnotatorOverlay({
 
   const handleStageMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (draft) return;
-    const reqId = ++hoverReqIdRef.current;
     const { clientX, clientY } = e;
-    void inspectAt(clientX, clientY).then((target) => {
-      if (hoverReqIdRef.current === reqId) {
-        setHoveredTarget(target);
-      }
-    });
+    const run = () => {
+      const reqId = ++hoverReqIdRef.current;
+      void inspectAt(clientX, clientY).then((target) => {
+        if (hoverReqIdRef.current === reqId) {
+          setHoveredTarget(target);
+        }
+      });
+    };
+    if (!inspectPoint) {
+      run();
+      return;
+    }
+    if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      run();
+    }, 90);
   };
 
   const handleStageMouseLeave = () => {
+    if (hoverTimerRef.current != null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
     if (!draft) {
       hoverReqIdRef.current += 1;
       setHoveredTarget(null);
@@ -428,6 +445,10 @@ export function VisualAnnotatorOverlay({
             const isHighlighted =
               draft?.editingId === ann.id || focusedAnnotationId === ann.id;
             const box = toStageRelativeRect(ann.target.rect);
+            const stageW = stageRef.current?.clientWidth ?? 0;
+            const stageH = stageRef.current?.clientHeight ?? 0;
+            const pinX = stageW > 24 ? Math.max(12, Math.min(stageW - 12, box.x)) : box.x;
+            const pinY = stageH > 24 ? Math.max(12, Math.min(stageH - 12, box.y)) : box.y;
             return (
               <div key={ann.id}>
                 {!isHighlighted && (
@@ -446,7 +467,7 @@ export function VisualAnnotatorOverlay({
                   type="button"
                   data-testid={`visual-annotator-pin-${ann.index}`}
                   aria-label={`Inspect annotation ${ann.index}: ${formatTargetHeading(ann.target)}`}
-                  style={{ left: `${box.x}px`, top: `${box.y}px` }}
+                  style={{ left: `${pinX}px`, top: `${pinY}px` }}
                   onMouseEnter={() => setFocusedAnnotationId(ann.id)}
                   onMouseLeave={() =>
                     setFocusedAnnotationId((cur) => (cur === ann.id ? null : cur))

@@ -19,7 +19,9 @@
 //!    out.
 
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 /// How long a child whose stdin was closed may take to exit on its own.
 pub const EXIT_GRACE: Duration = Duration::from_millis(1500);

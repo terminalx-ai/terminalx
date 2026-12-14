@@ -83,6 +83,64 @@ beforeEach(async () => {
   await sessions.refreshWorkspaces(projectPath);
 });
 
+describe("batched unread state", () => {
+  it("marks changed tabs across rows in one bridge call and keeps unchanged rows", async () => {
+    const first: SessionEntry = { ...attached, tabs: [
+      { ...attached.tabs[0], id: "done", status: "completed" },
+      { ...attached.tabs[0], id: "waiting", status: "waiting", markedUnread: true },
+      { ...attached.tabs[0], id: "read" },
+    ] };
+    const second: SessionEntry = { ...attached, id: "second", tabs: [{ ...attached.tabs[0], markedUnread: true }] };
+    const unchanged: SessionEntry = { ...attached, id: "unchanged" };
+    for (const row of [first, second, unchanged]) sessions.upsertSession(row);
+    const kept = sessions.getSessionStore().sessions.find((row) => row.id === "unchanged");
+    const saved = [first, second].map((row) => ({ ...row, tabs: row.tabs.map((tab) => ({ ...tab, markedUnread: false, status: tab.status === "completed" ? "idle" as const : tab.status })) }));
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValue(saved);
+
+    await sessions.setSessionUnread([first.id, second.id, first.id, "unchanged", "missing"], false);
+
+    expect(mocks.invoke.mock.calls).toEqual([["set_tabs_unread", { tabs: [
+      { sessionId: first.id, tabId: "done" },
+      { sessionId: first.id, tabId: "waiting" },
+      { sessionId: second.id, tabId: second.tabs[0].id },
+    ], unread: false }]]);
+    expect(sessions.getSessionStore().sessions.find((row) => row.id === first.id)?.tabs).toEqual(saved[0].tabs);
+    expect(sessions.getSessionStore().sessions.find((row) => row.id === "unchanged")).toBe(kept);
+    await sessions.setSessionUnread([first.id, second.id, "unchanged"], false);
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores reminders on active tabs for undo and falls back to the first tab", async () => {
+    const first = { ...attached, activeTab: "active", tabs: [{ ...attached.tabs[0] }, { ...attached.tabs[0], id: "active", status: "in_progress" as const }] };
+    const second = { ...attached, id: "second", activeTab: "missing" };
+    sessions.upsertSession(first);
+    sessions.upsertSession(second);
+    sessions.upsertSession({ ...attached, id: "empty", tabs: [] });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValue([]);
+    await sessions.setSessionUnread([first.id, second.id, "empty"], true);
+    expect(mocks.invoke.mock.calls).toEqual([["set_tabs_unread", { tabs: [
+      { sessionId: first.id, tabId: "active" },
+      { sessionId: second.id, tabId: second.tabs[0].id },
+    ], unread: true }]]);
+  });
+
+  it("does nothing for empty or already matching selections and does not acknowledge failed saves", async () => {
+    mocks.invoke.mockClear();
+    await sessions.setSessionUnread([], false);
+    await sessions.setSessionUnread([attached.id, "missing"], false);
+    sessions.upsertSession({ ...attached, tabs: [{ ...attached.tabs[0], markedUnread: true }] });
+    await sessions.setSessionUnread([attached.id], true);
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    const before = sessions.getSessionStore().sessions;
+    mocks.invoke.mockRejectedValue(new Error("save failed"));
+    await expect(sessions.setSessionUnread([attached.id], false)).rejects.toThrow("save failed");
+    expect(sessions.getSessionStore().sessions).toBe(before);
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("worktree deletion events", () => {
   it("reopens the retained session and tabs in the restored checkout", async () => {
     sessions.upsertSession({ ...attached, cwd: projectPath, worktreeRemoved: true, archived: true });

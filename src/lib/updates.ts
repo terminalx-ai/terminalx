@@ -50,7 +50,7 @@ export type UpdateState =
   | { kind: "installing"; version: string; pct: number }
   | { kind: "error"; message: string };
 
-/** Update now stops what was listed; Update when they're done waits for it, by itself. */
+/** Only the explicit stop choice allows the update to interrupt listed work. */
 export type UpdateChoice = "now" | "whenDone";
 
 export interface UpdateFailure {
@@ -647,6 +647,7 @@ export function useUpdate(): {
 }
 
 let idleInstallPending = false;
+let idleRetry: number | undefined;
 
 /**
  * When "Restart to update when idle" is on (PRO-147 / PRO-304), install an
@@ -668,9 +669,17 @@ export async function maybeInstallWhenIdle(): Promise<boolean> {
     });
     if (!admitted(generation) || state.kind !== "available" || state.update !== update) return false;
     if (!getPrefs().restartToUpdateWhenIdle || !isAppIdleForUpdate()) return false;
-    if (reading && reading.work.length > 0) return false;
+    // During reconnection the window can be empty while agents are working.
+    if (!reading || reading.work.length > 0) {
+      // Reconnection and background task completion may leave the visible tabs unchanged.
+      idleRetry ??= window.setTimeout(() => {
+        idleRetry = undefined;
+        void maybeInstallWhenIdle();
+      }, 30_000);
+      return false;
+    }
     emit({ kind: "installing", version: update.version, pct: 0 });
-    await install(update, reading && { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
+    await install(update, { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
     return true;
   } finally {
     idleInstallPending = false;

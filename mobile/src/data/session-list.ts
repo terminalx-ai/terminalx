@@ -109,7 +109,7 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   }
 
   if (running) return "running";
-  if (tabs.some(tabUnread)) return "unread";
+  if (visibleSessionTabs(session).some(tabUnread)) return "unread";
   return "idle";
 }
 
@@ -157,7 +157,7 @@ type SummaryTab = SessionSummary["tabs"][number];
 /** A conversation the reader has not seen since it finished, or one they marked unread on the Mac (PRO-179). */
 export const tabUnread = (tab: SummaryTab) => !!tab.markedUnread || tab.status === "completed";
 
-const isQuick = (session: SessionSummary) => session.kind === "quick" || session.project === QUICK_CHATS;
+export const isQuick = (session: SessionSummary) => session.kind === "quick" || (session.kind == null && session.project === QUICK_CHATS);
 const parsedTime = (value?: string) => { const time = value ? Date.parse(value) : NaN; return Number.isFinite(time) ? time : 0; };
 
 /** A row's name by the Mac's rule: its branch, unless that is only a drawn worktree name. An older Mac sends no branch; its worktree's name stands in. */
@@ -244,7 +244,7 @@ function chatRow(session: SessionSummary): ChatRow {
   const title = session.title?.trim() || (visibleTabs[first] ? conversationLabel(visibleTabs[first], visibleTabs) : "Untitled chat");
   const named = rowName(session, title);
   const liveStatus = liveStatusOf(session);
-  const unread = session.tabs.some(tabUnread);
+  const unread = visibleTabs.some(tabUnread);
   return {
     key: session.id,
     session,

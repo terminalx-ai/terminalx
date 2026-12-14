@@ -90,3 +90,33 @@ describe("Chat / TurnBlock memoization (P-11)", () => {
     expect(getAllByTestId("md").some((el) => el.textContent === "hello world")).toBe(true);
   });
 });
+
+it("moves one board link below the latest swarm reply, then leaves it there during unrelated chat", () => {
+  const link = "[Open Swarm](terminalx://swarm/swarm-42)";
+  const events = makeEvents();
+  events[1] = { ...events[1], payload: { type: "assistant_text", text: `First update. ${link}\n\nSecond update. ${link}` } };
+  const transcript = buildTranscript(events, true);
+  const props = { sessionId: "s1", tabId: "t1", transcript, live: true, answering: false,
+    onAnswerPermission: vi.fn(), onAnswerQuestions: vi.fn(), footer: <div /> };
+  const view = render(<Chat {...props} stream={[]} />);
+  const replies = () => view.getAllByTestId("turn-reply-content");
+  const board = () => view.getByTestId("turn-open-swarm");
+  expect(replies()[0].contains(board())).toBe(true);
+  expect(view.container.textContent).not.toContain("terminalx://swarm/");
+  expect(view.container.textContent).toContain("Second update.");
+  view.rerender(<Chat {...props} stream={[{
+    ref: { messageId: "m1", index: 0 }, kind: "text", text: `More progress ${link}.`, partialJson: "", done: false,
+  }]} />);
+  expect(replies()[1].contains(board())).toBe(true);
+  expect(view.container.textContent?.match(/Open Swarm/g)).toHaveLength(1);
+  expect(view.container.textContent).not.toContain("terminalx://swarm/");
+  const done = buildTranscript([...events,
+    { ...events[1], id: "e5", seq: 5, payload: { type: "assistant_text", text: `Finished. ${link}` } },
+    { ...events[2], id: "e6", seq: 6 },
+    { ...events[3], id: "e7", seq: 7, payload: { type: "user_message", text: "Unrelated question", queued: false } },
+  ], true);
+  view.rerender(<Chat {...props} transcript={done} stream={[]} />);
+  expect(replies()[1].contains(board())).toBe(true);
+  expect(replies()[2].contains(board())).toBe(false);
+  expect(replies()[1].textContent).toContain("Finished.Open Swarm");
+});

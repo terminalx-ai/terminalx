@@ -128,6 +128,35 @@ describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read
     expect(latestTurnSteps([turn])?.steps).toHaveLength(3);
   });
 
+  it("resumes interrupted steps under the follow-up and applies task updates to the original IDs", () => {
+    const ts = "2026-12-13T10:00:00.000Z";
+    const task = (id: string, subject: string): WorkItem => ({
+      kind: "tool", key: id, call: makeCall({
+        callId: id, name: "TaskCreate", input: { subject }, result: { text: "Task #" + id, isError: false },
+      }),
+    });
+    const update = (taskId: string, status: string): WorkItem => ({
+      kind: "tool", key: "update-" + taskId,
+      call: makeCall({ name: "TaskUpdate", callId: "update-" + taskId, input: { taskId, status } }),
+    });
+    const first: Turn = {
+      key: "first", seq: 1, ts, live: false, prompt: { seq: 1, ts, text: "Fix it" },
+      completed: { ts, status: "aborted" }, toolCount: 4, editedFiles: 0,
+      work: [task("1", "Inspect"), task("2", "Fix"), update("1", "completed"), update("2", "in_progress")],
+    };
+    const next: Turn = {
+      key: "next", seq: 8, ts, live: true, prompt: { seq: 8, ts, text: "Also check mobile" },
+      work: [], toolCount: 0, editedFiles: 0,
+    };
+    expect(latestTurnSteps([first, next])).toMatchObject({
+      turnKey: "next", active: true, steps: [{ title: "Inspect", status: "done" }, { title: "Fix", status: "in_progress" }],
+    });
+    expect(latestTurnSteps([first, { ...next, work: [update("2", "completed")] }])?.steps.map(s => s.status))
+      .toEqual(["done", "done"]);
+    expect(latestTurnSteps([{ ...first, completed: { ts, status: "ok" } }, next])).toBeNull();
+    expect(latestTurnSteps([{ ...first, work: [...first.work, update("2", "completed")] }, next])).toBeNull();
+  });
+
   it("renders ComposerStepsPanel with done/working/pending counts and toggles open/closed", async () => {
     const steps = [
       { title: "Audit desktop CSS", status: "done" as const },

@@ -271,7 +271,7 @@ pub fn spent_on_day(cwd: &str, tab: &TabEntry, homes: &dyn Transcripts, day: &st
 pub fn refresh_tab(session_id: &str, tab_id: &str) -> anyhow::Result<Option<SessionEntry>> {
     let session = index::get(session_id)?;
     let Some(tab) = session.tabs.iter().find(|tab| tab.id == tab_id) else { return Ok(None) };
-    let Some(usage) = read_tab(&session.cwd, tab, &AgentHomes(tab)) else { return Ok(None) };
+    let Some(usage) = read_tab(tab.effective_cwd(&session.cwd), tab, &AgentHomes(tab)) else { return Ok(None) };
     store(session_id, tab_id, usage)
 }
 
@@ -282,7 +282,7 @@ pub fn refresh_session(session_id: &str) -> anyhow::Result<(SessionEntry, bool)>
     let session = index::get(session_id)?;
     let (mut latest, mut changed) = (session.clone(), false);
     for tab in &session.tabs {
-        if let Some(usage) = read_tab(&session.cwd, tab, &AgentHomes(tab)) {
+        if let Some(usage) = read_tab(tab.effective_cwd(&session.cwd), tab, &AgentHomes(tab)) {
             if let Some(updated) = store(session_id, &tab.id, usage)? {
                 latest = updated;
                 changed = true;

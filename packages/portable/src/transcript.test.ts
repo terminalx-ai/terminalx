@@ -1,6 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, serializeTranscriptMarkdown, toggleQuestionChoice, TranscriptReducer, type QuestionChoices } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+
+it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
+  const turn = (seq: number): Turn => ({
+    key: String(seq), seq, ts: "", prompt: { text: "Continue", seq, ts: "" }, agent: "codex",
+    work: [], live: false, toolCount: 0, editedFiles: 0,
+  });
+  const first = turn(1);
+  const plan: WorkItem = {
+    kind: "tool", key: "plan",
+    call: { name: "update_steps", callId: "steps", seq: 2, toolType: "plan", input: {} },
+  };
+  first.work = [{ kind: "text", text: "Progress", seq: 3, key: "text" }, plan];
+  const read = vi.spyOn(first.work, "filter");
+  const active = { ...turn(5), live: true };
+  const steps = { items: [{ status: "in_progress" }] };
+  const extract = vi.fn((events: WorkItem[]) => events.includes(plan) ? steps : null);
+  const prior = [first, turn(4)];
+  expect(stepsForLiveTurn([...prior, active], extract)).toBe(steps);
+  expect(stepsForLiveTurn([...prior, { ...active }], extract)).toBe(steps);
+  expect(read).toHaveBeenCalledOnce();
+  expect(extract).toHaveBeenLastCalledWith([plan]);
+  expect(stepsForLiveTurn([...prior, { ...active, agent: "other" }], extract)).toBeNull();
+});
 
 describe("Codex goals", () => {
   const goal: Goal = { objective: "Reduce latency", status: "active", tokenBudget: 1000, tokensUsed: 0 };

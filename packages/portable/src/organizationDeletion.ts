@@ -1,10 +1,10 @@
 /**
  * Deleting an organization, as every TerminalX client words and checks it
  * (#1292): the desktop app and the phone app import this, and the web console
- * in the account service mirrors it. Only an owner is offered deletion, never
+ * in the account service mirrors it. Owners and admins are offered deletion, never
  * for a personal organization, and the person types the organization's name.
  *
- * The server re-checks ownership and compares the name exactly; the client
+ * The server re-checks the role and compares the name exactly; the client
  * always sends the organization's own name (`confirmationName`), never the
  * typed text, so trimming the typed text below cannot weaken that check.
  */
@@ -13,7 +13,8 @@ export const organizationDeletionText = {
   title: "Delete organization",
   start: "Delete organization…",
   warning: (name: string) =>
-    `Permanently delete ${name}. Members will lose access. This cannot be undone. Shutting down cloud workspaces alone does not delete the organization.`,
+    `Permanently delete ${name}. Members will lose access. This cannot be undone. This also deletes cloud resources, including private and archived workspaces.`,
+  pending: "Deletion requested. Cloud cleanup is running in the background. The organization will be deleted when cleanup finishes.",
   prompt: "Type this name to confirm deletion:",
   inputLabel: "Organization name to delete",
   copy: "Copy name",
@@ -22,9 +23,9 @@ export const organizationDeletionText = {
   cancel: "Cancel",
 } as const;
 
-/** Whether deletion may be offered: owners only, never a personal organization, and only one with a name to type. */
+/** Whether deletion may be offered: owners and admins, never a personal organization, and only one with a name to type. */
 export function organizationDeletionOffered(organization: { role: string; isPersonal?: boolean | null; name: string }): boolean {
-  return organization.role === "owner" && organization.isPersonal !== true && organization.name.trim() !== "";
+  return (organization.role === "owner" || organization.role === "admin") && organization.isPersonal !== true && organization.name.trim() !== "";
 }
 
 /** The typed text confirms the organization's name; leading and trailing spaces are ignored, case is not. */
@@ -39,10 +40,10 @@ const MESSAGES: Record<string, string> = {
   account_context_changed: "Your account or organization changed. Refresh the organization settings and confirm again.",
   account_context_changed_after_send: "Your account changed after the request was sent. Deletion may have completed; refresh the original account before trying again.",
   organization_not_found: "The organization no longer exists or you are no longer a member. Refresh the organization list.",
-  organization_owner_required: "Only the current organization owner can delete it. Refresh your role before trying again.",
+  organization_owner_required: "Only an organization owner or admin can delete it. Refresh your role before trying again.",
   organization_personal_protected: "Personal/default organizations cannot be deleted.",
   organization_confirmation_invalid: "The name no longer matches. Refresh the organization settings and type its current name exactly.",
-  organization_delete_blocked: "Finish cloud cleanup and disconnect remaining provider or GitHub connections in this organization's settings before deleting it. Deletion does not start resource cleanup automatically.",
+  organization_delete_blocked: "Finish cloud cleanup in this organization's settings if automatic cleanup is unavailable.",
   organization_delete_busy: "The organization changed or still has dependent resources. Refresh its settings and finish cleanup before trying again.",
   organization_delete_unavailable: "Deletion is unavailable. Refresh the account before trying again.",
   organization_delete_outcome_unknown: "The deletion result could not be confirmed. It may have completed. Refresh the organization list before trying again; do not assume the organization still exists.",

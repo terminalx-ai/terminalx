@@ -230,6 +230,7 @@ pub fn cli_login_spec(harness: &str) -> Option<CliLoginSpec> {
 /// OAuth URL (`$1`) to `$0.url` for copy-link capture. When `open_browser` is
 /// true (and `TERMINALX_NO_BROWSER_OPEN != 1`), it also opens the URL in the
 /// system browser in the background.
+#[cfg(unix)]
 pub fn browser_capture_script(open_browser: bool) -> String {
     if !open_browser {
         return "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.url\"\n".to_string();

@@ -3,7 +3,7 @@ import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopovers";
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -13,7 +13,7 @@ import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { compactionStatus, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
@@ -81,6 +81,9 @@ export interface EditMessageRequest {
 
 interface TurnProps {
   turn: Turn;
+  /** Chat selects one turn for the whole transcript. Standalone blocks resolve their own board. */
+  swarmBoardId?: string | null;
+  liveSteps?: ReturnType<typeof extractTurnSteps>;
   sessionId: string;
   tabId?: string;
   checkpointTabId?: string;
@@ -96,6 +99,8 @@ interface TurnProps {
   onSendQueuedNow?: (seq: number) => void;
   /** Send a message the agent dropped unanswered again, as a new message (#722); absent where that cannot be done. */
   onSendAgain?: (seq: number) => void;
+  /** Prompt sequences currently sitting in the held queue (`item.replaces`), so withdrawn bubbles don't duplicate Send again. */
+  heldReplacedSeqs?: ReadonlySet<number>;
   onSecondOpinion?: (turn: Turn) => void;
   /** Who a second opinion asks: "Codex" in "Second opinion from Codex". */
   secondOpinionAgent?: string;
@@ -150,6 +155,8 @@ interface TurnProps {
 function TurnBody({
   agent,
   turn,
+  swarmBoardId,
+  liveSteps,
   sessionId,
   tabId,
   checkpointTabId,
@@ -161,6 +168,7 @@ function TurnBody({
   streamingTool,
   onSendQueuedNow,
   onSendAgain,
+  heldReplacedSeqs,
   onSecondOpinion,
   secondOpinionAgent,
   onFork,
@@ -279,13 +287,10 @@ function TurnBody({
       !turn.live &&
       (hasFoldableWork || ((hasAnswer || turn.completed) && hasCompletedDuration)),
   );
-  const turnSwarmHref = useMemo(() => swarmHrefOfTurn(turn), [turn]);
-  const assistantHasSwarmLink = useMemo(() => {
-    if (!turnSwarmHref) return false;
-    if (work.some((w) => w.kind === "text" && w.text.includes("terminalx://swarm/"))) return true;
-    if (streamText.some((s) => s.text.includes("terminalx://swarm/"))) return true;
-    return false;
-  }, [turnSwarmHref, work, streamText]);
+  const boardId = useMemo(() => {
+    if (swarmBoardId !== undefined) return swarmBoardId;
+    return streamedSwarmId(streamText) ?? latestSwarmLink([turn])?.id;
+  }, [turn, swarmBoardId, streamText]);
   const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn, cwd) : []), [prefs.turnChanges, turn, cwd]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
@@ -317,7 +322,20 @@ function TurnBody({
       });
   }, [onEditMessage, promptSeq, turnIndex, turn.prompt?.images, turn.prompt?.files]);
   const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
-  const turnSteps = useMemo(() => extractTurnSteps(work), [work]);
+  const turnSteps = useMemo(() => liveSteps === undefined ? extractTurnSteps(work) : liveSteps, [liveSteps, work]);
+  // Keep the panel below the reader's last follow-up as it moves from the
+  // queue at the bottom of the turn into the activity timeline.
+  const latestSteering = useMemo(() => {
+    if (!turn.live || !turnSteps) return;
+    for (let i = liveQueued.length - 1; i >= 0; i--) {
+      const item = liveQueued[i];
+      if (item.kind === "queued" && !item.bot && !item.replaced && !item.withdrawn) return item;
+    }
+    for (let i = work.length - 1; i >= 0; i--) {
+      const item = work[i];
+      if (item.kind === "message" && !item.bot && !item.replaced && !item.withdrawn) return item;
+    }
+  }, [work, liveQueued, turn.live, turnSteps]);
   const turnFocus = useMemo(() => extractTurnFocus(work), [work]);
   // Collapse superseded TodoWrite calls in the same turn so the checklist updates in place (PRO-227).
   const todoState = useMemo(() => {
@@ -335,7 +353,7 @@ function TurnBody({
     }
     return { count: progressKeys.length, latestKey: progressKeys.at(-1) ?? null };
   }, [work]);
-  const isVisibleWorkItem = (w: WorkItem): boolean => {
+  const isVisibleWorkItem = useCallback((w: WorkItem): boolean => {
     if (w.kind === "tool" && turnSteps?.allKeys.has(w.key)) {
       return false;
     }
@@ -349,7 +367,7 @@ function TurnBody({
       return false;
     }
     return true;
-  };
+  }, [turnSteps, turnFocus, todoState.latestKey, progressState.latestKey]);
   const hasVisibleRunningTool = useMemo(
     () =>
       work.some((w) => {
@@ -372,10 +390,14 @@ function TurnBody({
   const hasActiveTool = hasVisibleRunningTool || !!effectiveStreamingTool;
   const renderWorkItem = (w: WorkItem, compact = false) => {
     if (!isVisibleWorkItem(w)) return null;
-    const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
-      ? { ...w, text: stripSycophanticOpener(w.text) }
-      : w;
-    return (
+    let item = w;
+    if (w.kind === "text") {
+      const update = swarmUpdate(w.text).text;
+      const text = prefs.hideSycophanticOpener && w.key === firstTextKey ? stripSycophanticOpener(update) : update;
+      if (!text) return null;
+      if (text !== w.text) item = { ...w, text };
+    }
+    const row = (
       <WorkRow
         key={w.key}
         item={item}
@@ -387,12 +409,16 @@ function TurnBody({
         linkContext={linkContext}
         onSendQueuedNow={onSendQueuedNow}
         onSendAgain={onSendAgain}
+        heldReplacedSeqs={heldReplacedSeqs}
         agent={agent}
         webLinksOnly={webLinksOnly}
         compactReasoning={compact}
         paused={turn.live && !isActivelyProgressing}
       />
     );
+    return w === latestSteering
+      ? <div key={w.key}>{row}{runningStepsNode}</div>
+      : row;
   };
   const row = (w: WorkItem) => renderWorkItem(w, false);
 
@@ -423,15 +449,29 @@ function TurnBody({
     );
   })() : null;
 
-  const renderTimelineSteps = (items: WorkItem[], trailingStreamTool?: ReactNode) => {
+  const shellRows = useRef(new WeakMap<ToolCall, WorkItem>());
+  const timelineItems = turn.live ? liveInnerSteps : foldedSteps;
+  const timelineSegments = useMemo(() => {
+    if (!expanded || (!liveFoldable && !foldable)) return [];
     // The timeline already groups consecutive activity. Unpack transcript
-    // shell groups here so each command is one disclosure below that heading.
-    const visible = items.filter(isVisibleWorkItem).flatMap<WorkItem>((item) =>
+    // shell groups once per work update, keeping unchanged calls' row props
+    // stable even when a neighbouring call is replaced by a committed event.
+    const visible = timelineItems.filter(isVisibleWorkItem).flatMap<WorkItem>((item) =>
       item.kind === "tool_group" && item.calls.every(isShell)
-        ? item.calls.map((call) => ({ kind: "tool" as const, key: call.callId || `seq-${call.seq}`, call }))
+        ? item.calls.map((call) => {
+            let row = shellRows.current.get(call);
+            if (!row) {
+              row = { kind: "tool", key: call.callId || `seq-${call.seq}`, call };
+              shellRows.current.set(call, row);
+            }
+            return row;
+          })
         : [item],
     );
-    const segments = segmentTimelineWork(visible);
+    return segmentTimelineWork(visible);
+  }, [timelineItems, isVisibleWorkItem, expanded, liveFoldable, foldable]);
+  const renderTimelineSteps = (trailingStreamTool?: ReactNode) => {
+    const segments = timelineSegments;
     const lastSeg = segments[segments.length - 1];
     const attachStreamToLastGroup = Boolean(trailingStreamTool && lastSeg?.kind === "activity_group");
     return (
@@ -466,12 +506,6 @@ function TurnBody({
       </>
     );
   };
-
-  const openSwarmLinkNode = turnSwarmHref && !assistantHasSwarmLink ? (
-    <div className="mb-2 text-sm" data-testid="turn-open-swarm">
-      <ChatLink href={turnSwarmHref} context={linkContext}>Open Swarm</ChatLink>
-    </div>
-  ) : null;
 
   const hasActiveChecklistStep = useMemo(
     () => Boolean(turnSteps?.items.some((step) => step.status === "in_progress")),
@@ -549,6 +583,7 @@ function TurnBody({
           linkContext={linkContext}
           className="mb-5"
           onSendAgain={onSendAgain}
+          heldInQueue={turn.prompt.seq !== undefined && heldReplacedSeqs?.has(turn.prompt.seq)}
           turnKey={turn.key}
           speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])}
           onEditPrompt={onEditPrompt}
@@ -570,8 +605,7 @@ function TurnBody({
               status the unfolded Working line gives, there while it is. */}
           {isLiveActivelyWorking && <span role="status" className="sr-only" data-testid="working-live-status">Working</span>}
           {leadingOutside.map(row)}
-          {openSwarmLinkNode}
-          {runningStepsNode}
+          {!latestSteering && runningStepsNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -611,7 +645,7 @@ function TurnBody({
                 liveCount={isActivelyProgressing ? turn.toolCount : undefined}
               >
                 {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
-                {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
+                {renderTimelineSteps(streamingToolNode)}
                 {streamingThinkingNodes}
               </ActivityList>
               {liveTrailing.map(row)}
@@ -625,7 +659,6 @@ function TurnBody({
         </div>
       ) : foldable ? (
         <div className="mb-3.5">
-          {openSwarmLinkNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -664,7 +697,7 @@ function TurnBody({
                 ) : runningStepsNode}
                 {foldedSteps.length > 0 ? (
                   <div className="space-y-1.5">
-                    {renderTimelineSteps(foldedSteps)}
+                    {renderTimelineSteps()}
                   </div>
                 ) : !runningStepsNode ? (
                   <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
@@ -678,8 +711,7 @@ function TurnBody({
         </div>
       ) : (
         <>
-          {openSwarmLinkNode}
-          {runningStepsNode}
+          {!latestSteering && runningStepsNode}
           <div className="mb-3.5 space-y-1">
             {orderContiguousActivityRuns(turn.live ? work.filter((w) => w.kind !== "queued") : work).map(row)}
           </div>
@@ -689,9 +721,11 @@ function TurnBody({
       )}
 
       {streamText.map((s, index) => {
+        const update = swarmUpdate(s.text).text;
         const text = prefs.hideSycophanticOpener && index === 0 && firstTextKey === null
-          ? stripSycophanticOpener(s.text)
-          : s.text;
+          ? stripSycophanticOpener(update)
+          : update;
+        if (!text) return null;
         return (
           <StreamingMarkdownBlock
             key={`${s.ref.messageId}:${s.ref.index}`}
@@ -702,6 +736,12 @@ function TurnBody({
           />
         );
       })}
+
+      {boardId && !webLinksOnly && (
+        <div className="mb-2 text-sm" data-testid="turn-open-swarm">
+          <ChatLink href={`terminalx://swarm/${boardId}`} context={linkContext}>Open Swarm</ChatLink>
+        </div>
+      )}
 
       {showWorkingLine ? (
         <div role="status" className="mb-3.5 inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
@@ -860,41 +900,6 @@ function AgentSaid({ text, searchPart }: { text: string; searchPart: string }) {
       <span {...section}>{text}</span>
     </p>
   );
-}
-
-/** Resolve a `terminalx://swarm/<id>` link for a swarm turn from its prompt or swarm tool calls. */
-function swarmHrefOfTurn(turn: Turn): string | null {
-  const fromPrompt = turn.prompt ? parseSwarmUserPrompt(turn.prompt.text)?.swarmHref : undefined;
-  if (fromPrompt) return fromPrompt;
-
-  for (const w of turn.work) {
-    if (w.kind !== "tool") continue;
-    if (!swarmMcpToolName(w.call.name)) continue;
-    const input = w.call.input && typeof w.call.input === "object" ? (w.call.input as Record<string, unknown>) : null;
-    const inputId =
-      typeof input?.swarm_id === "string"
-        ? input.swarm_id.trim()
-        : typeof input?.swarmId === "string"
-          ? input.swarmId.trim()
-          : "";
-    if (inputId) return `terminalx://swarm/${inputId}`;
-    const rawResult = w.call.result?.text?.trim();
-    if (rawResult && rawResult.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(rawResult) as Record<string, unknown>;
-        const resultId =
-          typeof parsed.swarmId === "string"
-            ? parsed.swarmId.trim()
-            : typeof parsed.swarm_id === "string"
-              ? parsed.swarm_id.trim()
-              : "";
-        if (resultId) return `terminalx://swarm/${resultId}`;
-      } catch {
-        // Ignore non-JSON tool output.
-      }
-    }
-  }
-  return null;
 }
 
 /** The steps a fold is for: a turn with none of these has nothing to fold. */
@@ -1167,7 +1172,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -1181,7 +1186,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;
-      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} steered={steeringNote(agent)} />;
+      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} steered={steeringNote(agent)} />;
     case "queued":
       if (botAuthored(item)) return <BotMessageCard message={item} queued={!item.withdrawn} className="my-3" />;
       return (
@@ -1196,7 +1201,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
           onSendNow={onSendQueuedNow && !item.inputOccupied && !item.withdrawn ? () => onSendQueuedNow(item.seq) : undefined}
         >
           {item.inputOccupied && <InputOccupiedNote choice={item.inputChoice} />}
-          {item.withdrawn && <WithdrawnNote unconfirmed={item.unconfirmed} seq={item.seq} onSendAgain={onSendAgain} />}
+          {item.withdrawn && <WithdrawnNote unconfirmed={item.unconfirmed} seq={item.seq} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} onSendAgain={onSendAgain} />}
         </QueuedCard>
       );
     case "status":
@@ -1367,12 +1372,18 @@ function InputOccupiedNote({ choice }: { choice?: boolean }) {
 }
 
 /** A message stopped before the agent took it (#722, #746): not sent, and offered again. */
-function WithdrawnNote({ seq, unconfirmed, onSendAgain }: { seq?: number; unconfirmed?: boolean; onSendAgain?: (seq: number) => void }) {
+function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: { seq?: number; unconfirmed?: boolean; heldInQueue?: boolean; onSendAgain?: (seq: number) => void }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-withdrawn">
       <CircleAlert className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1">{unconfirmed ? "Delivery was not confirmed. Check the conversation before sending again." : "Not sent: the agent was stopped before it took this message."}</span>
-      {onSendAgain && seq !== undefined && !unconfirmed && (
+      <span className="min-w-0 flex-1">
+        {heldInQueue
+          ? "Not sent yet: moved to Queued Messages below."
+          : unconfirmed
+            ? "Delivery was not confirmed. Check the conversation before sending again."
+            : "Not sent: the agent was stopped before it took this message."}
+      </span>
+      {onSendAgain && seq !== undefined && !unconfirmed && !heldInQueue && (
         <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(seq)}>
           <Send /> Send again
         </Button>
@@ -1474,6 +1485,7 @@ function ReaderMessage({
   linkContext,
   className,
   onSendAgain,
+  heldInQueue = false,
   steered,
   turnKey,
   speechKey,
@@ -1490,6 +1502,7 @@ function ReaderMessage({
   linkContext?: { sessionId: string; cwd: string };
   className: string;
   onSendAgain?: (seq: number) => void;
+  heldInQueue?: boolean;
   turnKey?: string;
   speechKey?: string;
   onEditPrompt?: (text: string) => void;
@@ -1599,7 +1612,7 @@ function ReaderMessage({
         </details>
       )}
       {message.inputOccupied && <InputOccupiedNote choice={message.inputChoice} />}
-      {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} onSendAgain={onSendAgain} />}
+      {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} heldInQueue={heldInQueue} onSendAgain={onSendAgain} />}
       {message.replaced && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-replaced">
           <CircleAlert className="size-3.5 shrink-0" />
@@ -1736,8 +1749,8 @@ function ReaderMessage({
                       : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
                 : <LinkedText text={message.text} context={linkContext} mentions />}
             </div>
-            {deliveryNotes}
           </div>
+          {deliveryNotes}
           <BubbleTime ts={message.messageTs} />
         </div>
       )}

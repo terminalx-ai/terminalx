@@ -158,6 +158,8 @@ export interface HeldFollowUp {
   clientCommandId?: string;
   /** Per-item delivery lifecycle state (`uncertain` prevents automatic crash replay). */
   deliveryState?: HeldDeliveryState;
+  /** Original prompt sequence replaced when this held item is delivered. */
+  replaces?: number;
 }
 export interface HeldQueue {
   items: HeldFollowUp[];

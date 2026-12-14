@@ -106,7 +106,7 @@ function UpdateChoiceCard({ state }: { state: Extract<UpdateState, { kind: "choo
       <DialogContent
         showClose={false}
         width="max-w-[26rem]"
-        aria-label="Update and restart work in progress?"
+        aria-label="Update with work in progress"
         data-testid="update-choice"
         className="p-4"
       >
@@ -118,21 +118,21 @@ function UpdateChoiceCard({ state }: { state: Extract<UpdateState, { kind: "choo
           <div className="min-w-0 text-xs leading-relaxed text-muted-foreground">
             <DialogTitle className="text-sm font-medium text-foreground">Update to TerminalX {update.version}</DialogTitle>
             <DialogDescription className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              The update comes with a new runtime, the background process your agents and terminals run in. Moving to it now stops:
+              TerminalX can relaunch while this work continues.
             </DialogDescription>
             <ul className="mt-1 max-h-32 list-disc overflow-y-auto pl-4">
               {work.map((item, index) => <li key={index}>{item}</li>)}
             </ul>
-            <p className="mt-1.5"><span className="text-foreground">Update now</span> restarts {work.length === 1 ? "it" : "them"}: each agent picks up its conversation again when its tab starts.</p>
-            <p className="mt-1"><span className="text-foreground">Update when they're done</span> installs the app now, and moves to the new runtime by itself once nothing would be cut short.</p>
+            <p className="mt-1.5"><strong>Keep work running</strong> updates the app now. The background runtime updates automatically when the work finishes.</p>
+            <p className="mt-1"><strong>Stop work and update</strong> interrupts the listed work. Unfinished turns won’t resume automatically.</p>
           </div>
         </div>
         <div className="mt-3 flex flex-wrap justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={() => void chooseUpdate("whenDone")}>
-            Update when they're done
+          <Button size="sm" variant="ghost" onClick={() => void chooseUpdate("now")}>
+            Stop work and update
           </Button>
-          <Button size="sm" variant="accent" onClick={() => void chooseUpdate("now")}>
-            Update now
+          <Button size="sm" variant="accent" onClick={() => void chooseUpdate("whenDone")}>
+            Keep work running
           </Button>
         </div>
       </DialogContent>

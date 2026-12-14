@@ -44,6 +44,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(15);
 const READ_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 const MAX_TUNNEL_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REQ_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -375,7 +376,12 @@ async fn handle_http_stream(
                 tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
                     msg = in_rx.recv() => match msg {
-                        Some(StreamInput::BodyChunk(chunk)) => req_body.extend_from_slice(&chunk),
+                        Some(StreamInput::BodyChunk(chunk)) => {
+                            if req_body.len().saturating_add(chunk.len()) > MAX_REQ_BODY_BYTES {
+                                bail!("HTTP request body exceeded 32 MiB limit");
+                            }
+                            req_body.extend_from_slice(&chunk);
+                        }
                         Some(StreamInput::BodyEnd) | None => break,
                         _ => {}
                     }
@@ -516,8 +522,30 @@ async fn handle_ws_stream(
     streams: Arc<Mutex<HashMap<String, StreamHandle>>>,
 ) {
     let clean_path = sanitize_http_path(&path);
-    let url = format!("ws://127.0.0.1:{port}{clean_path}");
-    let mut request = match url.into_client_request() {
+    let build_ws_request = |host: &str| -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
+        let url = format!("ws://{host}:{port}{clean_path}");
+        let mut req = url.into_client_request().map_err(|e| e.to_string())?;
+        for (k, v) in &headers {
+            let lower = k.to_ascii_lowercase();
+            if lower == "host" || is_hop_by_hop_header(&lower) || lower.starts_with("sec-websocket-") {
+                continue;
+            }
+            if let (Ok(name), Ok(val)) = (
+                tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                req.headers_mut().append(name, val);
+            }
+        }
+        if !protocols.is_empty() {
+            if let Ok(val) = HeaderValue::from_str(&protocols.join(", ")) {
+                req.headers_mut().insert("sec-websocket-protocol", val);
+            }
+        }
+        Ok(req)
+    };
+
+    let v4_req = match build_ws_request("127.0.0.1") {
         Ok(req) => req,
         Err(error) => {
             send_runtime_msg(
@@ -525,32 +553,32 @@ async fn handle_ws_stream(
                 &RuntimeMessage::WsError {
                     stream_id: stream_id.clone(),
                     code: "error".into(),
-                    message: error.to_string(),
+                    message: error,
                 },
             );
             streams.lock().unwrap().remove(&stream_id);
             return;
         }
     };
-    for (k, v) in headers {
-        let lower = k.to_ascii_lowercase();
-        if lower == "host" || is_hop_by_hop_header(&lower) || lower.starts_with("sec-websocket-") {
-            continue;
-        }
-        if let (Ok(name), Ok(val)) = (
-            tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
-            request.headers_mut().append(name, val);
-        }
-    }
-    if !protocols.is_empty() {
-        if let Ok(val) = HeaderValue::from_str(&protocols.join(", ")) {
-            request.headers_mut().insert("sec-websocket-protocol", val);
-        }
-    }
 
-    let connected = tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request)).await;
+    let connected = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(v4_req)).await {
+        Ok(Ok(pair)) => Ok(Ok(pair)),
+        _ => match build_ws_request("[::1]") {
+            Ok(v6_req) => tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(v6_req)).await,
+            Err(error) => {
+                send_runtime_msg(
+                    &out_tx,
+                    &RuntimeMessage::WsError {
+                        stream_id: stream_id.clone(),
+                        code: "error".into(),
+                        message: error,
+                    },
+                );
+                streams.lock().unwrap().remove(&stream_id);
+                return;
+            }
+        },
+    };
     let (local_ws, response) = match connected {
         Ok(Ok(pair)) => pair,
         Ok(Err(error)) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Check, CheckCircle2, Globe, KeyRound, Loader2, Plus, RefreshCw, Search, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -124,11 +124,38 @@ export function BrowserImportDialog({
     [sources, selectedSourceId],
   );
 
-  const filteredDomains = useMemo(() => {
+  const matchingDomains = useMemo(() => {
     const q = domainQuery.trim().toLowerCase();
-    if (!q) return domains.slice(0, 80);
-    return domains.filter((d) => d.domain.includes(q)).slice(0, 80);
+    if (!q) return domains;
+    return domains.filter((d) => d.domain.includes(q));
   }, [domains, domainQuery]);
+
+  const filteredDomains = useMemo(() => matchingDomains.slice(0, 80), [matchingDomains]);
+
+  const onRadioGroupKeyDown = <T extends string>(
+    event: ReactKeyboardEvent<HTMLDivElement>,
+    ids: readonly T[],
+    current: T,
+    onSelect: (id: T) => void,
+  ) => {
+    if (ids.length < 2) return;
+    const idx = ids.indexOf(current);
+    const nextIdx =
+      event.key === "ArrowRight" || event.key === "ArrowDown"
+        ? (idx + 1) % ids.length
+        : event.key === "ArrowLeft" || event.key === "ArrowUp"
+          ? (idx - 1 + ids.length) % ids.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? ids.length - 1
+              : -1;
+    if (nextIdx < 0) return;
+    event.preventDefault();
+    onSelect(ids[nextIdx]);
+    const radios = event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]');
+    radios[nextIdx]?.focus();
+  };
 
   const totalCookieCount = useMemo(
     () => domains.reduce((sum, d) => sum + d.count, 0),
@@ -205,7 +232,7 @@ export function BrowserImportDialog({
             setDomainQuery("");
           }
         }}
-        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-y-auto scrollbar-thin rounded-[24px]"
+        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-y-auto scrollbar-thin rounded-dialog"
       >
         <div className="space-y-1 pr-6">
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">
@@ -246,7 +273,12 @@ export function BrowserImportDialog({
               No supported browser profiles were found on this computer. Sign in to Chrome, Arc, Brave, Edge, or Firefox first, then refresh.
             </div>
           ) : (
-            <div className="grid max-h-36 gap-1.5 overflow-y-auto pr-0.5 scrollbar-thin" role="radiogroup" aria-labelledby="browser-import-source-label">
+            <div
+              className="grid max-h-36 gap-1.5 overflow-y-auto pr-0.5 scrollbar-thin"
+              role="radiogroup"
+              aria-labelledby="browser-import-source-label"
+              onKeyDown={(e) => onRadioGroupKeyDown(e, sources.map((s) => s.id), selectedSourceId, setSelectedSourceId)}
+            >
               {sources.map((src) => {
                 const active = src.id === selectedSourceId;
                 return (
@@ -346,29 +378,36 @@ export function BrowserImportDialog({
                     {domains.length === 0 ? "No active cookies found in this profile." : "No domains match your filter."}
                   </p>
                 ) : (
-                  <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto scrollbar-thin" data-testid="import-domain-list">
-                    {filteredDomains.map((item) => {
-                      const picked = selectedDomains.has(item.domain);
-                      return (
-                        <button
-                          key={item.domain}
-                          type="button"
-                          aria-pressed={picked}
-                          data-testid={`import-domain-${item.domain}`}
-                          onClick={() => toggleDomain(item.domain)}
-                          className={cn(
-                            "inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                            picked
-                              ? "border-accent/70 bg-accent/15 text-foreground"
-                              : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
-                          )}
-                        >
-                          {picked && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
-                          <span className="max-w-[14rem] truncate font-mono text-2xs">{item.domain}</span>
-                          <span className="shrink-0 text-2xs text-faint tabular-nums">{item.count}</span>
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-1.5">
+                    <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto scrollbar-thin" data-testid="import-domain-list">
+                      {filteredDomains.map((item) => {
+                        const picked = selectedDomains.has(item.domain);
+                        return (
+                          <button
+                            key={item.domain}
+                            type="button"
+                            aria-pressed={picked}
+                            data-testid={`import-domain-${item.domain}`}
+                            onClick={() => toggleDomain(item.domain)}
+                            className={cn(
+                              "inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                              picked
+                                ? "border-accent/70 bg-accent/15 text-foreground"
+                                : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
+                            )}
+                          >
+                            {picked && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
+                            <span className="max-w-[14rem] truncate font-mono text-2xs">{item.domain}</span>
+                            <span className="shrink-0 text-2xs text-faint tabular-nums">{item.count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {matchingDomains.length > filteredDomains.length && (
+                      <p className="text-2xs text-faint" data-testid="import-domain-truncated">
+                        Showing {filteredDomains.length} of {matchingDomains.length} sites — filter to find more.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -394,7 +433,12 @@ export function BrowserImportDialog({
             )}
           </div>
 
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Destination TerminalX profile">
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="radiogroup"
+            aria-label="Destination TerminalX profile"
+            onKeyDown={(e) => onRadioGroupKeyDown(e, profiles.map((p) => p.id), targetProfile, setTargetProfile)}
+          >
             {profiles.map((profile) => {
               const active = profile.id === targetProfile;
               return (

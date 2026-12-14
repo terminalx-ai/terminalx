@@ -1,3 +1,5 @@
+import { OrganizationsTabState } from "@/components/settings/OrganizationsTabState";
+import { organizationRequiresSso } from "@/lib/desktopOrganizations";
 import { CloudWorkspaceSections } from "./CloudWorkspaceSections";
 import { OrgMark } from "./OrgMark";
 import { cloudPresence } from "@/lib/cloudPresence";
@@ -84,10 +86,11 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
   useEffect(() => bootCloudSessions(), []);
   useEffect(() => bootCloudMirrors(), []);
   if (privacy.enabled) return <PrivacyEmptyState />;
-  if (!cloud.all.length && !cloud.orgs.length) return null;
+  if (!cloud.all.length && !cloud.orgs.length) return <OrganizationsTabState />;
   const hiddenRunning = cloud.hidden.reduce((count, org) => count + organizationRunningCount(org.id, catalog), 0);
   return (
     <>
+      <OrganizationsTabState />
       <PurgeNotices />
       {cloud.orgs.map((org) => (
         <OrganizationSection
@@ -106,7 +109,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
       {cloud.hidden.length > 0 && (
         <button
           type="button"
-          onClick={onOpenOrganizations}
+          onClick={onOpenOrganizations ?? (() => openOrganizationSettings(null))}
           aria-label={`${cloud.hidden.length} organization${cloud.hidden.length === 1 ? "" : "s"} hidden${hiddenRunning ? `, ${hiddenRunning} running workspaces` : ""}`}
           className="mb-3 flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           data-testid="hidden-organizations"
@@ -203,7 +206,8 @@ function OrganizationSection({
   // Creating a workspace is the API's owner-or-admin action, the same rule as
   // a project's "+": true for them, false for a member, null while this
   // account's role here is not known yet (nothing is offered until it is).
-  const mayCreate = mayStartCloudSessions(status, org.id);
+  const ssoBlocked = organizationRequiresSso(status, org);
+  const mayCreate = ssoBlocked ? false : mayStartCloudSessions(status, org.id);
   // Never listed yet: loading, or failed with nothing to show.
   const unloaded = live && (!cached || (cached.fetchedAt === null && !cached.workspaces.length && !placed.projects.length));
   const offline = live && !!cached?.error && cached.fetchedAt !== null;
@@ -239,7 +243,9 @@ function OrganizationSection({
     >
       cloud · {usage.used} running
     </span>
-  ) : cloudEnabled ? "cloud" : "Cloud workspaces unavailable";
+  ) : cloudEnabled ? "cloud" : (
+    <span data-testid="organization-no-cloud" title="Cloud workspaces are not enabled for this organization.">Cloud off</span>
+  );
 
   const actions = (
     <>
@@ -268,7 +274,7 @@ function OrganizationSection({
         )}
         {/* Every member: the settings page itself limits what each role may change (#1286). */}
         <WithTooltip label={`Settings for ${name}`}>
-          <Button variant="ghost" size="icon-xs" aria-label={`Settings for ${name}`} onClick={() => openOrganizationSettings(org.id)} data-testid="cloud-org-settings">
+          <Button variant="ghost" size="icon-xs" aria-label={`Settings for ${name}`} onClick={() => ssoBlocked ? onOpenSso(org) : openOrganizationSettings(org.id)} data-testid="cloud-org-settings">
             <Settings />
           </Button>
         </WithTooltip>
@@ -301,7 +307,7 @@ function OrganizationSection({
                 <ArrowLeftRight /> Switch to show cloud sessions
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onSelect={() => openOrganizationSettings(org.id)} data-testid="cloud-org-settings-item">
+            <DropdownMenuItem onSelect={() => ssoBlocked ? onOpenSso(org) : openOrganizationSettings(org.id)} data-testid="cloud-org-settings-item">
               <Settings /> Organization settings…
             </DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -350,7 +356,6 @@ function OrganizationSection({
   );
 
   const ssoPending = org.sso?.enabled === true && status.identity?.authMethod !== "sso";
-  const ssoBlocked = ssoPending && org.sso?.required === true && org.sso?.canBypass !== true;
 
   const notes = (
     <>

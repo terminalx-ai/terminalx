@@ -1,9 +1,9 @@
-import type { Turn } from "@terminalx/portable/transcript";
+import { latestSwarmLink, type Turn } from "@terminalx/portable/transcript";
 import type { ChatNote, QueuedMessage } from "@mobile/data/host-api";
 import { textChunks } from "./markdown-blocks";
 import { richTurnRows, type TurnRow } from "./transcript-rows";
 
-export type ConversationItem = { key: string; kind: "turn"; row: TurnRow } | { key: string; kind: "note"; note: ChatNote; first: boolean };
+export type ConversationItem = { key: string; kind: "swarm"; swarmId: string } | { key: string; kind: "turn"; row: TurnRow } | { key: string; kind: "note"; note: ChatNote; first: boolean };
 
 /**
  * How long after saving a note a phone from before #541 sent it on. Those
@@ -20,14 +20,20 @@ type SentPrompt = { text: string; at: number; author?: { userId: string } };
  * of the turn it started, so it is left out rather than shown twice (#541).
  */
 export function conversationItems(turns: Turn[], notes: ChatNote[], tabId: string): ConversationItem[] {
+  const board = latestSwarmLink(turns);
   const prompts = sentPrompts(turns);
   const groups: ({ kind: "turn"; turn: Turn } | { kind: "note"; note: ChatNote })[] = [
     ...turns.map((turn) => ({ kind: "turn" as const, turn })),
     ...notes.filter((note) => !sentToAgent(note, tabId, prompts)).map((note) => ({ kind: "note" as const, note })),
   ].sort((left, right) => itemTime(left) - itemTime(right));
-  return groups.flatMap<ConversationItem>((group) => group.kind === "turn"
-    ? richTurnRows(group.turn).map((row) => ({ key: row.key, kind: "turn" as const, row }))
-    : textChunks(group.note.body).map((body, index) => ({ key: `note-${group.note.id}:${index}`, kind: "note" as const, note: { ...group.note, body }, first: index === 0 })));
+  return groups.flatMap<ConversationItem>((group) => {
+    if (group.kind === "note") {
+      return textChunks(group.note.body).map((body, index) => ({ key: `note-${group.note.id}:${index}`, kind: "note" as const, note: { ...group.note, body }, first: index === 0 }));
+    }
+    const rows: ConversationItem[] = richTurnRows(group.turn).map((row) => ({ key: row.key, kind: "turn", row }));
+    if (board?.turn === group.turn) rows.push({ key: `swarm:${board.id}`, kind: "swarm", swarmId: board.id });
+    return rows;
+  });
 }
 
 /** Held messages stay at the latest edge even as the active turn streams more work. */

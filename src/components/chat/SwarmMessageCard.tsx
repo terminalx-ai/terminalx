@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { swarmLaunchGoal } from "@terminalx/portable/transcript";
 import { Check, ChevronRight, CodeSimple, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
@@ -112,8 +113,7 @@ export function parseSwarmChatMessage(rawText: string): ParsedSwarmChatMessage |
     const title = launchMatch[2].trim();
     const swarmHref = launchMatch[3]?.trim() || `terminalx://swarm/${swarmId}`;
 
-    const goalMatch = /^Goal:\s*(.+)$/m.exec(trimmed);
-    const goal = goalMatch?.[1]?.trim() || title;
+    const goal = swarmLaunchGoal(trimmed) ?? title;
 
     const workerCount = /^-\s*Target worker count:\s*(.+)$/m.exec(trimmed)?.[1]?.trim();
     const workerModelRaw = /^-\s*Requested worker model:\s*(.+)$/m.exec(trimmed)?.[1];

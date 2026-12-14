@@ -3,11 +3,9 @@ import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, La
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
-import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
-  buildCombinedDiffModel,
   buildSplitRows,
   createInlineDiffCommentStore,
   formatDiffLineExcerpt,
@@ -36,8 +34,11 @@ import {
   useLineRangeSelection,
 } from "./InlineDiffComments";
 import { FileReviewedToggle, type ReviewedFilesFilter } from "./ReviewedFilesBar";
-import { DiffStats, formatSize, TOO_LARGE, TooLargeState } from "./FileDiff";
+import { DiffStats, formatSize, TooLargeState } from "./FileDiff";
 import { STATUS_LETTER } from "./FileList";
+import { useCombinedDiffContents } from "./CombinedDiffContents";
+import { useCombinedDiffModel } from "./CombinedDiffModel";
+import { CombinedDiffViewport, CombinedDiffWindow, CombinedDiffLines, COMBINED_FILE_WINDOW_THRESHOLD, COMBINED_LINE_WINDOW_THRESHOLD } from "./CombinedDiffWindow";
 
 export type CombinedDiffLayoutMode = "unified" | "split";
 
@@ -89,15 +90,6 @@ interface GapExpansionState {
 }
 
 const CONTEXT_EXPAND_STEP = 10;
-
-function splitRawLines(text: string | null | undefined): string[] | null {
-  if (text == null) return null;
-  if (text.length === 0) return [];
-  const normalized = text.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines;
-}
 
 function buildGapContextLines(
   lines: readonly string[],
@@ -193,10 +185,8 @@ export function CombinedDiffView({
   const [mode, setMode] = useState<CombinedDiffLayoutMode>(initialMode);
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
-  const [loadedMap, setLoadedMap] = useState<
-    Record<string, { before: string; after: string; isTooLarge?: boolean; size?: number | null; error?: string }>
-  >({});
-  const [loadingContents, setLoadingContents] = useState(false);
+  const { contents: loadedMap, loading: loadingContents } = useCombinedDiffContents(source, changedFiles, base, head, !preloadedFiles);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expandedGaps, setExpandedGaps] = useState<Record<string, GapExpansionState>>({});
   const [activeIndex, setActiveIndex] = useState<number>(0);
@@ -213,61 +203,11 @@ export function CombinedDiffView({
     });
   }, []);
 
-  // Load file contents when driven by GitSource + ChangedFile[].
-  useEffect(() => {
-    if (preloadedFiles || !source || !changedFiles || !base) {
-      setLoadingContents(false);
-      return;
-    }
-    let cancelled = false;
-    setLoadingContents(true);
-    const filesToLoad = [...changedFiles];
-
-    void Promise.all(
-      filesToLoad.map(async (file) => {
-        try {
-          const readFileContents =
-            typeof source.fileContentsAt === "function"
-              ? (p: string) => source.fileContentsAt(p, base, head)
-              : !source.cloud && source.key.startsWith("local:")
-                ? (p: string) => api.fileContentsAt(source.key.slice(6), p, base, head)
-                : null;
-          if (!readFileContents) {
-            return [file.path, { before: "", after: "" }] as const;
-          }
-          const next = await readFileContents(file.path);
-          const prev = file.oldPath
-            ? await readFileContents(file.oldPath)
-            : next;
-          const before = prev.before;
-          const after = next.after;
-          if (before === TOO_LARGE || after === TOO_LARGE) {
-            const size = after === TOO_LARGE ? next.afterSize : prev.beforeSize;
-            return [file.path, { before: "", after: "", isTooLarge: true, size }] as const;
-          }
-          return [file.path, { before: before ?? "", after: after ?? "" }] as const;
-        } catch (err) {
-          return [
-            file.path,
-            { before: "", after: "", error: source.errorMessage(err) },
-          ] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (cancelled) return;
-      setLoadedMap(Object.fromEntries(entries));
-      setLoadingContents(false);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [preloadedFiles, source, changedFiles, base, head]);
-
+  const lastInputs = useRef<readonly CombinedDiffFileInput[]>([]);
   const effectiveInputs = useMemo<readonly CombinedDiffFileInput[]>(() => {
     if (preloadedFiles) return preloadedFiles;
     if (!changedFiles) return [];
-    return changedFiles.map((file) => {
+    const next = changedFiles.map((file) => {
       const loaded = loadedMap[file.path];
       return {
         path: file.path,
@@ -281,23 +221,18 @@ export function CombinedDiffView({
         isTooLarge: loaded?.isTooLarge,
       };
     });
+    // An unchanged status poll allocates new metadata rows, but must not
+    // rebuild every text diff and split every file into lines again.
+    const previous = lastInputs.current;
+    if (previous.length === next.length && next.every((file, index) => {
+      const prior = previous[index];
+      return Object.keys(file).every((key) => file[key as keyof typeof file] === prior[key as keyof CombinedDiffFileInput]);
+    })) return previous;
+    lastInputs.current = next;
+    return next;
   }, [preloadedFiles, changedFiles, loadedMap]);
 
-  const rawFileLinesByPath = useMemo(() => {
-    const map = new Map<string, { before: string[] | null; after: string[] | null }>();
-    for (const input of effectiveInputs) {
-      map.set(input.path, {
-        before: splitRawLines(input.before),
-        after: splitRawLines(input.after),
-      });
-    }
-    return map;
-  }, [effectiveInputs]);
-
-  const model = useMemo(
-    () => buildCombinedDiffModel(effectiveInputs, { hideWhitespace }),
-    [effectiveInputs, hideWhitespace],
-  );
+  const { model, rawFileLinesByPath } = useCombinedDiffModel(effectiveInputs, hideWhitespace);
 
   const hashList = useMemo(
     () => model.files.map((f) => ({ path: f.path, contentHash: f.contentHash })),
@@ -775,11 +710,14 @@ export function CombinedDiffView({
       {/* Multi-file diff stream + optional right-hand Agent Edits rail */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
+          ref={viewportRef}
+          data-testid="combined-diff-scroller"
           className={cn(
             "min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin",
             turnReviewMode ? "divide-y divide-hairline bg-background" : "space-y-3 bg-well/25 p-3",
           )}
         >
+          <CombinedDiffViewport.Provider value={viewportRef}>
           {visibleFiles.length === 0 ? (
             <div
               data-testid="combined-filter-empty"
@@ -810,8 +748,16 @@ export function CombinedDiffView({
               const rawLines = rawFileLinesByPath.get(file.path);
 
               return (
-                <CombinedFileSection
-                  key={file.anchorId}
+                <CombinedDiffWindow key={file.anchorId} name={`file:${file.path}`}
+                  enabled={visibleFiles.length > COMBINED_FILE_WINDOW_THRESHOLD}
+                  layoutKey={`${file.contentHash}:${mode}:${isCollapsed}`}
+                  estimate={isCollapsed ? 48 : 48 + Math.max((file.additions + file.deletions) * 20, file.hunks.reduce((height, hunk) => height + 28 + hunk.lines.length * 20, 0))}
+                  force={isActive || rangeSelection.selection?.filePath === file.path}
+                  register={(el) => {
+                    if (el) sectionRefs.current.set(file.anchorId, el);
+                    else sectionRefs.current.delete(file.anchorId);
+                  }}>
+                {() => <CombinedFileSection
                   file={file}
                   active={isActive}
                   collapsed={isCollapsed}
@@ -842,14 +788,12 @@ export function CombinedDiffView({
                   onUpdateComment={commentApi.updateComment}
                   onDeleteComment={commentApi.deleteComment}
                   onToggleResolveComment={commentApi.toggleResolve}
-                  registerRef={(el) => {
-                    if (el) sectionRefs.current.set(file.anchorId, el);
-                    else sectionRefs.current.delete(file.anchorId);
-                  }}
-                />
+                />}
+                </CombinedDiffWindow>
               );
             })
           )}
+          </CombinedDiffViewport.Provider>
         </div>
 
         {showAgentEditsRail && visibleFiles.length > 0 && (
@@ -968,7 +912,6 @@ interface CombinedFileSectionProps {
   onUpdateComment: (id: string, body: string) => void;
   onDeleteComment: (id: string) => void;
   onToggleResolveComment: (id: string) => void;
-  registerRef: (el: HTMLElement | null) => void;
 }
 
 function CombinedFileSection({
@@ -996,7 +939,6 @@ function CombinedFileSection({
   onUpdateComment,
   onDeleteComment,
   onToggleResolveComment,
-  registerRef,
 }: CombinedFileSectionProps) {
   const statusMeta = STATUS_LETTER[file.status];
   const parentDir = dirName(file.path);
@@ -1006,6 +948,9 @@ function CombinedFileSection({
     selection.selection && selection.selection.filePath === file.path
       ? selection.selection
       : null;
+
+  const windowLines = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0) > COMBINED_LINE_WINDOW_THRESHOLD;
+  const pinLine = (line: DiffLine) => !!activeSelection && (activeSelection.side === "old" ? line.oldLineNumber : line.newLineNumber) === activeSelection.endLine;
 
   const commentsAt = (side: DiffLineSide, lineNumber: number | null) =>
     lineNumber === null
@@ -1156,7 +1101,8 @@ function CombinedFileSection({
       const revealedAll = buildGapContextLines(sourceLines, newStart, oldStart, totalHidden);
       return (
         <div key={gapKey}>
-          {revealedAll.map((line, i) => renderUnifiedLine(line, `${gapKey}-all-${i}`))}
+          <CombinedDiffLines lines={revealedAll} name={`${gapKey}-all`} enabled={windowLines || revealedAll.length > COMBINED_LINE_WINDOW_THRESHOLD} pin={pinLine}
+            renderLine={(line, i) => renderUnifiedLine(line, `${gapKey}-all-${i}`)} />
         </div>
       );
     }
@@ -1173,7 +1119,8 @@ function CombinedFileSection({
 
     return (
       <div key={gapKey}>
-        {topLines.map((line, i) => renderUnifiedLine(line, `${gapKey}-top-${i}`))}
+        <CombinedDiffLines lines={topLines} name={`${gapKey}-top`} enabled={windowLines || topLines.length > COMBINED_LINE_WINDOW_THRESHOLD} pin={pinLine}
+          renderLine={(line, i) => renderUnifiedLine(line, `${gapKey}-top-${i}`)} />
         <div
           data-testid={`diff-gap-${file.path}-${gapIdx}`}
           className="flex items-center justify-center gap-2 border-y border-hairline/70 bg-well/35 px-3 py-1 font-sans text-2xs text-muted-foreground select-none"
@@ -1211,14 +1158,14 @@ function CombinedFileSection({
             )}
           </div>
         </div>
-        {bottomLines.map((line, i) => renderUnifiedLine(line, `${gapKey}-bot-${i}`))}
+        <CombinedDiffLines lines={bottomLines} name={`${gapKey}-bot`} enabled={windowLines || bottomLines.length > COMBINED_LINE_WINDOW_THRESHOLD} pin={pinLine}
+          renderLine={(line, i) => renderUnifiedLine(line, `${gapKey}-bot-${i}`)} />
       </div>
     );
   };
 
   return (
     <section
-      ref={registerRef}
       id={file.anchorId}
       data-testid={`combined-file-${file.path}`}
       data-active={active ? "true" : "false"}
@@ -1458,7 +1405,8 @@ function CombinedFileSection({
                 return (
                   <div key={hunk.id}>
                     {gapEl}
-                    {hunk.lines.map((line, lineIdx) => renderUnifiedLine(line, `${hunk.id}-${lineIdx}`))}
+                    <CombinedDiffLines lines={hunk.lines} name={hunk.id} enabled={windowLines} first={hunkIdx === 0} pin={pinLine}
+                      renderLine={(line, lineIdx) => renderUnifiedLine(line, `${hunk.id}-${lineIdx}`)} />
                   </div>
                 );
               })}
@@ -1490,7 +1438,9 @@ function CombinedFileSection({
                     >
                       {hunk.header}
                     </div>
-                    {splitRows.map((row, rowIdx) => {
+                    <CombinedDiffLines lines={splitRows} name={`${hunk.id}-split`} enabled={windowLines} first={hunkIdx === 0}
+                      pin={(row) => !!activeSelection && (activeSelection.side === "old" ? row.old.lineNumber : row.new.lineNumber) === activeSelection.endLine}
+                      renderLine={(row, rowIdx) => {
                       const oldSelected = selection.isLineSelected(
                         file.path,
                         "old",
@@ -1596,7 +1546,7 @@ function CombinedFileSection({
                           {(showOldComposer || showNewComposer) && renderComposer()}
                         </div>
                       );
-                    })}
+                    }} />
                   </div>
                 );
               })}

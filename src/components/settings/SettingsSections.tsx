@@ -12,6 +12,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
+import { AI_EDITOR_MODELS, resolveEnglishVariant, type AiEditorModelId, type EnglishVariantPref } from "@/lib/aiEdit";
 import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
@@ -268,18 +270,54 @@ export function GeneralTab() {
             placeholder="For example: run the affected tests before committing."
             className="w-full resize-y rounded-xl border border-hairline-strong bg-well px-3 py-2 text-xs outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20" />}
         />
-        <RegisteredSetting setting="general.autocorrect"
-          control={<Switch aria-label="Autocorrect" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
-        />
-        <RegisteredSetting setting="general.aiEditor"
-          control={<Switch aria-label="AI Editor" checked={prefs.aiEditor} onCheckedChange={(v) => setPrefs({ aiEditor: v })} />}
-        />
         <RegisteredSetting setting="general.useWorktree"
           control={<Switch checked={prefs.useWorktree} onCheckedChange={(v) => setPrefs({ useWorktree: v })} />}
         />
         <div className="px-4 py-0.5 [&_button]:rounded-full">
           <SnippetManager />
         </div>
+      </SettingsCardGroup>
+
+      <SettingsCardGroup title="Writing">
+        <RegisteredSetting setting="general.autocorrect"
+          control={<Switch aria-label="Spell check while typing" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
+        />
+        <RegisteredSetting setting="general.aiEditor"
+          control={<Switch aria-label="AI Editor" checked={prefs.aiEditor} onCheckedChange={(v) => setPrefs({ aiEditor: v })} />}
+        />
+        <RegisteredSetting setting="general.aiEditorModel"
+          disabled={!prefs.aiEditor}
+          control={
+            <OnyxSelect
+              variant="compact"
+              aria-label="AI Editor model"
+              disabled={!prefs.aiEditor}
+              value={prefs.aiEditorModel}
+              onValueChange={(v) => setPrefs({ aiEditorModel: v as AiEditorModelId })}
+              options={AI_EDITOR_MODELS.map((m) => ({
+                value: m.id,
+                label: m.id === "claude:haiku" ? `${m.label} (default)` : m.label,
+              }))}
+              className="h-7 min-w-44 border-border-control bg-well text-xs"
+            />
+          }
+        />
+        <RegisteredSetting setting="general.englishVariant"
+          disabled={!prefs.aiEditor}
+          control={
+            <Segmented<EnglishVariantPref>
+              aria-label="English variant"
+              disabled={!prefs.aiEditor}
+              value={prefs.englishVariant}
+              onChange={(v) => setPrefs({ englishVariant: v })}
+              options={[
+                { value: "system", label: `System (${resolveEnglishVariant("system") === "en-GB" ? "UK" : "US"})` },
+                { value: "en-US", label: "US" },
+                { value: "en-GB", label: "UK" },
+              ]}
+            />
+          }
+        />
       </SettingsCardGroup>
 
       <div className="[&>section]:mt-0">

@@ -69,13 +69,13 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(openLink.getAttribute("href")).toBe("terminalx://swarm/swarm-42");
     expect(screen.getByTestId("turn-open-swarm").contains(openLink)).toBe(true);
 
-    // Once assistant text includes a swarm link of its own, avoid duplicating turn-open-swarm.
+    // Legacy inline actions collapse into the same single footer.
     const answeredTurn = {
       ...makeTurn(rawPrompt),
       work: [{ kind: "text", key: "a1", seq: 2, text: "Inspecting the repo. [Open Swarm](terminalx://swarm/swarm-42)" }],
     } as unknown as Turn;
     rerender(<TurnBlock turn={answeredTurn} sessionId="s1" cwd="/repo" stream={[]} working={false} />);
-    expect(screen.queryByTestId("turn-open-swarm")).toBeNull();
+    expect(screen.getByTestId("turn-open-swarm")).toBeTruthy();
     expect(originalChatHref(screen.getByRole("link", { name: "Open Swarm" }).getAttribute("href") ?? "")).toBe(
       "terminalx://swarm/swarm-42",
     );

@@ -405,6 +405,22 @@ describe("PRO-630 Rich Composer UI", () => {
     expect(container.textContent).toContain("View-only");
     expect(container.querySelector('button[aria-label="Send queued message #1 now"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Cancel queued message #1"]')).toBeNull();
+
+    // Paused queue with runtime error (e.g. 20s terminal prompt fallback) surfaces paused label and reason
+    await act(async () => {
+      root.render(
+        <HeldQueueTray
+          held={{ ...held, paused: true, error: "The agent waited on a terminal prompt for 20s, so this message was moved to the held queue." }}
+          canEdit
+          pendingItemId={null}
+          onEdit={onEdit}
+          onCancel={onCancel}
+          onSendNow={onSendNow}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("· paused");
+    expect(container.textContent).toContain("waited on a terminal prompt for 20s");
   });
 
   it("wires Claude Fast Mode toggle and 5 Favourite Model Loadouts in SessionControls, gated on composerExtras and Driver scope", async () => {

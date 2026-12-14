@@ -72,6 +72,12 @@ pub fn new_page_id() -> String {
     format!("bp-{}", &uuid::Uuid::new_v4().simple().to_string()[..10])
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReconcileOutcome {
+    pub changed: bool,
+    pub removed_ids: Vec<String>,
+}
+
 impl PageStore {
     pub fn open(file: PathBuf) -> anyhow::Result<Self> {
         let state: PagesSnapshot = crate::store::read_json(&file)?.unwrap_or_default();
@@ -226,8 +232,8 @@ impl PageStore {
     /// profile. Tabs the store never saw (opened by the reader in the
     /// window, popups, the launch tab) are adopted into `fallback_workspace`;
     /// pages whose tab is gone are dropped; urls and titles are refreshed.
-    /// Returns whether anything changed.
-    pub fn reconcile(&self, profile_id: &str, tabs: &[TabListing], fallback_workspace: Option<&str>) -> BrowserResult<bool> {
+    /// Returns whether anything changed and which page ids were removed.
+    pub fn reconcile(&self, profile_id: &str, tabs: &[TabListing], fallback_workspace: Option<&str>) -> BrowserResult<ReconcileOutcome> {
         self.mutate(|s| {
             let mut changed = false;
             let gone: Vec<String> = s
@@ -236,8 +242,11 @@ impl PageStore {
                 .filter(|p| p.profile_id == profile_id && !tabs.iter().any(|t| t.tab_id == p.tab_id))
                 .map(|p| p.id.clone())
                 .collect();
+            let mut removed_ids = Vec::with_capacity(gone.len());
             for id in gone {
-                remove_in(s, &id);
+                if remove_in(s, &id).is_some() {
+                    removed_ids.push(id);
+                }
                 changed = true;
             }
             for tab in tabs {
@@ -268,7 +277,7 @@ impl PageStore {
                     }
                 }
             }
-            Ok(changed)
+            Ok(ReconcileOutcome { changed, removed_ids })
         })
     }
 
@@ -367,7 +376,9 @@ mod tests {
             TabListing { tab_id: "t2".into(), url: "https://bp-b/next".into(), title: "Next".into(), active: true },
             TabListing { tab_id: "t3".into(), url: "https://popup".into(), title: "Popup".into(), active: false },
         ];
-        assert!(store.reconcile("default", &listing, Some("/ws")).unwrap());
+        let outcome = store.reconcile("default", &listing, Some("/ws")).unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.removed_ids, vec!["bp-a".to_string()]);
         let pages = store.snapshot().pages;
         assert_eq!(pages.len(), 2);
         assert!(pages.iter().all(|p| p.tab_id != "t1"));
@@ -375,7 +386,9 @@ mod tests {
         assert_eq!((b.url.as_str(), b.title.as_str()), ("https://bp-b/next", "Next"));
         let adopted = pages.iter().find(|p| p.tab_id == "t3").unwrap();
         assert_eq!(adopted.workspace_path.as_deref(), Some("/ws"));
-        assert!(!store.reconcile("default", &listing, Some("/ws")).unwrap());
+        let second = store.reconcile("default", &listing, Some("/ws")).unwrap();
+        assert!(!second.changed);
+        assert!(second.removed_ids.is_empty());
     }
 
     #[test]

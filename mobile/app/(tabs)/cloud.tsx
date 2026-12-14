@@ -57,7 +57,7 @@ function CloudScreen() {
   const [emptyOpen, setEmptyOpen] = useState(false);
   // Pinned on the connected Mac (#1403): a long press pins a workspace's project there, as its sidebar does.
   const macPins = useMacPins();
-  const { sections, empty } = useMemo(() => cloudSections(snapshot.organizations), [snapshot.organizations]);
+  const { sections, empty } = useMemo(() => cloudSections(snapshot.organizations.filter((entry) => !entry.pending)), [snapshot.organizations]);
 
   // The organization being set up (25.01): the one chosen on this phone while it has no workspaces; on first
   // run, before anything was chosen, the personal one. How far its setup is, is the server's to say.
@@ -65,8 +65,8 @@ function CloudScreen() {
   const { store, setups } = useOrganizationSetups(catalog);
   const listed = sections.length > 0;
   const chosen = choice.orgId ? snapshot.organizations.find((entry) => entry.organization.orgId === choice.orgId) ?? null : null;
-  const personal = snapshot.organizations.find((entry) => entry.organization.isPersonal && !entry.workspaces.length && !entry.error)?.organization ?? null;
-  const held = chosen && !chosen.workspaces.length && !chosen.error ? chosen.organization : null;
+  const personal = snapshot.organizations.find((entry) => !entry.pending && entry.organization.isPersonal && !entry.workspaces.length && !entry.error)?.organization ?? null;
+  const held = chosen && !chosen.pending && !chosen.workspaces.length && !chosen.error ? chosen.organization : null;
   // With none chosen on this phone (another phone began it, or the chosen one has its workspace now), the setup
   // carried on is the one the server holds something of (PRO-569): each such organization's lists are read for it.
   const resumed = useMemo(() => (held || !choice.ready ? { organization: null, pending: false } : resumedSetup(empty, setups)), [choice.ready, empty, held, setups]);
@@ -74,7 +74,7 @@ function CloudScreen() {
   const unreadIds = held || !choice.ready ? "" : empty.filter((organization) => !setups.get(organization.orgId)?.read).map((organization) => organization.orgId).join(" ");
   useEffect(() => { for (const id of unreadIds.split(" ").filter(Boolean)) void store?.read(id); }, [store, unreadIds]);
   // An account the service lists no organization for starts at the same step: creating one is on its page.
-  const firstRun = choice.ready && !chosen && !listed && !settingUp && !resumed.pending;
+  const firstRun = choice.ready && !chosen && !listed && !settingUp && !resumed.pending && !snapshot.organizations.some((entry) => entry.pending);
   const firstOrganization = firstRun ? personal ?? snapshot.organizations[0]?.organization ?? null : null;
   // A step opens only when its page is in the app (the steps after the first are other issues' screens).
   const pages = useSetupPages();
@@ -119,7 +119,7 @@ function CloudScreen() {
 
   // Nothing read yet and nothing kept: rows stand in for the list, under the title, until it comes.
   // The same rows while it is not yet known whether a setup is to be carried on: the first step is not offered on a guess.
-  const firstLoad = (!snapshot.refreshedAt && !snapshot.saved && !snapshot.organizations.length && !snapshot.error) || (!listed && resumed.pending && !snapshot.error);
+  const firstLoad = (!snapshot.refreshedAt && !snapshot.saved && !snapshot.organizations.length && !snapshot.error) || (!listed && (resumed.pending || snapshot.organizations.some((entry) => entry.pending)) && !snapshot.error);
   // Pin project, then Stop or Start and Delete for someone who may manage the workspace (25.06).
   const pinActions = (item: CloudWorkspaceItem) => [
     ...macPins.cloudActions(item.workspace.orgId, workspaceProject(item.workspace), workspaceTitle(snapshot, item.workspace)),
@@ -149,7 +149,7 @@ function CloudScreen() {
   return <View style={[styles.screen, { backgroundColor: palette.page }]}><SectionList sections={sections} keyExtractor={(item) => item.workspace.id} automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" contentInset={contentInset} contentOffset={contentOffset} scrollIndicatorInsets={scrollIndicatorInsets} onScroll={top.onScroll} scrollEventThrottle={16} stickySectionHeadersEnabled={false} style={{ backgroundColor: palette.page }}
     contentContainerStyle={[styles.content, { paddingTop: paddingTop + styles.content.paddingTop, paddingBottom: bar + 24 }]}
     refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={paddingTop} />}
-    ListHeaderComponent={<><LargeTitle title="Cloud" onLayout={(event) => top.onTitleLayout(event, paddingTop + styles.content.paddingTop)}>{launch}</LargeTitle>{snapshot.error ? setupPage ? <View style={styles.warning}><Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /></View> : <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}</>}
+    ListHeaderComponent={<><LargeTitle title="Cloud" onLayout={(event) => top.onTitleLayout(event, paddingTop + styles.content.paddingTop)}>{launch}</LargeTitle><Pressable accessibilityRole="button" accessibilityLabel="Manage organizations" onPress={() => router.push("/account")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ color: palette.accent }}>Manage organizations</Text></Pressable>{snapshot.error ? setupPage ? <View style={styles.warning}><Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /></View> : <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}</>}
     renderSectionHeader={({ section }) => <View style={styles.sectionHeader}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.muted }]}>{section.title}</Text>{section.error ? <Text style={[styles.notice, { color: palette.warning }]}>{codeText(section.error)}</Text> : null}</View>}
     renderItem={({ item, index, section }) => <CloudWorkspaceRow item={item} title={workspaceTitle(snapshot, item.workspace)} first={index === 0} last={index === section.data.length - 1} onPress={() => open(item)} actions={pinActions(item)} />}
     ListEmptyComponent={firstLoad ? <Placeholders />

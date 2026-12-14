@@ -93,6 +93,27 @@ afterEach(() => {
 });
 
 describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
+  it("serializes only the latest snapshot when the Raw inspector is visible", () => {
+    const serialize = vi.fn((revision: number) => ({ revision }));
+    const view = (revision: number) => (
+      <SwarmBoardView
+        state={{ ...mockBoardState, lastReadSeq: revision }}
+        rawPayload={{ toJSON: () => serialize(revision) }}
+      />
+    );
+    const { rerender } = render(view(1));
+    rerender(view(2));
+    expect(serialize).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("swarm-tab-raw"));
+    expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"revision": 2');
+    rerender(view(3));
+    expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"revision": 3');
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    serialize.mockClear();
+    rerender(view(4));
+    expect(serialize).not.toHaveBeenCalled();
+  });
+
   it("defaults to Overview tab with clean 2-line header, GOAL, Running, Threads, and The team cards", () => {
     const onSelectWorker = vi.fn();
     render(<SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} />);
@@ -725,5 +746,97 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     const blocked = screen.getByTestId("swarm-overview-thread-th-proof");
     expect(blocked.textContent).toContain("Blocked");
     expect(blocked.innerHTML).toContain("destructive");
+  });
+
+  it("shows the swarm goal title in the header, overview freshness age, and pins the live scrubber right when empty", () => {
+    const emptyState: SwarmBoardState = {
+      ...mockBoardState,
+      messages: [],
+      overview: {
+        revision: 2,
+        source: "coordinator",
+        updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+        overview: {
+          version: 1,
+          goal: { title: "Swarm UI Polish & Live Sync" },
+          tasks: [],
+          threads: [],
+        },
+      },
+    };
+    render(<SwarmBoardView state={emptyState} initialTab="overview" />);
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.textContent).toBe("Swarm UI Polish & Live Sync");
+    expect(heading.className).toContain("truncate");
+    expect(screen.getByTestId("swarm-overview-updated").textContent).toMatch(/updated \d+m ago/);
+
+    fireEvent.click(screen.getByTestId("swarm-tab-graph"));
+    const slider = screen.getByLabelText("Replay position") as HTMLInputElement;
+    expect(slider.value).toBe("1");
+    expect(slider.max).toBe("1");
+  });
+
+  it("clears stale Needs you state when the task owner already posted a newer [done] report", () => {
+    const stateWithNewerDone: SwarmBoardState = {
+      ...mockBoardState,
+      messages: [
+        {
+          seq: 99,
+          sender: "p3-rpc",
+          text: "@coordinator [done] All screenshots approved and committed.",
+          createdAt: "2026-12-03T18:25:00Z",
+        },
+      ],
+      overview: {
+        revision: 1,
+        source: "coordinator",
+        updatedAt: "2026-12-03T18:20:00Z",
+        overview: {
+          version: 1,
+          goal: { title: "Goal" },
+          tasks: [
+            { id: "t-shots", title: "Approve the screenshots", owners: ["p3-rpc"], state: "needs_you" },
+          ],
+          threads: [{ id: "th-proof", title: "Verify + proof", tasks: ["t-shots"] }],
+        },
+      },
+    };
+    render(<SwarmBoardView state={stateWithNewerDone} />);
+    expect(screen.queryByTestId("swarm-overview-needs-you")).toBeNull();
+    const thread = screen.getByTestId("swarm-overview-thread-th-proof");
+    expect(thread.textContent).not.toContain("Needs you");
+  });
+
+  it("shows replay post telemetry with elapsed offset and pacing/speed controls on the Graph tab", () => {
+    const replayState: SwarmBoardState = {
+      ...mockBoardState,
+      messages: [
+        { seq: 1, sender: "coordinator", text: "@p3-rpc start", createdAt: "2026-12-11T12:02:00Z" },
+        { seq: 2, sender: "p3-rpc", text: "@coordinator [done] ready", createdAt: "2026-12-11T12:03:06Z" },
+      ],
+    };
+    render(<SwarmBoardView state={replayState} initialTab="graph" />);
+
+    // Pacing and speed controls are rendered in the Graph toolbar
+    expect(screen.getByLabelText("Replay pacing")).toBeTruthy();
+    expect(screen.getByLabelText("Replay speed")).toBeTruthy();
+
+    // Jump to start (0 of 2), then step to post 2 -> telemetry shows "2 of 2 · #2" and "(+1m 06s)"
+    fireEvent.click(screen.getByLabelText("Jump to start"));
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("0 of 2");
+
+    fireEvent.click(screen.getByLabelText("Next post"));
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("1 of 2 · #1");
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+0s)");
+
+    fireEvent.click(screen.getByLabelText("Next post"));
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+1m 06s)");
+
+    // Keyboard stepping (ArrowLeft / ArrowRight) works on the Graph panel
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("1 of 2 · #1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
   });
 });

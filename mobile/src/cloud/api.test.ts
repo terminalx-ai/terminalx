@@ -186,9 +186,11 @@ describe("the phone's cloud API client", () => {
   it("deletes an organization with its own name on the account route, and only a matching answer is success (#1292)", async () => {
     const { client, calls } = api(() => ({ body: { organizationId: "org-1", deleted: true } }));
     await client.deleteOrganization("org-1", "Test organization");
-    expect(calls).toEqual([expect.objectContaining({ method: "POST", url: "https://login.terminalx.ai/v1/desktop/orgs/org-1/delete", body: { confirmationName: "Test organization" } })]);
+    expect(calls).toEqual([expect.objectContaining({ method: "POST", url: "https://login.terminalx.ai/v1/desktop/orgs/org-1/delete", body: { confirmationName: "Test organization", deleteCloudResources: true } })]);
     expect(calls[0].headers).toMatchObject({ authorization: "Bearer access-token" });
-    for (const body of [{}, { organizationId: "org-2", deleted: true }, { organizationId: "org-1", deleted: false }, { organizationId: "org-1" }]) {
+    const queued = api(() => ({ status: 202, body: { organizationId: "org-1", pending: true, deleted: false } }));
+    await expect(queued.client.deleteOrganization("org-1", "Test organization")).resolves.toBe("pending");
+    for (const body of [{}, { organizationId: "org-1", deleted: true, pending: true }, { organizationId: "org-2", deleted: false, pending: true }, { organizationId: "org-2", deleted: true }, { organizationId: "org-1", deleted: false }, { organizationId: "org-1" }]) {
       await expect(api(() => ({ body })).client.deleteOrganization("org-1", "Test organization")).rejects.toMatchObject({ code: expect.stringMatching(/^organization_delete_outcome_unknown$|^cloud_workspace_invalid_response$/) });
     }
   });

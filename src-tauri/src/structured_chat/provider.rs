@@ -535,6 +535,12 @@ pub enum StructuredEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
     },
+    /// Provider notification for work that can outlive its parent turn.
+    BackgroundTask {
+        task_id: String,
+        tool_use_id: Option<String>,
+        running: bool,
+    },
     /// Unpersisted live stdout/stderr chunk for a running command tool.
     CommandOutputDelta {
         call_id: String,
@@ -1103,6 +1109,11 @@ fn reap_child_process(
         }
         thread::sleep(poll);
     }
+
+    // Without Unix process groups there is no polite SIGTERM step: the
+    // `Child::kill` below ends the process directly.
+    #[cfg(not(unix))]
+    let _ = (pid, term_grace);
 
     #[cfg(unix)]
     {

@@ -3228,6 +3228,7 @@ export const agent = {
   dismissFastModeNotice: (sessionId: string, tabId: string) =>
     invoke<void>("dismiss_tab_fast_mode_notice", { sessionId, tabId }),
   setUnread: (sessionId: string, tabId: string, unread: boolean) => invoke<void>("set_tab_unread", { sessionId, tabId, unread }),
+  setUnreadMany: (tabs: { sessionId: string; tabId: string }[], unread: boolean) => invoke<SessionEntry[]>("set_tabs_unread", { tabs, unread }),
   markRead: (sessionId: string, tabId: string) => invoke<void>("mark_tab_read", { sessionId, tabId }),
   listModels: (refresh?: boolean) => invoke<ModelInfo[]>("list_models", { refresh: refresh ?? false }),
 };

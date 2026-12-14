@@ -152,6 +152,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.autocorrect",
   "general.optionAsMeta",
   "general.aiEditor",
+  "general.aiEditorModel",
+  "general.englishVariant",
   "general.snippets",
   "general.useWorktree",
   "general.copyAgentConfigs",
