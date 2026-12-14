@@ -18,7 +18,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose, Engine};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::cdp::{connect_target_id, resolve_target_id, PageConnection};
-use super::{BrowserError, BrowserResult, BrowserRuntime, FRAME_EVENT, PAGE_STATE_EVENT, SCREENCAST_STATE_EVENT};
+use super::{BrowserError, BrowserResult, BrowserRuntime, CONSOLE_ENTRY_EVENT, FRAME_EVENT, PAGE_STATE_EVENT, SCREENCAST_STATE_EVENT};
 
 /// Ceiling on screencast frame dimensions in device pixels, aligned with the
 /// frontend's `MAX_FRAME_SIDE` on both axes.
@@ -131,9 +131,27 @@ pub struct PageStatePayload {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleEntryPayload {
+    pub page_id: String,
+    pub kind: &'static str,
+    pub level: &'static str,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    pub timestamp: u64,
+}
+
 /// The DevTools commands a browser view may send to its page: the reader's
 /// input, and the viewport / emulation settings the view shows it at.
-pub const VIEW_METHODS: [&str; 7] = [
+pub const VIEW_METHODS: [&str; 10] = [
     "Input.dispatchMouseEvent",
     "Input.dispatchKeyEvent",
     "Input.insertText",
@@ -141,6 +159,9 @@ pub const VIEW_METHODS: [&str; 7] = [
     "Emulation.clearDeviceMetricsOverride",
     "Emulation.setTouchEmulationEnabled",
     "Emulation.setFocusEmulationEnabled",
+    "Emulation.setEmulatedMedia",
+    "Network.emulateNetworkConditions",
+    "Emulation.setCPUThrottlingRate",
 ];
 
 enum StreamCommand {
@@ -316,6 +337,7 @@ struct StreamState {
     main_frame_id: Option<String>,
     loading: bool,
     hidpi_refresh_at: Option<tokio::time::Instant>,
+    network_requests: HashMap<String, (String, String)>,
 }
 
 impl StreamState {
@@ -345,6 +367,7 @@ impl StreamState {
             main_frame_id: None,
             loading: false,
             hidpi_refresh_at: None,
+            network_requests: HashMap::new(),
         }
     }
 
@@ -464,6 +487,261 @@ pub(crate) fn coalesce_input_events(events: Vec<(String, Value)>) -> Vec<(String
     out
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn cdp_timestamp_ms(val: Option<&Value>) -> u64 {
+    if let Some(raw) = val.and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0) {
+        if raw >= 1_000_000_000_000.0 {
+            return raw as u64;
+        }
+        if raw >= 1_000_000_000.0 {
+            return (raw * 1000.0) as u64;
+        }
+    }
+    now_ms()
+}
+
+fn truncate_console_text(text: String) -> String {
+    const MAX_LEN: usize = 2000;
+    if text.chars().count() <= MAX_LEN {
+        text
+    } else {
+        let mut out: String = text.chars().take(MAX_LEN).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn format_remote_object(arg: &Value) -> String {
+    if let Some(v) = arg.get("value") {
+        return match v {
+            Value::String(s) => s.clone(),
+            Value::Null => "null".into(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            other => other.to_string(),
+        };
+    }
+    if let Some(u) = arg.get("unserializableValue").and_then(Value::as_str) {
+        return u.to_string();
+    }
+    if let Some(desc) = arg.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return desc.to_string();
+    }
+    if let Some(class_name) = arg.get("className").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return class_name.to_string();
+    }
+    arg.get("type").and_then(Value::as_str).unwrap_or("undefined").to_string()
+}
+
+fn first_stack_location(stack_trace: Option<&Value>) -> (Option<String>, Option<u32>) {
+    let Some(frame) = stack_trace
+        .and_then(|st| st.get("callFrames"))
+        .and_then(Value::as_array)
+        .and_then(|frames| frames.first())
+    else {
+        return (None, None);
+    };
+    let url = frame.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+    let line = frame
+        .get("lineNumber")
+        .and_then(Value::as_u64)
+        .map(|n| n.saturating_add(1).min(u32::MAX as u64) as u32);
+    (url, line)
+}
+
+/// Parse CDP console, exception, log, and network failure events into a
+/// normalized `ConsoleEntryPayload` for the `browser_console_entry` event.
+pub(crate) fn parse_console_entry(
+    page_id: &str,
+    method: &str,
+    params: &Value,
+    network_requests: &HashMap<String, (String, String)>,
+) -> Option<ConsoleEntryPayload> {
+    match method {
+        "Runtime.consoleAPICalled" => {
+            let api_type = params.get("type").and_then(Value::as_str).unwrap_or("log");
+            let level = match api_type {
+                "error" | "assert" => "error",
+                "warning" => "warning",
+                "log" | "info" | "debug" | "trace" | "dir" | "dirxml" | "table" => "info",
+                _ => return None,
+            };
+            let args = params.get("args").and_then(Value::as_array);
+            let text = args
+                .map(|list| list.iter().map(format_remote_object).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            if text.is_empty() && api_type != "assert" {
+                return None;
+            }
+            let text = if text.is_empty() { "Assertion failed".to_string() } else { text };
+            let (url, line) = first_stack_location(params.get("stackTrace"));
+            Some(ConsoleEntryPayload {
+                page_id: page_id.to_string(),
+                kind: "console",
+                level,
+                text: truncate_console_text(text),
+                url,
+                line,
+                status: None,
+                method: None,
+                timestamp: cdp_timestamp_ms(params.get("timestamp")),
+            })
+        }
+        "Runtime.exceptionThrown" => {
+            let details = params.get("exceptionDetails")?;
+            let exception_desc = details
+                .get("exception")
+                .and_then(|e| {
+                    e.get("description")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .or_else(|| e.get("value").map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        }))
+                });
+            let details_text = details.get("text").and_then(Value::as_str).unwrap_or("Uncaught exception");
+            let text = match exception_desc {
+                Some(desc) if !desc.is_empty() => desc,
+                _ => details_text.to_string(),
+            };
+            let (stack_url, stack_line) = first_stack_location(details.get("stackTrace"));
+            let url = details
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or(stack_url);
+            let line = details
+                .get("lineNumber")
+                .and_then(Value::as_u64)
+                .map(|n| n.saturating_add(1).min(u32::MAX as u64) as u32)
+                .or(stack_line);
+            Some(ConsoleEntryPayload {
+                page_id: page_id.to_string(),
+                kind: "exception",
+                level: "error",
+                text: truncate_console_text(text),
+                url,
+                line,
+                status: None,
+                method: None,
+                timestamp: cdp_timestamp_ms(params.get("timestamp")),
+            })
+        }
+        "Log.entryAdded" => {
+            let entry = params.get("entry")?;
+            let text = entry.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if text.is_empty() {
+                return None;
+            }
+            let level = match entry.get("level").and_then(Value::as_str).unwrap_or("info") {
+                "error" => "error",
+                "warning" => "warning",
+                _ => "info",
+            };
+            let kind = if entry.get("source").and_then(Value::as_str) == Some("network") {
+                "network"
+            } else {
+                "console"
+            };
+            let url = entry.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+            let line = entry
+                .get("lineNumber")
+                .and_then(Value::as_u64)
+                .map(|n| n.saturating_add(1).min(u32::MAX as u64) as u32);
+            Some(ConsoleEntryPayload {
+                page_id: page_id.to_string(),
+                kind,
+                level,
+                text: truncate_console_text(text.to_string()),
+                url,
+                line,
+                status: None,
+                method: None,
+                timestamp: cdp_timestamp_ms(entry.get("timestamp")),
+            })
+        }
+        "Network.responseReceived" => {
+            let response = params.get("response")?;
+            let status_u64 = response.get("status").and_then(Value::as_u64)?;
+            if status_u64 < 400 {
+                return None;
+            }
+            let status = status_u64.min(u16::MAX as u64) as u16;
+            let level = if status >= 500 { "error" } else { "warning" };
+            let req_id = params.get("requestId").and_then(Value::as_str);
+            let tracked = req_id.and_then(|id| network_requests.get(id));
+            let url = response
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| tracked.map(|(_, u)| u.clone()));
+            let req_method = tracked.map(|(m, _)| m.clone());
+            let status_text = response.get("statusText").and_then(Value::as_str).unwrap_or("").trim();
+            let mut parts = Vec::new();
+            if let Some(m) = &req_method {
+                parts.push(m.clone());
+            }
+            if status_text.is_empty() {
+                parts.push(format!("{status}"));
+            } else {
+                parts.push(format!("{status} {status_text}"));
+            }
+            if let Some(u) = &url {
+                parts.push(u.clone());
+            }
+            Some(ConsoleEntryPayload {
+                page_id: page_id.to_string(),
+                kind: "network",
+                level,
+                text: truncate_console_text(parts.join(" ")),
+                url,
+                line: None,
+                status: Some(status),
+                method: req_method,
+                timestamp: now_ms(),
+            })
+        }
+        "Network.loadingFailed" => {
+            let error_text = params
+                .get("errorText")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Network request failed");
+            let req_id = params.get("requestId").and_then(Value::as_str);
+            let tracked = req_id.and_then(|id| network_requests.get(id));
+            let url = tracked.map(|(_, u)| u.clone()).filter(|s| !s.is_empty());
+            let req_method = tracked.map(|(m, _)| m.clone()).filter(|s| !s.is_empty());
+            let text = match (&req_method, &url) {
+                (Some(m), Some(u)) => format!("{m} {u} — {error_text}"),
+                (None, Some(u)) => format!("{u} — {error_text}"),
+                _ => error_text.to_string(),
+            };
+            Some(ConsoleEntryPayload {
+                page_id: page_id.to_string(),
+                kind: "network",
+                level: "error",
+                text: truncate_console_text(text),
+                url,
+                line: None,
+                status: None,
+                method: req_method,
+                timestamp: now_ms(),
+            })
+        }
+        _ => None,
+    }
+}
+
 fn is_connection_fatal(err: &str) -> bool {
     err.contains("DevTools connection closed")
         || err.contains("DevTools send failed")
@@ -484,6 +762,11 @@ async fn stream(
     // Events seen while one of our own commands waited for its reply.
     let mut backlog: VecDeque<(String, Value)> = VecDeque::new();
     call_keeping(&mut connection, "Page.enable", json!({}), &mut backlog).await?;
+    // Enable console, log, and network domains on a best-effort basis so live
+    // console/network errors stream to the browser pane without blocking startup.
+    let _ = call_keeping(&mut connection, "Runtime.enable", json!({}), &mut backlog).await;
+    let _ = call_keeping(&mut connection, "Log.enable", json!({}), &mut backlog).await;
+    let _ = call_keeping(&mut connection, "Network.enable", json!({}), &mut backlog).await;
     // Capture the main frame id so loading/SPA events filter out subframes.
     if let Ok(tree) = call_keeping(&mut connection, "Page.getFrameTree", json!({}), &mut backlog).await {
         state.main_frame_id = tree
@@ -797,6 +1080,36 @@ async fn handle_event(
                 }
             });
         }
+        "Network.requestWillBeSent" => {
+            if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
+                let req = params.get("request").unwrap_or(&Value::Null);
+                let req_method = req.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                let req_url = req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                if state.network_requests.len() >= 512 && !state.network_requests.contains_key(req_id) {
+                    state.network_requests.clear();
+                }
+                state.network_requests.insert(req_id.to_string(), (req_method, req_url));
+            }
+        }
+        "Network.loadingFinished" => {
+            if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
+                state.network_requests.remove(req_id);
+            }
+        }
+        "Runtime.consoleAPICalled"
+        | "Runtime.exceptionThrown"
+        | "Log.entryAdded"
+        | "Network.responseReceived"
+        | "Network.loadingFailed" => {
+            if let Some(entry) = parse_console_entry(page_id, method, &params, &state.network_requests) {
+                rt.emit(CONSOLE_ENTRY_EVENT, entry);
+            }
+            if method == "Network.loadingFailed" {
+                if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
+                    state.network_requests.remove(req_id);
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -871,9 +1184,130 @@ mod tests {
             "Emulation.clearDeviceMetricsOverride",
             "Emulation.setTouchEmulationEnabled",
             "Emulation.setFocusEmulationEnabled",
+            "Emulation.setEmulatedMedia",
+            "Network.emulateNetworkConditions",
+            "Emulation.setCPUThrottlingRate",
         ] {
             assert!(VIEW_METHODS.contains(&method), "missing {method}");
         }
+    }
+
+    #[test]
+    fn parses_console_api_called_levels_and_args() {
+        let reqs = HashMap::new();
+        let err_params = json!({
+            "type": "error",
+            "args": [
+                { "type": "string", "value": "Failed to fetch" },
+                { "type": "number", "value": 500 },
+                { "type": "object", "description": "TypeError: boom" }
+            ],
+            "stackTrace": {
+                "callFrames": [{ "url": "https://app.test/main.js", "lineNumber": 41 }]
+            },
+            "timestamp": 1700000000123.0
+        });
+        let entry = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &err_params, &reqs).unwrap();
+        assert_eq!(entry.page_id, "bp-1");
+        assert_eq!(entry.kind, "console");
+        assert_eq!(entry.level, "error");
+        assert_eq!(entry.text, "Failed to fetch 500 TypeError: boom");
+        assert_eq!(entry.url.as_deref(), Some("https://app.test/main.js"));
+        assert_eq!(entry.line, Some(42));
+        assert_eq!(entry.timestamp, 1700000000123);
+
+        let warn_params = json!({
+            "type": "warning",
+            "args": [{ "type": "string", "value": "Deprecated API" }]
+        });
+        let warn = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &warn_params, &reqs).unwrap();
+        assert_eq!(warn.level, "warning");
+        assert_eq!(warn.text, "Deprecated API");
+
+        let info_params = json!({
+            "type": "log",
+            "args": [{ "type": "boolean", "value": true }, { "type": "undefined" }]
+        });
+        let info = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &info_params, &reqs).unwrap();
+        assert_eq!(info.level, "info");
+        assert_eq!(info.text, "true undefined");
+
+        let assert_params = json!({ "type": "assert", "args": [] });
+        let assert_entry = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &assert_params, &reqs).unwrap();
+        assert_eq!(assert_entry.level, "error");
+        assert_eq!(assert_entry.text, "Assertion failed");
+    }
+
+    #[test]
+    fn parses_runtime_exception_thrown() {
+        let reqs = HashMap::new();
+        let params = json!({
+            "timestamp": 1700000000456.0,
+            "exceptionDetails": {
+                "text": "Uncaught",
+                "url": "https://app.test/chunk.js",
+                "lineNumber": 9,
+                "exception": {
+                    "type": "object",
+                    "subtype": "error",
+                    "description": "ReferenceError: foo is not defined"
+                }
+            }
+        });
+        let entry = parse_console_entry("bp-2", "Runtime.exceptionThrown", &params, &reqs).unwrap();
+        assert_eq!(entry.page_id, "bp-2");
+        assert_eq!(entry.kind, "exception");
+        assert_eq!(entry.level, "error");
+        assert_eq!(entry.text, "ReferenceError: foo is not defined");
+        assert_eq!(entry.url.as_deref(), Some("https://app.test/chunk.js"));
+        assert_eq!(entry.line, Some(10));
+        assert_eq!(entry.timestamp, 1700000000456);
+    }
+
+    #[test]
+    fn parses_network_response_received_errors_and_ignores_ok() {
+        let mut reqs = HashMap::new();
+        reqs.insert("req-404".into(), ("GET".into(), "https://api.test/missing".into()));
+        reqs.insert("req-500".into(), ("POST".into(), "https://api.test/submit".into()));
+
+        let ok_params = json!({
+            "requestId": "req-200",
+            "response": { "url": "https://api.test/ok", "status": 200, "statusText": "OK" }
+        });
+        assert_eq!(parse_console_entry("bp-1", "Network.responseReceived", &ok_params, &reqs), None);
+
+        let warn_params = json!({
+            "requestId": "req-404",
+            "response": { "url": "https://api.test/missing", "status": 404, "statusText": "Not Found" }
+        });
+        let warn = parse_console_entry("bp-1", "Network.responseReceived", &warn_params, &reqs).unwrap();
+        assert_eq!(warn.kind, "network");
+        assert_eq!(warn.level, "warning");
+        assert_eq!(warn.status, Some(404));
+        assert_eq!(warn.method.as_deref(), Some("GET"));
+        assert_eq!(warn.url.as_deref(), Some("https://api.test/missing"));
+        assert!(warn.text.contains("404"));
+
+        let err_params = json!({
+            "requestId": "req-500",
+            "response": { "url": "https://api.test/submit", "status": 503, "statusText": "Service Unavailable" }
+        });
+        let err = parse_console_entry("bp-1", "Network.responseReceived", &err_params, &reqs).unwrap();
+        assert_eq!(err.kind, "network");
+        assert_eq!(err.level, "error");
+        assert_eq!(err.status, Some(503));
+        assert_eq!(err.method.as_deref(), Some("POST"));
+
+        let fail_params = json!({
+            "requestId": "req-500",
+            "errorText": "net::ERR_CONNECTION_REFUSED"
+        });
+        let fail = parse_console_entry("bp-1", "Network.loadingFailed", &fail_params, &reqs).unwrap();
+        assert_eq!(fail.kind, "network");
+        assert_eq!(fail.level, "error");
+        assert_eq!(fail.url.as_deref(), Some("https://api.test/submit"));
+        assert_eq!(fail.method.as_deref(), Some("POST"));
+        assert!(fail.text.contains("net::ERR_CONNECTION_REFUSED"));
     }
 
     #[test]

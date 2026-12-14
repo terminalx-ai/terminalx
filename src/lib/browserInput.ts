@@ -11,7 +11,9 @@ export interface PageInputEvent {
     | "Emulation.setDeviceMetricsOverride"
     | "Emulation.clearDeviceMetricsOverride"
     | "Emulation.setTouchEmulationEnabled"
-    | "Emulation.setFocusEmulationEnabled";
+    | "Emulation.setFocusEmulationEnabled"
+    | "Emulation.setEmulatedMedia"
+    | "Network.emulateNetworkConditions";
   params: Record<string, unknown>;
 }
 
@@ -317,4 +319,112 @@ export function focusEmulationEvent(enabled: boolean): PageInputEvent {
 
 export function clearViewportOverrideEvent(): PageInputEvent {
   return { method: "Emulation.clearDeviceMetricsOverride", params: {} };
+}
+
+export type ColorSchemeEmulation = "auto" | "light" | "dark";
+export type NetworkThrottlePreset = "online" | "fast3g" | "slow3g" | "offline";
+
+/** Emulate `prefers-color-scheme` (`""` resets to system/auto). */
+export function colorSchemeEvent(scheme: ColorSchemeEmulation): PageInputEvent {
+  return {
+    method: "Emulation.setEmulatedMedia",
+    params: {
+      features: [
+        {
+          name: "prefers-color-scheme",
+          value: scheme === "auto" ? "" : scheme,
+        },
+      ],
+    },
+  };
+}
+
+/** Emulate standard network conditions via CDP `Network.emulateNetworkConditions`. */
+export function networkThrottleEvent(preset: NetworkThrottlePreset): PageInputEvent {
+  switch (preset) {
+    case "offline":
+      return {
+        method: "Network.emulateNetworkConditions",
+        params: {
+          offline: true,
+          latency: 0,
+          downloadThroughput: 0,
+          uploadThroughput: 0,
+        },
+      };
+    case "slow3g":
+      return {
+        method: "Network.emulateNetworkConditions",
+        params: {
+          offline: false,
+          latency: 400,
+          downloadThroughput: Math.floor((500 * 1024) / 8),
+          uploadThroughput: Math.floor((500 * 1024) / 8),
+        },
+      };
+    case "fast3g":
+      return {
+        method: "Network.emulateNetworkConditions",
+        params: {
+          offline: false,
+          latency: 150,
+          downloadThroughput: Math.floor((1.6 * 1024 * 1024) / 8),
+          uploadThroughput: Math.floor((750 * 1024) / 8),
+        },
+      };
+    case "online":
+    default:
+      return {
+        method: "Network.emulateNetworkConditions",
+        params: {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        },
+      };
+  }
+}
+
+export interface ConsoleEntrySummary {
+  kind: "console" | "exception" | "network";
+  level: "error" | "warning" | "info";
+  text: string;
+  url?: string | null;
+  line?: number | null;
+  status?: number | null;
+  method?: string | null;
+  timestamp?: number;
+}
+
+/** Format captured console/exception/network entries into a concise markdown block for chat. */
+export function formatConsoleEntriesForChat(
+  entries: readonly ConsoleEntrySummary[],
+  pageUrl: string,
+): string {
+  if (!entries.length) return "";
+  const target = pageUrl.trim() || "current page";
+  const lines: string[] = [`Browser console & network issues from ${target}:`, ""];
+  for (const entry of entries) {
+    const levelTag = entry.level.toUpperCase();
+    if (entry.kind === "network") {
+      const method = entry.method ? `${entry.method.toUpperCase()} ` : "";
+      const urlPart = entry.url?.trim() ?? "";
+      const statusPart = entry.status != null ? ` (${entry.status})` : "";
+      const detail = entry.text.trim();
+      const head = `${method}${urlPart}${statusPart}`.trim();
+      const body = head && detail ? `${head} — ${detail}` : head || detail || "Network error";
+      lines.push(`- [NETWORK ${levelTag}] ${body}`);
+    } else {
+      const kindTag = entry.kind === "exception" ? "EXCEPTION" : levelTag;
+      const loc = entry.url?.trim()
+        ? entry.line != null
+          ? ` (${entry.url.trim()}:${entry.line})`
+          : ` (${entry.url.trim()})`
+        : "";
+      const detail = entry.text.trim() || "(empty message)";
+      lines.push(`- [${kindTag}] ${detail}${loc}`);
+    }
+  }
+  return lines.join("\n");
 }

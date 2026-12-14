@@ -53,6 +53,7 @@ pub const PAGES_CHANGED_EVENT: &str = "browser_pages_changed";
 pub const FRAME_EVENT: &str = "browser_frame";
 pub const SCREENCAST_STATE_EVENT: &str = "browser_screencast_state";
 pub const PAGE_STATE_EVENT: &str = "browser_page_state";
+pub const CONSOLE_ENTRY_EVENT: &str = "browser_console_entry";
 
 /// A browser failure with the typed code agents branch on.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

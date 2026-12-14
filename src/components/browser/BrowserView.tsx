@@ -22,12 +22,17 @@ import {
   Globe,
   MessageSquarePlus,
   Monitor,
+  Moon,
   Pause,
   Play,
   RotateCw,
   Smartphone,
   Sparkles,
+  Sun,
   Tablet,
+  Terminal,
+  Trash2,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -38,8 +43,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { BrowserPage } from "@/lib/api";
 import {
+  captureFullPageScreenshot,
+  clearBrowserConsole,
+  clearBrowserSiteData,
   elementAtPagePoint,
   elementInfoAtPagePoint,
+  getBrowserDevtoolsUrl,
   lastFrame,
   navigateBrowserPage,
   sendPageInput,
@@ -47,6 +56,7 @@ import {
   subscribeFrames,
   useBrowser,
   watchScreencast,
+  type BrowserConsoleEntry,
   type ScreencastFormat,
   type ScreencastOptions,
 } from "@/lib/browser";
@@ -58,14 +68,17 @@ import {
 import {
   VIEWPORT_PRESETS,
   ZOOM_LEVELS,
+  colorSchemeEvent,
   computeViewportMetrics,
   focusEmulationEvent,
+  formatConsoleEntriesForChat,
   insertText,
   isFocusEscapeKey,
   keyEvents,
   keyForPage,
   modifiersOf,
   mouseEvent,
+  networkThrottleEvent,
   nextClickCount,
   normalizeBrowserUrl,
   pageRectToViewportRect,
@@ -74,6 +87,8 @@ import {
   viewportEvent,
   wheelEvent,
   wheelPixels,
+  type ColorSchemeEmulation,
+  type NetworkThrottlePreset,
   type PageInputEvent,
   type ViewportPresetId,
   type ZoomMode,
@@ -82,6 +97,7 @@ import { injectVisualAnnotationIntoComposer, isArtifactPreviewUrl } from "@/lib/
 import type { ElementAnnotationTarget } from "@/lib/reactFiberAnnotator";
 import { VisualAnnotatorOverlay, type VisualAnnotatorOverlayProps } from "@/components/preview/VisualAnnotatorOverlay";
 import { BrowserAnnotationOverlay } from "./BrowserAnnotationOverlay";
+import { BrowserConsoleDrawer } from "./BrowserConsoleDrawer";
 import { ArtifactPreviewSurface } from "@/components/preview/ArtifactPreviewSurface";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { isMac } from "@/lib/hotkeys";
@@ -153,6 +169,7 @@ export function BrowserView({
   const browser = useBrowser();
   const cast = browser.screencast[page.id];
   const pageState = browser.pageState?.[page.id];
+  const consoleEntries = browser.consoleEntries?.[page.id] ?? [];
   const dpr = useDevicePixelRatio();
   const [paused, setPaused] = useState(false);
   const [annotating, setAnnotating] = useState(false);
@@ -165,6 +182,8 @@ export function BrowserView({
   const [notes, setNotes] = useState<BrowserAnnotation[]>([]);
   const [sendingNotes, setSendingNotes] = useState(false);
   const [sendingScreenshot, setSendingScreenshot] = useState(false);
+  const [sendingFullScreenshot, setSendingFullScreenshot] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [draft, setDraft] = useState(page.url);
   const [editing, setEditing] = useState(false);
@@ -178,13 +197,15 @@ export function BrowserView({
   const [focused, setFocused] = useState(false);
   const [captureKeys, setCaptureKeys] = useState(false);
 
-  // Viewport preset, rotation, zoom, and screencast format controls
+  // Viewport preset, rotation, zoom, stream format, and emulation controls
   const [viewportMode, setViewportMode] = useState<ViewportPresetId>("fit");
   const [rotated, setRotated] = useState(false);
   const [customWidth, setCustomWidth] = useState("1280");
   const [customHeight, setCustomHeight] = useState("800");
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const [streamFormat, setStreamFormat] = useState<ScreencastFormat>("png");
+  const [colorScheme, setColorScheme] = useState<ColorSchemeEmulation>("auto");
+  const [networkPreset, setNetworkPreset] = useState<NetworkThrottlePreset>("online");
   const [viewportOpen, setViewportOpen] = useState(false);
 
   const imgRef = useRef<HTMLImageElement>(null);
@@ -228,6 +249,16 @@ export function BrowserView({
       ...(streamFormat === "jpeg" ? { quality: 94 } : {}),
     };
   }, [dpr, fixedViewport, streamFormat]);
+
+  // Reset transient view state if this view switches to a different page id in place.
+  useEffect(() => {
+    const cached = lastFrame(page.id);
+    setHasFrame(Boolean(cached));
+    const dims = cached && cached.width && cached.height ? { width: cached.width, height: cached.height } : { width: 0, height: 0 };
+    pageSize.current = dims;
+    setFrameDims(dims);
+    setError(null);
+  }, [page.id]);
 
   // The address bar follows the page unless the reader is typing in it.
   useEffect(() => {
@@ -363,6 +394,24 @@ export function BrowserView({
     void sendPageInput(page.id, [focusEmulationEvent(focused)]).catch(() => undefined);
   }, [streaming, focused, page.id]);
 
+  // Apply prefers-color-scheme emulation when changed or when stream starts with non-default.
+  const appliedColorSchemeRef = useRef<ColorSchemeEmulation>("auto");
+  useEffect(() => {
+    if (!streaming) return;
+    if (colorScheme === "auto" && appliedColorSchemeRef.current === "auto") return;
+    appliedColorSchemeRef.current = colorScheme;
+    void sendPageInput(page.id, [colorSchemeEvent(colorScheme)]).catch((e) => setError(errorMessage(e)));
+  }, [streaming, colorScheme, page.id]);
+
+  // Apply network throttling emulation when changed or when stream starts with non-default.
+  const appliedNetworkRef = useRef<NetworkThrottlePreset>("online");
+  useEffect(() => {
+    if (!streaming) return;
+    if (networkPreset === "online" && appliedNetworkRef.current === "online") return;
+    appliedNetworkRef.current = networkPreset;
+    void sendPageInput(page.id, [networkThrottleEvent(networkPreset)]).catch((e) => setError(errorMessage(e)));
+  }, [streaming, networkPreset, page.id]);
+
   /** The press the page holds (to release it however the gesture ends), and the last press, for counting clicks. */
   const held = useRef<{ point: { x: number; y: number }; button: number; count: number } | null>(null);
   const lastPress = useRef<{ at: number; x: number; y: number; button: number; count: number } | null>(null);
@@ -447,7 +496,11 @@ export function BrowserView({
   const onContainerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (annotating || inspecting) return;
     const primary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-    const inAddress = document.activeElement === addressRef.current;
+    const activeEl = document.activeElement;
+    const inTextInput =
+      activeEl === addressRef.current ||
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement;
 
     // Cmd/Ctrl+L focuses and selects the URL bar from anywhere in BrowserView.
     if (primary && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l") {
@@ -465,7 +518,7 @@ export function BrowserView({
       void run(action, () => navigateBrowserPage(page.id, action));
       return;
     }
-    if (inAddress) return;
+    if (inTextInput) return;
     // Alt+Left/Right or Cmd+[/] for history navigation.
     if ((e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowLeft") || (isMac && primary && e.key === "[")) {
       if (canGoBack && busy == null) {
@@ -625,6 +678,51 @@ export function BrowserView({
     }
   };
 
+  const handleSendFullPageScreenshot = async () => {
+    if (sendingFullScreenshot) return;
+    setSendingFullScreenshot(true);
+    setError(null);
+    try {
+      const raw = await captureFullPageScreenshot(page.id);
+      if (!raw) throw new Error("Empty screenshot returned.");
+      const src = raw.startsWith("data:") ? raw : `data:image/png;base64,${raw}`;
+      await sendBrowserScreenshotToComposer({
+        sessionId: session.id,
+        pageUrl: effectiveUrl,
+        pageTitle: page.title,
+        imageSrc: src,
+        fallbackSize: pageSize.current.width ? pageSize.current : undefined,
+      });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSendingFullScreenshot(false);
+    }
+  };
+
+  const handleClearSiteDataAndReload = () => {
+    void run("clearSiteData", async () => {
+      await clearBrowserSiteData(page.id);
+      await navigateBrowserPage(page.id, "hardReload");
+    });
+  };
+
+  const handleOpenDevTools = () => {
+    void run("devtools", async () => {
+      const url = await getBrowserDevtoolsUrl(page.id);
+      await openExternalWebUrl(url, { allowHttp: true });
+    });
+  };
+
+  const handleSendConsoleToChat = useCallback(
+    (entries: readonly BrowserConsoleEntry[]) => {
+      const formatted = formatConsoleEntriesForChat(entries, effectiveUrl);
+      if (!formatted) return;
+      injectVisualAnnotationIntoComposer(session.id, formatted);
+    },
+    [effectiveUrl, session.id],
+  );
+
   const defaultScreencastInspect = useCallback(
     async (clientX: number, clientY: number): Promise<ElementAnnotationTarget | null> => {
       const img = imgRef.current;
@@ -705,6 +803,19 @@ export function BrowserView({
     void run("retry", () => setScreencast(page.id, true, buildScreencastOptions()));
   };
 
+  const { errorCount, warningCount } = useMemo(() => {
+    let errors = 0;
+    let warnings = 0;
+    for (const entry of consoleEntries) {
+      if (entry.level === "error" || entry.kind === "exception") errors += 1;
+      else if (entry.level === "warning") warnings += 1;
+    }
+    return { errorCount: errors, warningCount: warnings };
+  }, [consoleEntries]);
+  const consoleIssueCount = errorCount + warningCount;
+  const emulationActive = colorScheme !== "auto" || networkPreset !== "online";
+  const viewportActive = viewportMode !== "fit" || zoom !== "fit" || emulationActive;
+
   const viewportBadge =
     viewportMode === "fit"
       ? zoom === "fit"
@@ -713,7 +824,7 @@ export function BrowserView({
       : fixedViewport
         ? `${fixedViewport.width}×${fixedViewport.height}`
         : "Fit";
-  const hasCollapsedActiveState = inspecting || annotating || paused || viewportMode !== "fit" || zoom !== "fit";
+  const hasCollapsedActiveState = inspecting || annotating || paused || viewportActive || consoleOpen;
   const explicitZoomSize =
     zoom !== "fit" && frameDims.width > 0 && frameDims.height > 0
       ? { width: Math.round(frameDims.width * zoom), height: Math.round(frameDims.height * zoom) }
@@ -845,13 +956,13 @@ export function BrowserView({
               <PopoverTrigger asChild>
                 <Button
                   type="button"
-                  variant={viewportMode !== "fit" || zoom !== "fit" ? "secondary" : "ghost"}
+                  variant={viewportActive ? "secondary" : "ghost"}
                   size="xs"
                   aria-label="Viewport and zoom"
                   data-testid="browser-viewport-button"
                   className={cn(
                     "h-7 shrink-0 gap-1 rounded-full px-2 font-mono text-2xs tabular-nums @max-[460px]/browser-toolbar:hidden",
-                    (viewportMode !== "fit" || zoom !== "fit") && "bg-selected text-foreground shadow-hairline",
+                    viewportActive && "bg-selected text-foreground shadow-hairline",
                   )}
                 >
                   {viewportMode === "mobile" ? (
@@ -1023,6 +1134,65 @@ export function BrowserView({
                     ))}
                   </div>
                 </div>
+
+                <div className="space-y-1.5 border-t border-hairline pt-2.5">
+                  <span className="font-medium text-foreground">Theme emulation</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: "auto", label: "Auto" },
+                        { id: "light", label: "Light" },
+                        { id: "dark", label: "Dark" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`browser-emulate-theme-${opt.id}`}
+                        onClick={() => setColorScheme(opt.id)}
+                        className={cn(
+                          "flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          colorScheme === opt.id
+                            ? "border-accent/60 bg-selected text-foreground"
+                            : "border-hairline bg-well text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {opt.id === "light" && <Sun className="size-3" />}
+                        {opt.id === "dark" && <Moon className="size-3" />}
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 border-t border-hairline pt-2.5">
+                  <span className="font-medium text-foreground">Network</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: "online", label: "Online" },
+                        { id: "fast3g", label: "Fast 3G" },
+                        { id: "slow3g", label: "Slow 3G" },
+                        { id: "offline", label: "Offline" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`browser-emulate-network-${opt.id}`}
+                        onClick={() => setNetworkPreset(opt.id)}
+                        className={cn(
+                          "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          networkPreset === opt.id
+                            ? "border-accent/60 bg-selected text-foreground"
+                            : "border-hairline bg-well text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </PopoverContent>
           </Popover>
@@ -1070,6 +1240,41 @@ export function BrowserView({
             {compact && notes.length > 0 && <span className="@[580px]/browser-toolbar:hidden tabular-nums">{notes.length}</span>}
           </Button>
         </WithTooltip>
+
+        {!isArtifact && (
+          <WithTooltip label="Toggle Console & Network drawer">
+            <Button
+              type="button"
+              variant={consoleOpen ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Console and network"
+              aria-pressed={consoleOpen}
+              onClick={() => setConsoleOpen((v) => !v)}
+              data-testid="browser-console-button"
+              className={cn(
+                "h-7 shrink-0 gap-1 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+                compact ? "px-2 @[580px]/browser-toolbar:px-2.5" : "px-2.5",
+                consoleOpen && "bg-selected text-foreground shadow-hairline",
+              )}
+            >
+              <Terminal className="size-3.5" />
+              <span className={cn(compact && "hidden @[580px]/browser-toolbar:inline")}>Console</span>
+              {consoleIssueCount > 0 && (
+                <span
+                  data-testid="browser-console-badge"
+                  className={cn(
+                    "inline-flex min-w-4 items-center justify-center rounded-full px-1 font-mono text-3xs font-semibold tabular-nums",
+                    errorCount > 0
+                      ? "bg-destructive/15 text-destructive"
+                      : "bg-warning/15 text-warning",
+                  )}
+                >
+                  {errorCount > 0 ? errorCount : warningCount}
+                </span>
+              )}
+            </Button>
+          </WithTooltip>
+        )}
 
         {!isArtifact && (
           <WithTooltip label="Send screenshot to chat">
@@ -1141,17 +1346,17 @@ export function BrowserView({
                 aria-label="More browser actions"
                 data-testid="browser-toolbar-overflow"
                 className={cn(
-                  "relative shrink-0 @[580px]/browser-toolbar:hidden",
+                  "relative shrink-0",
                   hasCollapsedActiveState && "bg-selected text-foreground",
                 )}
               >
                 <Ellipsis />
-                {notes.length > 0 && (
+                {(notes.length > 0 || consoleIssueCount > 0) && (
                   <span
-                    data-testid="browser-overflow-notes-badge"
+                    data-testid={notes.length > 0 ? "browser-overflow-notes-badge" : "browser-overflow-console-badge"}
                     className="absolute -top-0.5 -right-0.5 grid size-3.5 place-items-center rounded-full bg-destructive font-mono text-3xs font-semibold text-destructive-foreground tabular-nums @[460px]/browser-toolbar:hidden"
                   >
-                    {notes.length}
+                    {notes.length > 0 ? notes.length : errorCount > 0 ? errorCount : warningCount}
                   </span>
                 )}
               </Button>
@@ -1183,9 +1388,40 @@ export function BrowserView({
               <MessageSquarePlus /> {annotating ? "Close notes" : `Notes${notes.length > 0 ? ` (${notes.length})` : ""}`}
             </DropdownMenuItem>
             {!isArtifact && (
+              <DropdownMenuItem onSelect={() => setConsoleOpen((v) => !v)}>
+                <Terminal /> {consoleOpen ? "Hide console" : `Console & network${consoleIssueCount > 0 ? ` (${consoleIssueCount})` : ""}`}
+              </DropdownMenuItem>
+            )}
+            {!isArtifact && (
               <DropdownMenuItem disabled={!hasFrame || sendingScreenshot} onSelect={() => void handleSendScreenshot()}>
                 <Camera /> Send screenshot to chat
               </DropdownMenuItem>
+            )}
+            {!isArtifact && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid="browser-action-full-screenshot"
+                  disabled={sendingFullScreenshot}
+                  onSelect={() => void handleSendFullPageScreenshot()}
+                >
+                  <Camera /> Full-page screenshot to chat
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="browser-action-clear-site-data"
+                  disabled={busy != null}
+                  onSelect={handleClearSiteDataAndReload}
+                >
+                  <Trash2 /> Clear site data &amp; reload
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="browser-action-open-devtools"
+                  disabled={busy != null}
+                  onSelect={handleOpenDevTools}
+                >
+                  <Wrench /> Open DevTools
+                </DropdownMenuItem>
+              </>
             )}
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!effectiveUrl} onSelect={() => void handleCopyUrl()}>
@@ -1319,6 +1555,15 @@ export function BrowserView({
           />
         )}
       </div>
+
+      {consoleOpen && !isArtifact && (
+        <BrowserConsoleDrawer
+          entries={consoleEntries}
+          onClear={() => clearBrowserConsole(page.id)}
+          onSendToChat={handleSendConsoleToChat}
+          onClose={() => setConsoleOpen(false)}
+        />
+      )}
 
       <div className="flex h-7 shrink-0 items-center gap-2 border-t border-hairline bg-card px-3 text-2xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={page.title || page.url}>

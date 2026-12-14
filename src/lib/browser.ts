@@ -40,11 +40,26 @@ export interface BrowserPageState {
   error?: string | null;
 }
 
+export interface BrowserConsoleEntry {
+  pageId: string;
+  kind: "console" | "exception" | "network";
+  level: "error" | "warning" | "info";
+  text: string;
+  url?: string | null;
+  line?: number | null;
+  status?: number | null;
+  method?: string | null;
+  timestamp: number;
+}
+
+export const MAX_CONSOLE_ENTRIES = 100;
+
 export interface BrowserState {
   loaded: boolean;
   pages: BrowserPage[];
   screencast: Record<string, { state: ScreencastState; message?: string }>;
   pageState: Record<string, BrowserPageState>;
+  consoleEntries: Record<string, BrowserConsoleEntry[]>;
   /** Browser page IDs opened inside the Right Panel (kept out of the main chat tab strip). */
   panelPageIds: ReadonlySet<string>;
   /** Most recent page explicitly focused in the Right Panel via CLI/MCP (`browser_ui_focus`). */
@@ -92,6 +107,7 @@ let state: BrowserState = {
   pages: [],
   screencast: {},
   pageState: {},
+  consoleEntries: {},
   panelPageIds: readSavedPanelPageIds(),
   focusedPanelPageId: null,
   focusedPanelSeq: 0,
@@ -187,6 +203,33 @@ export function lastFrame(pageId: string): Frame | undefined {
   return lastFrames.get(pageId);
 }
 
+/** Append a console/exception/network entry to a page's bounded ring buffer (max 100). */
+export function recordConsoleEntry(entry: BrowserConsoleEntry): void {
+  if (!entry || !entry.pageId) return;
+  const prev = state.consoleEntries[entry.pageId] ?? [];
+  const next = prev.length >= MAX_CONSOLE_ENTRIES
+    ? [...prev.slice(prev.length - MAX_CONSOLE_ENTRIES + 1), entry]
+    : [...prev, entry];
+  set({
+    consoleEntries: {
+      ...state.consoleEntries,
+      [entry.pageId]: next,
+    },
+  });
+}
+
+/** Clear all recorded console and network entries for a page. */
+export function clearBrowserConsole(pageId: string): void {
+  if (!state.consoleEntries[pageId]?.length) return;
+  const consoleEntries = { ...state.consoleEntries };
+  delete consoleEntries[pageId];
+  set({ consoleEntries });
+}
+
+export function getBrowserConsoleEntries(pageId: string): BrowserConsoleEntry[] {
+  return state.consoleEntries[pageId] ?? [];
+}
+
 function receivePages(pages: BrowserPage[]) {
   const prevIds = new Set(state.pages.map((page) => page.id));
   const ids = new Set(pages.map((page) => page.id));
@@ -194,6 +237,8 @@ function receivePages(pages: BrowserPage[]) {
   for (const id of Object.keys(screencast)) if (!ids.has(id)) delete screencast[id];
   const pageState = { ...state.pageState };
   for (const id of Object.keys(pageState)) if (!ids.has(id)) delete pageState[id];
+  const consoleEntries = { ...state.consoleEntries };
+  for (const id of Object.keys(consoleEntries)) if (!ids.has(id)) delete consoleEntries[id];
   for (const id of [...lastFrames.keys()]) if (!ids.has(id)) lastFrames.delete(id);
   let panelPageIds = state.panelPageIds;
   if (panelPageIds.size > 0) {
@@ -209,7 +254,7 @@ function receivePages(pages: BrowserPage[]) {
       savePanelPageIds(panelPageIds);
     }
   }
-  set({ loaded: true, pages, screencast, pageState, panelPageIds });
+  set({ loaded: true, pages, screencast, pageState, consoleEntries, panelPageIds });
 }
 
 let booted: Promise<void> | null = null;
@@ -263,6 +308,9 @@ async function boot() {
           [pageId]: { loading: Boolean(loading), canGoBack: Boolean(canGoBack), canGoForward: Boolean(canGoForward), error: error ?? null },
         },
       });
+    });
+    await listen<BrowserConsoleEntry>("browser_console_entry", (e) => {
+      recordConsoleEntry(e.payload);
     });
     await listen<{ sessionId?: string | null; pageId?: string | null; url?: string | null }>("browser_ui_focus", (e) => {
       const pageId = e.payload.pageId ?? null;
@@ -433,6 +481,21 @@ export async function elementInfoAtPagePoint(pageId: string, x: number, y: numbe
   } catch {
     return null;
   }
+}
+
+/** Capture a full scrolling PNG screenshot of the live page (base64 PNG). */
+export async function captureFullPageScreenshot(pageId: string): Promise<string> {
+  return invoke<string>("browser_full_screenshot", { pageId });
+}
+
+/** Clear cookies, storage, and cache for the live page's origin. */
+export async function clearBrowserSiteData(pageId: string): Promise<void> {
+  await invoke("browser_clear_site_data", { pageId });
+}
+
+/** Resolve the live DevTools inspector URL for the page. */
+export async function getBrowserDevtoolsUrl(pageId: string): Promise<string> {
+  return invoke<string>("browser_devtools_url", { pageId });
 }
 
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

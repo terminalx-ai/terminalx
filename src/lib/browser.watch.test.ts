@@ -1,16 +1,46 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const screencast = vi.fn(async () => undefined);
-vi.mock("@/lib/api", () => ({ browser: { screencast: (...args: unknown[]) => screencast(...(args as [])) } }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const pagesApi = vi.fn(async () => []);
+const invokeMock = vi.fn(async (): Promise<unknown> => undefined);
+const eventHandlers = new Map<string, (event: { payload: unknown }) => void>();
+const listenMock = vi.fn(async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+  eventHandlers.set(eventName, handler);
+  return () => {
+    eventHandlers.delete(eventName);
+  };
+});
+
+vi.mock("@/lib/api", () => ({
+  browser: {
+    screencast: (...args: unknown[]) => screencast(...(args as [])),
+    pages: (...args: unknown[]) => pagesApi(...(args as [])),
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (...args: unknown[]) => listenMock(...(args as [string, (event: { payload: unknown }) => void])),
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...(args as [])),
+}));
 vi.mock("@/lib/terminal", () => ({ setSelectedBrowser: vi.fn(), clearSelectedBrowser: vi.fn() }));
 
-import { watchScreencast } from "./browser";
+import {
+  MAX_CONSOLE_ENTRIES,
+  bootBrowser,
+  captureFullPageScreenshot,
+  clearBrowserConsole,
+  clearBrowserSiteData,
+  getBrowserConsoleEntries,
+  getBrowserDevtoolsUrl,
+  watchScreencast,
+} from "./browser";
 
 afterEach(() => {
   vi.useRealTimers();
   screencast.mockClear();
+  invokeMock.mockClear();
+  clearBrowserConsole("p-console");
 });
 
 describe("a page's preview stream", () => {
@@ -38,5 +68,49 @@ describe("a page's preview stream", () => {
     panel();
     await vi.advanceTimersByTimeAsync(1000);
     expect(screencast.mock.calls).toEqual([["p2", true], ["p2", false]]);
+  });
+});
+
+describe("browser console subscription & developer Tauri helpers", () => {
+  it("subscribes to browser_console_entry, bounds the ring buffer at 100 entries, and clears per page", async () => {
+    await bootBrowser();
+    const onConsole = eventHandlers.get("browser_console_entry");
+    expect(onConsole).toBeTypeOf("function");
+
+    for (let i = 0; i < MAX_CONSOLE_ENTRIES + 12; i += 1) {
+      onConsole!({
+        payload: {
+          pageId: "p-console",
+          kind: "console",
+          level: i % 2 === 0 ? "error" : "warning",
+          text: `msg-${i}`,
+          timestamp: 1000 + i,
+        },
+      });
+    }
+
+    const entries = getBrowserConsoleEntries("p-console");
+    expect(entries).toHaveLength(MAX_CONSOLE_ENTRIES);
+    expect(entries[0]?.text).toBe("msg-12");
+    expect(entries.at(-1)?.text).toBe(`msg-${MAX_CONSOLE_ENTRIES + 11}`);
+
+    clearBrowserConsole("p-console");
+    expect(getBrowserConsoleEntries("p-console")).toEqual([]);
+  });
+
+  it("invokes browser_full_screenshot, browser_clear_site_data, and browser_devtools_url", async () => {
+    invokeMock.mockResolvedValueOnce("iVBORw0KGgo=");
+    const shot = await captureFullPageScreenshot("page-7");
+    expect(shot).toBe("iVBORw0KGgo=");
+    expect(invokeMock).toHaveBeenCalledWith("browser_full_screenshot", { pageId: "page-7" });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await clearBrowserSiteData("page-7");
+    expect(invokeMock).toHaveBeenCalledWith("browser_clear_site_data", { pageId: "page-7" });
+
+    invokeMock.mockResolvedValueOnce("http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1");
+    const url = await getBrowserDevtoolsUrl("page-7");
+    expect(url).toContain("devtools/inspector.html");
+    expect(invokeMock).toHaveBeenCalledWith("browser_devtools_url", { pageId: "page-7" });
   });
 });

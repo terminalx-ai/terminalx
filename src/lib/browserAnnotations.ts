@@ -1,5 +1,5 @@
 import { attachments as attachmentsApi, type FileInput } from "@/lib/api";
-import { getDraft, setDraft } from "@/lib/drafts";
+import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 import { getSessionStore } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
 
@@ -373,6 +373,7 @@ export async function sendBrowserNotesToComposer({
     const existing = getDraft(targetTabId);
     const merged = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
     setDraft(targetTabId, merged);
+    notifyDraftInjected(targetTabId);
     if (rendered.base64) {
       enqueueComposerFiles(targetTabId, [fileInput]);
     }
@@ -438,6 +439,7 @@ export async function sendBrowserScreenshotToComposer({
     const existing = getDraft(targetTabId);
     const merged = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
     setDraft(targetTabId, merged);
+    notifyDraftInjected(targetTabId);
     if (rendered.base64) {
       enqueueComposerFiles(targetTabId, [fileInput]);
     }

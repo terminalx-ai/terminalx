@@ -200,6 +200,138 @@ pub fn browser_input(state: State<'_, crate::AppState>, page_id: String, events:
     runtime(&state).screencasts.input(&page_id, events).map_err(err)
 }
 
+/// Extract an `http`/`https` origin (`scheme://host[:port]`) suitable for
+/// `Storage.clearDataForOrigin`. Returns `None` for non-HTTP(S) or opaque URLs.
+pub(crate) fn extract_origin(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// Capture a full-page (scrolling) PNG screenshot of the given browser page and
+/// return the base64-encoded PNG data.
+#[tauri::command]
+pub async fn browser_full_screenshot(state: State<'_, crate::AppState>, page_id: String) -> CmdResult<String> {
+    let rt = runtime(&state);
+    let params = serde_json::json!({
+        "format": "png",
+        "captureBeyondViewport": true,
+        "fromSurface": true,
+    });
+    if rt.screencasts.is_live(&page_id) {
+        match rt.screencasts.call_live(&page_id, "Page.captureScreenshot", params.clone()).await {
+            Ok(reply) => {
+                return reply
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| "Full-page screenshot returned no image data.".to_string());
+            }
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let target = rt.target(page).map_err(err)?;
+        let reply = super::cdp::call_on_page(&rt, &target, "Page.captureScreenshot", params).map_err(err)?;
+        reply
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "Full-page screenshot returned no image data.".to_string())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Clear all origin-scoped storage (`Storage.clearDataForOrigin`) and browser
+/// cache (`Network.clearBrowserCache`) for the page's current URL origin.
+#[tauri::command]
+pub async fn browser_clear_site_data(state: State<'_, crate::AppState>, page_id: String) -> CmdResult<()> {
+    let rt = runtime(&state);
+    let mut current_url = rt.pages.get(&page_id).map(|p| p.url).unwrap_or_default();
+    if rt.screencasts.is_live(&page_id) {
+        if let Ok(val) = rt.screencasts.eval_live(&page_id, "window.location.href").await {
+            if let Some(href) = val.get("result").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                current_url = href.to_string();
+            }
+        }
+        let origin = extract_origin(&current_url);
+        let mut live_fell_back = false;
+        if let Some(ref origin) = origin {
+            match rt
+                .screencasts
+                .call_live(
+                    &page_id,
+                    "Storage.clearDataForOrigin",
+                    serde_json::json!({ "origin": origin, "storageTypes": "all" }),
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if e.code == "browser_preview_not_live" => live_fell_back = true,
+                Err(e) => return Err(err(e)),
+            }
+        }
+        if !live_fell_back {
+            match rt
+                .screencasts
+                .call_live(&page_id, "Network.clearBrowserCache", serde_json::json!({}))
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(e) if e.code == "browser_preview_not_live" => {}
+                Err(e) => return Err(err(e)),
+            }
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let url_for_origin = if current_url.is_empty() { page.url.clone() } else { current_url };
+        let target = rt.target(page).map_err(err)?;
+        if let Some(origin) = extract_origin(&url_for_origin) {
+            super::cdp::call_on_page(
+                &rt,
+                &target,
+                "Storage.clearDataForOrigin",
+                serde_json::json!({ "origin": origin, "storageTypes": "all" }),
+            )
+            .map_err(err)?;
+        }
+        super::cdp::call_on_page(&rt, &target, "Network.clearBrowserCache", serde_json::json!({})).map_err(err)?;
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Resolve the DevTools inspector URL for a browser page from its CDP
+/// `/json/list` target entry.
+#[tauri::command]
+pub async fn browser_devtools_url(state: State<'_, crate::AppState>, page_id: String) -> CmdResult<String> {
+    let rt = runtime(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let target = rt.target(page).map_err(err)?;
+        let (port, target_id) = super::cdp::resolve_target_id(&rt, &target).map_err(err)?;
+        let targets = super::cdp::list_page_targets(port).map_err(err)?;
+        let frontend_url = targets
+            .into_iter()
+            .find(|t| t.id == target_id)
+            .map(|t| t.devtools_frontend_url)
+            .unwrap_or_default();
+        Ok(super::cdp::format_devtools_url(port, &frontend_url))
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 pub async fn browser_runtime_status(state: State<'_, crate::AppState>) -> CmdResult<super::binary::RuntimeStatus> {
     let rt = runtime(&state);
@@ -514,5 +646,16 @@ mod tests {
         assert_eq!(parse_page_element(&json!({"result": "not json"})), None);
         assert_eq!(parse_page_element(&json!({})), None);
         assert_eq!(parse_page_element(&json!({"result": null})), None);
+    }
+
+    #[test]
+    fn extracts_http_and_https_origins_for_clear_site_data() {
+        assert_eq!(extract_origin("https://example.com/path?q=1#hash").as_deref(), Some("https://example.com"));
+        assert_eq!(extract_origin("http://localhost:3000/dashboard").as_deref(), Some("http://localhost:3000"));
+        assert_eq!(extract_origin("https://sub.domain.test:8443/").as_deref(), Some("https://sub.domain.test:8443"));
+        assert_eq!(extract_origin("about:blank"), None);
+        assert_eq!(extract_origin("file:///tmp/index.html"), None);
+        assert_eq!(extract_origin("chrome://settings"), None);
+        assert_eq!(extract_origin(""), None);
     }
 }

@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  colorSchemeEvent,
   editingCommand,
   focusEmulationEvent,
+  formatConsoleEntriesForChat,
   isFocusEscapeKey,
   keyEvents,
   keyForPage,
   modifiersOf,
   mouseEvent,
+  networkThrottleEvent,
   nextClickCount,
   normalizeBrowserUrl,
   pageRectToViewportRect,
@@ -139,5 +142,51 @@ describe("where a click lands", () => {
     expect(nextClickCount({ ...one, count: 1 }, { ...one, at: 900 })).toBe(1);
     expect(nextClickCount({ ...one, count: 1 }, { ...one, at: 200, x: 30 })).toBe(1);
     expect(nextClickCount({ ...one, count: 1 }, { ...one, at: 200, button: 2 })).toBe(1);
+  });
+});
+
+describe("emulation helpers & console formatting", () => {
+  it("builds Emulation.setEmulatedMedia events for auto, light, and dark color schemes", () => {
+    expect(colorSchemeEvent("auto")).toEqual({
+      method: "Emulation.setEmulatedMedia",
+      params: { features: [{ name: "prefers-color-scheme", value: "" }] },
+    });
+    expect(colorSchemeEvent("dark")).toEqual({
+      method: "Emulation.setEmulatedMedia",
+      params: { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+    });
+    expect(colorSchemeEvent("light")).toEqual({
+      method: "Emulation.setEmulatedMedia",
+      params: { features: [{ name: "prefers-color-scheme", value: "light" }] },
+    });
+  });
+
+  it("builds Network.emulateNetworkConditions events for online, fast3g, slow3g, and offline", () => {
+    expect(networkThrottleEvent("online")).toEqual({
+      method: "Network.emulateNetworkConditions",
+      params: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+    });
+    expect(networkThrottleEvent("offline")).toEqual({
+      method: "Network.emulateNetworkConditions",
+      params: { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 },
+    });
+    expect(networkThrottleEvent("fast3g").params).toMatchObject({ offline: false, latency: 150 });
+    expect(networkThrottleEvent("slow3g").params).toMatchObject({ offline: false, latency: 400 });
+  });
+
+  it("formats console, exception, and network entries as concise markdown for chat", () => {
+    expect(formatConsoleEntriesForChat([], "http://localhost:5173")).toBe("");
+    const md = formatConsoleEntriesForChat(
+      [
+        { kind: "console", level: "error", text: "Failed to render chart", url: "http://localhost:5173/App.tsx", line: 42 },
+        { kind: "exception", level: "error", text: "TypeError: Cannot read properties of undefined", url: "http://localhost:5173/main.js", line: 10 },
+        { kind: "network", level: "error", text: "Internal Server Error", method: "POST", status: 500, url: "http://localhost:5173/api/save" },
+      ],
+      "http://localhost:5173/dashboard",
+    );
+    expect(md).toContain("Browser console & network issues from http://localhost:5173/dashboard:");
+    expect(md).toContain("- [ERROR] Failed to render chart (http://localhost:5173/App.tsx:42)");
+    expect(md).toContain("- [EXCEPTION] TypeError: Cannot read properties of undefined (http://localhost:5173/main.js:10)");
+    expect(md).toContain("- [NETWORK ERROR] POST http://localhost:5173/api/save (500) — Internal Server Error");
   });
 });

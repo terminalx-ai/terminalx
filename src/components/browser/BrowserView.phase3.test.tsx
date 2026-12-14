@@ -12,11 +12,31 @@ const watchScreencast = vi.fn(() => () => {});
 const sendPageInput = vi.fn(async () => undefined);
 const navigateBrowserPage = vi.fn(async () => undefined);
 const setScreencast = vi.fn(async () => undefined);
+const clearBrowserConsole = vi.fn();
+const captureFullPageScreenshot = vi.fn(async () => "iVBORw0KGgo=");
+const clearBrowserSiteData = vi.fn(async () => undefined);
+const getBrowserDevtoolsUrl = vi.fn(async () => "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1");
+const openExternalWebUrl = vi.fn(async () => undefined);
+
 const browserStoreState = vi.hoisted(() => ({
   loaded: true,
   pages: [] as BrowserPage[],
   screencast: {} as Record<string, { state: "starting" | "live" | "ended" | "error"; message?: string }>,
   pageState: {} as Record<string, { loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string | null }>,
+  consoleEntries: {} as Record<
+    string,
+    Array<{
+      pageId: string;
+      kind: "console" | "exception" | "network";
+      level: "error" | "warning" | "info";
+      text: string;
+      url?: string | null;
+      line?: number | null;
+      status?: number | null;
+      method?: string | null;
+      timestamp: number;
+    }>
+  >,
 }));
 
 vi.mock("@/lib/browser", () => ({
@@ -26,6 +46,10 @@ vi.mock("@/lib/browser", () => ({
   sendPageInput: (...args: unknown[]) => sendPageInput(...(args as [])),
   navigateBrowserPage: (...args: unknown[]) => navigateBrowserPage(...(args as [])),
   setScreencast: (...args: unknown[]) => setScreencast(...(args as [])),
+  clearBrowserConsole: (...args: unknown[]) => clearBrowserConsole(...(args as [])),
+  captureFullPageScreenshot: (...args: unknown[]) => captureFullPageScreenshot(...(args as [])),
+  clearBrowserSiteData: (...args: unknown[]) => clearBrowserSiteData(...(args as [])),
+  getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
   lastFrame: () => null,
   elementAtPagePoint: vi.fn(async () => "button.primary"),
   elementInfoAtPagePoint: vi.fn(async () => ({
@@ -35,6 +59,10 @@ vi.mock("@/lib/browser", () => ({
     html: "<button>Submit</button>",
     rect: { x: 10, y: 20, width: 100, height: 32 },
   })),
+}));
+
+vi.mock("@/lib/externalUrl", () => ({
+  openExternalWebUrl: (...args: unknown[]) => openExternalWebUrl(...(args as [])),
 }));
 
 const sessionStoreState = vi.hoisted(() => ({
@@ -74,8 +102,14 @@ beforeEach(() => {
   sendPageInput.mockClear();
   navigateBrowserPage.mockClear();
   setScreencast.mockClear();
+  clearBrowserConsole.mockClear();
+  captureFullPageScreenshot.mockClear();
+  clearBrowserSiteData.mockClear();
+  getBrowserDevtoolsUrl.mockClear();
+  openExternalWebUrl.mockClear();
   browserStoreState.screencast = {};
   browserStoreState.pageState = {};
+  browserStoreState.consoleEntries = {};
   clearDrafts(() => true);
 });
 
@@ -183,9 +217,9 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[580px]/browser-toolbar:hidden");
     expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[580px]/browser-toolbar:hidden");
 
-    // Overflow trigger reveals below 580px and exposes collapsed actions.
+    // Overflow & developer action menu stays available and exposes collapsed & developer actions.
     const overflow = screen.getByTestId("browser-toolbar-overflow");
-    expect(overflow.className).toContain("@[580px]/browser-toolbar:hidden");
+    expect(overflow).toBeTruthy();
     fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false, pointerType: "mouse" });
     const menu = screen.getByTestId("browser-toolbar-overflow-menu");
     expect(menu.textContent).toContain("Forward");
@@ -193,7 +227,11 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     expect(menu.textContent).toContain("Viewport & zoom");
     expect(menu.textContent).toContain("Inspect elements");
     expect(menu.textContent).toContain("Notes");
+    expect(menu.textContent).toContain("Console & network");
     expect(menu.textContent).toContain("Send screenshot to chat");
+    expect(menu.textContent).toContain("Full-page screenshot to chat");
+    expect(menu.textContent).toContain("Clear site data & reload");
+    expect(menu.textContent).toContain("Open DevTools");
     expect(menu.textContent).toContain("Copy URL");
     expect(menu.textContent).toContain("Pause preview");
     expect(menu.textContent).toContain("Open in browser");
@@ -309,6 +347,163 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
         "page-1",
         true,
         expect.objectContaining({ format: "jpeg", quality: 94 }),
+      ),
+    );
+  });
+
+  it("emulates theme (prefers-color-scheme) and network throttling from the Viewport popover", async () => {
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-emulate-theme-dark"));
+
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith("page-1", [
+        {
+          method: "Emulation.setEmulatedMedia",
+          params: { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+        },
+      ]),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-emulate-network-slow3g"));
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith("page-1", [
+        expect.objectContaining({
+          method: "Network.emulateNetworkConditions",
+          params: expect.objectContaining({ offline: false, latency: 400 }),
+        }),
+      ]),
+    );
+  });
+
+  it("shows live console badge, toggles collapsible Console & Network drawer, filters, clears, and sends errors to chat", async () => {
+    const injectedSpy = vi.fn();
+    const unsub = onDraftInjected("tab-agent-1", injectedSpy);
+
+    browserStoreState.consoleEntries = {
+      "page-1": [
+        {
+          pageId: "page-1",
+          kind: "console",
+          level: "error",
+          text: "Uncaught ReferenceError: foo is not defined",
+          url: "https://example.test/app.js",
+          line: 18,
+          timestamp: 1700000000000,
+        },
+        {
+          pageId: "page-1",
+          kind: "network",
+          level: "error",
+          text: "Not Found",
+          method: "GET",
+          status: 404,
+          url: "https://example.test/api/items",
+          timestamp: 1700000001000,
+        },
+        {
+          pageId: "page-1",
+          kind: "console",
+          level: "info",
+          text: "App mounted",
+          timestamp: 1700000002000,
+        },
+      ],
+    };
+
+    try {
+      render(
+        <BrowserView
+          session={{ id: "sess-browser" }}
+          page={makePage("https://example.test/app")}
+          active
+        />,
+      );
+
+      // Badge displays error count (2 errors).
+      expect(screen.getByTestId("browser-console-badge").textContent).toBe("2");
+
+      // Open drawer
+      fireEvent.click(screen.getByTestId("browser-console-button"));
+      expect(screen.getByTestId("browser-console-drawer")).toBeTruthy();
+      expect(screen.getAllByTestId("browser-console-entry")).toHaveLength(3);
+
+      // Filter by Errors
+      fireEvent.click(screen.getByTestId("browser-console-filter-errors"));
+      expect(screen.getAllByTestId("browser-console-entry")).toHaveLength(2);
+
+      // Filter by Network
+      fireEvent.click(screen.getByTestId("browser-console-filter-network"));
+      expect(screen.getAllByTestId("browser-console-entry")).toHaveLength(1);
+      expect(screen.getByTestId("browser-console-list").textContent).toContain("GET 404");
+
+      // Send errors to chat
+      fireEvent.click(screen.getByTestId("browser-console-filter-all"));
+      fireEvent.click(screen.getByTestId("browser-console-send-chat"));
+      await waitFor(() => expect(injectedSpy).toHaveBeenCalledTimes(1));
+      const draft = getDraft("tab-agent-1");
+      expect(draft).toContain("Browser console & network issues from https://example.test/app:");
+      expect(draft).toContain("Uncaught ReferenceError: foo is not defined");
+      expect(draft).toContain("GET https://example.test/api/items (404)");
+      expect(draft).not.toContain("App mounted");
+
+      // Clear button
+      fireEvent.click(screen.getByTestId("browser-console-clear"));
+      expect(clearBrowserConsole).toHaveBeenCalledWith("page-1");
+
+      // Close drawer
+      fireEvent.click(screen.getByTestId("browser-console-close"));
+      expect(screen.queryByTestId("browser-console-drawer")).toBeNull();
+    } finally {
+      unsub();
+    }
+  });
+
+  it("triggers Full-page screenshot, Clear site data & reload, and Open DevTools from the overflow menu", async () => {
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    const openMenu = () => {
+      fireEvent.pointerDown(screen.getByTestId("browser-toolbar-overflow"), {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      });
+    };
+
+    // 1. Full-page screenshot to chat
+    openMenu();
+    fireEvent.click(screen.getByTestId("browser-action-full-screenshot"));
+    await waitFor(() => expect(captureFullPageScreenshot).toHaveBeenCalledWith("page-1"));
+    await waitFor(() => expect(getDraft("tab-agent-1")).toContain("Browser screenshot of https://example.test/app"));
+
+    // 2. Clear site data & reload
+    openMenu();
+    fireEvent.click(screen.getByTestId("browser-action-clear-site-data"));
+    await waitFor(() => expect(clearBrowserSiteData).toHaveBeenCalledWith("page-1"));
+    await waitFor(() => expect(navigateBrowserPage).toHaveBeenCalledWith("page-1", "hardReload"));
+
+    // 3. Open DevTools
+    openMenu();
+    fireEvent.click(screen.getByTestId("browser-action-open-devtools"));
+    await waitFor(() => expect(getBrowserDevtoolsUrl).toHaveBeenCalledWith("page-1"));
+    await waitFor(() =>
+      expect(openExternalWebUrl).toHaveBeenCalledWith(
+        "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1",
+        { allowHttp: true },
       ),
     );
   });
