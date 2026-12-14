@@ -8920,19 +8920,32 @@ impl SessionManager {
     }
 
     pub fn set_tab_unread(&self, session_id: &str, tab_id: &str, unread: bool) -> Result<()> {
-        let rt_arc = self.runtime(session_id, tab_id)?;
-        let mut rt = rt_arc.lock().unwrap();
-        // Save before publishing; a failed write must not acknowledge the reminder.
-        let entry = index::get(session_id)?;
-        let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
-        if tab.marked_unread == unread && (unread || tab.status != TabStatus::Completed) { return Ok(()); }
-        index::set_tab_unread(session_id, tab_id, unread)?;
-        if !unread && rt.status == TabStatus::Completed {
-            // A read is not agent activity and must not reorder the dashboard.
-            self.announce_display_status(&mut rt, TabStatus::Idle);
+        self.set_tabs_unread(&[index::UnreadTab { session_id: session_id.into(), tab_id: tab_id.into() }], unread).map(|_| ())
+    }
+
+    pub fn set_tabs_unread(&self, tabs: &[index::UnreadTab], unread: bool) -> Result<Vec<index::SessionEntry>> {
+        // Read state belongs to the index. Never initialize cold runtimes (and
+        // read their entire transcripts) just to change a sidebar reminder.
+        // Snapshot existing runtimes by unique key, dropping the registry lock
+        // before taking runtime locks in a stable order, then the index lock.
+        let keys: std::collections::BTreeSet<_> = tabs.iter().map(|tab| key_of(&tab.session_id, &tab.tab_id)).collect();
+        let runtimes = {
+            let live = self.tabs.lock().unwrap();
+            keys.iter().filter_map(|key| live.get(key).cloned()).collect::<Vec<_>>()
+        };
+        let mut guards = runtimes.iter().map(|rt| rt.lock().unwrap()).collect::<Vec<_>>();
+        let changed = index::set_tabs_unread(tabs, unread)?;
+        // Save before publishing; a failed write must not acknowledge a read.
+        if !unread {
+            for rt in &mut guards {
+                if rt.status == TabStatus::Completed {
+                    // A read is not agent activity and must not reorder the dashboard.
+                    self.announce_display_status(rt, TabStatus::Idle);
+                }
+            }
         }
-        self.sink.emit("session_updated", &index::get(session_id)?);
-        Ok(())
+        for session in &changed { self.sink.emit("session_updated", session); }
+        Ok(changed)
     }
 
     pub fn kill_all(&self) {

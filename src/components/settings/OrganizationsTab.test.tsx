@@ -53,7 +53,7 @@ describe("organization Settings", () => {
     const opened: unknown[] = [];
     const stop = onOpenCloudSetup((target) => opened.push(target));
     mount();
-    expect(screen.queryByText("No cloud-enabled organizations.") === null).toBe(existing);
+    expect(screen.queryByText("You do not belong to any organizations yet.") === null).toBe(existing);
     fireEvent.click(within(page()).getByRole("button", { name: "Create organization" }));
     // The menu's Create organization, at the end of its organizations (PRO-464), opens the same setup.
     fireEvent.click(within(screen.getByRole("group", { name: "Organizations" })).getByRole("button", { name: "Create organization" }));
@@ -104,7 +104,7 @@ describe("organization Settings", () => {
     fireEvent.click(choices.getByRole("radio", { name: "One organization" }));
     expect(getPrefs()).toMatchObject({ organizationDisplay: "one", selectedOrganization: "a" });
     const picker = screen.getByRole("combobox", { name: "Organization in sidebar" });
-    expect(within(picker).getAllByRole("option").map((option) => option.textContent)).toEqual(["Acme", "Beta"]);
+    expect(within(picker).getAllByRole("option").map((option) => option.textContent)).toEqual(["Acme", expect.stringMatching(/^Only this /), "Beta"]);
     expect(screen.getAllByRole("switch").every((toggle) => toggle.hasAttribute("disabled"))).toBe(true);
     fireEvent.change(picker, { target: { value: "b" } });
     expect(getPrefs().selectedOrganization).toBe("b");

@@ -793,7 +793,7 @@ export function buildSwarmCoordinatorPrompt(
     "3. Spawn focused workers with `manage_swarm(action: \"add\", ...)` using clear role names and strictly non-overlapping file ownership plus concrete verification criteria in each brief.",
     "4. Publish structured goal, task, and thread facts to the live board via `manage_swarm(action: \"publish_overview\", overview: { version: 1, goal, tasks, threads })` and update task states (`queued` | `active` | `blocked` | `needs_you` | `review` | `done` | `failed`; `needs_you` means the task waits on the person) as verified progress occurs.",
     "5. Coordinate on the board via `post_message`, read updates via `read_board`, and park with `swarm_wait` while waiting for workers instead of polling.",
-    `6. Include the live board link (${swarmLink}) when summarizing status or final results for the user.`,
+    "6. TerminalX shows one Open Swarm link beside your latest update. Do not repeat the board link in progress messages or final replies.",
   ];
 
   return lines.join("\n");

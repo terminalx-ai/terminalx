@@ -12,13 +12,16 @@ export interface OrganizationDeleteConfirmation {
 }
 
 /** Account authentication and server authority stay in the native deletion bridge. */
-export function OrganizationDelete({ organization, contextRevision, unavailableReason, remove, onDeleted }: {
+export function OrganizationDelete({ organization, contextRevision, unavailableReason, pending = false, remove, onDeleted }: {
   organization: OrganizationSummary;
   contextRevision: string;
   unavailableReason?: string;
+  /** Keeps an enclosing bulk operation locked across account refreshes. */
+  pending?: boolean;
   remove: (confirmation: OrganizationDeleteConfirmation) => Promise<void>;
   onDeleted: () => void;
 }) {
+  if (organization.isPersonal && !unavailableReason) unavailableReason = "Personal organizations cannot be deleted.";
   const [confirmation, setConfirmation] = useState<OrganizationDeleteConfirmation | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -28,8 +31,8 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   const flight = useRef(false);
   const epoch = useRef(0);
   // Read on submit as well as render: an old confirmation never authorizes a new context.
-  const current = useRef({ organization, contextRevision, unavailableReason });
-  current.current = { organization, contextRevision, unavailableReason };
+  const current = useRef({ organization, contextRevision, unavailableReason, pending });
+  current.current = { organization, contextRevision, unavailableReason, pending };
   useEffect(() => {
     epoch.current += 1;
     setConfirmation(null);
@@ -46,7 +49,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
 
   const submit = async () => {
     const latest = current.current;
-    if (flight.current || !confirmation || !organizationNameConfirmed(typed, confirmation.confirmationName) ||
+    if (flight.current || latest.pending || !confirmation || !organizationNameConfirmed(typed, confirmation.confirmationName) ||
         latest.unavailableReason || latest.organization.role !== "owner" ||
         latest.organization.id !== confirmation.organizationId || latest.organization.name !== confirmation.confirmationName ||
         latest.contextRevision !== confirmation.contextRevision) return;
@@ -73,6 +76,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
     }
   };
 
+  const working = busy || pending;
   const confirmed = !!confirmation && organizationNameConfirmed(typed, confirmation.confirmationName);
   const copyName = (name: string) => {
     const attempt = epoch.current;
@@ -91,29 +95,29 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
             <div className="flex items-center gap-2">
               {/* The body is not selectable (app.css); the name is, so it can be copied by hand too. */}
               <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all rounded bg-well px-1.5 py-0.5 text-xs font-medium">{confirmation.confirmationName}</span>
-              <Button type="button" size="sm" variant="outline" aria-label={text.copy} title={text.copy} disabled={busy}
+              <Button type="button" size="sm" variant="outline" aria-label={text.copy} title={text.copy} disabled={working}
                 onClick={() => copyName(confirmation.confirmationName)}>
                 {copied ? <Check /> : <Copy />} {copied ? text.copied : text.copy}
               </Button>
             </div>
-            <input aria-label={text.inputLabel} autoComplete="off" spellCheck={false} disabled={busy}
+            <input aria-label={text.inputLabel} autoComplete="off" spellCheck={false} disabled={working}
               value={typed} onChange={(event) => setTyped(event.target.value)}
               className="block h-8 w-full rounded-md border border-hairline bg-well px-2 text-sm" />
             <div className="flex gap-2">
-              <Button type="submit" variant="destructive" size="sm" disabled={busy || !confirmed}>
-                {busy && <Loader2 className="animate-spin" />} {text.confirm(confirmation.confirmationName)}
+              <Button type="submit" variant="destructive" size="sm" disabled={working || !confirmed}>
+                {working && <Loader2 className="animate-spin" />} {text.confirm(confirmation.confirmationName)}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
+              <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
             </div>
           </form>
-        ) : <Button className="mt-3" variant="destructive" size="sm" disabled={!contextRevision || !organization.name}
+        ) : <Button className="mt-3" variant="destructive" size="sm" disabled={working || !contextRevision || !organization.name}
           onClick={() => { setError(null); setShowCleanup(false); setTyped(""); setCopied(false); setConfirmation({ organizationId: organization.id, contextRevision, confirmationName: organization.name }); }}>
           {text.start}
         </Button>
       )}
       {error && <>
         <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>
-        {showCleanup && <Button type="button" className="mt-2" size="sm" variant="outline" disabled={busy}
+        {showCleanup && <Button type="button" className="mt-2" size="sm" variant="outline" disabled={working}
           onClick={() => {
             const attempt = epoch.current;
             void api.organizationConsoleOpen(organization.id).catch(() => {

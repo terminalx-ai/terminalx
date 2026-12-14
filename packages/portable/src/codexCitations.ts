@@ -172,7 +172,7 @@ export function codexFileCitationName(path: string): string {
     }
   }
   if (/^file:/i.test(path)) {
-    const segment = path.replace(/[?#].*$/, "").split("/").filter(Boolean).pop();
+    const segment = path.split(/[?#]/, 1)[0].split("/").filter(Boolean).pop();
     return segment ? decoded(segment) : path;
   }
   const segment = path.split(/[\\/]/).filter(Boolean).pop();

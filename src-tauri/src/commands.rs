@@ -4202,6 +4202,12 @@ pub async fn set_tab_unread(state: State<'_, AppState>, session_id: String, tab_
 }
 
 #[tauri::command]
+pub async fn set_tabs_unread(state: State<'_, AppState>, tabs: Vec<index::UnreadTab>, unread: bool) -> CmdResult<Vec<SessionEntry>> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.set_tabs_unread(&tabs, unread).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn mark_tab_read(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || m.mark_read(&session_id, &tab_id).map_err(err)).await.map_err(err)?

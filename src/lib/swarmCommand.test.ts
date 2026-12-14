@@ -180,7 +180,8 @@ describe("buildSwarmCoordinatorPrompt", () => {
 
     expect(prompt).toContain("@coordinator");
     expect(prompt).toContain("swarm-abc123");
-    expect(prompt).toContain("[Open Swarm](terminalx://swarm/swarm-abc123)");
+    expect(prompt.match(/terminalx:\/\/swarm\/swarm-abc123/g)).toHaveLength(1);
+    expect(prompt).toContain("Do not repeat the board link");
     expect(prompt).toContain("manage_swarm");
     expect(prompt).toContain("post_message");
     expect(prompt).toContain("read_board");

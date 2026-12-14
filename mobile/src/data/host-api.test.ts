@@ -657,7 +657,7 @@ describe("Phase 1 Phone RPC HostApi wire contract (PRO-629, PRO-630, PRO-631, PR
         case "sessions.rename": return { ok: true, value: { sessionId: params?.sessionId, title: params?.title } };
         case "sessions.setStatus": return { ok: true, value: { sessionId: params?.sessionId, manualStatus: params?.manualStatus } };
         case "sessions.setArchived": return { ok: true, value: { sessionId: params?.sessionId, archived: params?.archived } };
-        case "sessions.deletePreflight": return { ok: true, value: { sessionId: params?.sessionId, unpushedCommits: 2, openPrUrl: "https://github.com/o/r/pull/1", dirtyFiles: 1, isWorktree: true } };
+        case "sessions.deletePreflight": return { ok: true, value: { sessionId: params?.sessionId, unpushedCommits: 2, openPrUrl: "https://github.com/o/r/pull/1", dirtyFiles: 1, isWorktree: true, scratchFiles: 2 } };
         case "sessions.delete": return { ok: true, value: { sessionId: params?.sessionId, deleted: true } };
         case "session.renameTab": return { ok: true, value: { sessionId: params?.sessionId, tabId: params?.tabId, title: params?.title } };
         case "session.reopenTab": return { ok: true, value: { sessionId: params?.sessionId, tab } };
@@ -679,7 +679,7 @@ describe("Phase 1 Phone RPC HostApi wire contract (PRO-629, PRO-630, PRO-631, PR
     await expect(api.setSessionArchived("s1", true)).resolves.toEqual({ done: true, sessionId: "s1", archived: true });
     await expect(api.deleteSessionPreflight("s1")).resolves.toEqual({
       ok: true,
-      preflight: { sessionId: "s1", unpushedCommits: 2, openPrUrl: "https://github.com/o/r/pull/1", dirtyFiles: 1, isWorktree: true },
+      preflight: { sessionId: "s1", unpushedCommits: 2, openPrUrl: "https://github.com/o/r/pull/1", dirtyFiles: 1, isWorktree: true, scratchFiles: 2 },
     });
     await expect(api.deleteSession("s1")).resolves.toEqual({ done: true, sessionId: "s1", deleted: true });
     expect(request).toHaveBeenLastCalledWith("sessions.delete", { sessionId: "s1" });

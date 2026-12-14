@@ -136,6 +136,34 @@ describe("useSessionLifecycle (PRO-629)", () => {
     expect(request).not.toHaveBeenCalledWith("sessions.deletePreflight", expect.anything());
   });
 
+  it("rejects stale callbacks and waits for the new host's authority after switching APIs", async () => {
+    const old = makeApi(async (method) => method === "sync.capabilities"
+      ? { ok: true, value: { sessionLifecycle: 1 } }
+      : { ok: true, value: { protocolVersion: 1, product: "terminalx", deviceScope: "driver" } });
+    let finish!: (result: { ok: true; value: unknown }) => void;
+    const next = makeApi(async (method) => method === "sync.capabilities"
+      ? new Promise((resolve) => { finish = resolve; })
+      : { ok: true, value: { protocolVersion: 1, product: "terminalx", deviceScope: "viewer" } });
+    let api = old.api;
+    let latest!: SessionLifecycleController;
+    function Harness() { latest = useSessionLifecycle(api); return null; }
+    await act(async () => { root.render(<Harness />); });
+    expect(latest.canMutate).toBe(true);
+    const stale = latest;
+    api = next.api;
+    await act(async () => { root.render(<Harness />); });
+    expect(latest.canMutate).toBe(false);
+    await act(async () => {
+      expect((await stale.setArchived("s1", true)).done).toBe(false);
+      expect((await latest.deleteSession("s1")).done).toBe(false);
+      finish({ ok: true, value: { sessionLifecycle: 1 } });
+    });
+    expect(latest.canDrive).toBe(false);
+    expect(latest.canMutate).toBe(false);
+    expect(old.request).not.toHaveBeenCalledWith("sessions.setArchived", expect.anything());
+    expect(next.request).not.toHaveBeenCalledWith("sessions.delete", expect.anything());
+  });
+
   it("executes all 8 lifecycle RPCs for a Driver on a capable host and invokes onChanged", async () => {
     const tab = {
       id: "t-2",

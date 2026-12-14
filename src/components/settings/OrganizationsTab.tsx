@@ -17,6 +17,10 @@ import { OrganizationInvitations } from "@/components/invites/OrganizationInvita
 import { SsoSignInModal } from "@/components/account/SsoSignInModal";
 import type { OrganizationSummary } from "@/lib/api";
 
+import { OrganizationDeleteBulk } from "./OrganizationDeleteBulk";
+import { OrganizationsTabState } from "./OrganizationsTabState";
+import { organizationRequiresSso } from "@/lib/desktopOrganizations";
+
 import { thisComputer } from "@/lib/platform";
 interface OrganizationsTabProps {
   /** The organization whose pages are open in the menu; none: the list of organizations. */
@@ -45,13 +49,13 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
   // Every organization the person belongs to has pages, cloud-enabled or not.
   const memberships = status.state === "signed-in" ? (status.organizations ?? []) : [];
   const organization = organizationId ? memberships.find((org) => org.id === organizationId) : undefined;
-  if (organization) return <OrganizationSettings key={organization.id} organization={organization} page={page} onDeleted={() => onOpenOrganization?.(null)} />;
+  if (organization && !organizationRequiresSso(status, organization)) return <OrganizationSettings key={organization.id} organization={organization} page={page} onDeleted={() => onOpenOrganization?.(null)} />;
   const openPage = (id: string) => {
     forgetAgentLoginsRequest();
     onOpenOrganization?.(id);
   };
   const ssoBlocked = (org: (typeof memberships)[number]) =>
-    Boolean(org.sso?.enabled && org.sso.required && !org.sso.canBypass && !signedInViaSso);
+    organizationRequiresSso(status, org);
   const settingsButton = (org: (typeof memberships)[number]) => {
     const blocked = ssoBlocked(org);
     return (
@@ -86,6 +90,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
     <div className="flex flex-col">
       {/* Invitations addressed to the person lead the page (PRO-175, 12.20). */}
       <OrganizationInvitations />
+      <OrganizationsTabState alwaysRefresh />
       <RegisteredSetting setting="organizations.sidebar"
         control={
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -106,7 +111,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
       {/* Any signed-in person can create another organization, whatever they belong to (PRO-370): the full-window setup does it. */}
       <RegisteredSetting setting="organizations.create"><div className="flex flex-wrap items-center justify-between gap-3 py-3">
         <p className="text-xs text-muted-foreground">
-          {all.length ? "Create another organization and set up its GitHub, compute, agent logins, environment and team." : "No cloud-enabled organizations."}
+          {all.length ? "Create another organization and set up its GitHub, compute, agent logins, environment and team." : "Create an organization to collaborate with your team."}
         </p>
         {status.state === "signed-in" && status.identity ? (
           <Button size="sm" onClick={() => openCloudSetup({ kind: "create" })}>Create organization</Button>
@@ -126,10 +131,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
           </div>
         } />;
       })}
-      {/* Organizations the sidebar does not list (no cloud there, or a server that does not say) still have their page. */}
-      {memberships.filter((org) => !all.some((listed) => listed.id === org.id)).map((org) => (
-        <RegisteredSetting setting="organizations.organization" instance={org.id} key={org.id} label={organizationName(org)} description={org.role} control={<div className="flex items-center gap-2">{settingsButton(org)}</div>} />
-      ))}
+      <OrganizationDeleteBulk />
       <SsoSignInModal organization={ssoOrg} onClose={() => setSsoOrg(null)} />
     </div>
   );

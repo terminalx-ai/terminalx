@@ -54,6 +54,32 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => vi.useRealTimers());
 
 describe("the phone's cloud catalog", () => {
+  it("publishes organizations before slow workspace lists without granting workspace access", async () => {
+    const h = harness();
+    let finish!: (value: { workspaces: ReturnType<typeof item>[]; tombstones: [] }) => void;
+    h.api.workspaces.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    Object.assign(h.api, { deletesOrganizations: () => true });
+    const reading = h.catalog.refresh();
+    await waitFor(() => expect(h.catalog.getSnapshot().organizations).toHaveLength(2));
+    expect(h.catalog.getSnapshot()).toMatchObject({ loading: true, saved: false, deletesOrganizations: true });
+    expect(h.catalog.getSnapshot().organizations[0]).toMatchObject({ pending: true, loaded: false });
+    expect(h.catalog.access("org-1", "ws-old")).toBe("unknown");
+    finish({ workspaces: [item("ws-old")], tombstones: [] });
+    await reading;
+    expect(h.catalog.getSnapshot().organizations[0]).toMatchObject({ loaded: true });
+    expect(h.catalog.getSnapshot().organizations[0].pending).toBeUndefined();
+  });
+
+  it("does not send a queued organization deletion after the account catalog closes", async () => {
+    const h = harness();
+    const remove = vi.fn();
+    Object.assign(h.api, { deleteOrganization: remove });
+    await h.catalog.refresh();
+    h.catalog.close();
+    await expect(h.catalog.deleteOrganization("org-1", "Acme")).rejects.toMatchObject({ code: "account_context_changed" });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it("lists each organization's workspaces, newest first, with reads only", async () => {
     const h = harness();
     await h.catalog.refresh();
