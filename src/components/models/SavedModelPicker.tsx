@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { agentName } from "@/components/AgentMark";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
-import { DropdownMenuItem, useCloseMenu } from "@/components/ui/menu";
+import { Check } from "@/icons";
+import { DropdownMenuItem, DropdownMenuSeparator, useCloseMenu } from "@/components/ui/menu";
 import type { FavouriteModel } from "@/lib/favourites";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
-import { refreshModels, useModels } from "@/lib/models";
+import type { ModelInfo } from "@/lib/api";
+import { setReviewModel, type ReviewModelChoice } from "@/lib/onDemandReview";
+import { prettyModelId, refreshModels, useModels } from "@/lib/models";
 import { useSessionStore } from "@/lib/sessions";
 import { AgentModelMenu } from "./AgentModelMenu";
 
@@ -67,5 +70,30 @@ export function SavedModelPicker({ value, onSave, allowFast = false }: {
       onPickEffort={(effort) => current && onSave({ ...current, effort })}
       onToggleFast={(fast) => current && onSave({ ...current, fast })}
     />
+  );
+}
+
+export function reviewModelLabel(value: ReviewModelChoice | null, models: readonly ModelInfo[]) {
+  if (!value) return "Same as default";
+  const model = models.find((m) => m.harness.toLowerCase() === value.agent && m.id === value.model);
+  const label = model?.label ?? (value.model ? prettyModelId(value.model) : "Default");
+  return `${agentName(value.agent)} · ${label}`;
+}
+
+export function ReviewModelPicker({ value }: { value: ReviewModelChoice | null }) {
+  return (
+    <>
+      <DropdownMenuItem onSelect={() => setReviewModel(null)} data-testid="review-model-default">
+        <span className="flex size-3.5 shrink-0 items-center justify-center">
+          {!value && <Check className="size-3.5 text-accent" />}
+        </span>
+        <span>Same as default</span>
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <SavedModelPicker
+        value={value ? { provider: value.agent, model: value.model, effort: value.effort ?? null, fast: false } : undefined}
+        onSave={({ provider, model, effort }) => setReviewModel({ agent: provider, model, effort })}
+      />
+    </>
   );
 }

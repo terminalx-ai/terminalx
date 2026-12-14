@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { normalizeModelChoice } from "@/lib/modelChoice";
 import { getPrefs, setPrefs, subscribePrefs, type FavouriteSlot } from "@/lib/prefs";
 
 /** One saved model in the unified Favourites list (P7). */
@@ -36,12 +37,9 @@ export function favouriteKey(entry: { provider: string; model: string }): string
 export function normalizeFavouriteEntry(raw: unknown): FavouriteModel | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const rawProvider = typeof r.provider === "string" ? r.provider : typeof r.agent === "string" ? r.agent : "";
-  const provider = rawProvider.trim().toLowerCase();
-  const model = typeof r.model === "string" ? r.model.trim() : "";
-  // An explicit empty id selects the provider's own default model.
-  if (!provider || (!model && r.model !== "")) return null;
-  const effort = typeof r.effort === "string" && r.effort.trim() ? r.effort.trim() : null;
+  const choice = normalizeModelChoice(typeof r.provider === "string" ? r.provider : r.agent, r.model, r.effort);
+  if (!choice) return null;
+  const { agent: provider, model, effort } = choice;
   const fast = provider === "claude" && r.fast === true;
   const mode = typeof r.mode === "string" && r.mode.trim() ? r.mode.trim() : null;
   const label = typeof r.label === "string" && r.label.trim() ? r.label.trim() : undefined;

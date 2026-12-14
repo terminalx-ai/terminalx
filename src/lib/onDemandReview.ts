@@ -2,13 +2,13 @@ import { useSyncExternalStore } from "react";
 import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { agent } from "@/lib/api";
 import { setDraft } from "@/lib/drafts";
-import { defaultFavourite } from "@/lib/favourites";
-import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/reviewModel";
+import { launchDefaults } from "@/lib/useSessionAgent";
+import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/modelChoice";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
 import { addTab } from "@/lib/sessions";
 import type { ChangedFile } from "@/types/session";
 
-export { normalizeReviewModel, type ReviewModelChoice } from "@/lib/reviewModel";
+export { normalizeReviewModel, type ReviewModelChoice } from "@/lib/modelChoice";
 
 export interface ReviewPromptContext {
   scopeLabel: string;
@@ -41,15 +41,8 @@ export function resolveReviewModel(): { agent: string; model: string; effort: st
   if (configured) {
     return { agent: configured.agent, model: configured.model, effort: configured.effort ?? null };
   }
-  const slot = defaultFavourite();
-  if (slot) {
-    return { agent: slot.provider, model: slot.model, effort: slot.effort ?? null };
-  }
-  const prefs = getPrefs();
-  const fallbackAgent = prefs.lastAgent || "claude";
-  const model = prefs.lastModel[fallbackAgent] || (fallbackAgent === "codex" ? "gpt-5.4" : fallbackAgent === "claude" ? "sonnet" : "");
-  const effort = prefs.lastEffort[fallbackAgent] ?? null;
-  return { agent: fallbackAgent, model, effort };
+  const { harness, model, effort } = launchDefaults();
+  return { agent: harness, model, effort };
 }
 
 /** Build the reviewer prompt for the active Changes diff scope (PRO-242). */

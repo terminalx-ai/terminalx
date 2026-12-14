@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, Copy, Gripper, More, Plus, Star, Trash2, Zap } from "@/icons";
-import { SavedModelPicker } from "@/components/models/SavedModelPicker";
+import { reviewModelLabel, ReviewModelPicker, SavedModelPicker } from "@/components/models/SavedModelPicker";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -42,7 +42,7 @@ import { shareableSlots, slotsLink } from "@/lib/favouriteSlots";
 import { sharedSetupsApi, useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
-import { setReviewModel, useReviewModel } from "@/lib/onDemandReview";
+import { useReviewModel } from "@/lib/onDemandReview";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -180,12 +180,7 @@ export function DefaultModelsSettings() {
   const [claudeStyle, setClaudeStyle] = useState<ClaudeOutputStyle>("default");
   const [codexPersonality, setCodexPersonality] = useState<CodexPersonality>("pragmatic");
   const reviewModel = useReviewModel();
-  const activeReviewLabel = reviewModel
-    ? `${agentName(reviewModel.agent)} · ${
-        allModels.find((m) => m.harness.toLowerCase() === reviewModel.agent && m.id === reviewModel.model)?.label ??
-        prettyModelId(reviewModel.model)
-      }`
-    : "Same as default";
+  const activeReviewLabel = reviewModelLabel(reviewModel, allModels);
 
   const shareable = shareableSlots(shareableFavourites());
   const hasShareableSlots = shareable.some(Boolean);
@@ -370,21 +365,7 @@ export function DefaultModelsSettings() {
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[16rem]">
                     <DropdownMenuLabel>Review model</DropdownMenuLabel>
-                    <DropdownMenuItem
-                      onSelect={() => setReviewModel(null)}
-                      data-testid="review-model-option-default"
-                      className="flex items-center gap-2 py-1.5"
-                    >
-                      <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {!reviewModel && <Check className="size-3.5 text-accent" />}
-                      </span>
-                      <span className="text-xs text-foreground">Same as default</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <SavedModelPicker
-                      value={reviewModel ? { provider: reviewModel.agent, model: reviewModel.model, effort: reviewModel.effort ?? null, fast: false } : undefined}
-                      onSave={({ provider, model, effort }) => setReviewModel({ agent: provider, model, effort })}
-                    />
+                    <ReviewModelPicker value={reviewModel} />
                   </DropdownMenuContent>
                 </AsyncDropdownMenu>
               }

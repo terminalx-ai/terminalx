@@ -11,7 +11,7 @@ import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
 import { migrateFavourites, normalizeFavourites, type FavouriteModel } from "@/lib/favourites";
-import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/reviewModel";
+import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/modelChoice";
 import {
   clampTerminalScrollbackMb,
   DEFAULT_TERMINAL_SCROLLBACK_MB,

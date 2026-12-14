@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { Check, ChevronDown, Pencil, Settings, Sparkles } from "@/icons";
-import { SavedModelPicker } from "@/components/models/SavedModelPicker";
-import { agentName } from "@/components/AgentMark";
+import { ChevronDown, Pencil, Settings, Sparkles } from "@/icons";
+import { reviewModelLabel, ReviewModelPicker } from "@/components/models/SavedModelPicker";
 import { Button } from "@/components/ui/button";
 import {
   AsyncDropdownMenu,
@@ -15,9 +14,8 @@ import {
 } from "@/components/ui/menu";
 import { showError } from "@/lib/errorToasts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
-import { prettyModelId, useModels } from "@/lib/models";
+import { useModels } from "@/lib/models";
 import {
-  setReviewModel,
   startOnDemandReview,
   useReviewModel,
   type ReviewPromptContext,
@@ -46,12 +44,7 @@ export function ReviewMenu({
   const fileCount = context.files.length;
   const canStart = !!sessionId && !disabled && !busy && fileCount > 0;
 
-  const modelDisplay = reviewModel
-    ? `${agentName(reviewModel.agent)} · ${
-        models.find((m) => m.harness.toLowerCase() === reviewModel.agent && m.id === reviewModel.model)?.label ??
-        prettyModelId(reviewModel.model)
-      }`
-    : "Same as default";
+  const modelDisplay = reviewModelLabel(reviewModel, models);
 
   const launch = async (editBeforeSending: boolean) => {
     if (!sessionId || busy || fileCount === 0) return;
@@ -119,17 +112,7 @@ export function ReviewMenu({
             <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelDisplay}</span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="min-w-[14rem]">
-            <DropdownMenuItem onSelect={() => setReviewModel(null)} data-testid="review-model-default">
-              <span className="flex size-3.5 shrink-0 items-center justify-center">
-                {!reviewModel && <Check className="size-3.5 text-accent" />}
-              </span>
-              <span>Same as default</span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <SavedModelPicker
-              value={reviewModel ? { provider: reviewModel.agent, model: reviewModel.model, effort: reviewModel.effort ?? null, fast: false } : undefined}
-              onSave={({ provider, model, effort }) => setReviewModel({ agent: provider, model, effort })}
-            />
+            <ReviewModelPicker value={reviewModel} />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         <DropdownMenuItem
