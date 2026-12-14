@@ -842,6 +842,30 @@ describe("tool_call_started deduplication across harnesses", () => {
   });
 });
 
+it.each(["ok", "aborted"] as const)("keeps separate Codex replies on Send now and replay after %s", (status) => {
+  const queue = { items: [{ id: "q", text: "Next", images: [] }], paused: false, sending: null, next: "q", error: null };
+  const payloads: Payload[] = [
+    { type: "user_message", text: "Start", queued: false },
+    { type: "turn_started" },
+    { type: "assistant_text", text: "Checking." },
+    { type: "held_queue", queue },
+    { type: "assistant_text", text: "Verified." },
+    { type: "turn_completed", status, finalText: "Verified." },
+    { type: "user_message", text: "Next", queued: false },
+    { type: "held_queue", queue: { ...queue, items: [], next: null } },
+    { type: "turn_started" },
+  ];
+  const events = payloads.map((payload, seq): AgentEvent => ({
+    id: String(seq), seq: seq + 1, sessionId: "s", tabId: "t", harness: "codex", ts: "2026-12-01T10:00:00Z", payload,
+  }));
+  const reducer = new TranscriptReducer();
+  for (const event of events) reducer.push(event);
+  for (const { turns } of [reducer.snapshot(true), buildTranscript(events, false)]) {
+    expect(turns[0].work).toMatchObject([{ kind: "text", text: "Checking." }, { kind: "text", text: "Verified." }]);
+    expect(turns[1].prompt?.text).toBe("Next");
+  }
+});
+
 describe("a stopped turn's final reply", () => {
   const ev = (seq: number, payload: Payload): AgentEvent => ({
     id: `stop-${seq}`, seq, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-12-01T10:00:00Z", payload,

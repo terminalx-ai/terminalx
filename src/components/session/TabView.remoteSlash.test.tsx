@@ -45,6 +45,7 @@ import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setPrefs } from "@/lib/prefs";
 import { setDraft } from "@/lib/drafts";
+import { isMac } from "@/lib/shortcuts";
 import { setFavouriteSlot } from "@/lib/favouriteModels";
 import { resetSnippetsCache } from "@/lib/snippets";
 
@@ -171,6 +172,35 @@ afterEach(() => {
 const field = () => document.querySelector("textarea[data-composer]") as HTMLTextAreaElement;
 
 describe("TabView unified remote slash commands and model loadouts", () => {
+  it.each([true, false])("routes Steer with a screenshot on structured Codex (local=%s)", async (local) => {
+    const session = makeSession(`steer-image-${local}`);
+    const tab = session.tabs[0];
+    Object.assign(tab, { harness: "codex", transport: "structuredStdio", status: "in_progress" });
+    const changeHeldQueue = vi.fn(async () => ({ events: [], queued: true }));
+    const { backend, send } = makeRemoteBackend({ changeHeldQueue });
+    backend.caps.local = local;
+    setPrefs({ followUps: "now" });
+    const { container } = render(
+      <TooltipProvider>
+        <TabView session={session} tab={tab} active backend={backend} />
+      </TooltipProvider>,
+    );
+    const image = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [image] } });
+    await screen.findByTitle("shot.png");
+    fireEvent.change(field(), { target: { value: "Look here" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    const images = [expect.objectContaining({ name: "shot.png", mediaType: "image/png" })];
+    if (local) {
+      await waitFor(() => expect(send).toHaveBeenCalledWith(tab.id, "Look here", images, { pressedAt: expect.any(Number) }));
+      expect(changeHeldQueue).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(changeHeldQueue).toHaveBeenCalledWith(tab.id, { type: "enqueue", text: "Look here", images, sendNow: false }));
+      expect(send).not.toHaveBeenCalled();
+    }
+    expect(backend.steer).not.toHaveBeenCalled();
+  });
+
   it("exposes shared TerminalX slash commands (/clear, /restart, /plan, /compact) alongside remote CLI commands and snippets, hiding local-only /add-dir", async () => {
     const tabId = `remote-tab-${Math.random().toString(36).slice(2)}`;
     const session = makeSession(tabId);
@@ -250,6 +280,7 @@ describe("TabView unified remote slash commands and model loadouts", () => {
     const { backend, setModel, setEffort } = makeRemoteBackend({ setFastMode });
 
     setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "high", fast: true });
+    setFavouriteSlot(1, { agent: "claude", model: "haiku", effort: "low" });
 
     render(
       <TooltipProvider>
@@ -265,9 +296,12 @@ describe("TabView unified remote slash commands and model loadouts", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(setFastMode).toHaveBeenCalledWith(tabId, true));
 
-    // Trigger favourite slot 1 shortcut (default meta+1 / ctrl+1 via model picker FavouriteModelsMenu).
-    fireEvent.keyDown(window, { key: "1", altKey: true });
-    // Model loadout or favourite slot shortcut: verify direct model picker exposes favourite slot action too.
+    // The tab owns the global shortcut, including when the composer has focus.
+    fireEvent.keyDown(box, { key: "2", code: "Digit2", ...(isMac ? { metaKey: true, ctrlKey: true } : { altKey: true }) });
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith(tabId, "haiku"));
+    await waitFor(() => expect(setEffort).toHaveBeenCalledWith(tabId, "low"));
+
+    // Also exercise the shared picker directly.
     const modelPicker = screen.getByTestId("model-picker");
     fireEvent.pointerDown(modelPicker, { button: 0, ctrlKey: false });
     fireEvent.click(modelPicker);

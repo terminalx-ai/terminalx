@@ -1,19 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, ChevronDown, Copy, Gripper, More, Plus, Star, Trash2, Zap } from "@/icons";
-import { AgentMark } from "@/components/AgentMark";
+import { SavedModelPicker } from "@/components/models/SavedModelPicker";
+import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import {
+  AsyncDropdownMenu,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { useAccount } from "@/lib/account";
@@ -27,10 +24,10 @@ import {
   FAVOURITE_SHORTCUT_IDS,
   type ClaudeOutputStyle,
   type CodexPersonality,
-  type FavouriteAgent,
 } from "@/lib/favouriteModels";
 import {
   addFavourite,
+  findFavourite,
   FAVOURITES_MAX,
   FAVOURITE_SHORTCUT_COUNT,
   makeDefaultFavourite,
@@ -43,42 +40,29 @@ import {
 } from "@/lib/favourites";
 import { shareableSlots, slotsLink } from "@/lib/favouriteSlots";
 import { sharedSetupsApi, useSharedSetupsOrg } from "@/lib/sharedSetups";
-import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
-import { providerDisplayName } from "@/lib/modelLoadouts";
 import { setReviewModel, useReviewModel } from "@/lib/onDemandReview";
-import { useSessionStore } from "@/lib/sessions";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { RegisteredSetting } from "./settingsRegistry";
 
-type SlotModelChoice = Pick<ModelInfo, "id" | "label" | "efforts" | "defaultEffort">;
-
-const FALLBACK_MODELS: Record<FavouriteAgent, readonly SlotModelChoice[]> = {
-  claude: [
-    { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
-    { id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-    { id: "haiku", label: "Haiku", efforts: [], defaultEffort: null },
-  ],
-  codex: [
-    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
-    { id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-  ],
-};
-
-function agentLabel(agent: string, harnesses: readonly { id: string; name: string }[] = []): string {
-  const found = harnesses.find((h) => h.id.toLowerCase() === agent.toLowerCase());
-  if (found) return found.name;
-  if (agent === "claude") return "Claude Code";
-  if (agent === "codex") return "Codex";
-  return providerDisplayName(agent);
+function saveFavourite(choice: FavouriteModel, index?: number) {
+  const existing = findFavourite(choice.provider, choice.model);
+  if (existing !== -1 && existing !== index) {
+    showError(`This model is already favourite ${existing + 1}.`);
+    return;
+  }
+  if (index === undefined) {
+    if (addFavourite(choice) === 0) makeDefaultFavourite(0);
+  } else {
+    updateFavourite(index, choice);
+  }
 }
 
 function FavouriteEditorRow({
   index,
   entry,
   allModels,
-  providerOptions,
   shortcutText,
   dragActive,
   onDragStart,
@@ -90,7 +74,6 @@ function FavouriteEditorRow({
   index: number;
   entry: FavouriteModel;
   allModels: readonly ModelInfo[];
-  providerOptions: readonly { id: string; name: string }[];
   shortcutText: string;
   dragActive: boolean;
   onDragStart: (e: React.DragEvent) => void;
@@ -99,48 +82,11 @@ function FavouriteEditorRow({
   onDrop: (e: React.DragEvent) => void;
   onDragEnd: () => void;
 }) {
-  const modelsFor = (provider: string): readonly SlotModelChoice[] => {
-    const live = allModels.filter((m) => m.harness.toLowerCase() === provider.toLowerCase());
-    if (live.length > 0) return live;
-    if (provider === "claude" || provider === "codex") return FALLBACK_MODELS[provider];
-    return [];
-  };
-
-  const activeProvider = entry.provider;
-  const choices = modelsFor(activeProvider);
-  const currentModelInfo = choices.find((m) => m.id === entry.model) ?? null;
-  const modelLabel = currentModelInfo?.label ?? entry.label ?? prettyModelId(entry.model);
-  const efforts = currentModelInfo?.efforts ?? [];
+  const currentModelInfo = allModels.find((m) => m.harness.toLowerCase() === entry.provider && m.id === entry.model);
+  const modelLabel = entry.model
+    ? currentModelInfo?.label ?? entry.label ?? prettyModelId(entry.model)
+    : `${agentName(entry.provider)} · Default`;
   const effortLabel = entry.effort ? (EFFORT_LABEL[entry.effort] ?? entry.effort) : null;
-  const fastSupported = supportsFastMode(entry.provider, entry.model);
-
-  const chooseProvider = (provider: string) => {
-    const list = modelsFor(provider);
-    const first = list[0];
-    updateFavourite(index, {
-      provider,
-      model: first?.id ?? (provider === "claude" ? "opus" : provider === "codex" ? "gpt-5.6-sol" : entry.model),
-      effort: first?.defaultEffort ?? first?.efforts[0] ?? null,
-      fast: false,
-      label: first?.label,
-    });
-  };
-
-  const chooseModel = (modelId: string) => {
-    const list = modelsFor(activeProvider);
-    const chosen = list.find((m) => m.id === modelId);
-    const nextEffort = entry.effort && chosen?.efforts.includes(entry.effort)
-      ? entry.effort
-      : (chosen?.defaultEffort ?? chosen?.efforts[0] ?? null);
-    updateFavourite(index, {
-      provider: activeProvider,
-      model: modelId,
-      effort: nextEffort,
-      fast: activeProvider === "claude" && supportsFastMode("claude", modelId) && entry.fast === true,
-      label: chosen?.label,
-    });
-  };
-
   return (
     <div
       draggable
@@ -181,90 +127,16 @@ function FavouriteEditorRow({
         )}
       </div>
 
-      <DropdownMenu>
+      <AsyncDropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="xs" aria-label={`Edit favourite ${index + 1}`} data-testid={`favourite-slot-menu-${index}`} className="gap-1">
             <span>Edit</span>
             <More className="size-3.5 text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-[14rem]">
+        <DropdownMenuContent align="end" className="min-w-[17rem] max-w-[22rem]">
           <DropdownMenuLabel>Favourite {index + 1}</DropdownMenuLabel>
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-testid={`slot-${index}-agent`}>
-              <span className="flex-1">Agent</span>
-              <span className="ml-auto pl-3 text-xs text-faint">{agentLabel(entry.provider, providerOptions)}</span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-[12rem]">
-              <DropdownMenuRadioGroup value={entry.provider} onValueChange={chooseProvider}>
-                {providerOptions.map((p) => (
-                  <DropdownMenuRadioItem key={p.id} value={p.id}>
-                    <AgentMark id={p.id} decorative brand />
-                    {p.name}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-
-          {choices.length > 0 && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-testid={`slot-${index}-model`}>
-                <span className="flex-1">Model</span>
-                <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelLabel}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[13rem]">
-                <DropdownMenuRadioGroup value={entry.model} onValueChange={chooseModel}>
-                  {choices.map((m) => (
-                    <DropdownMenuRadioItem key={m.id} value={m.id}>
-                      {m.label}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )}
-
-          {efforts.length > 0 && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-testid={`slot-${index}-effort`}>
-                <span className="flex-1">Effort</span>
-                <span className="ml-auto pl-3 text-xs text-faint">{effortLabel ?? "Default"}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[11rem]">
-                <DropdownMenuRadioGroup
-                  value={entry.effort ?? ""}
-                  onValueChange={(effort) => updateFavourite(index, { effort })}
-                >
-                  {efforts.map((effort) => (
-                    <DropdownMenuRadioItem key={effort} value={effort}>
-                      {EFFORT_LABEL[effort] ?? effort}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )}
-
-          {entry.provider === "claude" && (
-            <DropdownMenuItem
-              disabled={!fastSupported}
-              onSelect={(e) => {
-                e.preventDefault();
-                if (!fastSupported) return;
-                updateFavourite(index, { fast: !entry.fast });
-              }}
-              data-testid={`slot-${index}-fast`}
-              className="flex items-center justify-between gap-2"
-            >
-              <span className="flex items-center gap-1.5">
-                <Zap aria-hidden className="size-3.5 text-warning" />
-                <span>Fast mode</span>
-              </span>
-              <span className="text-xs text-faint">{entry.fast ? "On" : "Off"}</span>
-            </DropdownMenuItem>
-          )}
-
+          <SavedModelPicker value={entry} onSave={(choice) => saveFavourite(choice, index)} allowFast />
           <DropdownMenuSeparator />
           {index > 0 && (
             <DropdownMenuItem
@@ -285,7 +157,7 @@ function FavouriteEditorRow({
             <span>Remove</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
-      </DropdownMenu>
+      </AsyncDropdownMenu>
     </div>
   );
 }
@@ -297,41 +169,20 @@ function FavouriteEditorRow({
  */
 export function DefaultModelsSettings() {
   const favourites = useFavourites();
-  const store = useSessionStore();
   const keysOf = useShortcutKeycaps();
   const { status } = useAccount();
   const org = useSharedSetupsOrg();
   const [shared, setShared] = useState<boolean | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const allModels = useModels();
-  const claudeModels = useModels("claude");
-  const codexModels = useModels("codex");
-  const providerOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const h of store.harnesses) {
-      map.set(h.id.toLowerCase(), h.name);
-    }
-    if (!map.has("claude")) map.set("claude", "Claude Code");
-    if (!map.has("codex")) map.set("codex", "Codex");
-    for (const m of allModels) {
-      const id = m.harness.toLowerCase();
-      if (!map.has(id)) map.set(id, providerDisplayName(id));
-    }
-    for (const f of favourites) {
-      if (!map.has(f.provider)) map.set(f.provider, providerDisplayName(f.provider));
-    }
-    return [...map.entries()].map(([id, name]) => ({ id, name }));
-  }, [store.harnesses, allModels, favourites]);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [claudeStyle, setClaudeStyle] = useState<ClaudeOutputStyle>("default");
   const [codexPersonality, setCodexPersonality] = useState<CodexPersonality>("pragmatic");
   const reviewModel = useReviewModel();
-  const claudeChoices = claudeModels.length > 0 ? claudeModels : FALLBACK_MODELS.claude;
-  const codexChoices = codexModels.length > 0 ? codexModels : FALLBACK_MODELS.codex;
   const activeReviewLabel = reviewModel
-    ? `${agentLabel(reviewModel.agent, providerOptions)} · ${
-        (reviewModel.agent === "claude" ? claudeChoices : codexChoices).find((m) => m.id === reviewModel.model)?.label ??
+    ? `${agentName(reviewModel.agent)} · ${
+        allModels.find((m) => m.harness.toLowerCase() === reviewModel.agent && m.id === reviewModel.model)?.label ??
         prettyModelId(reviewModel.model)
       }`
     : "Same as default";
@@ -431,53 +282,18 @@ export function DefaultModelsSettings() {
                 </p>
               </div>
               {favourites.length < FAVOURITES_MAX && (
-                <DropdownMenu>
+                <AsyncDropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="secondary" size="xs" className="shrink-0 gap-1" data-testid="add-favourite-button">
                       <Plus aria-hidden className="size-3.5" />
                       <span>Add favourite</span>
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-[14rem]">
+                  <DropdownMenuContent align="end" className="min-w-[17rem] max-w-[22rem]">
                     <DropdownMenuLabel>Add a model</DropdownMenuLabel>
-                    {providerOptions.map((provider) => {
-                      const live = allModels.filter((m) => m.harness.toLowerCase() === provider.id);
-                      const list: readonly SlotModelChoice[] =
-                        live.length > 0
-                          ? live
-                          : provider.id === "claude" || provider.id === "codex"
-                            ? FALLBACK_MODELS[provider.id]
-                            : [];
-                      if (list.length === 0) return null;
-                      return (
-                        <DropdownMenuSub key={provider.id}>
-                          <DropdownMenuSubTrigger>
-                            <AgentMark id={provider.id} decorative brand className="size-3.5 shrink-0" />
-                            <span className="flex-1 truncate">{provider.name}</span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="min-w-[13rem]">
-                            {list.map((m) => (
-                              <DropdownMenuItem
-                                key={m.id}
-                                onSelect={() => {
-                                  addFavourite({
-                                    provider: provider.id,
-                                    model: m.id,
-                                    effort: m.defaultEffort ?? m.efforts[0] ?? null,
-                                    fast: false,
-                                    label: m.label,
-                                  });
-                                }}
-                              >
-                                <span className="truncate">{m.label}</span>
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      );
-                    })}
+                    <SavedModelPicker onSave={saveFavourite} allowFast />
                   </DropdownMenuContent>
-                </DropdownMenu>
+                </AsyncDropdownMenu>
               )}
             </div>
             {favourites.length === 0 ? (
@@ -491,7 +307,6 @@ export function DefaultModelsSettings() {
                   index={index}
                   entry={entry}
                   allModels={allModels}
-                  providerOptions={providerOptions}
                   shortcutText={index < FAVOURITE_SHORTCUT_COUNT ? joinKeycaps(keysOf(FAVOURITE_SHORTCUT_IDS[index])) : ""}
                   dragActive={dragOver === index && dragFrom !== index}
                   onDragStart={(e) => {
@@ -543,7 +358,7 @@ export function DefaultModelsSettings() {
             <RegisteredSetting
               setting="defaultModels.reviewModel"
               control={
-                <DropdownMenu>
+                <AsyncDropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="review-model-trigger">
                       <span className="flex min-w-0 items-center gap-1.5 truncate">
@@ -566,55 +381,12 @@ export function DefaultModelsSettings() {
                       <span className="text-xs text-foreground">Same as default</span>
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    <DropdownMenuLabel>Claude Code</DropdownMenuLabel>
-                    {claudeChoices.map((model) => {
-                      const selected = reviewModel?.agent === "claude" && reviewModel.model === model.id;
-                      return (
-                        <DropdownMenuItem
-                          key={`claude:${model.id}`}
-                          onSelect={() =>
-                            setReviewModel({
-                              agent: "claude",
-                              model: model.id,
-                              effort: model.defaultEffort ?? model.efforts[0] ?? null,
-                            })
-                          }
-                          data-testid={`review-model-option-claude-${model.id}`}
-                          className="flex items-center gap-2 py-1.5"
-                        >
-                          <span className="flex size-3.5 shrink-0 items-center justify-center">
-                            {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="claude" decorative className="size-3" />}
-                          </span>
-                          <span className="text-xs text-foreground">{model.label}</span>
-                        </DropdownMenuItem>
-                      );
-                    })}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuLabel>Codex</DropdownMenuLabel>
-                    {codexChoices.map((model) => {
-                      const selected = reviewModel?.agent === "codex" && reviewModel.model === model.id;
-                      return (
-                        <DropdownMenuItem
-                          key={`codex:${model.id}`}
-                          onSelect={() =>
-                            setReviewModel({
-                              agent: "codex",
-                              model: model.id,
-                              effort: model.defaultEffort ?? model.efforts[0] ?? null,
-                            })
-                          }
-                          data-testid={`review-model-option-codex-${model.id}`}
-                          className="flex items-center gap-2 py-1.5"
-                        >
-                          <span className="flex size-3.5 shrink-0 items-center justify-center">
-                            {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="codex" decorative className="size-3" />}
-                          </span>
-                          <span className="text-xs text-foreground">{model.label}</span>
-                        </DropdownMenuItem>
-                      );
-                    })}
+                    <SavedModelPicker
+                      value={reviewModel ? { provider: reviewModel.agent, model: reviewModel.model, effort: reviewModel.effort ?? null, fast: false } : undefined}
+                      onSave={({ provider, model, effort }) => setReviewModel({ agent: provider, model, effort })}
+                    />
                   </DropdownMenuContent>
-                </DropdownMenu>
+                </AsyncDropdownMenu>
               }
             />
           </div>

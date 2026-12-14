@@ -1,19 +1,18 @@
 import { useState } from "react";
 import { Check, ChevronDown, Pencil, Settings, Sparkles } from "@/icons";
-import { AgentMark } from "@/components/AgentMark";
+import { SavedModelPicker } from "@/components/models/SavedModelPicker";
+import { agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
+  AsyncDropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
-import type { ModelInfo } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { prettyModelId, useModels } from "@/lib/models";
@@ -25,25 +24,6 @@ import {
 } from "@/lib/onDemandReview";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { joinKeycaps } from "@/lib/shortcuts";
-import type { FavouriteAgent } from "@/lib/favouriteModels";
-
-type ModelChoice = Pick<ModelInfo, "id" | "label" | "defaultEffort" | "efforts">;
-
-const FALLBACK_MODELS: Record<FavouriteAgent, readonly ModelChoice[]> = {
-  claude: [
-    { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
-    { id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-    { id: "haiku", label: "Haiku", efforts: [], defaultEffort: null },
-  ],
-  codex: [
-    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
-    { id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-  ],
-};
-
-function agentName(agent: FavouriteAgent): string {
-  return agent === "claude" ? "Claude Code" : "Codex";
-}
 
 /**
  * On-demand Review menu in the Changes panel header (PRO-242, design 05.04):
@@ -61,17 +41,14 @@ export function ReviewMenu({
   const [busy, setBusy] = useState(false);
   const reviewModel = useReviewModel();
   const keysOf = useShortcutKeycaps();
-  const claudeModels = useModels("claude");
-  const codexModels = useModels("codex");
+  const models = useModels();
   const startShortcut = joinKeycaps(keysOf("review.startReview"));
   const fileCount = context.files.length;
   const canStart = !!sessionId && !disabled && !busy && fileCount > 0;
 
-  const claudeChoices = claudeModels.length > 0 ? claudeModels : FALLBACK_MODELS.claude;
-  const codexChoices = codexModels.length > 0 ? codexModels : FALLBACK_MODELS.codex;
   const modelDisplay = reviewModel
     ? `${agentName(reviewModel.agent)} · ${
-        (reviewModel.agent === "claude" ? claudeChoices : codexChoices).find((m) => m.id === reviewModel.model)?.label ??
+        models.find((m) => m.harness.toLowerCase() === reviewModel.agent && m.id === reviewModel.model)?.label ??
         prettyModelId(reviewModel.model)
       }`
     : "Same as default";
@@ -89,7 +66,7 @@ export function ReviewMenu({
   };
 
   return (
-    <DropdownMenu>
+    <AsyncDropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -149,51 +126,10 @@ export function ReviewMenu({
               <span>Same as default</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel>Claude Code</DropdownMenuLabel>
-            {claudeChoices.map((model) => {
-              const selected = reviewModel?.agent === "claude" && reviewModel.model === model.id;
-              return (
-                <DropdownMenuItem
-                  key={`claude:${model.id}`}
-                  onSelect={() =>
-                    setReviewModel({
-                      agent: "claude",
-                      model: model.id,
-                      effort: model.defaultEffort ?? model.efforts[0] ?? null,
-                    })
-                  }
-                  data-testid={`review-model-claude-${model.id}`}
-                >
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="claude" decorative className="size-3" />}
-                  </span>
-                  <span>{model.label}</span>
-                </DropdownMenuItem>
-              );
-            })}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>Codex</DropdownMenuLabel>
-            {codexChoices.map((model) => {
-              const selected = reviewModel?.agent === "codex" && reviewModel.model === model.id;
-              return (
-                <DropdownMenuItem
-                  key={`codex:${model.id}`}
-                  onSelect={() =>
-                    setReviewModel({
-                      agent: "codex",
-                      model: model.id,
-                      effort: model.defaultEffort ?? model.efforts[0] ?? null,
-                    })
-                  }
-                  data-testid={`review-model-codex-${model.id}`}
-                >
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="codex" decorative className="size-3" />}
-                  </span>
-                  <span>{model.label}</span>
-                </DropdownMenuItem>
-              );
-            })}
+            <SavedModelPicker
+              value={reviewModel ? { provider: reviewModel.agent, model: reviewModel.model, effort: reviewModel.effort ?? null, fast: false } : undefined}
+              onSave={({ provider, model, effort }) => setReviewModel({ agent: provider, model, effort })}
+            />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         <DropdownMenuItem
@@ -204,6 +140,6 @@ export function ReviewMenu({
           <span>Review preferences…</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
-    </DropdownMenu>
+    </AsyncDropdownMenu>
   );
 }

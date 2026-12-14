@@ -60,6 +60,19 @@ describe("unified favourites store (P7)", () => {
     expect(getFavourites()).toHaveLength(1);
   });
 
+  it("only promotes the next favourite when removing a pinned default", () => {
+    addFavourite({ provider: "claude", model: "opus" });
+    addFavourite({ provider: "codex", model: "gpt-6-astra" });
+    addFavourite({ provider: "opencode", model: "local/custom" });
+    removeFavourite(0);
+    expect(getPrefs().lastAgentChosen).toBe(false);
+
+    makeDefaultFavourite(0);
+    removeFavourite(0);
+    expect(getPrefs().favouriteModelSlots[0]).toBeNull();
+    expect(getPrefs().favouriteSlots[0]).toMatchObject({ agent: "opencode", model: "local/custom" });
+  });
+
   it("syncs new-chat defaults only when explicitly making or moving a favourite to index 0", () => {
     addFavourite({ provider: "claude", model: "claude-sonnet-4-6", effort: "medium" });
     addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high" });

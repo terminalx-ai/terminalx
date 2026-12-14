@@ -446,6 +446,27 @@ pub struct CodexParseOutput {
     pub outbound_frames: Vec<Value>,
 }
 
+#[derive(Default)]
+struct CodexMessage {
+    text: String,
+    committed: bool,
+}
+
+impl CodexMessage {
+    // Deltas are transient. Persist a separate transcript block for each item,
+    // even when Send now interrupts the turn before item/completed arrives.
+    fn commit(&mut self, id: &str, out: &mut CodexParseOutput) {
+        if self.committed || self.text.trim().is_empty() {
+            return;
+        }
+        self.committed = true;
+        out.events.push(StructuredEvent::AssistantMessage {
+            text: self.text.clone(),
+            block_id: Some(id.to_owned()),
+        });
+    }
+}
+
 /// Pure, unit-testable JSON-RPC protocol machine for `codex app-server`.
 pub struct CodexProtocol {
     session_key: String,
@@ -460,7 +481,7 @@ pub struct CodexProtocol {
     pending_thread_req_id: Option<u64>,
     pending_turn_req_ids: std::collections::HashSet<u64>,
     pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
-    emitted_text: HashMap<String, String>,
+    messages: indexmap::IndexMap<String, CodexMessage>,
     pending_requests: HashMap<String, (Value, String, Value)>,
     initialized: bool,
 }
@@ -487,7 +508,7 @@ impl CodexProtocol {
             pending_thread_req_id: None,
             pending_turn_req_ids: std::collections::HashSet::new(),
             pending_prompt: None,
-            emitted_text: HashMap::new(),
+            messages: indexmap::IndexMap::new(),
             pending_requests: HashMap::new(),
             initialized: false,
         }
@@ -811,6 +832,7 @@ impl CodexProtocol {
                 }));
             }
             "turn/started" => {
+                self.messages.clear();
                 let turn_id = p["turn"]["id"].as_str().map(str::to_owned);
                 self.active_turn_id = turn_id.clone();
                 out.events.push(StructuredEvent::TurnStarted {
@@ -828,10 +850,11 @@ impl CodexProtocol {
                 let item_id = p["itemId"].as_str().unwrap_or("assistant").to_string();
                 let delta = p["delta"].as_str().unwrap_or("");
                 if !delta.is_empty() {
-                    self.emitted_text
-                        .entry(item_id.clone())
-                        .or_default()
-                        .push_str(delta);
+                    let message = self.messages.entry(item_id.clone()).or_default();
+                    if message.committed {
+                        return out;
+                    }
+                    message.text.push_str(delta);
                     out.events.push(StructuredEvent::TokenDelta {
                         text: delta.to_string(),
                         block_id: Some(item_id),
@@ -864,15 +887,21 @@ impl CodexProtocol {
                 if item_type == "agentMessage" && completed {
                     let item_id = item["id"].as_str().unwrap_or("assistant").to_string();
                     let full = item["text"].as_str().unwrap_or("");
-                    let already = self.emitted_text.entry(item_id.clone()).or_default();
-                    let rem = snapshot_remainder(already, full).to_string();
+                    let message = self.messages.entry(item_id.clone()).or_default();
+                    if message.committed {
+                        return out;
+                    }
+                    let rem = snapshot_remainder(&message.text, full);
                     if !rem.is_empty() {
-                        already.push_str(&rem);
                         out.events.push(StructuredEvent::TokenDelta {
-                            text: rem,
-                            block_id: Some(item_id),
+                            text: rem.to_owned(),
+                            block_id: Some(item_id.clone()),
                         });
                     }
+                    if !full.is_empty() {
+                        full.clone_into(&mut message.text);
+                    }
+                    message.commit(&item_id, &mut out);
                 } else if matches!(
                     item_type,
                     "commandExecution"
@@ -920,6 +949,9 @@ impl CodexProtocol {
                 // Tracked on completion or status; no-op if zero.
             }
             "turn/completed" | "turn/aborted" => {
+                for (id, message) in &mut self.messages {
+                    message.commit(id, &mut out);
+                }
                 let status_str = p["turn"]["status"].as_str().unwrap_or("completed");
                 if status_str == "failed" {
                     let err_msg = p["turn"]["error"]["message"]
@@ -951,7 +983,10 @@ impl CodexProtocol {
                     out.events.push(StructuredEvent::TurnCompleted {
                         turn_id: self.active_turn_id.clone(),
                         status,
-                        final_text: None,
+                        // Automation consumes the final answer, not the progress updates.
+                        final_text: self.messages.values().rev()
+                            .find(|message| message.committed)
+                            .map(|message| message.text.clone()),
                         usage,
                     });
                 }
@@ -1784,6 +1819,51 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["threadId"], "th-fresh");
         assert_eq!(interrupt["params"]["turnId"], "turn-7");
+    }
+
+    #[test]
+    fn codex_commits_each_message_once_and_reports_only_the_final_answer() {
+        let mut proto = CodexProtocol::new(&identity_cfg("s", "t", "token", "1", "/tmp"));
+        let mut events = Vec::new();
+        for frame in [
+            json!({"method":"turn/started","params":{"turn":{"id":"t1"}}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"Check"}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"ing."}}),
+            json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a","text":"Checking."}}}),
+            json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a","text":"Checking."}}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"late"}}),
+            json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"b","text":"Verified."}}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"c","delta":"All"}}),
+            json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"c","text":"All done."}}}),
+            json!({"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}}),
+        ] {
+            events.extend(proto.parse_frame(&frame, 0).events);
+        }
+        let messages: Vec<_> = events.iter().filter_map(|event| match event {
+            StructuredEvent::AssistantMessage { block_id: Some(id), text } => Some((id.as_str(), text.as_str())),
+            _ => None,
+        }).collect();
+        assert_eq!(messages, [("a", "Checking."), ("b", "Verified."), ("c", "All done.")]);
+        assert!(matches!(events.last(), Some(StructuredEvent::TurnCompleted {
+            final_text: Some(text), ..
+        }) if text == "All done."));
+    }
+
+    #[test]
+    fn codex_interruption_commits_unfinished_output_before_the_next_turn() {
+        let mut proto = CodexProtocol::new(&identity_cfg("s", "t", "token", "1", "/tmp"));
+        proto.parse_frame(&json!({"method":"turn/started","params":{"turn":{"id":"old"}}}), 0);
+        proto.parse_frame(&json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"So far"}}), 1);
+        let aborted = proto.parse_frame(&json!({"method":"turn/aborted","params":{}}), 2);
+        assert!(matches!(aborted.events.as_slice(), [
+            StructuredEvent::AssistantMessage { text, .. },
+            StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, .. }
+        ] if text == "So far"));
+        proto.parse_frame(&json!({"method":"turn/started","params":{"turn":{"id":"new"}}}), 3);
+        let next = proto.parse_frame(&json!({"method":"turn/completed","params":{}}), 4);
+        assert!(matches!(next.events.as_slice(), [
+            StructuredEvent::TurnCompleted { final_text: None, .. }
+        ]));
     }
 
     #[test]

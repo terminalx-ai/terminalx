@@ -41,6 +41,7 @@ export interface UnifiedModelChoice {
 
 export interface UnifiedModelSource {
   id: string;
+  isDefault?: boolean;
   harness?: string | null;
   label?: string | null;
   efforts?: readonly string[];
@@ -410,7 +411,9 @@ export function buildUnifiedModelChoices(
   for (const model of models) {
     const provider = normalizeProvider(model.harness) ?? currentProvider;
     const modelId = typeof model.id === "string" ? model.id.trim() : "";
-    if (!provider || !modelId) continue;
+    // Some agents (Pi, unconfigured OpenCode, ACP) advertise only their
+    // own Default. An empty id tells the runtime to use that agent's model.
+    if (!provider || (!modelId && !(model.id === "" && model.isDefault))) continue;
     if (allowedProviders && !allowedProviders.has(provider) && provider !== currentProvider) {
       continue;
     }

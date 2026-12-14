@@ -2,16 +2,13 @@ import { useSyncExternalStore } from "react";
 import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { agent } from "@/lib/api";
 import { setDraft } from "@/lib/drafts";
-import { defaultFavouriteSlot, type FavouriteAgent } from "@/lib/favouriteModels";
+import { defaultFavourite } from "@/lib/favourites";
+import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/reviewModel";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
 import { addTab } from "@/lib/sessions";
 import type { ChangedFile } from "@/types/session";
 
-export interface ReviewModelChoice {
-  agent: FavouriteAgent;
-  model: string;
-  effort?: string | null;
-}
+export { normalizeReviewModel, type ReviewModelChoice } from "@/lib/reviewModel";
 
 export interface ReviewPromptContext {
   scopeLabel: string;
@@ -26,17 +23,6 @@ export interface ReviewPromptContext {
 
 const UNCOMMITTED_SCOPE_EVENT = "terminalx:changes-uncommitted-scope";
 
-/** Normalize persisted review model setting into a valid choice or null ("Same as default"). */
-export function normalizeReviewModel(raw: unknown): ReviewModelChoice | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const chosenAgent = record.agent === "claude" || record.agent === "codex" ? record.agent : null;
-  const model = typeof record.model === "string" && record.model.trim() ? record.model.trim() : null;
-  if (!chosenAgent || !model) return null;
-  const effort = typeof record.effort === "string" && record.effort.trim() ? record.effort.trim() : null;
-  return { agent: chosenAgent, model, effort };
-}
-
 export function getReviewModel(): ReviewModelChoice | null {
   return getPrefs().reviewModel;
 }
@@ -50,18 +36,18 @@ export function useReviewModel(): ReviewModelChoice | null {
 }
 
 /** Resolve which agent, model and effort an on-demand review tab should start with. */
-export function resolveReviewModel(): { agent: FavouriteAgent; model: string; effort: string | null } {
+export function resolveReviewModel(): { agent: string; model: string; effort: string | null } {
   const configured = getReviewModel();
   if (configured) {
     return { agent: configured.agent, model: configured.model, effort: configured.effort ?? null };
   }
-  const slot = defaultFavouriteSlot();
+  const slot = defaultFavourite();
   if (slot) {
-    return { agent: slot.agent, model: slot.model, effort: slot.effort ?? null };
+    return { agent: slot.provider, model: slot.model, effort: slot.effort ?? null };
   }
   const prefs = getPrefs();
-  const fallbackAgent: FavouriteAgent = prefs.lastAgent === "codex" ? "codex" : "claude";
-  const model = prefs.lastModel[fallbackAgent] || (fallbackAgent === "codex" ? "gpt-5.4" : "sonnet");
+  const fallbackAgent = prefs.lastAgent || "claude";
+  const model = prefs.lastModel[fallbackAgent] || (fallbackAgent === "codex" ? "gpt-5.4" : fallbackAgent === "claude" ? "sonnet" : "");
   const effort = prefs.lastEffort[fallbackAgent] ?? null;
   return { agent: fallbackAgent, model, effort };
 }

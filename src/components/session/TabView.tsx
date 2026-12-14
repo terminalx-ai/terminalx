@@ -655,10 +655,13 @@ export function TabView({
       setBusyRefused(null);
       setStopped(false);
 
+      // Local structured Codex accepts image input on turn/steer. The
+      // remote steer RPC still accepts only text.
+      const canSteerImages = local && tab.transport === "structuredStdio" && tab.harness === "codex" && backend.caps.images;
       if (
         track === "steer"
         && backend.caps.steer
-        && !images.length
+        && (!images.length || canSteerImages)
         && !files?.length
         && !/^\s*[/!]/.test(text)
         && goalCommand(text) === null
@@ -697,7 +700,7 @@ export function TabView({
 
       await send(text, images, track === "interrupt", files);
     },
-    [backend, tab.id, send, setError],
+    [backend, local, tab.id, tab.harness, tab.transport, send, setError],
   );
 
   const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string }): Promise<boolean> => {

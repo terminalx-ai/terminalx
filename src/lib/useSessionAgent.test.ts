@@ -51,7 +51,7 @@ beforeEach(() => {
     model("gpt-6-astra", "codex", { isDefault: true, efforts: ["low", "medium"], defaultEffort: "medium" }),
     model("gpt-5.6-sol", "codex", { efforts: ["medium", "high"], defaultEffort: "high" }),
   ];
-  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favouriteModelSlots: emptyFavouriteSlots(), favouriteSlots: [] });
+  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favourites: [], favouriteModelSlots: emptyFavouriteSlots(), favouriteSlots: [] });
   resetModelLoadoutsForTest(true);
   closeBypass();
   index.views = {};

@@ -690,10 +690,11 @@
           "type": "string"
         },
         "aiEditor": {
-          "description": "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
+          "description": "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
           "type": "boolean"
         },
         "aiEditorModel": {
+          "description": "Writing model used when you check your text. Only providers whose CLI has a verified no-tools, one-shot mode are offered. Your draft is sent to that provider.",
           "enum": [
             "claude:haiku",
             "claude:sonnet"
@@ -711,7 +712,7 @@
           "type": "integer"
         },
         "autocorrect": {
-          "description": "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",
+          "description": "Underlines misspelled words so you can right-click to fix them. On macOS this also turns on smart quotes, smart dashes and text replacements, which can change code such as --dry-run. Off by default.",
           "type": "boolean"
         },
         "branchSessions": {
@@ -791,6 +792,7 @@
           "type": "string"
         },
         "englishVariant": {
+          "description": "Spelling the AI Editor uses, such as color (US) or colour (UK). Follows your system locale by default.",
           "enum": [
             "system",
             "en-US",
