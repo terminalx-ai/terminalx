@@ -66,6 +66,7 @@
     "test:webkit-session-start": "node scripts/webkit/session-start.mjs",
     "test:webkit-session-menu": "node scripts/webkit/session-menu.mjs",
     "test:webkit-composer-controls": "node scripts/webkit/composer-controls.mjs",
+    "test:webkit-composer-command-chip": "node scripts/webkit/composer-command-chip.mjs",
     "test:webkit-attachment-preview": "node scripts/webkit/attachment-preview.mjs",
     "test:webkit-browser-annotations": "node scripts/webkit/browser-annotations.mjs",
     "test:webkit-revamp-phases": "node scripts/webkit/revamp-phases-1-4.mjs",
