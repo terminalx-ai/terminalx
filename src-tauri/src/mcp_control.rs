@@ -745,7 +745,6 @@ impl ControlService {
                 let root_dir = params
                     .get("root_dir")
                     .or_else(|| params.get("rootDir"))
-                    .or_else(|| params.get("cwd"))
                     .and_then(Value::as_str);
                 let (snap, name) = host
                     .ensure_coordinator_with_root(session_id, tab_id, title, goal, root_dir)
