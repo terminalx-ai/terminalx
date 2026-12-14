@@ -193,6 +193,10 @@ export interface Prefs {
   richComposer: boolean;
   /** The composer's AI Editor button. A draft leaves only when the reader asks. */
   aiEditor: boolean;
+  /** Verified writing model used by the AI Editor. */
+  aiEditorModel: "claude:haiku" | "claude:sonnet";
+  /** Spelling variant the AI Editor uses; "system" follows the OS locale. */
+  englishVariant: "system" | "en-US" | "en-GB";
   /**
    * On a Mac, Option in a terminal is Meta, for the shell's Option-B and
    * Option-F. Off, Option types what the keyboard layout puts on it, such as
@@ -393,6 +397,8 @@ const DEFAULTS: Prefs = {
   longPasteAsAttachment: true,
   richComposer: false,
   aiEditor: true,
+  aiEditorModel: "claude:haiku",
+  englishVariant: "system",
   optionAsMeta: true,
   followUps: "now",
   lastProject: null,
@@ -571,6 +577,8 @@ function load(legacyOnly = false): Prefs {
     prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
     prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
+    prefs.aiEditorModel = prefs.aiEditorModel === "claude:sonnet" ? "claude:sonnet" : "claude:haiku";
+    prefs.englishVariant = prefs.englishVariant === "en-US" || prefs.englishVariant === "en-GB" ? prefs.englishVariant : "system";
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
