@@ -47,6 +47,7 @@ export function OrganizationDeleteBulk({ catalog, snapshot }: { catalog: CloudCa
     setNotice(null);
     const failures: string[] = [];
     const succeeded: string[] = [];
+    const queued = new Map<string, string>();
     for (const org of batch) {
       if (attempt !== lifetime.current) break;
       // Recheck between requests: a refresh, role change or rename can occur
@@ -58,8 +59,9 @@ export function OrganizationDeleteBulk({ catalog, snapshot }: { catalog: CloudCa
         continue;
       }
       try {
-        await catalog.deleteOrganization(org.orgId, org.name);
-        succeeded.push(org.orgId);
+        const result = await catalog.deleteOrganization(org.orgId, org.name);
+        if (result === "pending") queued.set(org.orgId, org.name);
+        else succeeded.push(org.orgId);
       } catch (failure) {
         failures.push(`${org.name}: ${organizationDeletionError(failure)}`);
       }
@@ -69,9 +71,10 @@ export function OrganizationDeleteBulk({ catalog, snapshot }: { catalog: CloudCa
     // review and typed confirmation, never an automatic repeat.
     await catalog.refresh().catch(() => undefined);
     if (attempt !== lifetime.current) return;
-    setNotice(`Deleted ${succeeded.length} of ${batch.length} ${batch.length === 1 ? "organization" : "organizations"}.`);
+    const pending = queued.size ? ` Cloud cleanup pending for ${[...queued.values()].join(", ")}.` : "";
+    setNotice(`Deleted ${succeeded.length} of ${batch.length} ${batch.length === 1 ? "organization" : "organizations"}.${pending}`);
     setErrors(failures);
-    setSelected(batch.filter((org) => !succeeded.includes(org.orgId)).map((org) => org.orgId));
+    setSelected(batch.filter((org) => !succeeded.includes(org.orgId) && !queued.has(org.orgId)).map((org) => org.orgId));
     setTargets(null);
     setTyped({});
     setBusy(false);
@@ -82,7 +85,7 @@ export function OrganizationDeleteBulk({ catalog, snapshot }: { catalog: CloudCa
   if (!eligible.length && !selecting && !notice) return null;
   return <Card style={styles.card}>
     {!selecting ? eligible.length ? <Button label="Select organizations" kind="secondary" onPress={() => { reset(); setSelecting(true); }} /> : null : <>
-      <Text style={{ color: palette.muted }}>Select organizations you own to delete. Personal organizations are protected.</Text>
+      <Text style={{ color: palette.muted }}>Select organizations you own or administer to delete. Personal organizations are protected.</Text>
       {!targets ? <>
         {eligible.map((org) => <Pressable key={org.orgId} accessibilityRole="checkbox" accessibilityLabel={`Select ${org.name}`} accessibilityState={{ checked: selected.includes(org.orgId), disabled: busy }} disabled={busy}
           onPress={() => setSelected((ids) => ids.includes(org.orgId) ? ids.filter((id) => id !== org.orgId) : [...ids, org.orgId])} style={styles.row}>

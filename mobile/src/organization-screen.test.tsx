@@ -63,7 +63,6 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 
 it.each([
-  ["an admin", { ...team, role: "admin" }],
   ["a member", { ...team, role: "member" }],
   ["the owner of a personal organization", { ...team, isPersonal: true }],
 ])("does not offer deletion to %s", async (_who, organization) => {
@@ -121,6 +120,17 @@ it("shows a refusal in the shared words, keeps what was typed, and never retries
   expect(onDeleted).not.toHaveBeenCalled();
 });
 
+it("keeps the admin on the organization screen while cleanup is pending", async () => {
+  const onDeleted = vi.fn();
+  await show(<OrganizationDelete organization={{ ...team, role: "admin" }} remove={async () => "pending" as const} onDeleted={onDeleted} />);
+  await click("Delete organization…");
+  await type(team.name);
+  await click("Delete Test organization permanently");
+  expect(container.textContent).toContain("Cloud cleanup is running");
+  expect(button("Delete organization…")).toBeNull();
+  expect(onDeleted).not.toHaveBeenCalled();
+});
+
 it("words an expired sign-in as the desktop does", async () => {
   const remove = vi.fn(async () => { throw Object.assign(new Error("401"), { code: "invalid_access_token" }); });
   await show(<OrganizationDelete organization={team} remove={remove} onDeleted={vi.fn()} />);
@@ -137,7 +147,7 @@ it("points the owner to the desktop app or the web console while the server does
   expect(container.textContent).toContain("use the TerminalX desktop app or the web console");
   mocks.snapshot = { organizations: [{ organization: { ...team, role: "admin" } }], saved: false, deletesOrganizations: false };
   await show(<OrganizationScreen />);
-  expect(container.textContent).not.toContain("delete this organization");
+  expect(container.textContent).toContain("delete this organization");
 });
 
 it("drops an open confirmation when the organization is renamed or the role changes", async () => {
@@ -149,7 +159,7 @@ it("drops an open confirmation when the organization is renamed or the role chan
   expect(container.querySelector("input")).toBeNull();
   await click("Delete organization…");
   expect(container.querySelector("[data-testid='organization-delete-name']")!.textContent).toBe("Renamed");
-  await show(<OrganizationDelete organization={{ ...team, name: "Renamed", role: "admin" }} remove={remove} onDeleted={vi.fn()} />);
+  await show(<OrganizationDelete organization={{ ...team, name: "Renamed", role: "member" }} remove={remove} onDeleted={vi.fn()} />);
   expect(container.querySelectorAll("button")).toHaveLength(0);
   expect(remove).not.toHaveBeenCalled();
 });

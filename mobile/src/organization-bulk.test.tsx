@@ -67,7 +67,7 @@ it("always shows membership discovery with loading, empty, error and refresh sta
   expect(mocks.catalog.refresh).toHaveBeenCalledTimes(2);
 });
 
-it("lists all memberships but selects only owners of nonpersonal organizations", async () => {
+it("excludes members and personal organizations from selection", async () => {
   mocks.snapshot.organizations.push(...[{ ...alpha, orgId: "member", name: "Member org", role: "member" }, { ...alpha, orgId: "personal", name: "Personal", isPersonal: true }].map((organization) => ({ organization })));
   await show();
   expect(host.textContent).toContain("Member org");
@@ -89,6 +89,15 @@ it("requires each name, sends exact names once and reports bulk success", async 
   expect(mocks.catalog.deleteOrganization.mock.calls).toEqual([["alpha", "Alpha"], ["beta", "Beta"]]);
   expect(host.textContent).toContain("Deleted 2 of 2 organizations.");
   expect(mocks.catalog.refresh).toHaveBeenCalledTimes(2);
+});
+
+it("reports pending cleanup for an admin separately from completed deletions", async () => {
+  mocks.snapshot.organizations[0].organization = { ...alpha, role: "admin" };
+  mocks.catalog.deleteOrganization.mockResolvedValueOnce("pending");
+  await show(); await review(); await type("Alpha", "Alpha"); await type("Beta", "Beta");
+  await click("Delete 2 organizations permanently");
+  expect(host.textContent).toContain("Deleted 1 of 2 organizations. Cloud cleanup pending for Alpha.");
+  expect(button("Review deletion (0)")!.disabled).toBe(true);
 });
 
 it("cancels typed confirmations without sending any deletion", async () => {

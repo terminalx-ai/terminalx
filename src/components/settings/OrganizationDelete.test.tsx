@@ -26,11 +26,21 @@ describe("OrganizationDelete", () => {
     expect(screen.getByText("Personal organizations cannot be deleted.")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
-  it.each(["admin", "member", "unknown"])("offers no deletion to %s", (role) => {
+  it.each(["member", "unknown"])("offers no deletion to %s", (role) => {
     const remove = vi.fn();
     render(<OrganizationDelete organization={{ ...organization, role }} contextRevision="r1" remove={remove} onDeleted={vi.fn()} />);
     expect(screen.queryByRole("button")).toBeNull();
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("lets an admin request cleanup without reporting a completed deletion", async () => {
+    const remove = vi.fn().mockRejectedValue({ code: "organization_delete_pending" });
+    const onDeleted = vi.fn();
+    render(<OrganizationDelete organization={{ ...organization, role: "admin" }} contextRevision="r1" remove={remove} onDeleted={onDeleted} />);
+    open(); typeName(); fireEvent.click(confirm());
+    expect((await screen.findByRole("status")).textContent).toContain("Cloud cleanup");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(onDeleted).not.toHaveBeenCalled();
   });
 
   it("requires the exact named test organization and sends its captured organization/context only once", async () => {

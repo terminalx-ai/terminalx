@@ -222,14 +222,14 @@ export class CloudCatalog {
   }
 
   /**
-   * Delete an organization this person owns (#1292); `confirmationName` is
+   * Delete an organization this person manages (#1292); `confirmationName` is
    * its name as listed. On success it leaves the list at once, and the read
    * that follows removes what the phone kept for its workspaces. A refusal,
    * or an answer that does not confirm it, throws and changes nothing here.
    */
-  async deleteOrganization(orgId: string, confirmationName: string): Promise<void> {
+  async deleteOrganization(orgId: string, confirmationName: string): Promise<void | "pending"> {
     if (this.closed) throw new CloudApiError("account_context_changed", null);
-    await this.options.api.deleteOrganization(orgId, confirmationName);
+    if (await this.options.api.deleteOrganization(orgId, confirmationName) === "pending") return "pending";
     this.removed.add(orgId);
     if (this.closed) return;
     this.organizations = this.organizations.filter((entry) => entry.organization.orgId !== orgId);

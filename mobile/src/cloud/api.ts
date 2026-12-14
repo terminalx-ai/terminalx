@@ -1041,17 +1041,13 @@ export class CloudApi {
   }
 
   /**
-   * Delete an organization (#1292). The server re-checks that this person
-   * owns it, that it is not a personal organization, that nothing still holds
-   * it, and that `confirmationName` is its name exactly; send the
-   * organization's own name, never what was typed. Only an answer naming this
-   * organization as deleted is success: anything else may or may not have
-   * deleted it (`organization_delete_outcome_unknown`).
+   * Send the listed name for the server to recheck with the current role.
+   * Only a matching final response commits removal from the catalog.
    */
-  async deleteOrganization(orgId: string, confirmationName: string): Promise<void> {
+  async deleteOrganization(orgId: string, confirmationName: string): Promise<void | "pending"> {
     let body: unknown;
     try {
-      body = await this.request("POST", `/v1/desktop/orgs/${id(orgId)}/delete`, { confirmationName });
+      body = await this.request("POST", `/v1/desktop/orgs/${id(orgId)}/delete`, { confirmationName, deleteCloudResources: true });
     } catch (error) {
       // As the desktop decodes it: a known refusal, or signed out before sending; anything else may have deleted it.
       // The auth middleware refuses a bad bearer with 401 `unauthorized` before the handler runs (#1349).
@@ -1059,8 +1055,9 @@ export class CloudApi {
       if (error instanceof CloudApiError && (error.code === "account_signed_out" || (ORGANIZATION_DELETION_REFUSALS as readonly string[]).includes(error.code))) throw error;
       throw new CloudApiError("organization_delete_outcome_unknown", error instanceof CloudApiError ? error.status : null);
     }
-    const answer = z.object({ organizationId: z.string(), deleted: z.boolean() }).passthrough().safeParse(body);
-    if (!answer.success || answer.data.organizationId !== orgId || answer.data.deleted !== true) throw new CloudApiError("organization_delete_outcome_unknown", 200);
+    const answer = z.object({ organizationId: z.string(), deleted: z.boolean(), pending: z.boolean().optional() }).passthrough().safeParse(body);
+    if (answer.success && answer.data.organizationId === orgId && !answer.data.deleted && answer.data.pending) return "pending";
+    if (!answer.success || answer.data.organizationId !== orgId || answer.data.deleted !== true || answer.data.pending) throw new CloudApiError("organization_delete_outcome_unknown", 200);
   }
 
   /**

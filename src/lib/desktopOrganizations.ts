@@ -26,7 +26,7 @@ export function organizationRequiresSso(status: AccountStatus, org: Organization
 
 export function desktopOrganizationDeleteReason(status: AccountStatus, org: OrganizationSummary): string | undefined {
   if (org.isPersonal) return "Personal organizations cannot be deleted.";
-  if (org.role !== "owner") return "Only owners can delete organizations.";
+  if (org.role !== "owner" && org.role !== "admin") return "Only owners and admins can delete organizations.";
   if (organizationRequiresSso(status, org)) return "Sign in with SSO before deleting this organization.";
   if (status.state !== "signed-in" || !status.context?.account || !status.context.revision || status.lastError || !org.name.trim()) {
     return "Refresh your account before deleting organizations.";

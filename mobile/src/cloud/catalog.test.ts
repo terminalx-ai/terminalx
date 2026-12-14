@@ -216,6 +216,16 @@ describe("the phone's cloud catalog", () => {
     expect(h.catalog.getSnapshot().deletesOrganizations).toBe(true);
   });
 
+  it("keeps membership and local keys until the server finishes cleanup", async () => {
+    const h = harness();
+    await h.catalog.refresh();
+    h.keep("org-2", "ws-x");
+    Object.assign(h.api, { deleteOrganization: vi.fn(async () => "pending") });
+    await expect(h.catalog.deleteOrganization("org-2", "Beta")).resolves.toBe("pending");
+    expect(h.catalog.getSnapshot().organizations.map((entry) => entry.organization.orgId)).toEqual(["org-1", "org-2"]);
+    expect(h.keys()).not.toEqual([]);
+  });
+
   it("changes nothing when the server refuses the deletion", async () => {
     const h = harness();
     await h.catalog.refresh();
