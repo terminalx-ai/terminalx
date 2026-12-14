@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const storage = vi.hoisted(() => new Map<string, string>());
+/** Keychain keys whose reads fail (a locked or busy keychain). */
+const failingReads = vi.hoisted(() => new Set<string>());
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
     getItem: async (key: string) => storage.get(key) ?? null,
@@ -10,7 +12,10 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 }));
 vi.mock("expo-secure-store", () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
-  getItemAsync: async (key: string) => storage.get(`secure:${key}`) ?? null,
+  getItemAsync: async (key: string) => {
+    if (failingReads.has(key)) throw new Error("keychain read failed");
+    return storage.get(`secure:${key}`) ?? null;
+  },
   setItemAsync: async (key: string, value: string) => void storage.set(`secure:${key}`, value),
   deleteItemAsync: async (key: string) => void storage.delete(`secure:${key}`),
 }));
@@ -33,7 +38,10 @@ const credential = { v: 1 as const, deviceToken: "token" };
 const future = { id: "host-future", label: "From a newer version", transport: "quic" };
 const stored = () => JSON.parse(storage.get(HOSTS_KEY) ?? "[]") as unknown[];
 
-beforeEach(() => storage.clear());
+beforeEach(() => {
+  storage.clear();
+  failingReads.clear();
+});
 
 describe("the phone's paired computers", () => {
   it("one unreadable host does not hide the others", async () => {
@@ -99,6 +107,17 @@ describe("a paired computer's stored credential", () => {
     await expect(readHostCredential("host-a")).resolves.toBeNull();
     const aside = [...storage.entries()].filter(([key]) => key.startsWith(`${credentialKey}.`)).map(([key, value]) => [key.startsWith("secure:"), value]);
     expect(aside).toEqual([[true, "{not json"]]);
+  });
+
+  it("never writes over a kept copy whose read failed", async () => {
+    const slot = "terminalx.mobile-relay.credentials.host-a.unreadable";
+    storage.set(`secure:${slot}`, "{kept earlier");
+    failingReads.add(slot);
+    storage.set(credentialKey, "{damaged again");
+    await expect(readHostCredential("host-a")).resolves.toBeNull();
+    expect(storage.get(`secure:${slot}`)).toBe("{kept earlier");
+    // The new damaged copy goes to a slot that read as free instead.
+    expect([...storage.entries()].filter(([, value]) => value === "{damaged again").map(([key]) => key)).toContain(`secure:${slot}.1`);
   });
 
   it("still reads a good credential", async () => {

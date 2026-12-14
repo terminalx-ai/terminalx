@@ -67,21 +67,25 @@ const asideKey = (base: string, slot: number, separator: string) => slot === 0 ?
 /**
  * Keep a damaged stored value aside before it is written over. Each distinct
  * value is kept once; when every slot is taken, the first stays and the
- * oldest of the later ones makes room for the newest.
+ * oldest of the later ones makes room for the newest. A slot whose read
+ * fails counts as taken and is never written over: nothing moves while any
+ * slot cannot be read.
  */
 async function keepAside(store: { get: (key: string) => Promise<string | null>; set: (key: string, value: string) => Promise<void> }, base: string, separator: string, raw: string): Promise<void> {
   const keys = Array.from({ length: ASIDE_SLOTS }, (_, slot) => asideKey(base, slot, separator));
-  const kept = await Promise.all(keys.map((key) => store.get(key)));
+  const unknown = Symbol("unreadable");
+  const kept = await Promise.all(keys.map((key) => store.get(key).catch(() => unknown)));
   if (kept.includes(raw)) return;
-  const free = kept.findIndex((value) => !value);
+  const free = kept.findIndex((value) => value !== unknown && !value);
   if (free >= 0) return store.set(keys[free], raw);
+  if (kept.includes(unknown)) return;
   for (let slot = 1; slot < ASIDE_SLOTS - 1; slot++) await store.set(keys[slot], kept[slot + 1] as string);
   await store.set(keys[ASIDE_SLOTS - 1], raw);
 }
 
 const asyncStorageAside = { get: (key: string) => AsyncStorage.getItem(key), set: (key: string, value: string) => AsyncStorage.setItem(key, value) };
 const secureStoreAside = {
-  get: (key: string) => SecureStore.getItemAsync(key, OPTIONS).catch(() => null),
+  get: (key: string) => SecureStore.getItemAsync(key, OPTIONS),
   set: (key: string, value: string) => SecureStore.setItemAsync(key, value, OPTIONS),
 };
 

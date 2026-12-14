@@ -17,6 +17,8 @@ const SCANNED = ["src", "app", "modules"];
 const PATTERNS: Record<string, RegExp> = {
   // A call, or the global passed as a default (`?? fetch`, `= fetch`); `typeof fetch` types are not uses.
   fetch: /(?<![\w.$])fetch\s*\(|(?:\?\?|=)\s*fetch(?![\w$])/g,
+  // Through an object: `globalThis.fetch(`, `window.fetch(`, `self["fetch"](`, `x?.fetch(`.
+  memberFetch: /\.\s*fetch\s*\(|\[\s*["'`]fetch["'`]\s*\]/g,
   webSocket: /new\s+WebSocket\s*\(/g,
   xhr: /\bXMLHttpRequest\b/g,
   eventSource: /\bnew\s+EventSource\b/g,
@@ -50,6 +52,13 @@ const VETTED: Record<string, Partial<Record<keyof typeof PATTERNS, number>>> = {
   "src/ui/LinkedText.tsx": { http: 2 },
 };
 
+/** The exact cleartext URL text each vetted file may hold: a changed URL fails as surely as a new one. */
+const CLEARTEXT_URLS: Record<string, string[]> = {
+  "src/transport/direct-endpoints.ts": ["ws://127.0.0.1:0"],
+  "src/ui/LinkedText.tsx": ["http://www....", "http://${label.toLowerCase("],
+};
+const CLEARTEXT_URL = /\b(?:ws|http):\/\/[^\s"'`)]*/gi;
+
 function sourceFiles(directory: string): string[] {
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -76,5 +85,20 @@ function networkUses(): Record<string, Partial<Record<keyof typeof PATTERNS, num
 describe("S-46: no raw network call or cleartext URL outside the reviewed modules", () => {
   it("every fetch, WebSocket, XMLHttpRequest, EventSource, http:// and ws:// in the app is one reviewed for cleartext", () => {
     expect(networkUses()).toEqual(VETTED);
+  });
+
+  it("each cleartext URL in a vetted file is the one reviewed", () => {
+    const found: Record<string, string[]> = {};
+    for (const file of SCANNED.flatMap((directory) => sourceFiles(path.join(mobileRoot, directory)))) {
+      const urls = fs.readFileSync(file, "utf8").match(CLEARTEXT_URL);
+      if (urls) found[path.relative(mobileRoot, file).split(path.sep).join("/")] = urls;
+    }
+    expect(found).toEqual(CLEARTEXT_URLS);
+  });
+
+  it("a fetch through an object is caught", () => {
+    for (const call of ["globalThis.fetch(url)", "window.fetch (url)", "self[\"fetch\"](url)", "api?.fetch(url)"]) {
+      expect(call.match(PATTERNS.memberFetch)?.length, call).toBe(1);
+    }
   });
 });
