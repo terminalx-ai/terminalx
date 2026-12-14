@@ -1040,3 +1040,77 @@ it("renders all 6 Science plugins with periodic-table logos, Antigravity tabs, U
     { projectPath: "/repo" },
   );
 }, 15_000);
+
+it("renders all 5 remaining Marketplace shelves with brand logos, See more expansion, official Spacefast SKILL.md modal, and UI Plugins", async () => {
+  list.mockResolvedValue([]);
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+
+  // All 5 remaining shelf headings render cleanly.
+  expect(screen.getByRole("heading", { name: "Productivity & Project Management", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Cloud Hosting & Deployment", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Developer Tools", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Business", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "More Plugins", level: 2 })).toBeTruthy();
+
+  // Productivity shelf shows 6 preview items + "See 5 more" -> reveals Linear, Notion, Trello.
+  expect(screen.getByRole("button", { name: "See 5 more" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "See 5 more" }));
+  expect(screen.getByText("Linear")).toBeTruthy();
+  expect(screen.getByText("Notion")).toBeTruthy();
+  expect(screen.getByText("Trello")).toBeTruthy();
+
+  // Cloud Hosting shelf shows 6 preview items + "See 1 more" -> reveals WordPress.
+  expect(screen.getByRole("button", { name: "See 1 more" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "See 1 more" }));
+  expect(screen.getByText("WordPress")).toBeTruthy();
+
+  // Brand logos render for newly added shelves (e.g. Any.do, Spacefast, Arize AX, Bigin, CAD and Simulation).
+  expect(document.querySelector('[data-plugin-logo="any-do"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="spacefast"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="arize-ax"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="bigin"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="cad-and-simulation"]')).toBeTruthy();
+
+  // Spacefast detail page exposes all 13 official commands and opens official SKILL.md modal on click.
+  fireEvent.click(screen.getByRole("button", { name: /^Spacefast/ }));
+  const sfDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(sfDetail).getByText("1.2.0")).toBeTruthy();
+  expect(within(sfDetail).getByText("Developer")).toBeTruthy();
+  fireEvent.click(within(sfDetail).getByRole("button", { name: /^\/build-website/ }));
+  const sfModal = screen.getByTestId("plugin-command-modal");
+  expect(within(sfModal).getByRole("heading", { name: "/build-website" })).toBeTruthy();
+  expect(within(sfModal).getByText(/Create and publish a new Spacefast website/)).toBeTruthy();
+  fireEvent.click(within(sfModal).getByRole("button", { name: "Close command details" }));
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+
+  // CAD and Simulation exposes Overview, Skills, MCP, and UI Plugins (3D CAD Viewer).
+  fireEvent.click(within(sfDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^CAD and Simulation/ }));
+  const cadDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(cadDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "UI Plugins",
+  ]);
+  expect(within(cadDetail).getByText("3D CAD Viewer")).toBeTruthy();
+  fireEvent.click(within(cadDetail).getByRole("button", { name: /^\/cad-parametric/ }));
+  const cadModal = screen.getByTestId("plugin-command-modal");
+  expect(within(cadModal).getByText("Parametric 3D CAD")).toBeTruthy();
+  fireEvent.click(within(cadModal).getByRole("button", { name: "Close command details" }));
+
+  // Parallel (MCP-only) shows only Overview + MCP tabs (no fake Skills tab) and full Overview README.
+  fireEvent.click(within(cadDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /See 27 more/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Parallel/ }));
+  const parallelDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(parallelDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "MCP",
+  ]);
+  expect(within(parallelDetail).getByText("Parallel for Antigravity")).toBeTruthy();
+  expect(within(parallelDetail).getByText("Install from a local checkout")).toBeTruthy();
+}, 15_000);

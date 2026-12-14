@@ -59,6 +59,7 @@ import {
   CONTEXT_TOKEN_BUDGET,
   DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
   FEATURED,
+  GOOGLE_WORKSPACE_PLUGIN_NAMES,
   SCIENCE_PLUGIN_NAMES,
   getPrimaryPluginCommand,
   resolvePluginDetail,
@@ -1593,7 +1594,7 @@ function PluginCard({
         className="flex min-w-0 flex-1 items-center gap-3.5 rounded-lg py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <span className={cn("flex size-10 shrink-0 items-center justify-center", disabled && "opacity-50")}>
-          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-8" />
+          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-9" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -1676,7 +1677,8 @@ function CatalogSection({
           onClick={onToggle}
           className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
-          {expanded ? "See less" : `See ${hidden} more`}
+          <span aria-hidden className="text-sm leading-none">{expanded ? "−" : "+"}</span>
+          <span>{expanded ? "See less" : `See ${hidden} more`}</span>
         </button>
       )}
     </section>
@@ -2509,7 +2511,8 @@ function PluginDetailPage({
   const hasPermissionsTab =
     !!detail.auth || item.name === "gemini-api" || (added && (hasMcpTab || detail.apiKeys.length > 0));
   const showDeveloper =
-    (BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(item.name) || DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(item.name)) &&
+    !GOOGLE_WORKSPACE_PLUGIN_NAMES.has(item.name) &&
+    !SCIENCE_PLUGIN_NAMES.has(item.name) &&
     !!detail.developer;
   const skillPctNum = (detail.skillTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const rulePctNum = (detail.ruleTokens / CONTEXT_TOKEN_BUDGET) * 100;
@@ -2621,7 +2624,7 @@ function PluginDetailPage({
               className={cn(
                 "rounded-full px-3.5 py-1.5 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 subTab === tab
-                  ? "bg-selected/70 text-foreground shadow-[inset_0_0_0_1px_var(--ring)]"
+                  ? "bg-veil-raised text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -2651,21 +2654,21 @@ function PluginDetailPage({
                         <h3 className="text-base font-semibold text-foreground">{sec.heading}</h3>
                         {sec.variant === "warning" ? (
                           <div className="mt-2.5 rounded-lg border border-warning/35 bg-warning/10 px-4 py-3 text-sm leading-relaxed text-foreground/95">
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : sec.variant === "tip" ? (
                           <div className="mt-2.5 border-l-2 border-add pl-4 py-1 text-sm leading-relaxed text-foreground/90">
                             <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-add">TIP</p>
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : sec.variant === "note" ? (
                           <div className="mt-2.5 border-l-2 border-accent pl-4 py-1 text-sm leading-relaxed text-foreground/90">
                             <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-accent">NOTE</p>
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : (
                           <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         )}
                       </section>
