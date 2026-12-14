@@ -109,7 +109,7 @@ export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   }
 
   if (running) return "running";
-  if (tabs.some(tabUnread)) return "unread";
+  if (visibleSessionTabs(session).some(tabUnread)) return "unread";
   return "idle";
 }
 
@@ -244,7 +244,7 @@ function chatRow(session: SessionSummary): ChatRow {
   const title = session.title?.trim() || (visibleTabs[first] ? conversationLabel(visibleTabs[first], visibleTabs) : "Untitled chat");
   const named = rowName(session, title);
   const liveStatus = liveStatusOf(session);
-  const unread = session.tabs.some(tabUnread);
+  const unread = visibleTabs.some(tabUnread);
   return {
     key: session.id,
     session,

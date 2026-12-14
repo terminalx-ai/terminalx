@@ -468,4 +468,30 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
     // Explicitly viewing a swarm worker tab keeps that active tab visible in the strip.
     expect(branchChats(swarmed, { selectedTabId: "w1" }).map((t) => t.id)).toEqual(["coord", "w1"]);
   });
+
+  it("does not keep a read swarm session unread when hidden swarm worker tabs are completed", () => {
+    const readSwarm = session("s-swarm-read", {
+      title: "/swarm start analysing bots",
+      tabs: [
+        { id: "coord", title: "Start analysing bots", harness: "antigravity", status: "idle" },
+        { id: "w1", title: "@t3-orca-ux", harness: "claude", status: "completed", swarmWorker: "t3-orca-ux" },
+        { id: "w2", title: "@bots-mobile-v2", harness: "codex", status: "completed" },
+      ],
+    });
+    const row = one(readSwarm);
+    expect(row.unread).toBe(false);
+    expect(row.liveStatus).toBe("idle");
+    expect(liveStatusOf(readSwarm)).toBe("idle");
+
+    // When the coordinator tab itself is unread, the session is still unread.
+    const unreadSwarm = session("s-swarm-unread", {
+      title: "/swarm start analysing bots",
+      tabs: [
+        { id: "coord", title: "Start analysing bots", harness: "antigravity", status: "completed" },
+        { id: "w1", title: "@t3-orca-ux", harness: "claude", status: "completed", swarmWorker: "t3-orca-ux" },
+      ],
+    });
+    expect(one(unreadSwarm).unread).toBe(true);
+    expect(liveStatusOf(unreadSwarm)).toBe("unread");
+  });
 });

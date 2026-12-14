@@ -145,4 +145,33 @@ describe("shared menu and popover viewport clamping & scrolling", () => {
     const appCss = readFileSync(resolve(process.cwd(), "src/styles/app.css"), "utf8");
     expect(appCss).toMatch(/@utility scrollbar-thin\s*\{\s*scrollbar-width:\s*auto;\s*\}/);
   });
+
+  it("keeps right-aligned submenu trigger values flush beside the chevron without double ml-auto splitting", () => {
+    render(
+      <DropdownMenu open>
+        <DropdownMenuTrigger asChild>
+          <button type="button">Open</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-testid="model-row">
+              <span>Model</span>
+              <span className="ml-auto pl-3 text-xs text-faint">GPT-6.2 Astra</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem>GPT-6.2 Astra</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const trigger = screen.getByTestId("model-row");
+    const wrapper = trigger.firstElementChild as HTMLElement;
+    const chevron = trigger.lastElementChild as SVGElement;
+    expect(wrapper.tagName).toBe("SPAN");
+    expect(wrapper.className).toContain("flex-1");
+    expect(chevron.tagName.toLowerCase()).toBe("svg");
+    expect(chevron.getAttribute("class") ?? "").not.toContain("ml-auto");
+  });
 });

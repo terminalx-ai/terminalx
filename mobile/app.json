@@ -2,7 +2,7 @@
   "expo": {
     "name": "TerminalX",
     "slug": "terminalx-mobile",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "terminalx",
@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.terminalx.next.mobile",
-      "buildNumber": "10",
+      "buildNumber": "11",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": true,
         "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair.",
@@ -42,7 +42,7 @@
     },
     "android": {
       "package": "com.terminalx.next.mobile",
-      "versionCode": 10,
+      "versionCode": 11,
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

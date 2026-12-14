@@ -109,7 +109,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
               <DropdownMenuSeparator />
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="agent-menu-more">
-                  <span className="text-muted-foreground">More agents</span>
+                  <span className="flex-1 text-muted-foreground">More agents</span>
                   <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="min-w-[14rem]">
@@ -126,7 +126,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <span>Account</span>
+                <span className="flex-1">Account</span>
                 <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{account.label}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[14rem]">
@@ -141,8 +141,8 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <span>Model</span>
-                <span className="ml-auto max-w-[10rem] truncate pl-3 text-2xs text-faint">{modelText}</span>
+                <span className="flex-1">Model</span>
+                <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{modelText}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[12rem]">
                 <DropdownMenuRadioGroup value={modelId} onValueChange={selectModel}>
@@ -184,8 +184,8 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <span>Permissions</span>
-                <span className="ml-auto pl-3 text-2xs text-faint">{permission?.label ?? mode}</span>
+                <span className="flex-1">Permissions</span>
+                <span className="ml-auto pl-3 text-xs text-faint">{permission?.label ?? mode}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[14rem]">{permissions}</DropdownMenuSubContent>
             </DropdownMenuSub>
