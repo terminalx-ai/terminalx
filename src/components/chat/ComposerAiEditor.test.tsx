@@ -25,7 +25,7 @@ describe("ComposerAiEditor", () => {
     const diff = await screen.findByTestId("ai-editor-diff");
     expect([...diff.querySelectorAll("del")].map((part) => part.textContent)).toEqual(["fix", "teh"]);
     expect([...diff.querySelectorAll("ins")].map((part) => part.textContent)).toEqual(["Fix", "the"]);
-    expect(screen.getByText("2 suggestions")).toBeTruthy();
+    expect(screen.getByText(/2 suggestions/)).toBeTruthy();
     expect(onApply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("ai-editor-apply"));
     expect(onApply).toHaveBeenCalledWith("Fix the prompt");
@@ -82,5 +82,64 @@ describe("ComposerAiEditor", () => {
     fireEvent.click(screen.getByTestId("ai-editor-run"));
     expect(backend.run).toHaveBeenCalledWith({ kind: "translate", language: "Spanish" }, "fix teh prompt", expect.any(String));
     expect(await screen.findByText("Corrige el prompt")).toBeTruthy();
+  });
+
+  it("never auto-checks on open, focuses Check my text initially, and shows model and provider", async () => {
+    const { backend } = setup(async () => "Fix the prompt");
+    expect(backend.run).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId("ai-editor-run"));
+    });
+    expect(screen.getByTestId("ai-editor-panel").textContent).toContain("Claude Haiku");
+  });
+
+  it("supports per-change accept/reject, Accept all, and screen-reader added/removed labels", async () => {
+    const { onApply } = setup(async () => "Fix the prompt", "fix teh prompt");
+    fireEvent.click(screen.getByTestId("ai-editor-run"));
+    const diff = await screen.findByTestId("ai-editor-diff");
+    // Screen readers hear added/removed, not colour-only
+    expect(diff.textContent).toContain("removed");
+    expect(diff.textContent).toContain("added");
+
+    // Reject the first change ("fix" -> "Fix"), keep the second ("teh" -> "the")
+    fireEvent.click(screen.getByTestId("ai-editor-reject-0"));
+    fireEvent.click(screen.getByTestId("ai-editor-apply"));
+    expect(onApply).toHaveBeenCalledWith("fix the prompt");
+
+    // Accept all restores full edit
+    fireEvent.click(screen.getByTestId("ai-editor-accept-all"));
+    fireEvent.click(screen.getByTestId("ai-editor-apply"));
+    expect(onApply).toHaveBeenLastCalledWith("Fix the prompt");
+  });
+
+  it("edits only the active selection when selection is provided", async () => {
+    const backend: AiEditorBackend = { run: vi.fn(async () => "the prompt"), cancel: vi.fn(), modelLabel: "Claude Haiku", providerName: "Anthropic (via Claude Code)" };
+    const onApply = vi.fn();
+    render(
+      <ComposerAiEditor
+        draft="please fix teh prompt now"
+        selection={{ start: 11, end: 21, text: "teh prompt" }}
+        backend={backend}
+        disabled={false}
+        reason={null}
+        open
+        onOpenChange={vi.fn()}
+        onApply={onApply}
+        onApplyAndSend={vi.fn()}
+        canSend
+      />,
+    );
+    expect(screen.getByTestId("ai-editor-panel").textContent).toContain("Selected text");
+    fireEvent.click(screen.getByTestId("ai-editor-run"));
+    expect(backend.run).toHaveBeenCalledWith({ kind: "fix" }, "teh prompt", expect.any(String));
+    fireEvent.click(await screen.findByTestId("ai-editor-apply"));
+    expect(onApply).toHaveBeenCalledWith("please fix the prompt now", { start: 11, end: 21, replacement: "the prompt" });
+  });
+
+  it("shows a Retry button when checking fails", async () => {
+    setup(() => Promise.reject("Sign in to Claude Code to use the AI Editor."));
+    fireEvent.click(screen.getByTestId("ai-editor-run"));
+    expect(await screen.findByText(/Sign in to Claude Code/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 });
