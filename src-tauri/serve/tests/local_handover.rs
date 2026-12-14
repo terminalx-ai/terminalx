@@ -51,18 +51,11 @@ fn closed(events: &[Value]) -> bool {
     events.iter().any(|event| event.to_string().contains("Session closed"))
 }
 
-/// #818: a native connection cannot transfer, even between turns. Refusing
-/// first must leave it running; approving its stop must then allow the real
-/// runtime exec, without disturbing an ordinary PTY agent beside it.
-#[test]
-fn approved_native_codex_stop_allows_handover_after_a_refusal() {
+fn install_fake_codex(world: &AgentWorld) {
     use std::os::unix::fs::PermissionsExt;
-    extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
-    let alive = |pid: u32| unsafe { kill(pid as i32, 0) == 0 };
-    let world = AgentWorld::new();
     let codex = world.bin.join("codex");
     std::fs::write(&codex, r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 if '--version' in sys.argv:
     print('codex-cli 0.166.0')
     sys.exit(0)
@@ -80,6 +73,9 @@ for line in sys.stdin:
             f.write(str(os.getpid()))
         emit({'id': ident, 'result': {'turn': {'id': 'turn'}}})
         emit({'method': 'turn/started', 'params': {'threadId': 'native-thread', 'turn': {'id': 'turn'}}})
+        deadline = time.monotonic() + 45
+        while os.path.exists('hold-turn') and time.monotonic() < deadline:
+            time.sleep(0.02)
         emit({'method': 'turn/completed', 'params': {'threadId': 'native-thread', 'turn': {'id': 'turn', 'status': 'completed'}}})
 "#).unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -90,6 +86,59 @@ for line in sys.stdin:
     for name in ["codex", "claude"] {
         std::os::unix::fs::symlink(world.bin.join(name), local_bin.join(name)).unwrap();
     }
+}
+
+/// A structured chat has no PTY or tab child PID. Its provider connection
+/// must stay with the old runtime until the current turn finishes.
+#[test]
+fn structured_codex_finishes_across_relaunch_before_runtime_handover() {
+    let world = AgentWorld::new();
+    install_fake_codex(&world);
+    let binary = installed(&world);
+    let mut command = world.command();
+    command.env("SHELL", "/bin/sh");
+    let serve = Serve::start(command, &world.data);
+    let attached = serve.control("runtime.attach", json!({"protocol": 1}));
+    let session = serve.control("runtime.session.create", json!({"req": {
+        "projectPath": world.project, "useWorktree": false, "onMain": true,
+        "tab": {"harness":"codex", "transport":"structuredStdio", "permissionMode":"bypassPermissions", "model":"gpt-6-astra"}
+    }}));
+    let tab = session["tabs"][0]["id"].as_str().unwrap();
+    let hold = world.project.join("hold-turn");
+    std::fs::write(&hold, b"").unwrap();
+    serve.control("send", json!({"target": tab, "text":"finish after relaunch"}));
+    wait_until("structured Codex working", || world.project.join("native.pid").exists().then_some(()));
+
+    let params = json!({"epoch": attached["epoch"], "binary": binary});
+    let plan = serve.control("runtime.handover.plan", params.clone());
+    // Even a stale plan made before this turn began must not cut it short.
+    let reply = serve.try_control("runtime.handover", params);
+    assert_eq!(reply["error"]["code"], "handover_unadoptable", "{plan} {reply}");
+    assert_eq!(plan["unadoptable"], json!([{
+        "kind":"turn", "sessionId":session["id"], "tabId":tab, "harness":"codex"
+    }]));
+    serve.control("runtime.detach", attached.clone());
+    let reattached = serve.control("runtime.attach", json!({"protocol": 1}));
+    assert_eq!(reattached["epoch"], attached["epoch"]);
+    std::fs::remove_file(hold).unwrap();
+    serve.wait_events(tab, "the original turn finishing", |events| count(events, "turn_completed") == 1);
+
+    hand_over(&serve, &binary);
+    let events = serve.events(tab);
+    assert_eq!(count(&events, "user_message"), 1);
+    assert_eq!(count(&events, "turn_completed"), 1);
+    assert_eq!(count(&events, "recovery"), 0);
+}
+
+/// #818: a native connection cannot transfer, even between turns. Refusing
+/// first must leave it running; approving its stop must then allow the real
+/// runtime exec, without disturbing an ordinary PTY agent beside it.
+#[test]
+fn approved_native_codex_stop_allows_handover_after_a_refusal() {
+    extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+    let alive = |pid: u32| unsafe { kill(pid as i32, 0) == 0 };
+    let world = AgentWorld::new();
+    install_fake_codex(&world);
     let binary = installed(&world);
     let mut command = world.command();
     command.env("SHELL", "/bin/sh");

@@ -50,7 +50,7 @@ export type UpdateState =
   | { kind: "installing"; version: string; pct: number }
   | { kind: "error"; message: string };
 
-/** Update now stops what was listed; Update when they're done waits for it, by itself. */
+/** Only the explicit stop choice allows the update to interrupt listed work. */
 export type UpdateChoice = "now" | "whenDone";
 
 export interface UpdateFailure {
@@ -668,9 +668,10 @@ export async function maybeInstallWhenIdle(): Promise<boolean> {
     });
     if (!admitted(generation) || state.kind !== "available" || state.update !== update) return false;
     if (!getPrefs().restartToUpdateWhenIdle || !isAppIdleForUpdate()) return false;
-    if (reading && reading.work.length > 0) return false;
+    // During reconnection the window can be empty while agents are working.
+    if (!reading || reading.work.length > 0) return false;
     emit({ kind: "installing", version: update.version, pct: 0 });
-    await install(update, reading && { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
+    await install(update, { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
     return true;
   } finally {
     idleInstallPending = false;

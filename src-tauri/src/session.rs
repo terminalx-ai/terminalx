@@ -5356,7 +5356,8 @@ impl SessionManager {
         let mut roots = Vec::new();
         for tab in tabs {
             let tab = tab.lock().unwrap();
-            if tab.turn_open || !tab.pending.is_empty() || !tab.queued.is_empty() || tab.stop_in_flight || tab.restart_claim.is_some() { return None; }
+            if tab.turn_open || !tab.pending.is_empty() || !tab.queued.is_empty() || tab.stop_in_flight || tab.restart_claim.is_some()
+                || tab.structured_work().is_some() { return None; }
             match &tab.engine {
                 Engine::Cli(cli) => {
                     if cli.by_hand.is_some() || !cli.ready.settled() || cli.awaiting_delivery.is_some() || cli.resend_after_abort.is_some() || !cli.held.is_empty() {
