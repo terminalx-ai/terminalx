@@ -52,6 +52,8 @@ export interface SwarmHoneycombGraphProps {
   threads?: readonly SwarmGoalThread[];
   tasks?: readonly SwarmPlanTask[];
   overview?: SwarmOverview | null;
+  /** When true, derive visible workers and done progress strictly from `messages` up to the current replay point. */
+  isReplaying?: boolean;
   selectedWorker?: string | null;
   onSelectWorker?: (worker: SwarmWorker) => void;
   className?: string;
@@ -406,12 +408,41 @@ function buildHiveClusterCells(
   threads: readonly SwarmGoalThread[] | undefined,
   tasks: readonly SwarmPlanTask[] | undefined,
   overview: SwarmOverview | null | undefined,
+  messages: readonly SwarmMessage[] = [],
+  isReplaying = false,
 ): { cells: HiveClusterCell[]; viewBox: string } {
   const hexR = 72;
   const workerByHandle = new Map(workers.map((w) => [normalizeHandle(w.name), w]));
   const coordinator =
     workers.find((w) => normalizeHandle(w.name) === "coordinator") ?? workers[0] ?? null;
   const nonCoordWorkers = workers.filter((w) => w !== coordinator);
+
+  // During replay, only workers that have appeared (posted or been mentioned) up to this point are shown,
+  // and tasks count as done once an owner has posted a [done] report in the replayed slice.
+  const seenHandles = new Set<string>(["coordinator"]);
+  const doneHandles = new Set<string>();
+  if (isReplaying) {
+    for (const msg of messages) {
+      const sender = normalizeHandle(msg.sender);
+      if (sender) {
+        seenHandles.add(sender);
+        if (/\[done\]/i.test(msg.text)) doneHandles.add(sender);
+      }
+      for (const m of getMessageMentions(msg)) {
+        if (m === "all") {
+          for (const w of nonCoordWorkers) seenHandles.add(normalizeHandle(w.name));
+        } else {
+          seenHandles.add(m);
+        }
+      }
+    }
+  }
+  const isWorkerVisible = (w: SwarmWorker) =>
+    !isReplaying || seenHandles.has(normalizeHandle(w.name));
+  const isTaskDoneNow = (t: { state?: string; owners: readonly string[] }) =>
+    isReplaying
+      ? t.owners.some((o) => doneHandles.has(normalizeHandle(o)))
+      : t.state === "done";
 
   const overviewTasks = overview?.tasks ?? [];
   const overviewThreads = overview?.threads ?? [];
@@ -433,7 +464,7 @@ function buildHiveClusterCells(
       const thTasks = th.tasks
         .map((id) => taskMap.get(id))
         .filter((t): t is NonNullable<typeof t> => Boolean(t));
-      const done = thTasks.filter((t) => t.state === "done").length;
+      const done = thTasks.filter((t) => isTaskDoneNow(t)).length;
       const total = thTasks.length;
       const ownerSet = new Set<string>();
       for (const t of thTasks) {
@@ -450,7 +481,9 @@ function buildHiveClusterCells(
         title: th.title,
         done,
         total,
-        workers: [...ownerSet].map((h) => workerByHandle.get(h)!),
+        workers: [...ownerSet]
+          .map((h) => workerByHandle.get(h)!)
+          .filter(isWorkerVisible),
       });
     }
 
@@ -459,15 +492,16 @@ function buildHiveClusterCells(
       (w) => !assignedHandles.has(normalizeHandle(w.name)),
     );
     if (remaining.length > 0) {
-      const retiredCount = remaining.filter(
-        (w) => w.state === "killed" || w.state === "stopped",
-      ).length;
+      const visibleRemaining = remaining.filter(isWorkerVisible);
+      const retiredCount = isReplaying
+        ? visibleRemaining.filter((w) => doneHandles.has(normalizeHandle(w.name))).length
+        : remaining.filter((w) => w.state === "killed" || w.state === "stopped").length;
       workstreams.push({
         id: "other",
         title: "Other",
         done: retiredCount,
         total: remaining.length,
-        workers: remaining,
+        workers: visibleRemaining,
       });
     }
   } else if (threads && threads.length > 0) {
@@ -507,8 +541,10 @@ function buildHiveClusterCells(
     overviewTasks.length > 0 ? overviewTasks.length : (tasks?.length ?? 0);
   const doneTasksCount =
     overviewTasks.length > 0
-      ? overviewTasks.filter((t) => t.state === "done").length
-      : (tasks ?? []).filter((t) => t.status === "done" || t.status === "skipped").length;
+      ? overviewTasks.filter((t) => isTaskDoneNow(t)).length
+      : isReplaying
+        ? (tasks ?? []).filter((t) => t.owner && doneHandles.has(normalizeHandle(t.owner))).length
+        : (tasks ?? []).filter((t) => t.status === "done" || t.status === "skipped").length;
 
   const rawCells: HiveClusterCell[] = [];
 
@@ -634,6 +670,7 @@ export function SwarmHoneycombGraph({
   threads,
   tasks,
   overview,
+  isReplaying = false,
   selectedWorker = null,
   onSelectWorker,
   className,
@@ -654,19 +691,30 @@ export function SwarmHoneycombGraph({
   }, [overview?.tasks]);
 
   const { cells, viewBox } = useMemo(
-    () => buildHiveClusterCells(workers, threads, tasks, overview),
-    [workers, threads, tasks, overview],
+    () => buildHiveClusterCells(workers, threads, tasks, overview, messages, isReplaying),
+    [workers, threads, tasks, overview, messages, isReplaying],
   );
 
-  // Determine the latest message sender -> target for subtle live message beam
-  const latestBeam = useMemo(() => {
+  // Determine ALL targets of the latest message for curved multi-recipient message arcs
+  const latestBeams = useMemo(() => {
     const last = messages[messages.length - 1];
-    if (!last) return null;
+    if (!last) return [] as Array<{ from: string; to: string }>;
     const from = normalizeHandle(last.sender);
-    const mentions = getMessageMentions(last).filter((m) => m !== "all" && m !== from);
-    if (!from || mentions.length === 0) return null;
-    return { from, to: mentions[0] };
-  }, [messages]);
+    if (!from) return [] as Array<{ from: string; to: string }>;
+    const rawMentions = getMessageMentions(last);
+    const expanded = new Set<string>();
+    for (const m of rawMentions) {
+      if (m === "all") {
+        for (const w of workers) {
+          const h = normalizeHandle(w.name);
+          if (h && h !== from) expanded.add(h);
+        }
+      } else if (m !== from) {
+        expanded.add(m);
+      }
+    }
+    return [...expanded].map((to) => ({ from, to }));
+  }, [messages, workers]);
 
   // Pre-compute bee slot positions across all cells so message beams and waiting connectors link exact centers.
   const beeLayout = useMemo(() => {
@@ -901,7 +949,7 @@ export function SwarmHoneycombGraph({
                         const palette = getBeePalette(w.name, isCoord);
                         const isSelected = activeHandle === handle;
                         const model = getWorkerEffectiveModel(w);
-                        const isBeamSource = latestBeam?.from === handle;
+                        const isBeamSource = latestBeams.some((b) => b.from === handle);
                         const isRetired = w.state === "killed";
                         const hasError = w.state === "stopped" || failedHandles.has(handle);
 
@@ -995,7 +1043,7 @@ export function SwarmHoneycombGraph({
                       )}
                     </>
                   ) : (
-                    !cell.isHub && (
+                    !cell.isHub && !isReplaying && (
                       <g data-testid="swarm-honeycomb-cell-empty-badge" opacity={0.7}>
                         <rect
                           x={cell.x - 28}
@@ -1039,26 +1087,41 @@ export function SwarmHoneycombGraph({
                 strokeLinecap="round"
               />
             ))}
-            {latestBeam &&
-              beeLayout.centers.has(latestBeam.from) &&
-              beeLayout.centers.has(latestBeam.to) && (() => {
-                const a = beeLayout.centers.get(latestBeam.from)!;
-                const b = beeLayout.centers.get(latestBeam.to)!;
-                return (
-                  <g data-testid="swarm-honeycomb-beam">
-                    <line
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      className="stroke-accent"
-                      strokeWidth={1.4}
-                      strokeLinecap="round"
-                    />
-                    <circle cx={b.x} cy={b.y} r={2.5} className="fill-accent" />
-                  </g>
-                );
-              })()}
+            {(() => {
+              const activeArcs = latestBeams.filter(
+                (b) => beeLayout.centers.has(b.from) && beeLayout.centers.has(b.to),
+              );
+              if (activeArcs.length === 0) return null;
+              return (
+                <g data-testid="swarm-honeycomb-beam">
+                  {activeArcs.map((beam, idx) => {
+                    const a = beeLayout.centers.get(beam.from)!;
+                    const b = beeLayout.centers.get(beam.to)!;
+                    const mx = (a.x + b.x) / 2;
+                    const my = (a.y + b.y) / 2;
+                    const dx = b.x - a.x;
+                    const dy = b.y - a.y;
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const curveOffset = Math.min(24, dist * 0.16) * (idx % 2 === 0 ? -1 : 1);
+                    const cx = mx + (-dy / dist) * curveOffset;
+                    const cy = my + (dx / dist) * curveOffset;
+                    return (
+                      <g key={`${beam.from}-${beam.to}`}>
+                        <path
+                          data-testid={`swarm-honeycomb-arc-${beam.from}-${beam.to}`}
+                          d={`M ${a.x.toFixed(1)},${a.y.toFixed(1)} Q ${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`}
+                          fill="none"
+                          className="stroke-accent"
+                          strokeWidth={1.4}
+                          strokeLinecap="round"
+                        />
+                        <circle cx={b.x} cy={b.y} r={2.5} className="fill-accent" />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
           </g>
         </svg>
       </div>

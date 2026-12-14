@@ -68,11 +68,11 @@ export const SWARM_STATE = {
     { id: 'old-scout', name: 'old-scout', role: 'Initial file audit', model: 'claude-sonnet-4-6', state: 'killed', ownedSlice: 'Read-only audit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
   ],
   messages: [
-    { seq: 1, sender: 'old-scout', text: '@coordinator [done] Verified all swarm files.', timestamp: ago(60) },
-    { seq: 2, sender: 'qa-verifier', text: '@coordinator Waiting on hive layout update before capturing screenshots.', timestamp: ago(18) },
-    { seq: 3, sender: 'ui-fixer', text: '@coordinator Updated honeycomb beam lines, handle labels and title wrapping.', timestamp: ago(6) },
-    { seq: 4, sender: 'coordinator', text: '@ui-fixer Please verify narrow right-panel header fit as well.', timestamp: ago(3) },
-    { seq: 5, sender: 'rust-sync', text: '@coordinator [done] Overview auto-moves tasks to review on done reports.', timestamp: ago(1) },
+    { seq: 1, sender: 'old-scout', text: '@coordinator [done] Verified all swarm files.', createdAt: ago(60) },
+    { seq: 2, sender: 'qa-verifier', text: '@coordinator Waiting on hive layout update before capturing screenshots.', createdAt: ago(18) },
+    { seq: 3, sender: 'ui-fixer', text: '@coordinator Updated honeycomb beam lines, handle labels and title wrapping.', createdAt: ago(6) },
+    { seq: 4, sender: 'coordinator', text: '@ui-fixer Please verify narrow right-panel header fit as well.', createdAt: ago(3) },
+    { seq: 5, sender: 'rust-sync', text: '@coordinator [done] Overview auto-moves tasks to review on done reports.', createdAt: ago(1) },
   ],
   threads: [],
   overview: {

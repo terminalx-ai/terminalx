@@ -763,7 +763,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
           seq: 99,
           sender: "p3-rpc",
           text: "@coordinator [done] All screenshots approved and committed.",
-          timestamp: "2026-12-03T18:25:00Z",
+          createdAt: "2026-12-03T18:25:00Z",
         },
       ],
       overview: {
@@ -784,5 +784,32 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.queryByTestId("swarm-overview-needs-you")).toBeNull();
     const thread = screen.getByTestId("swarm-overview-thread-th-proof");
     expect(thread.textContent).not.toContain("Needs you");
+  });
+
+  it("shows replay post telemetry with elapsed offset and pacing/speed controls on the Graph tab", () => {
+    const replayState: SwarmBoardState = {
+      ...mockBoardState,
+      messages: [
+        { seq: 1, sender: "coordinator", text: "@p3-rpc start", createdAt: "2026-12-11T12:02:00Z" },
+        { seq: 2, sender: "p3-rpc", text: "@coordinator [done] ready", createdAt: "2026-12-11T12:03:06Z" },
+      ],
+    };
+    render(<SwarmBoardView state={replayState} initialTab="graph" />);
+
+    // Pacing and speed controls are rendered in the Graph toolbar
+    expect(screen.getByLabelText("Replay pacing")).toBeTruthy();
+    expect(screen.getByLabelText("Replay speed")).toBeTruthy();
+
+    // Jump to start (0 of 2), then step to post 2 -> telemetry shows "2 of 2 · #2" and "(+1m 06s)"
+    fireEvent.click(screen.getByLabelText("Jump to start"));
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("0 of 2");
+
+    fireEvent.click(screen.getByLabelText("Next post"));
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("1 of 2 · #1");
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+0s)");
+
+    fireEvent.click(screen.getByLabelText("Next post"));
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+1m 06s)");
   });
 });

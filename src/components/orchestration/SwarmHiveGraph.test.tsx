@@ -48,6 +48,7 @@ it("avoids orphan trailing digits in hex titles, shows handle labels, puts retir
     { ...worker("retired-a"), state: "killed" },
   ];
   const overview = {
+    version: 1 as const,
     goal: { title: "Swarm Polish" },
     tasks: [
       { id: "t1", title: "Fix UI", state: "active" as const, owners: ["ui-fixer"] },
@@ -62,7 +63,7 @@ it("avoids orphan trailing digits in hex titles, shows handle labels, puts retir
       seq: 1,
       sender: "coordinator",
       text: "@ui-fixer please check the hive graph",
-      timestamp: "2026-12-11T10:00:00Z",
+      createdAt: "2026-12-11T10:00:00Z",
     },
   ];
   render(
@@ -96,6 +97,7 @@ it("shows a fallback indicator inside a thread hex when its tasks have no active
     <SwarmHoneycombGraph
       workers={[worker("coordinator")]}
       overview={{
+        version: 1,
         goal: { title: "Cleanup" },
         tasks: [
           { id: "t1", title: "Task A", state: "done", owners: ["coordinator"] },
@@ -120,6 +122,7 @@ it("caps visible sprites at 5 per hex with a +N overflow badge so 11 workers nev
     <SwarmHoneycombGraph
       workers={manyWorkers}
       overview={{
+        version: 1,
         goal: { title: "Many Workers" },
         tasks: manyWorkers.slice(1).map((w, i) => ({
           id: `t${i}`,
@@ -151,9 +154,10 @@ it("highlights a clicked hex cell, opens its thread detail view with tasks and e
       workers={workers}
       onSelectWorker={(w) => clickedWorkers.push(w.name)}
       messages={[
-        { seq: 1, sender: "env", text: "@coordinator clippy failed on windows", timestamp: "2026-12-11T10:00:00Z" },
+        { seq: 1, sender: "env", text: "@coordinator clippy failed on windows", createdAt: "2026-12-11T10:00:00Z" },
       ]}
       overview={{
+        version: 1,
         goal: { title: "Swarm" },
         tasks: [
           { id: "t1", title: "Fix clippy warnings", state: "failed", owners: ["env"] },
@@ -186,4 +190,55 @@ it("highlights a clicked hex cell, opens its thread detail view with tasks and e
   // Clicking close dismisses the detail panel
   fireEvent.click(screen.getByRole("button", { name: "Close thread details" }));
   expect(screen.queryByTestId("swarm-honeycomb-detail")).toBeNull();
+});
+
+it("progressively reveals workers and done counts during replay and draws curved multi-target arcs", () => {
+  const workers: SwarmWorker[] = [
+    worker("coordinator"),
+    { ...worker("picker"), state: "working" },
+    { ...worker("writing"), state: "working" },
+  ];
+  const overview = {
+    version: 1 as const,
+    goal: { title: "Replay Swarm" },
+    tasks: [
+      { id: "t1", title: "Picker", state: "done" as const, owners: ["picker"] },
+      { id: "t2", title: "Writing", state: "done" as const, owners: ["writing"] },
+    ],
+    threads: [
+      { id: "th-picker", title: "Model picker", tasks: ["t1"] },
+      { id: "th-writing", title: "Writing help", tasks: ["t2"] },
+    ],
+  };
+
+  // Frame 0 of replay: only coordinator visible, 0 of 2 done, outer hexes empty
+  const { rerender } = render(
+    <SwarmHoneycombGraph
+      workers={workers}
+      messages={[]}
+      overview={overview}
+      isReplaying
+    />,
+  );
+  expect(screen.queryByTestId("swarm-honeycomb-cell-picker")).toBeNull();
+  expect(screen.queryByTestId("swarm-honeycomb-cell-writing")).toBeNull();
+  expect(screen.getByTestId("swarm-honeycomb-group-coordinator-hub").textContent).toContain("0 of 2");
+
+  // Mid-replay: coordinator fans out to BOTH @picker and @writing with curved arcs, and picker reports [done]
+  rerender(
+    <SwarmHoneycombGraph
+      workers={workers}
+      overview={overview}
+      isReplaying
+      messages={[
+        { seq: 1, sender: "picker", text: "@coordinator [done] Picker finished", createdAt: "2026-12-11T12:02:00Z" },
+        { seq: 2, sender: "coordinator", text: "@picker @writing Sync and verify", createdAt: "2026-12-11T12:03:00Z" },
+      ]}
+    />,
+  );
+  expect(screen.getByTestId("swarm-honeycomb-cell-picker")).toBeTruthy();
+  expect(screen.getByTestId("swarm-honeycomb-cell-writing")).toBeTruthy();
+  expect(screen.getByTestId("swarm-honeycomb-group-coordinator-hub").textContent).toContain("1 of 2");
+  expect(screen.getByTestId("swarm-honeycomb-arc-coordinator-picker").tagName.toLowerCase()).toBe("path");
+  expect(screen.getByTestId("swarm-honeycomb-arc-coordinator-writing").tagName.toLowerCase()).toBe("path");
 });
