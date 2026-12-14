@@ -99,6 +99,8 @@ interface TurnProps {
   onSendQueuedNow?: (seq: number) => void;
   /** Send a message the agent dropped unanswered again, as a new message (#722); absent where that cannot be done. */
   onSendAgain?: (seq: number) => void;
+  /** Prompt sequences currently sitting in the held queue (`item.replaces`), so withdrawn bubbles don't duplicate Send again. */
+  heldReplacedSeqs?: ReadonlySet<number>;
   onSecondOpinion?: (turn: Turn) => void;
   /** Who a second opinion asks: "Codex" in "Second opinion from Codex". */
   secondOpinionAgent?: string;
@@ -166,6 +168,7 @@ function TurnBody({
   streamingTool,
   onSendQueuedNow,
   onSendAgain,
+  heldReplacedSeqs,
   onSecondOpinion,
   secondOpinionAgent,
   onFork,
@@ -406,6 +409,7 @@ function TurnBody({
         linkContext={linkContext}
         onSendQueuedNow={onSendQueuedNow}
         onSendAgain={onSendAgain}
+        heldReplacedSeqs={heldReplacedSeqs}
         agent={agent}
         webLinksOnly={webLinksOnly}
         compactReasoning={compact}
@@ -579,6 +583,7 @@ function TurnBody({
           linkContext={linkContext}
           className="mb-5"
           onSendAgain={onSendAgain}
+          heldInQueue={turn.prompt.seq !== undefined && heldReplacedSeqs?.has(turn.prompt.seq)}
           turnKey={turn.key}
           speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])}
           onEditPrompt={onEditPrompt}
@@ -1167,7 +1172,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -1181,7 +1186,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;
-      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} steered={steeringNote(agent)} />;
+      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} steered={steeringNote(agent)} />;
     case "queued":
       if (botAuthored(item)) return <BotMessageCard message={item} queued={!item.withdrawn} className="my-3" />;
       return (
@@ -1196,7 +1201,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
           onSendNow={onSendQueuedNow && !item.inputOccupied && !item.withdrawn ? () => onSendQueuedNow(item.seq) : undefined}
         >
           {item.inputOccupied && <InputOccupiedNote choice={item.inputChoice} />}
-          {item.withdrawn && <WithdrawnNote unconfirmed={item.unconfirmed} seq={item.seq} onSendAgain={onSendAgain} />}
+          {item.withdrawn && <WithdrawnNote unconfirmed={item.unconfirmed} seq={item.seq} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} onSendAgain={onSendAgain} />}
         </QueuedCard>
       );
     case "status":
@@ -1367,12 +1372,18 @@ function InputOccupiedNote({ choice }: { choice?: boolean }) {
 }
 
 /** A message stopped before the agent took it (#722, #746): not sent, and offered again. */
-function WithdrawnNote({ seq, unconfirmed, onSendAgain }: { seq?: number; unconfirmed?: boolean; onSendAgain?: (seq: number) => void }) {
+function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: { seq?: number; unconfirmed?: boolean; heldInQueue?: boolean; onSendAgain?: (seq: number) => void }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-withdrawn">
       <CircleAlert className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1">{unconfirmed ? "Delivery was not confirmed. Check the conversation before sending again." : "Not sent: the agent was stopped before it took this message."}</span>
-      {onSendAgain && seq !== undefined && !unconfirmed && (
+      <span className="min-w-0 flex-1">
+        {heldInQueue
+          ? "Not sent yet: moved to Queued Messages below."
+          : unconfirmed
+            ? "Delivery was not confirmed. Check the conversation before sending again."
+            : "Not sent: the agent was stopped before it took this message."}
+      </span>
+      {onSendAgain && seq !== undefined && !unconfirmed && !heldInQueue && (
         <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(seq)}>
           <Send /> Send again
         </Button>
@@ -1474,6 +1485,7 @@ function ReaderMessage({
   linkContext,
   className,
   onSendAgain,
+  heldInQueue = false,
   steered,
   turnKey,
   speechKey,
@@ -1490,6 +1502,7 @@ function ReaderMessage({
   linkContext?: { sessionId: string; cwd: string };
   className: string;
   onSendAgain?: (seq: number) => void;
+  heldInQueue?: boolean;
   turnKey?: string;
   speechKey?: string;
   onEditPrompt?: (text: string) => void;
@@ -1599,7 +1612,7 @@ function ReaderMessage({
         </details>
       )}
       {message.inputOccupied && <InputOccupiedNote choice={message.inputChoice} />}
-      {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} onSendAgain={onSendAgain} />}
+      {message.withdrawn && <WithdrawnNote unconfirmed={message.unconfirmed} seq={message.seq} heldInQueue={heldInQueue} onSendAgain={onSendAgain} />}
       {message.replaced && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" data-testid="prompt-replaced">
           <CircleAlert className="size-3.5 shrink-0" />
@@ -1736,8 +1749,8 @@ function ReaderMessage({
                       : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
                 : <LinkedText text={message.text} context={linkContext} mentions />}
             </div>
-            {deliveryNotes}
           </div>
+          {deliveryNotes}
           <BubbleTime ts={message.messageTs} />
         </div>
       )}

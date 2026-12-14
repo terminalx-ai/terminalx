@@ -56,7 +56,7 @@ export function againNow(action: HeldQueueChange, target: number, queue: HeldQue
  * one card above the composer, a one-line row each. Editing one keeps the
  * queue running; a change that fails is said in a toast with Try again.
  */
-export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, onEditingChange }: {
+export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held", unavailable, row, onEditingChange, onOpenTerminal }: {
   queue: HeldQueue;
   onChange(change: HeldQueueChange): Promise<void>;
   disabled?: boolean;
@@ -73,6 +73,8 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   row?: (id: string) => { author?: string | null; locked?: string | null; editLocked?: string | null } | undefined;
   /** Notifies the composer which 1-based held message is currently being edited, or null (PRO-208). */
   onEditingChange?: (index: number | null) => void;
+  /** Opens the agent's terminal when the queue error asks the user to answer/clear it there. */
+  onOpenTerminal?: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
@@ -294,7 +296,16 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
       })}
       <li aria-hidden className="-mt-1 h-1" onDragOver={e => { if (dragging && !locked) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (dragging) move(dragging, null); setDragging(null); }} />
     </ol>}
-    {queue.error && <p role="alert" className="px-1 text-xs text-destructive">{queue.error}</p>}
+    {queue.error && (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">{queue.error}</p>
+        {onOpenTerminal && /\bterminal\b/i.test(queue.error) && (
+          <Button size="xs" variant="outline" type="button" onClick={onOpenTerminal} className="shrink-0">
+            Open terminal
+          </Button>
+        )}
+      </div>
+    )}
     </section>}
   </>;
 }

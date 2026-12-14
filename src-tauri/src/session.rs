@@ -1994,6 +1994,9 @@ struct PromptDelivery {
     /// ([`InputBox::stops`]): taken by the sender, which holds the tab, so a
     /// stop made before the typing starts is never mistaken for an earlier one.
     stops: u64,
+    /// Display text and archived attachments to preserve if waiting on an
+    /// occupied CLI input box times out and moves the prompt to `held_queue`.
+    held_fallback: Option<(String, Vec<ImageRef>, Vec<FileRef>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10554,6 +10557,7 @@ impl SessionManager {
         let paths: Vec<String> = images.iter().map(|i| i.url.clone()).collect();
         let agent = prompt.agent.clone();
         let tab_cwd = tab.effective_cwd(&entry.cwd);
+        let held_fallback = Some((prompt.display.clone(), images.clone(), prompt.files.clone()));
         let (mut rt, ev, queued) = self.record_composer_prompt_unlocked(rt_arc, rt, &prompt, images, tab_cwd, receipt.clone());
         // Only a continuation waits on a receipt. It is the tab's whole
         // brief: a launch that finds the CLI never took it sends it again.
@@ -10579,6 +10583,7 @@ impl SessionManager {
             receipt: receipt.map(|receipt| (ev.seq, receipt)),
             mobile: prompt.mobile.map(|permit| (permit, entry.id.clone(), tab.id.clone(), ev.seq)),
             shared: prompt.shared_connection.map(|connection| (connection, entry.id.clone(), tab.id.clone(), ev.seq)),
+            held_fallback,
         });
         Ok(SendOutcome { queued, events: vec![ev], in_input: false })
     }
@@ -10671,7 +10676,7 @@ impl SessionManager {
     /// the CLI has not acknowledged it (`nudge_by`); the watcher tells the
     /// reader when it never does (`accept_by`).
     fn type_prompt(&self, rt_arc: &Arc<Mutex<TabRuntime>>, pane: &str, text: String, attachments: Vec<String>, delivery: PromptDelivery) {
-        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration } = delivery;
+        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback } = delivery;
         let sent_at = Instant::now();
         // A slash command opens a palette or runs in the CLI itself: it is
         // held to acknowledging nothing. A continuation is held to it like any
@@ -10779,14 +10784,19 @@ impl SessionManager {
                         Some(seq) => {
                             manager.prompt_withdrawn(&mut rt, seq, receipt.map(|(_, receipt)| receipt));
                             // Move local host prompts into the paused held queue so the user
-                            // can clear/answer the terminal and send without retyping.
+                            // can clear/answer the terminal and send without retyping. Zero bytes
+                            // were written to the PTY, so do not also raise DeliveryUnconfirmed
+                            // once the prompt is safely held in the queue.
+                            let mut moved_to_held = false;
                             if shared.is_none() && mobile.is_none() && !tui::is_slash_command(&text) {
+                                let (held_text, held_images, held_files) = held_fallback
+                                    .unwrap_or_else(|| (text.clone(), Vec::new(), Vec::new()));
                                 let mut queue = rt.held_queue.clone();
                                 queue.items.push(crate::session::held::Item {
                                     id: uuid::Uuid::now_v7().to_string(),
-                                    text: text.clone(),
-                                    images: Vec::new(),
-                                    files: Vec::new(),
+                                    text: held_text,
+                                    images: held_images,
+                                    files: held_files,
                                     replaces: Some(seq),
                                 });
                                 queue.paused = true;
@@ -10796,9 +10806,11 @@ impl SessionManager {
                                 } else {
                                     "The agent's input box stayed occupied for 20s, so this message was moved to the held queue. Clear or send the text in the terminal, then click Resume or Send now.".into()
                                 });
-                                let _ = manager.save_held(&mut rt, queue);
+                                moved_to_held = manager.save_held(&mut rt, queue).is_ok();
                             }
-                            manager.needs_recovery(&mut rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
+                            if !moved_to_held {
+                                manager.needs_recovery(&mut rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
+                            }
                         }
                         None => manager.command_not_typed(&mut rt, &text),
                     }

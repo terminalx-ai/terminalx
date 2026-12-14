@@ -348,6 +348,28 @@ describe("a message stopped before it was typed (#722)", () => {
     fireEvent.click(again[1]);
     expect(onSendAgain.mock.calls).toEqual([[1], [2]]);
   });
+
+  it("renders delivery notes outside the prompt scrollbox and notes when a withdrawn prompt is in Queued Messages", () => {
+    const value = turn([]);
+    value.prompt!.withdrawn = true;
+    const onSendAgain = vi.fn();
+    render(
+      <TooltipProvider>
+        <TurnBlock
+          turn={value}
+          sessionId="s"
+          stream={[]}
+          working={false}
+          onSendAgain={onSendAgain}
+          heldReplacedSeqs={new Set([1])}
+        />
+      </TooltipProvider>,
+    );
+    const note = screen.getByTestId("prompt-withdrawn");
+    expect(note.textContent).toContain("Not sent yet: moved to Queued Messages below.");
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    expect(note.closest('[data-chat-scrollbox="prompt"]')).toBeNull();
+  });
 });
 
 describe("a settled turn's header and footer", () => {
