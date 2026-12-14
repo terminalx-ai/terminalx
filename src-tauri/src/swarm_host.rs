@@ -192,7 +192,7 @@ pub struct SpawnWorkerInput {
 #[derive(Clone, Debug)]
 pub enum SwarmWaitOutcome {
     /// The member is parked until relevant board messages arrive.
-    Parked(SwarmMember),
+    Parked(Box<SwarmMember>),
     /// The member had unread delivered messages; its cursor now covers them and it is not parked.
     Unread(MemberBoardRead),
 }
@@ -538,7 +538,7 @@ impl SwarmHost {
             }
         }
         self.park_and_pump(swarm_id, name, since, mode)
-            .map(SwarmWaitOutcome::Parked)
+            .map(|member| SwarmWaitOutcome::Parked(Box::new(member)))
     }
 
     /// Handle completion of a tab's agent turn: auto-parks idle `Working` swarm members

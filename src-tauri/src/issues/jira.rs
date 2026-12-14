@@ -152,6 +152,7 @@ pub fn browse_url(site: &str, key: &str) -> String {
 
 // ------------------------------------------------------------------ the credentials
 
+#[cfg(test)]
 pub(crate) fn load_credentials_from(secrets: &dyn crate::keychain::SecretStore) -> Option<JiraCredentials> {
     read_credentials_from(secrets).ok().flatten()
 }
@@ -173,12 +174,8 @@ pub(crate) fn clear_credentials_from(secrets: &dyn crate::keychain::SecretStore)
     secrets.delete(SECRET_SERVICE, SECRET_ACCOUNT)
 }
 
-/// The credentials kept in the keychain, whether or not the switch is on.
-pub fn stored_credentials() -> Option<JiraCredentials> {
-    read_stored_credentials().ok().flatten()
-}
-
-/// [`stored_credentials`], with why they could not be read.
+/// The credentials kept in the keychain, whether or not the switch is on,
+/// with why they could not be read.
 fn read_stored_credentials() -> Result<Option<JiraCredentials>> {
     #[cfg(test)]
     if let Some(creds) = TEST_JIRA_CREDENTIALS.with(|slot| slot.borrow().clone()) {
