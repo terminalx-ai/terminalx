@@ -876,6 +876,17 @@ fn load_file_at(path: &Path) -> Result<IndexFile> {
     Ok((*load_cached_at(path)?.0).clone())
 }
 
+/// A legacy runtime checks its replacement before transferring its terminals.
+/// Read the owning home's last published tab states without opening the store.
+#[cfg(unix)]
+pub(crate) fn active_structured_turn(home: &Path) -> Result<bool> {
+    let file = load_file_uncached_at(&home.join("sessions/index.json"))?;
+    Ok(file.sessions.iter().flat_map(|session| &session.tabs).any(|tab| {
+        tab.transport == AgentTransport::StructuredStdio
+            && matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting)
+    }))
+}
+
 fn load_file_uncached_at(path: &Path) -> Result<IndexFile> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
