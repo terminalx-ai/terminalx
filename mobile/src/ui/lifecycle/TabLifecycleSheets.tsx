@@ -61,7 +61,7 @@ export function SessionTabStrip({
   actionsDisabled = false,
 }: SessionTabStripProps) {
   const { palette } = useTheme();
-  const chats = branchChats(session);
+  const chats = branchChats(session, { selectedTabId });
   const closedCount = session.closedTabs?.length ?? 0;
   const scroll = useRef<ScrollViewInstance>(null);
   const offsets = useRef<Record<string, number>>({});

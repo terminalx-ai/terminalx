@@ -10,6 +10,10 @@ import {
   filterCounts,
   filterRowsByManualStatus,
   listSections,
+  liveStatusCounts,
+  liveStatusFromSectionKey,
+  liveStatusOf,
+  liveStatusSections,
   MANUAL_STATUS_FILTERS,
   manualStatusCounts,
   manualStatusSections,
@@ -421,5 +425,47 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
       ["Done", ["arch-2"]],
       ["Canceled", ["arch-1"]],
     ]);
+  });
+
+  it("classifies, counts, and groups sessions by live runtime status (Needs attention → Running → Unread → Idle)", () => {
+    const liveRows = chatRows([
+      session("s-wait", { tabs: [{ id: "t1", harness: "claude", status: "waiting" }] }),
+      session("s-run", { tabs: [{ id: "t2", harness: "codex", status: "in_progress" }] }),
+      session("s-unread", { tabs: [{ id: "t3", harness: "claude", status: "completed", markedUnread: true }] }),
+      session("s-idle", { tabs: [{ id: "t4", harness: "claude", status: "idle" }] }),
+    ]);
+
+    expect(liveRows.map((r) => [r.key, liveStatusOf(r.session), r.liveStatus])).toEqual([
+      ["s-wait", "needs_attention", "needs_attention"],
+      ["s-run", "running", "running"],
+      ["s-unread", "unread", "unread"],
+      ["s-idle", "idle", "idle"],
+    ]);
+    expect(liveStatusCounts(liveRows)).toEqual({ needs_attention: 1, running: 1, unread: 1, idle: 1 });
+    const sections = liveStatusSections(liveRows);
+    expect(sections.map((s) => [s.key, s.title, liveStatusFromSectionKey(s.key), s.data.map((r) => r.key)])).toEqual([
+      ["live-status:needs_attention", "Needs attention", "needs_attention", ["s-wait"]],
+      ["live-status:running", "Running", "running", ["s-run"]],
+      ["live-status:unread", "Unread", "unread", ["s-unread"]],
+      ["live-status:idle", "Idle", "idle", ["s-idle"]],
+    ]);
+  });
+
+  it("hides swarm worker tabs from Sessions list expansion and tab strip unless explicitly selected", () => {
+    const swarmed = session("s-swarm", {
+      title: "/swarm start analysing bots",
+      tabs: [
+        { id: "coord", title: "Start analysing bots", harness: "antigravity", status: "in_progress" },
+        { id: "w1", title: "@t3-orca-ux", harness: "claude", status: "completed", swarmWorker: "t3-orca-ux" },
+        { id: "w2", title: "@bots-mobile-v2", harness: "codex", status: "idle" },
+      ],
+    });
+    const row = one(swarmed);
+    // Only the coordinator tab is listed in the row, so tapping opens directly instead of expanding 3 tabs.
+    expect(row.tabs.map((t) => t.id)).toEqual(["coord"]);
+    expect(row.tabId).toBe("coord");
+    expect(branchChats(swarmed).map((t) => t.id)).toEqual(["coord"]);
+    // Explicitly viewing a swarm worker tab keeps that active tab visible in the strip.
+    expect(branchChats(swarmed, { selectedTabId: "w1" }).map((t) => t.id)).toEqual(["coord", "w1"]);
   });
 });

@@ -67,13 +67,16 @@ export function SwarmOverviewTab({
     .join(" · ");
 
   const counts = swarm.memberCounts;
-  const waitingTotal = counts.waiting + counts.blocked;
+  const blockedTotal = counts.blocked;
+  const standingByTotal = counts.waiting;
+  const showBlockedTile = blockedTotal > 0;
   const doneCount = groups.length > 0
     ? groups.filter((g) => g.tone === "success").length
     : counts.done;
 
   const infoTone = toneColors(palette, "info");
   const warningTone = toneColors(palette, "warning");
+  const neutralTone = toneColors(palette, "muted");
   const successTone = toneColors(palette, "success");
 
   return (
@@ -119,12 +122,16 @@ export function SwarmOverviewTab({
             style={[
               styles.kpiTile,
               largeText && styles.kpiTileHalf,
-              { backgroundColor: warningTone.bg, borderColor: warningTone.border },
+              showBlockedTile
+                ? { backgroundColor: warningTone.bg, borderColor: warningTone.border }
+                : { backgroundColor: neutralTone.bg, borderColor: neutralTone.border },
             ]}
           >
-            <Text style={[styles.kpiNumber, { color: warningTone.fg }]}>{waitingTotal}</Text>
-            <Text style={[styles.kpiLabel, { color: warningTone.fg }]} numberOfLines={1}>
-              Waiting
+            <Text style={[styles.kpiNumber, { color: showBlockedTile ? warningTone.fg : neutralTone.fg }]}>
+              {showBlockedTile ? blockedTotal : standingByTotal}
+            </Text>
+            <Text style={[styles.kpiLabel, { color: showBlockedTile ? warningTone.fg : neutralTone.fg }]} numberOfLines={1}>
+              {showBlockedTile ? "Blocked" : "Standing by"}
             </Text>
           </View>
           <View

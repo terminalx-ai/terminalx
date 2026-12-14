@@ -37,6 +37,8 @@ import {
   type BotStatusKind,
 } from "@mobile/ui/bots";
 import { BotQuestionSheet } from "@mobile/ui/BotQuestionSheet";
+import type { LiveStatusGroup } from "@mobile/data/session-list";
+import { LiveStatusGroupIcon, liveStatusColor } from "@mobile/ui/RowStatusMark";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
@@ -445,7 +447,7 @@ function BotsScreen() {
               <StatusSessionGroup
                 testID="status-group-needs-attention"
                 title="Needs attention"
-                kind="needsYou"
+                liveStatus="needs_attention"
                 sessions={statusGroups.needsAttention}
                 bots={bots}
                 now={now}
@@ -454,8 +456,17 @@ function BotsScreen() {
               <StatusSessionGroup
                 testID="status-group-running"
                 title="Running"
-                kind="working"
+                liveStatus="running"
                 sessions={statusGroups.running}
+                bots={bots}
+                now={now}
+                onPressSession={(bot, session) => openBotSession(bot, session)}
+              />
+              <StatusSessionGroup
+                testID="status-group-unread"
+                title="Unread"
+                liveStatus="unread"
+                sessions={statusGroups.unread}
                 bots={bots}
                 now={now}
                 onPressSession={(bot, session) => openBotSession(bot, session)}
@@ -463,7 +474,7 @@ function BotsScreen() {
               <StatusSessionGroup
                 testID="status-group-idle"
                 title="Idle"
-                kind="quiet"
+                liveStatus="idle"
                 sessions={statusGroups.idle}
                 bots={bots}
                 now={now}
@@ -748,11 +759,11 @@ function ExpandableBotCard({
   );
 }
 
-/** Live status bucket for `By status` mode (`Needs attention`, `Running`, `Idle`). */
+/** Live status bucket for `By status` mode (`Needs attention`, `Running`, `Unread`, `Idle`). */
 function StatusSessionGroup({
   testID,
   title,
-  kind,
+  liveStatus,
   sessions,
   bots,
   now,
@@ -760,7 +771,7 @@ function StatusSessionGroup({
 }: {
   testID: string;
   title: string;
-  kind: BotStatusKind;
+  liveStatus: LiveStatusGroup;
   sessions: readonly BotSessionRowItem[];
   bots: ReadonlyMap<string, Bot>;
   now: number;
@@ -768,12 +779,17 @@ function StatusSessionGroup({
 }) {
   const { palette } = useTheme();
   if (sessions.length === 0) return null;
-  const headingColor = botStatusColor(kind, palette);
+  const headingColor = liveStatus === "idle" ? palette.muted : liveStatusColor(liveStatus, palette);
 
   return (
     <View testID={testID} style={styles.statusGroup}>
       <View style={styles.statusGroupHead}>
-        <BotStatusDot kind={kind} size={8} />
+        <LiveStatusGroupIcon
+          status={liveStatus}
+          palette={palette}
+          size={14}
+          active={liveStatus === "running"}
+        />
         <Text
           accessibilityRole="header"
           style={[styles.statusGroupTitle, { color: headingColor }]}

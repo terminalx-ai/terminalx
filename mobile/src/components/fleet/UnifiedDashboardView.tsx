@@ -22,7 +22,8 @@ import type {
   UnifiedHostBanner,
 } from "@mobile/state/unified-dashboard";
 import { EmptyState } from "@mobile/ui/primitives";
-import { markColor, RowStatusMark } from "@mobile/ui/RowStatusMark";
+import { markColor, LiveStatusGroupIcon, RowStatusMark } from "@mobile/ui/RowStatusMark";
+import type { LiveStatusGroup } from "@mobile/data/session-list";
 import { Spinner } from "@mobile/ui/Spinner";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme, type Palette } from "@mobile/ui/theme";
@@ -47,10 +48,17 @@ export interface UnifiedDashboardViewProps {
 }
 
 const LANE_HEADER_TITLE: Record<UnifiedDashboardLane, string> = {
-  needs_you: "Needs you",
-  working: "Working",
+  needs_you: "Needs attention",
+  working: "Running",
   in_review: "In review / Ready to merge",
   done: "Done / Idle",
+};
+
+const LANE_LIVE_STATUS: Record<UnifiedDashboardLane, LiveStatusGroup> = {
+  needs_you: "needs_attention",
+  working: "running",
+  in_review: "unread",
+  done: "idle",
 };
 
 function laneAccentColor(lane: UnifiedDashboardLane, palette: Palette): string {
@@ -110,7 +118,7 @@ export function UnifiedDashboardView({
             styles.segmentButton,
             groupBy === "status" && [
               styles.segmentActive,
-              { backgroundColor: palette.card, borderColor: palette.border },
+              { backgroundColor: palette.card },
             ],
           ]}
         >
@@ -140,7 +148,7 @@ export function UnifiedDashboardView({
             styles.segmentButton,
             groupBy === "machine" && [
               styles.segmentActive,
-              { backgroundColor: palette.card, borderColor: palette.border },
+              { backgroundColor: palette.card },
             ],
           ]}
         >
@@ -329,7 +337,13 @@ function UnifiedSectionHeader({
         style={styles.sectionHeader}
       >
         <View style={styles.sectionHeaderLeft}>
-          <View style={[styles.laneDot, { backgroundColor: tone }]} />
+          <LiveStatusGroupIcon
+            status={LANE_LIVE_STATUS[section.lane]}
+            palette={palette}
+            size={14}
+            color={tone}
+            active={section.lane === "working"}
+          />
           <Text numberOfLines={1} style={[styles.laneTitle, { color: titleColor }]}>
             {LANE_HEADER_TITLE[section.lane]}
           </Text>
@@ -506,10 +520,16 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
           <View style={styles.markWrap}>
             {isStoppedCloud || isOfflineHost ? (
               <View style={[styles.mutedDot, { backgroundColor: palette.faint }]} />
-            ) : item.lane === "in_review" ? (
+            ) : item.lane === "in_review" && !item.hostRow?.status.status ? (
               <GitPullRequest size={17} color={palette.success} strokeWidth={2} />
             ) : (
-              <RowStatusMark mark={item.mark} palette={palette} size={18} />
+              <RowStatusMark
+                mark={item.mark}
+                status={item.hostRow?.status.status}
+                unread={item.hostRow?.row.unread}
+                palette={palette}
+                size={18}
+              />
             )}
           </View>
 

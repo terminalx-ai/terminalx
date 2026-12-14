@@ -4293,7 +4293,7 @@ impl WorkspaceRpc {
         // Codex's list depends on the signed-in account; ask only when it can run.
         let codex = if installed.iter().any(|agent| agent.id == "codex") {
             match &self.sessions {
-                Some(manager) => manager.codex_models().get(false),
+                Some(manager) => manager.codex_models().get(refresh),
                 None => crate::harness::codex::models::fallback(),
             }
         } else {

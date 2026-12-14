@@ -13,6 +13,7 @@
 //   replacement nothing is sent to them and their views are told they ended;
 // - subscriptions resume from their last offset or cursor after a
 //   reconnect, and resync from a snapshot when the runtime generation moved.
+import { randomUuid } from "./randomId";
 import { PortableRpcClient, type RpcCallResult, type RpcErrorData, type RpcResponse, type RpcWireRequest } from "./rpc";
 
 export const WORKSPACE_PROTOCOL = "terminalx-workspace-rpc/1";
@@ -2501,7 +2502,7 @@ function refusalError(method: string, refusal: RpcErrorData): WorkspaceRpcError 
 }
 
 function randomRequestId(): string {
-  return `req-${crypto.randomUUID().replace(/-/g, "")}`;
+  return `req-${randomUuid().replace(/-/g, "")}`;
 }
 
 function outputSize(value: unknown): { cols: number; rows: number } | undefined {

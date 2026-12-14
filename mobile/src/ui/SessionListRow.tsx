@@ -1,10 +1,8 @@
 import { memo, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type AccessibilityActionEvent } from "react-native";
 import { Archive, Pin } from "lucide-react-native";
-import { MANUAL_STATUS_LABELS } from "@terminalx/portable/manualStatus";
 import { statusTooltip } from "@terminalx/portable/sessionStatus";
-import { shortTime, spokenTime, type ChatRow } from "@mobile/data/session-list";
-import { ManualStatusBadge } from "./lifecycle/ManualStatusSheet";
+import { LIVE_STATUS_LABELS, shortTime, spokenTime, type ChatRow } from "@mobile/data/session-list";
 import { MutedMark, useSessionOverride } from "./notifications/SessionNotifications";
 import { markColor, RowStatusMark } from "./RowStatusMark";
 import { rowActionProps, type RowAction } from "./row-actions";
@@ -24,8 +22,6 @@ export interface SessionListRowProps {
   onLongPressSheet?: () => void;
   /** Optional inline Restore button for archived rows (Driver + sessionLifecycle only). */
   onRestore?: () => void;
-  /** Whether to display the manual workflow status badge (`sessionLifecycle` capable hosts, PRO-629). */
-  showManualStatus?: boolean;
 }
 
 /**
@@ -52,24 +48,22 @@ export const SessionListRow = memo(function SessionListRow({
   actions = [],
   onLongPressSheet,
   onRestore,
-  showManualStatus = false,
 }: SessionListRowProps) {
   const { palette } = useTheme();
   const [open, setOpen] = useState(false);
   const many = row.tabs.length > 1;
-  const color = markColor(row.status.mark, palette);
-  const words = row.status.mark === "idle" ? palette.muted : color;
+  const color = markColor(row.status.mark, palette, row.status.status, row.unread);
+  const words = row.status.mark === "idle" && !row.unread ? palette.muted : color;
+  const statusWords = row.liveStatus === "unread" && row.status.status.icon === "none" ? LIVE_STATUS_LABELS.unread : row.status.words;
   const tabs = many ? `${row.tabs.length} tabs` : "";
   // Muted on this phone (#990): a small mark, and said.
   const muted = useSessionOverride(hostId, row.session.id) === "mute" ? "notifications muted" : "";
   const pinMark = row.pinned && !inPinned;
-  const statusBadgeText = showManualStatus && row.manualStatus ? MANUAL_STATUS_LABELS[row.manualStatus] : "";
   const label = [
     row.title,
     row.archived ? "archived" : "",
-    statusBadgeText,
     pinMark ? "pinned" : "",
-    row.status.words,
+    statusWords,
     tabs,
     muted,
     row.branch ? `branch ${row.branch}` : "",
@@ -111,7 +105,7 @@ export const SessionListRow = memo(function SessionListRow({
             {row.archived ? (
               <Archive size={16} color={palette.faint} strokeWidth={1.8} />
             ) : (
-              <RowStatusMark mark={row.status.mark} palette={palette} />
+              <RowStatusMark mark={row.status.mark} status={row.status.status} unread={row.unread} palette={palette} />
             )}
           </View>
           <View style={styles.body}>
@@ -122,12 +116,9 @@ export const SessionListRow = memo(function SessionListRow({
                   <Text style={[styles.archivedBadgeText, { color: palette.muted }]}>Archived</Text>
                 </View>
               ) : null}
-              {showManualStatus && row.manualStatus ? (
-                <ManualStatusBadge status={row.manualStatus} testID={`manual-status-badge-${row.session.id}`} />
-              ) : null}
             </View>
             <Text numberOfLines={1} style={styles.status}>
-              <Text style={[styles.words, { color: row.archived ? palette.muted : words }]}>{row.status.words}</Text>
+              <Text style={[styles.words, { color: row.archived ? palette.muted : words }]}>{statusWords}</Text>
               {tabs ? <Text style={{ color: palette.muted }}>{` · ${tabs}`}</Text> : null}
             </Text>
             {row.branch ? <Text numberOfLines={1} style={[styles.branch, { color: palette.faint }]}>{row.branch}</Text> : null}
@@ -170,7 +161,7 @@ export const SessionListRow = memo(function SessionListRow({
             onPress={() => onOpen(tab.id)}
             style={({ pressed }) => [styles.tab, pressed && { backgroundColor: palette.raised }, last && index === row.tabs.length - 1 && styles.bottom]}
           >
-            <View style={styles.tabMark}><RowStatusMark mark={tab.status.mark} palette={palette} size={16} /></View>
+            <View style={styles.tabMark}><RowStatusMark mark={tab.status.mark} status={tab.status.status} palette={palette} size={16} /></View>
             <Text numberOfLines={1} style={[styles.tabName, { color: palette.ink }]}>{tab.name}</Text>
             <Text style={[styles.time, { color: palette.faint }]}>{shortTime(tab.time)}</Text>
           </Pressable>

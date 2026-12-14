@@ -84,10 +84,27 @@ export function SessionSwarmRunPills({
 
   if (!enabled || (!swarm && !primaryRun)) return null;
 
+  const swarmWorkingCount = swarm ? swarm.memberCounts.working : 0;
+  const swarmBlockedCount = swarm ? swarm.memberCounts.blocked : 0;
   const swarmLiveCount = swarm ? swarm.memberCounts.live || swarm.memberCounts.total : 0;
-  const swarmNeedsAttention = swarm ? swarm.memberCounts.blocked > 0 || swarm.memberCounts.waiting > 0 : false;
-  const swarmTone = toneColors(palette, swarmNeedsAttention ? "warning" : "accent");
-  const swarmDotColor = swarmNeedsAttention ? palette.warning : palette.success;
+  const swarmActive = swarmWorkingCount > 0 || swarmBlockedCount > 0;
+  // In a swarm, `waiting` means asleep/standing by on the board (matching desktop SwarmBoardView),
+  // NOT an attention/warning state. Only `blocked` signals attention needed.
+  const swarmNeedsAttention = swarmBlockedCount > 0;
+  const swarmTone = toneColors(
+    palette,
+    swarmNeedsAttention ? "warning" : swarmActive ? "accent" : "muted",
+  );
+  const swarmDotColor = swarmNeedsAttention
+    ? palette.warning
+    : swarmActive
+      ? palette.success
+      : palette.muted;
+  const swarmLabel = swarmNeedsAttention
+    ? `Swarm · ${swarmLiveCount} live`
+    : swarmWorkingCount > 0
+      ? `Swarm · ${swarmLiveCount} live`
+      : "Swarm · Idle";
 
   const runMeta = primaryRun ? runStateMeta(primaryRun.state) : null;
   const runTone = runMeta ? toneColors(palette, runMeta.tone) : null;
@@ -108,7 +125,7 @@ export function SessionSwarmRunPills({
         <Pressable
           testID="session-swarm-pill"
           accessibilityRole="button"
-          accessibilityLabel={`Open Swarm ${swarm.title}, ${swarmLiveCount} live${swarmNeedsAttention ? ", attention needed" : ""}`}
+          accessibilityLabel={`Open Swarm ${swarm.title}, ${swarmLabel.replace("Swarm · ", "")}${swarmNeedsAttention ? ", attention needed" : ""}`}
           onPress={() => onOpenSwarm(swarm.swarmId)}
           style={({ pressed }) => [
             styles.pill,
@@ -122,7 +139,7 @@ export function SessionSwarmRunPills({
           <View style={[styles.dot, { backgroundColor: swarmDotColor }]} />
           <Hexagon size={13} color={swarmTone.fg} strokeWidth={2.1} />
           <Text style={[styles.pillText, { color: swarmTone.fg }]} numberOfLines={1}>
-            Swarm · {swarmLiveCount} live
+            {swarmLabel}
           </Text>
           <ChevronRight size={13} color={swarmTone.fg} strokeWidth={2.2} />
         </Pressable>

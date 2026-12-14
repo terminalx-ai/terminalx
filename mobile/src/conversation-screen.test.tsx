@@ -688,21 +688,21 @@ describe("mobile conversation navigation", () => {
     await render(true);
     const titles = () => [...container.querySelectorAll("button")].map((item) => item.getAttribute("aria-label") ?? "").filter((label) => /^(Create a new issue|Runtime handover),/.test(label)).map((label) => label.split(",")[0]);
     expect(titles()).toEqual(["Create a new issue", "Runtime handover"]);
-    await click("Needs you, 1");
-    expect(button("Needs you, 1").getAttribute("aria-pressed")).toBe("true");
+    await click("Needs attention, 1");
+    expect(button("Needs attention, 1").getAttribute("aria-pressed")).toBe("true");
     expect(titles()).toEqual(["Create a new issue"]);
-    expect(container.textContent).toContain("1 session is waiting for you.");
-    await click("Working, 1");
+    expect(container.textContent).toContain("1 session needs your attention.");
+    await click("Running, 1");
     expect(titles()).toEqual(["Runtime handover"]);
     // Leaving the list and coming back keeps the filter while the app runs.
     await act(async () => { root.render(<div />); });
     await render(true);
-    expect(button("Working, 1").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Running, 1").getAttribute("aria-pressed")).toBe("true");
     // Search from the header narrows every count.
     await click("Search sessions");
     await type("handover");
     expect(button("All, 1")).toBeTruthy();
-    expect(button("Needs you, 0")).toBeTruthy();
+    expect(button("Needs attention, 0")).toBeTruthy();
     await click("Close search");
     await click("All, 2");
   });
