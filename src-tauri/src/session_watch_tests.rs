@@ -5371,6 +5371,11 @@ exit 1
         rt.status = TabStatus::InProgress;
     }
     engine.send_prompt(SESSION, TAB, "Build").unwrap();
+    // Simulate another tab's pool sweep detecting death before the stdout
+    // reader reaches EOF. Eviction must not suppress this turn's failure.
+    let evicted = engine.codex_pool().evict_idle_at(Instant::now(), |_| false);
+    assert_eq!(evicted.len(), 1);
+    evicted[0].retire();
     std::fs::write(rig._dir.path().join("exit-now"), "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while rig.observer.failed.lock().unwrap().is_empty() {

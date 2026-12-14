@@ -1343,15 +1343,14 @@ impl SharedCodexServer {
                 }
             },
             move |_code, _stderr| {
-                // Explicit retirement already cleared alive. Notify subscribers
-                // outside the lock since handling a failure can close a tab.
-                if alive_for_exit.swap(false, Ordering::SeqCst) {
-                    let listeners = std::mem::take(
-                        &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
-                    );
-                    for cb in listeners.into_values() {
-                        cb(None);
-                    }
+                // Pool eviction may have observed process death and cleared
+                // alive before stdout drained. Still notify outstanding turns.
+                alive_for_exit.store(false, Ordering::SeqCst);
+                let listeners = std::mem::take(
+                    &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
+                );
+                for cb in listeners.into_values() {
+                    cb(None);
                 }
             },
         )?;
@@ -1442,6 +1441,8 @@ impl SharedCodexServer {
 
     pub fn retire_sync(&self, grace: Duration) {
         self.alive.store(false, Ordering::SeqCst);
+        // Runtime shutdown is intentional, unlike eviction of a dead child.
+        self.listeners.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.child.retire_sync(grace);
     }
 }
