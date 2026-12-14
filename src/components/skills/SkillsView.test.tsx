@@ -4,7 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { SkillsView } from "./SkillsView";
 import type { DiscoveredSkill } from "@/types/skills";
 import type { McpListing } from "@/lib/mcpServers";
-import type { GoogleOAuthConfig, GooglePluginAccount } from "@/lib/googlePluginAuth";
+import type { GoogleOAuthConfig, GooglePluginAccount, PluginApiKeyAccount } from "@/lib/googlePluginAuth";
 
 const list = vi.hoisted(() => vi.fn(async (): Promise<DiscoveredSkill[]> => []));
 const detail = vi.hoisted(() => vi.fn(async () => ({
@@ -47,6 +47,10 @@ const googleSignOut = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAccou
 const googleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
 const buildWithGoogleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
 const designCreativeMediaSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const scienceSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const apiKeysList = vi.hoisted(() => vi.fn(async (): Promise<PluginApiKeyAccount[]> => []));
+const apiKeysSave = vi.hoisted(() => vi.fn(async (): Promise<PluginApiKeyAccount[]> => []));
+const apiKeysRemove = vi.hoisted(() => vi.fn(async (): Promise<PluginApiKeyAccount[]> => []));
 const openNewSessionWithPrompt = vi.hoisted(() => vi.fn());
 const revealItemInDir = vi.hoisted(() => vi.fn(async () => {}));
 const openUrl = vi.hoisted(() => vi.fn(async () => {}));
@@ -67,6 +71,12 @@ vi.mock("@/lib/googlePluginAuth", () => ({
     syncRuntime: googleSyncRuntime,
     syncBuildWithGoogleRuntime: buildWithGoogleSyncRuntime,
     syncDesignCreativeMediaRuntime: designCreativeMediaSyncRuntime,
+    syncScienceRuntime: scienceSyncRuntime,
+  },
+  pluginApiKeys: {
+    list: apiKeysList,
+    save: apiKeysSave,
+    remove: apiKeysRemove,
   },
 }));
 vi.mock("@/lib/api", async (original) => ({
@@ -129,6 +139,10 @@ beforeEach(() => {
   googleSyncRuntime.mockReset().mockResolvedValue(undefined);
   buildWithGoogleSyncRuntime.mockReset().mockResolvedValue(undefined);
   designCreativeMediaSyncRuntime.mockReset().mockResolvedValue(undefined);
+  scienceSyncRuntime.mockReset().mockResolvedValue(undefined);
+  apiKeysList.mockReset().mockResolvedValue([]);
+  apiKeysSave.mockReset().mockResolvedValue([]);
+  apiKeysRemove.mockReset().mockResolvedValue([]);
   openNewSessionWithPrompt.mockReset();
   revealItemInDir.mockReset().mockResolvedValue(undefined);
   openUrl.mockReset().mockResolvedValue(undefined);
@@ -875,6 +889,154 @@ it("renders Design, Creative & Media plugins with brand logos, MCP/Skills detail
   fireEvent.click(within(gdocsDetail).getByRole("button", { name: /Summarize this design doc and list the open questions/ }));
   expect(openNewSessionWithPrompt).toHaveBeenCalledWith(
     "/gdocs Summarize this design doc and list the open questions",
+    { projectPath: "/repo" },
+  );
+}, 15_000);
+
+it("renders all 6 Science plugins with periodic-table logos, Antigravity tabs, UI Plugins, and local runtime sync", async () => {
+  const { container } = render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+
+  expect(screen.getByRole("heading", { name: "Science", level: 2 })).toBeTruthy();
+
+  for (const slug of [
+    "science-overview",
+    "scientific-literature",
+    "structural-biology",
+    "genomics",
+    "chemistry",
+    "mass-spectrometry",
+  ]) {
+    expect(container.querySelector(`[data-plugin-logo="${slug}"]`), slug).toBeTruthy();
+  }
+
+  // Science Overview: Overview + Skills only, no prompt card, v1.0.2, Version-only footer.
+  fireEvent.click(screen.getByRole("button", { name: /^Science Overview/ }));
+  const overviewDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(overviewDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(overviewDetail).getByText("1.0.2")).toBeTruthy();
+  expect(within(overviewDetail).queryByText("Developer")).toBeNull();
+  expect(within(overviewDetail).getByText("/science-overview")).toBeTruthy();
+
+  // Scientific Literature: Overview, Skills (19), MCP (2), UI Plugins (2), v1.1.0.
+  fireEvent.click(within(overviewDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Scientific Literature/ }));
+  const litDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(litDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "UI Plugins",
+  ]);
+  expect(within(litDetail).getByText("1.1.0")).toBeTruthy();
+  expect(within(litDetail).getByText("/citation-checker")).toBeTruthy();
+  expect(within(litDetail).getByText("Citations Viewer")).toBeTruthy();
+  fireEvent.click(within(litDetail).getByRole("button", { name: /^Add$/ }));
+  await waitFor(() => expect(scienceSyncRuntime).toHaveBeenCalledWith(["scientific-literature"]));
+
+  // Once Added, Scientific Literature reveals Accounts + Permissions tabs (matching Antigravity).
+  expect(within(litDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Accounts",
+    "Skills",
+    "MCP",
+    "Permissions",
+    "UI Plugins",
+  ]);
+  fireEvent.click(within(litDetail).getByRole("tab", { name: "Accounts" }));
+  const apiKeyList = within(litDetail).getByTestId("plugin-apikey-accounts");
+  expect(within(apiKeyList).getByTestId("plugin-apikey-card-ncbi")).toBeTruthy();
+  expect(within(apiKeyList).getByTestId("plugin-apikey-card-openalex")).toBeTruthy();
+  expect(within(apiKeyList).getByTestId("plugin-apikey-card-openfda")).toBeTruthy();
+
+  apiKeysSave.mockResolvedValueOnce([
+    { providerId: "ncbi", maskedKey: "ncbi…9999", connectedAtMs: 1_700_000_000_000 },
+  ]);
+  const ncbiCard = within(apiKeyList).getByTestId("plugin-apikey-card-ncbi");
+  fireEvent.change(within(ncbiCard).getByLabelText("Paste ncbi API key"), {
+    target: { value: "ncbi_secret_key_9999" },
+  });
+  fireEvent.click(within(ncbiCard).getByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(apiKeysSave).toHaveBeenCalledWith("ncbi", "ncbi_secret_key_9999"));
+  expect(within(ncbiCard).getByText("CONNECTED")).toBeTruthy();
+  expect(within(ncbiCard).getByText("ncbi…9999")).toBeTruthy();
+
+  // Structural Biology: Overview, Skills (17), MCP (1), Rules (1), UI Plugins (1), v1.2.0.
+  fireEvent.click(within(litDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Structural Biology/ }));
+  const sbDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(sbDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "Rules",
+    "UI Plugins",
+  ]);
+  expect(within(sbDetail).getByText("1.2.0")).toBeTruthy();
+  expect(within(sbDetail).getByText("Biomolecular Structure Viewer")).toBeTruthy();
+  fireEvent.click(within(sbDetail).getByRole("tab", { name: "Rules" }));
+  expect(within(within(sbDetail).getByTestId("plugin-rules-tab")).getByText("AGENTS.md")).toBeTruthy();
+
+  // Genomics & Chemistry: Overview + Skills, v1.0.2.
+  fireEvent.click(within(sbDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Genomics/ }));
+  const genomicsDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(genomicsDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(genomicsDetail).getByText("/alphagenome-variant-impact-score")).toBeTruthy();
+
+  fireEvent.click(within(genomicsDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Chemistry/ }));
+  const chemDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(chemDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(chemDetail).getByText("/rdkit-general")).toBeTruthy();
+
+  // Clicking /chembl-database opens the command detail modal with full docs and closes cleanly.
+  fireEvent.click(within(chemDetail).getByRole("button", { name: /^\/chembl-database/ }));
+  const chemblModal = screen.getByTestId("plugin-command-modal");
+  expect(within(chemblModal).getByRole("heading", { name: "/chembl-database" })).toBeTruthy();
+  expect(within(chemblModal).getByText("ChEMBL Database Query")).toBeTruthy();
+  expect(within(chemblModal).getByText("1. Check API Status")).toBeTruthy();
+  expect(within(chemblModal).getByText("10. Other Endpoints")).toBeTruthy();
+  fireEvent.click(within(chemblModal).getByRole("button", { name: "Close command details" }));
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+
+  // Clicking any command inside the Skills tab also opens the command detail modal (and Escape closes only the modal).
+  fireEvent.click(within(chemDetail).getByRole("tab", { name: "Skills" }));
+  fireEvent.click(within(within(chemDetail).getByTestId("plugin-skills-tab")).getByRole("button", { name: /^\/rdkit-general/ }));
+  const rdkitModal = screen.getByTestId("plugin-command-modal");
+  expect(within(rdkitModal).getByRole("heading", { name: "/rdkit-general" })).toBeTruthy();
+  expect(within(rdkitModal).getByText("RDKIT General")).toBeTruthy();
+  fireEvent.keyDown(rdkitModal, { key: "Escape" });
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+  expect(screen.getByTestId("plugin-detail-page")).toBeTruthy();
+
+  // Mass Spectrometry: Overview doc + Skills (13), v1.0.2, clickable starter prompt redirects to chat.
+  fireEvent.click(within(chemDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Mass Spectrometry/ }));
+  const msDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(msDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(msDetail).getByText("1.0.2")).toBeTruthy();
+  expect(within(msDetail).getByText("Data Handling and External Online Services")).toBeTruthy();
+  expect(within(msDetail).getByText("/spectrum-preprocessing")).toBeTruthy();
+  fireEvent.click(
+    within(msDetail).getByRole("button", {
+      name: /Predict the top candidate molecular formulas and fragment-peak formulas/,
+    }),
+  );
+  expect(openNewSessionWithPrompt).toHaveBeenCalledWith(
+    "/mass-spectrometry Predict the top candidate molecular formulas and fragment-peak formulas for the Q-TOF MS2 spectrum in spectrum.json (precursor m/z 395.1387, [M-H]-) using SIRIUS.",
     { projectPath: "/repo" },
   );
 }, 15_000);

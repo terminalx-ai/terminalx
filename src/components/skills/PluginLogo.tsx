@@ -313,6 +313,65 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
       />
     </svg>
   ),
+  "science-overview": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="science-overview">
+      <g fill="none" stroke="currentColor" strokeWidth="1.75">
+        <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(45 12 12)" />
+        <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-45 12 12)" />
+      </g>
+      <circle cx="12" cy="12" r="1.7" fill="currentColor" />
+    </svg>
+  ),
+  "scientific-literature": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="scientific-literature">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#29210B" stroke="#EAB308" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#FDE047" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#FEF08A" fontFamily="system-ui, sans-serif">
+        Sl
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#EAB308" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  "structural-biology": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="structural-biology">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#231233" stroke="#A855F7" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#D8B4FE" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#E9D5FF" fontFamily="system-ui, sans-serif">
+        Sb
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#A855F7" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  genomics: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="genomics">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#0F291A" stroke="#4ADE80" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#86EFAC" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#BBF7D0" fontFamily="system-ui, sans-serif">
+        Gn
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#4ADE80" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  chemistry: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="chemistry">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#12233B" stroke="#60A5FA" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#93C5FD" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#BFDBFE" fontFamily="system-ui, sans-serif">
+        Ch
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#60A5FA" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  "mass-spectrometry": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="mass-spectrometry">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#331515" stroke="#F87171" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#FCA5A5" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#FECACA" fontFamily="system-ui, sans-serif">
+        Ms
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#F87171" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
   slack: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="slack">
       <rect x="10.2" y="3" width="2.8" height="6.8" rx="1.4" fill="#36C5F0" />

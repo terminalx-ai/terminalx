@@ -1,5 +1,6 @@
 import type {
   PluginAgentSpec,
+  PluginApiKeySpec,
   PluginCommand,
   PluginHookSpec,
   PluginMcpServerSpec,
@@ -24,9 +25,40 @@ export interface PluginEnrichment {
   rules?: readonly PluginRuleSpec[];
   uiPlugins?: readonly PluginUiPluginSpec[];
   hooks?: readonly PluginHookSpec[];
+  apiKeys?: readonly PluginApiKeySpec[];
   mcpServers?: readonly PluginMcpServerSpec[];
   overviewDoc?: PluginOverviewDoc;
 }
+
+const SCIENCE_API_KEY_NCBI: PluginApiKeySpec = {
+  providerId: "ncbi",
+  label: "ncbi",
+  summary: "Raises NCBI rate limits from 3 to 10 requests per second.",
+  instructions: "Sign in to NCBI, open Account Settings, scroll to API Key Management and click Create an API Key.",
+  getKeyUrl: "https://account.ncbi.nlm.nih.gov/settings/",
+  domains: ["eutils.ncbi.nlm.nih.gov", "api.ncbi.nlm.nih.gov", "pmc.ncbi.nlm.nih.gov"],
+  envVar: "NCBI_API_KEY",
+};
+
+const SCIENCE_API_KEY_OPENALEX: PluginApiKeySpec = {
+  providerId: "openalex",
+  label: "openalex",
+  summary: "Gives OpenAlex requests their own daily budget instead of a shared one, and enables full-text PDF downloads.",
+  instructions: "Create a free OpenAlex account and copy the API key from your account settings.",
+  getKeyUrl: "https://openalex.org/settings/api",
+  domains: ["api.openalex.org", "content.openalex.org"],
+  envVar: "OPENALEX_API_KEY",
+};
+
+const SCIENCE_API_KEY_OPENFDA: PluginApiKeySpec = {
+  providerId: "openfda",
+  label: "openfda",
+  summary: "Raises the openFDA daily limit from 1,000 to 120,000 requests.",
+  instructions: "On the openFDA authentication page, click Get API Key and sign up with your email address.",
+  getKeyUrl: "https://open.fda.gov/apis/authentication/",
+  domains: ["api.fda.gov"],
+  envVar: "OPENFDA_API_KEY",
+};
 
 /**
  * Rich documentation, MCP server tool breakdowns, prerequisites, developer attribution,
@@ -1962,111 +1994,269 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
 
   // ── Science ────────────────────────────────────────────────────────────────
   "science-overview": {
-    version: "0.9.0",
-    developer: "Google DeepMind",
-    websiteUrl: "https://deepmind.google/science",
-    prompts: [
-      "Recommend which scientific plugins and databases fit my proteomics pipeline",
-      "Set up a reproducible Python notebook for literature + structure analysis",
-      "Summarize available bioinformatics and chemistry toolkits in this workspace",
+    version: "1.0.2",
+    developer: "Google",
+    noPrompts: true,
+    commands: [
+      { command: "/science-overview", description: "Science highlights and an overview of the main science plugins. Use when the user asks what scientific plugins and tools are available.", tokens: 174 },
     ],
     overviewDoc: {
       heading: "Science Overview",
-      lead: "Discover curated scientific agent skills, open research databases, and interactive visualization workflows across biology, genomics, chemistry, and literature.",
-      skillsTable: [
-        { skill: "science", description: "Guide researchers to the right scientific plugins, datasets, and reproducible analysis pipelines." },
-      ],
-      resources: [{ label: "Google DeepMind Science", url: "https://deepmind.google/science", kind: "link" }],
+      lead: "Science highlights, and an overview of the main science plugins.",
     },
   },
   "scientific-literature": {
     version: "1.1.0",
-    developer: "Google DeepMind",
-    websiteUrl: "https://pubmed.ncbi.nlm.nih.gov",
+    developer: "Google",
+    noOverviewDoc: true,
     prompts: [
-      "Synthesize recent 2025-2026 preprints on CRISPR prime editing efficiency",
-      "Compare Phase II clinical trial endpoints for GLP-1 agonists with citations",
-      "Build a structured evidence table from these five PDFs and DOIs",
+      "Write a literature review on earthquake mechanics and show me the sources of the papers which evidence the content in this review.",
+      "Query PubMed database for papers on using plants to clean heavy metals from soil.",
+      "Find preprints from the past month on asteroid deflection and planetary defense.",
     ],
-    overviewDoc: {
-      heading: "Scientific Literature",
-      lead: "Search, synthesize, and critically review peer-reviewed papers, clinical trials, and preprints with verified DOI/PMID citations.",
-      skillsTable: [
-        { skill: "literature", description: "Literature triage across PubMed, Europe PMC, bioRxiv/medRxiv, and ClinicalTrials.gov with citation verification." },
-      ],
-      resources: [{ label: "PubMed", url: "https://pubmed.ncbi.nlm.nih.gov", kind: "link" }],
-    },
+    commands: [
+      { command: "/citation-check-viewer", description: "Interactive scientific citations diagnostics and reference auditing viewer. Renders bibliography metadata and verification results.", tokens: 172 },
+      { command: "/citation-checker", description: "Audits scientific bibliographies and fact-checks attributed claims against cited papers. Extracts references and verifies DOIs and quotes.", tokens: 184 },
+      { command: "/clinical-trials-database", description: "Query ClinicalTrials.gov via APIv2. Use when you want to search for trials by condition, drug, location, phase, or status.", tokens: 176 },
+      { command: "/credentials", description: "Instructions for handling API keys and credentials safely, verifying their presence, and prompting the user to add missing keys.", tokens: 158 },
+      { command: "/curated-dataset-viewer", description: "Displays curated scientific datasets as an interactive table with source evidence quotes, pipeline provenance, and export controls.", tokens: 174 },
+      { command: "/dataset-curator", description: "Extracts structured data points, measurements, and annotations from scientific literature into strict JSON schemas.", tokens: 180 },
+      { command: "/literature-search-arxiv", description: "Search for scientific papers, preprints, and publications on arXiv. Extract metadata, abstracts, and download PDFs.", tokens: 170 },
+      { command: "/literature-search-biorxiv", description: "Browse and filter life sciences, biology, and medical preprints from bioRxiv and medRxiv.", tokens: 168 },
+      { command: "/literature-search-europepmc", description: "Search Europe PMC for scientific literature and download open-access full texts and PDFs.", tokens: 172 },
+      { command: "/literature-search-openalex", description: "Query the OpenAlex scholarly database for research papers, authors, institutions, topics, sources, and citation graphs.", tokens: 174 },
+      { command: "/map-ncbi-taxonomy", description: "Use when you need to map a free text species name to a clear scientific term (NCBI taxonomy id).", tokens: 156 },
+      { command: "/map-uberon", description: "Use when you need to map a free text anatomical location or cell type to a clear scientific term.", tokens: 156 },
+      { command: "/openfda-database", description: "Query, search, and download data from the openFDA API for drugs, devices, foods, tobacco, cosmetics, and adverse events.", tokens: 174 },
+      { command: "/paper-finder", description: "Use when downloading academic papers / literature (as pdfs, xmls, tex, txt, figures, or supplements).", tokens: 170 },
+      { command: "/paper-processing", description: "Use when decomposing downloaded academic paper directories, PDFs, or supplementary files (.xlsx, .xml, figures).", tokens: 176 },
+      { command: "/predictingthepast", description: "Ancient text restoration, attribution, dating, contextualization, and embedding via Aeneas (Latin) / Ithaca (Greek).", tokens: 172 },
+      { command: "/pubmed-database", description: "Search PubMed for scientific literature, including published clinical trials. Fetch abstracts and full text links.", tokens: 178 },
+      { command: "/uv", description: "Checks whether the uv Python package manager is installed and installs it if missing. Ensures uv is on PATH.", tokens: 154 },
+      { command: "/workflow-skill-creator", description: "Distills a completed user workflow or interaction into a reusable agent skill.", tokens: 160 },
+    ],
+    mcpServers: [
+      {
+        name: "citations_viewer_mcp",
+        url: "node sidecars/citations_viewer/dist/mcp_entry.cjs",
+        domain: "local (stdio)",
+        authBadge: "NONE",
+        noSignInNeeded: true,
+        tokens: 240,
+        tools: [
+          { name: "open_citations_viewer", description: "Open the interactive Citations Viewer sidecar to inspect reference verification and provenance.", tokens: 240 },
+        ],
+      },
+      {
+        name: "dataset_viewer",
+        url: "node sidecars/curated_dataset_viewer/dist/mcp_entry.cjs",
+        domain: "local (stdio)",
+        authBadge: "NONE",
+        noSignInNeeded: true,
+        tokens: 240,
+        tools: [
+          { name: "open_dataset_viewer", description: "Open the Curated Dataset Viewer interactive table with source evidence quotes.", tokens: 240 },
+        ],
+      },
+    ],
+    uiPlugins: [
+      { name: "Citations Viewer", description: "Citations diagnostics viewer for scientific reference auditing" },
+      { name: "Curated Dataset Viewer", description: "Curated scientific data table viewer with provenance tracking" },
+    ],
+    apiKeys: [SCIENCE_API_KEY_NCBI, SCIENCE_API_KEY_OPENALEX, SCIENCE_API_KEY_OPENFDA],
   },
   "structural-biology": {
-    version: "1.0.6",
-    developer: "Google DeepMind",
-    websiteUrl: "https://alphafold.ebi.ac.uk",
+    version: "1.2.0",
+    developer: "Google",
+    noOverviewDoc: true,
     prompts: [
-      "Fetch the AlphaFold DB structure for UniProt P04637 and inspect low-pLDDT regions",
-      "Compare active-site residues across two PDB chains in Python",
-      "Annotate protein domains and binding pockets from this FASTA sequence",
+      "Fetch the AlphaFold structure of tardigrade Dsup (UniProt P0DOW4), open it in 3D, and explain what its confidence profile reveals about protecting DNA.",
+      "Find the top 5 interaction partners of human CLOCK in STRING and explain how they work together to keep 24-hour time.",
+      "Visualize the engineered plastic-eating enzyme FAST-PETase (PDB 7SH6) in 3D and annotate its active site and key thermostability mutations.",
     ],
-    overviewDoc: {
-      heading: "Structural Biology",
-      lead: "Analyze protein sequences, 3D structures, confidence scores (`pLDDT` / `PAE`), and functional pathways using RCSB PDB, UniProt, and [AlphaFold DB](https://alphafold.ebi.ac.uk).",
-      skillsTable: [
-        { skill: "structural-biology", description: "Query UniProt/PDB/AlphaFold DB, parse mmCIF/PDB coordinates, and inspect conserved domains." },
-      ],
-      resources: [{ label: "AlphaFold Protein Structure Database", url: "https://alphafold.ebi.ac.uk", kind: "link" }],
-    },
+    commands: [
+      { command: "/alphafold-database-fetch-and-analyze", description: "Retrieve and analyze AlphaFold predicted structures for a protein, including pLDDT and PAE confidence profiles.", tokens: 186 },
+      { command: "/alphafold-kinome", description: "Use when finding upstream Ser/Thr kinases for a phosphosite, profiling predicted pSer/pThr sites across the kinome.", tokens: 176 },
+      { command: "/biomolecular-structure-viewer", description: "Interactive 3D biomolecular structure viewer via Mol*. Renders 3D molecular structures from PDB/mmCIF.", tokens: 180 },
+      { command: "/credentials", description: "Instructions for handling API keys and credentials safely, verifying their presence, and prompting the user to add missing keys.", tokens: 158 },
+      { command: "/foldseek-structural-search", description: "Performs 3D structural searches of proteins against various databases (PDB, AlphaFold, CATH, ESM Atlas).", tokens: 178 },
+      { command: "/human-protein-atlas-database", description: "Use when you want to retrieve semi-quantitative protein expression and spatial localisation across human tissues.", tokens: 172 },
+      { command: "/interpro-database", description: "Identify domains, families, and sites in proteins; find all proteins in a family or sharing a domain.", tokens: 174 },
+      { command: "/ncbi-sequence-fetch", description: "Retrieve protein and nucleotide sequences from NCBI databases using E-utilities.", tokens: 168 },
+      { command: "/pdb-database", description: "Use when you want to search for or download experimentally-determined 3D structures for biomolecules from RCSB PDB.", tokens: 178 },
+      { command: "/protein-sequence-msa", description: "Performs multiple sequence alignment of proteins with EBI Clustal Omega.", tokens: 166 },
+      { command: "/protein-sequence-similarity-search", description: "Searches for homologous protein sequences using MMseqs2 (fast, default) or BLAST.", tokens: 172 },
+      { command: "/pymol", description: "Visualize, analyze, and render protein and molecular structures using PyMOL.", tokens: 174 },
+      { command: "/reactome-database", description: "Query the Reactome database (Analysis and Content Services) for biological pathways and reactions.", tokens: 172 },
+      { command: "/string-database", description: "Query the STRING database for protein-protein interactions (PPIs), functional enrichment, and homology.", tokens: 176 },
+      { command: "/uniprot-database", description: "Access protein metadata, function, taxonomy, and sequences across UniProtKB, UniParc, and UniRef.", tokens: 178 },
+      { command: "/uv", description: "Checks whether the uv Python package manager is installed and installs it if missing. Ensures uv is on PATH.", tokens: 154 },
+      { command: "/workflow-skill-creator", description: "Distills a completed user workflow or interaction into a reusable agent skill.", tokens: 160 },
+    ],
+    mcpServers: [
+      {
+        name: "structure_viewer",
+        url: "agy-node sidecars/biomolecular_structure_viewer/dist/mcp_entry.cjs",
+        domain: "local (stdio)",
+        authBadge: "NONE",
+        noSignInNeeded: true,
+        tokens: 260,
+        tools: [
+          { name: "open_structure_viewer", description: "Load and annotate PDB/mmCIF 3D biomolecular structures in Mol*.", tokens: 260 },
+        ],
+      },
+    ],
+    rules: [
+      {
+        name: "AGENTS.md",
+        description: "Guides structural biology workflows across AlphaFold, PDB, UniProt, Foldseek, STRING, Reactome, and interactive 3D Mol* visualization.",
+        tokens: 162,
+      },
+    ],
+    uiPlugins: [
+      { name: "Biomolecular Structure Viewer", description: "Interactive 3D biomolecular structure viewer via Mol*" },
+    ],
+    apiKeys: [SCIENCE_API_KEY_NCBI],
   },
   genomics: {
-    version: "1.0.4",
-    developer: "Google DeepMind",
-    websiteUrl: "https://www.ncbi.nlm.nih.gov/genome",
+    version: "1.0.2",
+    developer: "Google",
+    noOverviewDoc: true,
     prompts: [
-      "Annotate variant pathogenicity across ClinVar and gnomAD for this VCF slice",
-      "Inspect regulatory motif impact around chr17:43094464",
-      "Build a reproducible differential-expression QC script for RNA-seq counts",
+      "Rank rs1421085, rs9939609 and rs17817449 at the FTO obesity locus by AlphaGenome AVI score.",
+      "Which tissues does rs1421085 affect gene expression in? Check GTEx eQTLs.",
+      "Predict how chr11:5226929:C>T affects splicing using AlphaGenome Atlas AVI.",
     ],
-    overviewDoc: {
-      heading: "Genomics",
-      lead: "Combine regulatory sequence analysis with major open genetics databases including Ensembl, ClinVar, gnomAD, and NCBI Gene.",
-      skillsTable: [
-        { skill: "genomics", description: "Variant interpretation, locus annotation, gene expression QC, and genomic interval pipelines." },
-      ],
-      resources: [{ label: "NCBI Genome", url: "https://www.ncbi.nlm.nih.gov/genome", kind: "link" }],
-    },
+    commands: [
+      { command: "/alphagenome-atlas-website-links", description: "Constructs deep-links and URLs for the AlphaGenome Atlas website.", tokens: 164 },
+      { command: "/alphagenome-single-variant-analysis", description: "Analyzes genetic variant effects on gene expression (RNA-seq), chromatin accessibility, and splicing.", tokens: 186 },
+      { command: "/alphagenome-variant-impact-score", description: "Score, annotate, and analyze the functional impact of genetic variants using AlphaGenome AVI.", tokens: 184 },
+      { command: "/clinvar-database", description: "Use when needing clinical significance, pathogenicity classifications (e.g., Pathogenic, Benign, VUS), and clinical assertions.", tokens: 176 },
+      { command: "/credentials", description: "Instructions for handling API keys and credentials safely, verifying their presence, and prompting the user to add missing keys.", tokens: 158 },
+      { command: "/dbsnp-database", description: "Use when you want to look up, map, and search for short genetic variants (SNPs, indels) in NCBI's dbSNP.", tokens: 170 },
+      { command: "/embl-ebi-ols", description: "Query and search the EMBL-EBI Ontology Lookup Service (OLS) for biomedical ontology terms, definitions, and hierarchies.", tokens: 168 },
+      { command: "/encode-ccres-database", description: "Query the ENCODE Registry of cis-Regulatory Elements (cCREs) via the SCREEN GraphQL API.", tokens: 172 },
+      { command: "/ensembl-database", description: "Query the Ensembl database to resolve gene, transcript, and protein IDs and fetch genomic or protein sequences.", tokens: 178 },
+      { command: "/gnomad-database", description: "Query the Genome Aggregation Database (gnomAD) when determining rarity or allele frequencies across populations.", tokens: 176 },
+      { command: "/gtex-database", description: "Use when you want to retrieve quantitative RNA expression data and variant eQTL information from the GTEx Portal.", tokens: 178 },
+      { command: "/jaspar-database", description: "Query the JASPAR database for Transcription Factor (TF) binding profiles and Position Frequency Matrices.", tokens: 170 },
+      { command: "/opentargets-database", description: "Query Open Targets Platform for target-disease associations, drug target discovery, and tractability/safety data.", tokens: 180 },
+      { command: "/quickgo-database", description: "Query the QuickGO and Evidence & Conclusion Ontology (ECO) REST API for Gene Ontology annotations.", tokens: 166 },
+      { command: "/ucsc-conservation-and-tfbs", description: "Fetch Evolutionary Conservation scores (phyloP, phastCons) and Transcription Factor Binding Sites from UCSC.", tokens: 172 },
+      { command: "/unibind-database", description: "Queries the UniBind database for experimentally validated transcription factor (TF) binding sites.", tokens: 168 },
+      { command: "/uv", description: "Checks whether the uv Python package manager is installed and installs it if missing. Ensures uv is on PATH.", tokens: 154 },
+      { command: "/workflow-skill-creator", description: "Distills a completed user workflow or interaction into a reusable agent skill.", tokens: 160 },
+    ],
+    apiKeys: [SCIENCE_API_KEY_NCBI],
   },
   chemistry: {
-    version: "1.0.3",
-    developer: "Google DeepMind",
-    websiteUrl: "https://pubchem.ncbi.nlm.nih.gov",
+    version: "1.0.2",
+    developer: "Google",
+    noOverviewDoc: true,
     prompts: [
-      "Compute RDKit physicochemical descriptors and Lipinski filters for these SMILES",
-      "Check substructure similarity against PubChem compounds",
-      "Standardize tautomers and validate reaction SMARTS in Python",
+      "Launch an interactive viewer compare these 8 approved COX-1/COX-2 NSAIDs and analgesics: Aspirin, Ibuprofen, Naproxen, Celecoxib, Rofecoxib, Etoricoxib, Diclofenac, and Indomethacin.",
+      "Show me the two-step mechanism for the synthesis of aspirin from salicylic acid and acetic anhydride.",
+      "Can you show me the resonance structures of pyrrole?",
     ],
-    overviewDoc: {
-      heading: "Chemistry",
-      lead: "Analyze small molecules, compute ADMET/physicochemical descriptors, validate SMILES/InChI, and explore reaction pathways with RDKit and [PubChem](https://pubchem.ncbi.nlm.nih.gov).",
-      skillsTable: [
-        { skill: "chemistry", description: "Molecular descriptor calculation, fingerprint similarity, PubChem lookup, and reaction validation." },
-      ],
-      resources: [{ label: "PubChem", url: "https://pubchem.ncbi.nlm.nih.gov", kind: "link" }],
-    },
+    commands: [
+      { command: "/chembl-database", description: "Query the ChEMBL database for bioactive molecules, drug targets, bioactivity data, approved drugs, and chemical structures. Use when the user asks about compounds, targets, IC50/Ki values, drug mechanisms, or structure searches.", tokens: 178 },
+      { command: "/cheminformatics-cofolding", description: "Co-folds protein-ligand, protein-DNA/RNA, and covalent inhibitor complexes.", tokens: 176 },
+      { command: "/cheminformatics-core", description: "Computes RDKit physicochemical descriptors (MW, cLogP, TPSA, CNS MPO, SA score) and PAINS/Brenk filters.", tokens: 184 },
+      { command: "/cheminformatics-doc2mol", description: "Extracts and curates validated chemical structures from patents, literature, and synthesis procedures.", tokens: 176 },
+      { command: "/cheminformatics-ml", description: "Trains, benchmarks, and evaluates predictive SAR and QSAR/ADMET models for chemical series.", tokens: 180 },
+      { command: "/cheminformatics-physics", description: "Simulates 3D molecular physics, conformer ensembles, and CADD workflows including pH-dependent ligand states.", tokens: 178 },
+      { command: "/cheminformatics-reactions", description: "Proposes and models organic reactions, retrosynthesis, multi-step synthesis routes, and intramolecular mechanisms.", tokens: 182 },
+      { command: "/credentials", description: "Instructions for handling API keys and credentials safely, verifying their presence, and prompting the user to add missing keys.", tokens: 158 },
+      { command: "/literature-search-openalex", description: "Query the OpenAlex scholarly database for research papers, authors, institutions, topics, sources, and citations.", tokens: 174 },
+      { command: "/pubchem-database", description: "Query PubChem, search by name/CID/SMILES, retrieve properties, and run similarity/substructure searches.", tokens: 178 },
+      { command: "/pubmed-database", description: "Search PubMed for scientific literature, including published clinical trials. Fetch abstracts and full text links.", tokens: 178 },
+      { command: "/rdkit-general", description: "Generates 2D chemical structure depictions (PNG/SVG), interactive HTML compound grids, and standalone chemistry viewers.", tokens: 182 },
+      { command: "/uv", description: "Checks whether the uv Python package manager is installed and installs it if missing. Ensures uv is on PATH.", tokens: 154 },
+      { command: "/workflow-skill-creator", description: "Distills a completed user workflow or interaction into a reusable agent skill.", tokens: 160 },
+    ],
+    apiKeys: [SCIENCE_API_KEY_NCBI, SCIENCE_API_KEY_OPENALEX],
   },
   "mass-spectrometry": {
-    version: "1.0.1",
-    developer: "Google DeepMind",
-    websiteUrl: "https://gnps.ucsd.edu",
+    version: "1.0.2",
+    developer: "Google",
     prompts: [
-      "Parse this mzML file and summarize MS2 precursor distribution",
-      "Match tandem fragmentation peaks against spectral libraries",
-      "Build a reproducible peak-picking and retention-time alignment script",
+      "Analyze the Q-TOF tandem mass spectrum in spectrum.json (precursor m/z 395.1387, [M-H]-) end-to-end and summarize the chemical evidence for the top candidate.",
+      "Predict the top candidate molecular formulas and fragment-peak formulas for the Q-TOF MS2 spectrum in spectrum.json (precursor m/z 395.1387, [M-H]-) using SIRIUS.",
+      "Search the GNPS reference libraries for experimental MS2 matches (including mass-shifted analogs) to spectrum.json (precursor m/z 395.1387, [M-H]-) within a 0.01 Da tolerance.",
+    ],
+    commands: [
+      { command: "/adduct-mass", description: "Converts between the observed precursor m/z of an MS2 ion and the neutral monoisotopic mass across 49 ESI adducts.", tokens: 172 },
+      { command: "/credentials", description: "Instructions for handling API keys and credentials safely, verifying their presence, and prompting the user to add missing keys.", tokens: 158 },
+      { command: "/gnps-spectral-search", description: "Searches the public GNPS reference libraries via GNPS2 fastMASST for experimental MS2 matches and mass-shifted analogs.", tokens: 180 },
+      { command: "/magma", description: "Annotates the MS2 fragment peaks of one candidate structure (SMILES) with in-silico substructures from MAGMa.", tokens: 174 },
+      { command: "/metfrag", description: "Ranks candidate molecular structures for an MS2 fragment spectrum by in-silico fragmentation using MetFrag.", tokens: 176 },
+      { command: "/mona-spectral-search", description: "Searches the MassBank of North America (MoNA) library for reference MS2 spectra and ranks by bipartite cosine similarity.", tokens: 178 },
+      { command: "/neutral-loss-lookup", description: "Matches m/z differences in a tandem mass spectrum against a curated list of characteristic closed-shell neutral losses.", tokens: 170 },
+      { command: "/rdkit-smiles-validation", description: "Validates a SMILES structure with RDKit and reports canonical SMILES, molecular formula, monoisotopic mass, and RDBE.", tokens: 172 },
+      { command: "/sirius", description: "Ranks candidate molecular formulas for singly charged MS2 precursor ions and annotates fragment peaks with SIRIUS.", tokens: 182 },
+      { command: "/spectral-coverage", description: "Computes how much of a measured MS2 spectrum (by peak count and summed intensity) is explained by a candidate.", tokens: 168 },
+      { command: "/spectrum-preprocessing", description: "Preprocesses (cleans and validates) a measured MS2 fragment peak list using matchms.", tokens: 172 },
+      { command: "/uv", description: "Checks whether the uv Python package manager is installed and installs it if missing. Ensures uv is on PATH.", tokens: 154 },
+      { command: "/workflow-skill-creator", description: "Distills a completed user workflow or interaction into a reusable agent skill.", tokens: 160 },
     ],
     overviewDoc: {
       heading: "Mass Spectrometry",
-      lead: "Process tandem mass spectrometry (`MS/MS`) spectra, inspect `mzML`/`MGF` datasets, and annotate molecular fragments.",
-      skillsTable: [
-        { skill: "mass-spec", description: "Spectral parsing, precursor/fragment matching, retention-time QC, and metabolomics/proteomics workflows." },
+      lead: "Agent skills for MS2 tandem mass spectrometry structure elucidation, covering spectrum preprocessing, ESI adduct mass/charge conversion, neutral-loss screening, SMILES validation, spectral library search, formula identification and fragmentation trees, in-silico fragmentation, and spectral coverage evaluation.\n\nThis plugin empowers scientists to run end-to-end spectral interpretation through agentic workflows. It lets researchers call software and public scientific infrastructure developed by the analytical chemistry and cheminformatics communities. Researchers can run individual skills or chain them from a raw MS2 spectrum to ranked candidate structures and an auditable fragmentation summary.",
+      sections: [
+        {
+          heading: "Skills",
+          body: [
+            "- `spectrum-preprocessing`: Clean and validate an MS2 fragment peak list using matchms (m/z windowing, noise cut-offs, peak-count caps, precursor-region removal, and duplicate m/z merging).",
+            "- `adduct-mass`: Convert between observed precursor m/z and neutral monoisotopic mass across 49 catalogued electrospray ionization (ESI) adducts, including multimers and multiply charged ions.",
+            "- `gnps-spectral-search`: Query public GNPS reference libraries via GNPS2 fastMASST for direct and mass-shifted analog MS2 matches, annotated with compound names, formulas, and structures.",
+            "- `mona-spectral-search`: Retrieve experimental and flagged in-silico MassBank of North America (MoNA) MS2 spectra within a precursor m/z, adduct, and polarity window and rank matches locally by exact bipartite cosine similarity.",
+            "- `sirius`: Rank candidate molecular formulas for singly charged MS2 precursor ions and annotate fragment peaks via SIRIUS 6.2.2 fragmentation trees, de novo or for a known formula.",
+            "- `neutral-loss-lookup`: Screen precursor-to-fragment and fragment-to-fragment m/z differences against a curated subset of the MS2Analyzer literature table of characteristic closed-shell neutral losses.",
+            "- `metfrag`: Retrieve candidate structures by neutral mass or formula from PubChem (or take a custom SMILES list) and rank them by MetFrag 2.6.11 bond-disconnection FragmenterScore.",
+            "- `magma`: Annotate MS2 fragment peaks of a candidate SMILES structure with substructures generated by MAGMa 1.3 bond cleavages and hydrogen rearrangements.",
+            "- `spectral-coverage`: Compute the fraction of observed MS2 peaks, by peak count and summed intensity, accounted for by a candidate's explained fragment list.",
+            "- `rdkit-smiles-validation`: Validate a SMILES structure with RDKit and report canonical isomeric SMILES, molecular formula, monoisotopic mass, ring and multiple-bond counts, and RDBE.",
+          ].join("\n"),
+        },
+        {
+          heading: "Prerequisites",
+          body: [
+            "- **uv (Python package manager):** Manages isolated Python environments for all helper scripts. On first use, the agent will prompt for approval to install `uv` if it is not already on your `PATH`.",
+            "- **Java 21+:** `java` on `PATH` is required by `metfrag`. The SIRIUS Linux x64 build used by `sirius` bundles its own Java 21 runtime.",
+            "- **External tools (`sirius`, `metfrag`, `magma`):** Point skills to an existing local directory via `--binary_install_directory`, or allow first-run setup (`--auto_setup yes`) to download pinned distributions from GitHub (SIRIUS 6.2.2, MetFrag 2.6.11 JAR, and MAGMa 1.3).",
+          ].join("\n"),
+        },
+        {
+          heading: "Usage",
+          body: [
+            "Provide an MS2 peak-list JSON file (`.json`, with `\"ms_level\": 2`) or paste a peak list, and state the reported precursor m/z, adduct, and polarity in your prompt. Skills do not guess missing MS levels, precursor m/z values, or ESI adducts; if required metadata is absent from both the file and prompt, the agent asks you to confirm before running. Every step writes structured JSON outputs into your workspace so results can be inspected or re-run.",
+            "",
+            "- \"Convert an observed [M-H]- precursor at m/z 395.1387 to its neutral monoisotopic mass and theoretical [M+Cl]- precursor m/z, and validate whether a candidate SMILES matches within 5 ppm.\"",
+            "- \"Clean the MS2 spectrum in spectrum.json (precursor m/z 395.1387): remove peaks above the precursor m/z, merge duplicate m/z values, and filter out baseline noise below 1% relative intensity.\"",
+            "- \"Compare the top two ranked isomer candidates side by side: compute their spectral coverage by peak count and summed intensity, screen neutral losses, and explain which bond cleavages distinguish them.\"",
+          ].join("\n"),
+        },
+        {
+          heading: "Data Handling and External Online Services",
+          body: [
+            "All helper scripts execute locally on the user's workstation. Three skills query live external online databases and web APIs directly from the user's machine: `gnps-spectral-search` queries UC San Diego's GNPS2 / fastMASST services (`https://api.fasst.gnps2.org`, `https://external.gnps2.org`), `mona-spectral-search` queries UC Davis's MassBank of North America (MoNA) REST API (`https://mona.fiehnlab.ucdavis.edu`), and `metfrag` (`database-search` mode) queries NCBI PubChem PUG-REST and Entrez E-utilities (`https://pubchem.ncbi.nlm.nih.gov`, `https://eutils.ncbi.nlm.nih.gov`).",
+            "",
+            "All other skills (`spectrum-preprocessing`, `adduct-mass`, `neutral-loss-lookup`, `rdkit-smiles-validation`, `spectral-coverage`, `sirius`, `magma`, and `metfrag score-smiles`) process spectra and structures locally without transmitting user data to external services.",
+          ].join("\n"),
+        },
+        {
+          heading: "Community Acknowledgements",
+          body: "These skills rely on decades of open-source software and public scientific infrastructure developed by the analytical chemistry and cheminformatics communities, including [matchms](https://github.com/matchms/matchms), [SIRIUS](https://boecker-lab.github.io/docs.sirius.github.io/), [MAGMa](https://github.com/NLeSC/MAGMa), [MetFrag](https://ipb-halle.github.io/MetFrag/), [RDKit](https://www.rdkit.org), [GNPS / GNPS2](https://gnps2.org), [MoNA](https://mona.fiehnlab.ucdavis.edu), and [PubChem](https://pubchem.ncbi.nlm.nih.gov).",
+        },
+        {
+          heading: "Terms of Use and Licensing",
+          body: "Users are responsible for complying with the terms of use and rate limits of any external services queried by these skills, and with the licenses and terms that apply to any data or other materials retrieved (including per-record licenses on MoNA and GNPS).",
+        },
+        {
+          heading: "Licensing & Disclaimer",
+          body: "Copyright 2026 Google LLC. Software licensed under Apache License 2.0 (`https://www.apache.org/licenses/LICENSE-2.0`); other materials licensed under CC-BY 4.0 (`https://creativecommons.org/licenses/by/4.0/legalcode`). Distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.",
+        },
       ],
-      resources: [{ label: "GNPS Mass Spectrometry", url: "https://gnps.ucsd.edu", kind: "link" }],
     },
   },
 
