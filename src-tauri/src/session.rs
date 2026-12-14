@@ -2858,7 +2858,7 @@ impl SessionManager {
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
                     rt.structured_active_subagents.clear();
-                    rt.pending.clear();
+                    self.clear_asks_cancelling_mcp_questions(&mut rt);
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         let next = rt.queued.remove(0);
                         let provider_session_id = match &rt.engine {
@@ -3149,6 +3149,9 @@ impl SessionManager {
             .collect();
 
         let had_no_ui_pending = rt.pending.is_empty();
+        let background_work = !rt.structured_bg_tasks.is_empty()
+            || !rt.last_background_tasks.is_empty()
+            || !rt.structured_active_subagents.is_empty();
         // Set InProgress BEFORE publishing `UserMessage` so any `session_updated`
         // emitted during `publish_prompt` already carries `status = InProgress`
         // instead of overwriting the sidebar indicator back to stale Idle/Completed.
@@ -3172,14 +3175,7 @@ impl SessionManager {
         drop(rt);
 
         if !needs_start {
-            if had_no_ui_pending
-                && !self
-                    .structured_chat
-                    .pending_requests(&session_id, &tab_id)
-                    .is_empty()
-            {
-                let _ = self.structured_chat.cancel_turn(&session_id, &tab_id);
-            }
+            self.clear_stale_provider_requests(&session_id, &tab_id, had_no_ui_pending, background_work);
             let mode = index::permission_mode_or_default(Some(&tab.permission_mode));
             let _ = self
                 .structured_chat
@@ -4880,6 +4876,32 @@ impl SessionManager {
             }
         }
         found
+    }
+
+    /// A new prompt clears requests the provider still holds but no card
+    /// shows by interrupting the provider. Never while background tasks or
+    /// subagents run: the interrupt would stop them, and their requests are
+    /// live, not stale.
+    pub(crate) fn interrupts_for_stale_requests(
+        had_no_ui_pending: bool,
+        provider_holds_requests: bool,
+        background_work: bool,
+    ) -> bool {
+        had_no_ui_pending && provider_holds_requests && !background_work
+    }
+
+    /// A new prompt clears the requests the provider still holds but no card
+    /// shows, which would otherwise leave the turn waiting on them. With no
+    /// background work the provider is interrupted, as before. With
+    /// background tasks or subagents running, each stale request is turned
+    /// down on its own instead, so they keep running.
+    pub(crate) fn clear_stale_provider_requests(&self, session_id: &str, tab_id: &str, had_no_ui_pending: bool, background_work: bool) {
+        let provider_holds_requests = !self.structured_chat.pending_requests(session_id, tab_id).is_empty();
+        if Self::interrupts_for_stale_requests(had_no_ui_pending, provider_holds_requests, background_work) {
+            let _ = self.structured_chat.cancel_turn(session_id, tab_id);
+        } else if had_no_ui_pending && provider_holds_requests {
+            self.structured_chat.decline_pending_requests(session_id, tab_id, "No longer asked: a new message was sent.");
+        }
     }
 
     /// Whether the tab has a turn open (sent and not yet settled).
@@ -6857,6 +6879,20 @@ impl SessionManager {
         Ok(sent)
     }
 
+    /// Clear every open ask without answering the agent's own requests (its
+    /// turn or process is gone), but tell each built-in MCP question asker at
+    /// once that its question was cancelled: dropping the sender wakes it
+    /// instead of leaving it to wait out its timeout, and its card closes.
+    fn clear_asks_cancelling_mcp_questions(&self, rt: &mut TabRuntime) {
+        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+        for request_id in asks {
+            if rt.mcp_questions.remove(&request_id).is_some() {
+                self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
+            }
+        }
+        rt.mcp_questions.clear();
+    }
+
     /// The turn that asked is being interrupted, or has ended as stopped:
     /// what it was waiting to be told is no longer wanted. Each request is
     /// turned down where the agent waits on it (a parked hook, an ACP
@@ -7268,7 +7304,7 @@ impl SessionManager {
             rt.engine = Engine::None;
             rt.turn_open = false;
             rt.open_tool_calls.clear();
-            rt.pending.clear();
+            self.clear_asks_cancelling_mcp_questions(&mut rt);
             rt.structured_bg_tasks.clear();
             rt.structured_tool_labels.clear();
             if !rt.last_background_tasks.is_empty() {
@@ -9671,6 +9707,8 @@ impl SessionManager {
         for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
             self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
+        // An MCP question's asker learns at once that its card lapsed.
+        rt.mcp_questions.clear();
         rt.engine = Engine::None;
         self.retire_provider(rt);
         rt.turn_open = false;
@@ -12827,6 +12865,7 @@ impl SessionManager {
         for request_id in pending {
             self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
+        rt.mcp_questions.clear();
         let recovery = rt.recovery.or((rt.turn_open && code != Some(0)).then_some(RecoveryKind::Failed));
         if rt.turn_open {
             rt.turn_open = false;

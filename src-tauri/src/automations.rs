@@ -384,7 +384,12 @@ pub fn definition_from_input(
     } else if event_trigger.is_some() {
         sources::never()
     } else if input.schedule.kind == ScheduleKind::Once {
-        once_run_at(&input.schedule)?
+        let at = once_run_at(&input.schedule)?;
+        // On, a time already gone could never run (and a fired one would just turn itself off again).
+        if input.enabled && at <= now {
+            bail!("This one-time run's date and time have already passed. Pick a new date and time to turn it on.");
+        }
+        at
     } else {
         next_run_after(&input.schedule, now)?
     };
@@ -3641,6 +3646,54 @@ mod tests {
             ..schedule.clone()
         };
         assert!(definition_from_input(empty, None, now).is_err());
+    }
+
+    #[test]
+    fn once_schedule_refuses_a_past_time_while_enabled_and_asks_for_a_new_one() {
+        let now = at("2026-12-08T10:00:00Z");
+        let schedule = |dtstart: &str| AutomationSchedule {
+            kind: ScheduleKind::Once,
+            preset: None,
+            cron: None,
+            hour: None,
+            minute: None,
+            weekdays: Vec::new(),
+            timezone: "UTC".into(),
+            dtstart: dtstart.into(),
+            unknown: BTreeMap::new(),
+        };
+
+        // A new enabled "Once" in the past could never run: refused with a clear message.
+        let mut past = automation_input(None, false);
+        past.schedule = schedule("2026-12-08T09:59:00Z");
+        let error = definition_from_input(past.clone(), None, now).unwrap_err().to_string();
+        assert!(error.contains("already passed"), "{error}");
+        // Exactly now is not in the future either.
+        past.schedule = schedule("2026-12-08T10:00:00Z");
+        assert!(definition_from_input(past.clone(), None, now).is_err());
+
+        // A fired one stays editable while it is off (renaming it, reading it).
+        let mut fired = automation_input(None, false);
+        fired.schedule = schedule("2026-12-08T12:00:00Z");
+        let saved = definition_from_input(fired.clone(), None, now).unwrap();
+        let later = at("2026-12-09T10:00:00Z");
+        let mut off = fired.clone();
+        off.enabled = false;
+        let disabled = definition_from_input(off, Some(&saved), later).unwrap();
+        assert!(!disabled.enabled);
+
+        // Re-enabling it with the time it already ran at is refused: a new time is needed.
+        let mut on = fired.clone();
+        on.enabled = true;
+        assert!(definition_from_input(on.clone(), Some(&disabled), later)
+            .unwrap_err()
+            .to_string()
+            .contains("already passed"));
+        // With a new future time it is on again and due then.
+        on.schedule = schedule("2026-12-10T08:00:00Z");
+        let again = definition_from_input(on, Some(&disabled), later).unwrap();
+        assert!(again.enabled);
+        assert_eq!(again.next_run_at, "2026-12-10T08:00:00.000Z");
     }
 
     #[test]

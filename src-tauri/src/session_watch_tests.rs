@@ -5402,3 +5402,84 @@ fn mcp_question_cancelled_with_the_turn_reports_cancelled_at_once() {
     assert!(started.elapsed() < Duration::from_secs(10), "the asker must not wait out its timeout");
     assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { label, .. } if label == "Cancelled")));
 }
+
+#[test]
+fn mcp_question_open_when_the_structured_turn_closes_reports_cancelled_at_once() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredTurnStatus};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("psid-mcp-question".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let manager = rig.manager.clone();
+    let asking = std::thread::spawn(move || {
+        manager.ask_mcp_question(SESSION, TAB, json!({"questions":[{"question":"Ship it?","header":"Release","options":[],"multiSelect":false}]}), Duration::from_secs(30))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let request = loop {
+        if let Some(request) = rig.rt.lock().unwrap().pending.keys().next().cloned() { break request; }
+        assert!(Instant::now() < deadline, "the question must be published");
+        std::thread::sleep(MOMENT);
+    };
+    let started = Instant::now();
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: None, usage: None },
+        &streamed,
+    );
+    assert!(rig.rt.lock().unwrap().mcp_questions.is_empty(), "no sender may outlive its card");
+    assert_eq!(asking.join().unwrap().unwrap(), McpQuestionOutcome::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(10), "the asker must not wait out its timeout");
+    assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { request_id, label, .. } if *request_id == request && label == "Cancelled")));
+}
+
+#[test]
+fn a_new_prompt_never_interrupts_running_background_work_for_stale_requests() {
+    // Requests no card shows, nothing in the background: clear them as before.
+    assert!(SessionManager::interrupts_for_stale_requests(true, true, false));
+    // Background agents or tasks running: their requests are live; never interrupt.
+    assert!(!SessionManager::interrupts_for_stale_requests(true, true, true));
+    assert!(!SessionManager::interrupts_for_stale_requests(false, true, false));
+    assert!(!SessionManager::interrupts_for_stale_requests(true, false, false));
+}
+
+#[test]
+fn a_new_prompt_turns_down_stale_requests_while_background_work_keeps_running() {
+    use crate::structured_chat::runtime_request::{ResponseCapability, RuntimeRequest, RuntimeRequestKind, RuntimeRequestStatus};
+
+    let rig = Rig::new();
+    let stale = |id: &str| RuntimeRequest {
+        request_id: id.into(),
+        session_key: format!("{SESSION}:{TAB}"),
+        kind: RuntimeRequestKind::Approval,
+        status: RuntimeRequestStatus::Pending,
+        capability: ResponseCapability::Live { provider_session_id: "psid-stale".into() },
+        title: "Allow Bash?".into(),
+        tool_name: Some("Bash".into()),
+        tool_use_id: None,
+        input: json!({}),
+        questions: Vec::new(),
+        can_allow_session: false,
+        created_at_ms: 0,
+        resolved_at_ms: None,
+        cancel_reason: None,
+    };
+    rig.manager.structured_chat.register_request_for_tests(stale("stale-1"));
+    // A card shows it: the person answers it, nothing is cleared.
+    rig.manager.clear_stale_provider_requests(SESSION, TAB, false, true);
+    assert_eq!(rig.manager.structured_chat.pending_requests(SESSION, TAB).len(), 1);
+    // No card shows it and background work runs: it is turned down, never left to hang the turn.
+    rig.manager.clear_stale_provider_requests(SESSION, TAB, true, true);
+    assert!(rig.manager.structured_chat.pending_requests(SESSION, TAB).is_empty(), "a stale request must not hang the task");
+}

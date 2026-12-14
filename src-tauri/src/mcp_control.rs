@@ -673,7 +673,7 @@ impl ControlService {
         let options = params
             .get("options")
             .and_then(Value::as_array)
-            .cloned()
+            .map(|raw| normalize_question_options(raw.as_slice()))
             .unwrap_or_default();
 
         let structured_input = json!({
@@ -713,6 +713,21 @@ impl ControlService {
         })
     }
 
+    /// Optional `include_briefs` / `include_killed` flags for swarm rosters (both default off).
+    fn roster_view(params: &Value) -> crate::swarm_board::RosterView {
+        let flag = |snake: &str, camel: &str| {
+            params
+                .get(snake)
+                .or_else(|| params.get(camel))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        crate::swarm_board::RosterView {
+            include_briefs: flag("include_briefs", "includeBriefs"),
+            include_killed: flag("include_killed", "includeKilled"),
+        }
+    }
+
     fn mcp_manage_swarm(&self, params: Value) -> Result<Value, ControlError> {
         let (session_id, tab_id) = Self::verified_swarm_caller(&params)?;
         let action = params
@@ -746,12 +761,25 @@ impl ControlService {
                 })?;
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
                 let head = snap.messages.last().map_or(0, |m| m.seq);
+                // Briefs and killed members are opt-in: together they made each call huge.
+                let view = Self::roster_view(&params);
+                let roster: Vec<crate::swarm_board::SwarmMember> = snap
+                    .workers
+                    .into_iter()
+                    .filter(|m| view.include_killed || m.is_live())
+                    .map(|mut m| {
+                        if !view.include_briefs {
+                            m.brief = None;
+                        }
+                        m
+                    })
+                    .collect();
                 Ok(json!({
                     "swarmId": swarm_id,
                     "member": member_name,
                     "role": if member_name == "coordinator" { "coordinator" } else { "worker" },
                     "head": head,
-                    "roster": snap.workers,
+                    "roster": roster,
                     "overview": snap.overview,
                     "hostStats": snap.host_stats,
                     "swarmUrl": url,
@@ -816,6 +844,13 @@ impl ControlService {
                     max_members: None,
                     session_id: None,
                     tab_id: None,
+                    cwd: params.get("cwd").and_then(Value::as_str).map(str::to_owned),
+                    base_ref: params
+                        .get("base")
+                        .or_else(|| params.get("base_ref"))
+                        .or_else(|| params.get("baseRef"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 };
                 match host.spawn_worker(&swarm_id, input) {
                     Ok(member) => {
@@ -879,12 +914,11 @@ impl ControlService {
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some("manage_swarm(publish_overview): missing overview"));
                     ControlError::invalid("overview object is required for manage_swarm(action='publish_overview').")
                 })?;
-                let input: crate::swarm_board::SwarmOverviewInput =
-                    serde_json::from_value(raw_overview).map_err(|err| {
-                        let msg = format!("Invalid overview payload: {err}");
-                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
-                        ControlError::invalid(msg)
-                    })?;
+                let input = crate::swarm_board::parse_overview_input(raw_overview).map_err(|err| {
+                    let msg = format!("{err:#}");
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                    ControlError::invalid(msg)
+                })?;
                 match mgr.publish_overview(&swarm_id, input) {
                     Ok(overview) => {
                         let _ = mgr.record_host_tool_event(&swarm_id, false, None);
@@ -996,11 +1030,12 @@ impl ControlService {
         match mgr.read_for_member(&swarm_id, &member_name, since, limit) {
             Ok(read) => {
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                let roster = crate::swarm_board::compact_roster(&read.roster, Self::roster_view(&params));
                 Ok(json!({
                     "swarmId": swarm_id,
                     "messages": read.messages,
                     "head": read.head,
-                    "roster": read.roster,
+                    "roster": roster,
                     "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
                 }))
             }
@@ -1057,8 +1092,19 @@ impl ControlService {
             }
         };
 
-        match host.park_and_pump(&swarm_id, &member_name, since, mode) {
-            Ok(member) => {
+        match host.wait_and_pump(&swarm_id, &member_name, since, mode) {
+            Ok(crate::swarm_host::SwarmWaitOutcome::Unread(read)) => {
+                let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                Ok(json!({
+                    "swarmId": swarm_id,
+                    "parked": false,
+                    "messages": read.messages,
+                    "head": read.head,
+                    "instruction": "You had unread board messages, returned here; your read cursor now covers them. Act on any that need you, then call swarm_wait again to park.",
+                    "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
+                }))
+            }
+            Ok(crate::swarm_host::SwarmWaitOutcome::Parked(member)) => {
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
                 Ok(json!({
                     "swarmId": swarm_id,
@@ -1078,11 +1124,73 @@ impl ControlService {
     }
 }
 
+/// Answer choices as the card reads them: `{ label, description? }`. A bare string, or an
+/// object naming its text `value` or `text`, becomes a label; a choice with no text is dropped.
+/// Without this, a picked choice had an empty label, the card sent no answer, and the agent
+/// was told the question was skipped.
+fn normalize_question_options(raw: &[Value]) -> Vec<Value> {
+    raw.iter()
+        .filter_map(|option| {
+            let (label, description) = match option {
+                Value::String(text) => (text.trim().to_string(), None),
+                Value::Object(map) => {
+                    let label = ["label", "value", "text"]
+                        .iter()
+                        .find_map(|key| map.get(*key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+                        .unwrap_or_default()
+                        .to_string();
+                    let description = map
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    (label, description)
+                }
+                Value::Number(n) => (n.to_string(), None),
+                _ => (String::new(), None),
+            };
+            if label.is_empty() {
+                return None;
+            }
+            Some(match description {
+                Some(description) => json!({ "label": label, "description": description }),
+                None => json!({ "label": label }),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod question_outcome_tests {
     use std::collections::HashMap;
 
-    use super::question_outcome_reply;
+    use serde_json::json;
+
+    use super::{normalize_question_options, question_outcome_reply};
+
+    #[test]
+    fn question_options_always_carry_a_label_the_card_can_send_back() {
+        let raw = vec![
+            json!("Yes"),
+            json!({"label": "No", "description": "Not now"}),
+            json!({"value": "Later"}),
+            json!({"text": " Maybe "}),
+            json!({"label": "", "description": "no text"}),
+            json!(null),
+            json!(3),
+        ];
+        assert_eq!(
+            normalize_question_options(&raw),
+            vec![
+                json!({"label": "Yes"}),
+                json!({"label": "No", "description": "Not now"}),
+                json!({"label": "Later"}),
+                json!({"label": "Maybe"}),
+                json!({"label": "3"}),
+            ]
+        );
+    }
     use crate::session::McpQuestionOutcome;
 
     #[test]
@@ -1329,18 +1437,34 @@ mod swarm_mcp_tests {
         let seq = posted["seq"].as_u64().unwrap();
         assert_eq!(driver.dispatched.lock().unwrap().len(), 2);
 
-        // 6. Coordinator attempting swarm_wait BEFORE reading board is refused (last_read_seq < last_nudged_seq).
-        let blocked = service
+        // 6. swarm_wait BEFORE reading the delivered wake reads it instead of failing: the unread
+        //    messages come back, the member is not parked, and the next call parks it.
+        let caught_up = service
             .execute_for_tests(
                 "mcp.swarm_wait",
                 json!({
                     "caller": {"session": "sess-a", "tab": "tab-coord"}
                 }),
             )
-            .unwrap_err();
-        assert!(blocked.message.contains("read_board is required"), "{blocked:?}");
+            .unwrap();
+        assert_eq!(caught_up["parked"], false, "{caught_up}");
+        assert_eq!(caught_up["head"], seq);
+        assert!(caught_up["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["seq"] == seq && m["sender"] == "worker-1"));
+        let parked_again = service
+            .execute_for_tests(
+                "mcp.swarm_wait",
+                json!({
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(parked_again["parked"], true, "{parked_again}");
 
-        // 7. Coordinator reads board -> advances last_read_seq, then publish_overview & kill succeed.
+        // 7. Coordinator reads board, then publish_overview & kill succeed.
         let read = service
             .execute_for_tests(
                 "mcp.read_board",
@@ -1352,6 +1476,49 @@ mod swarm_mcp_tests {
             .unwrap();
         assert_eq!(read["head"], seq);
         assert!(read["messages"].as_array().unwrap().len() >= 2);
+        // The default roster is compact: no briefs, no tab bindings.
+        let worker_row = read["roster"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "worker-1")
+            .cloned()
+            .expect("worker-1 in roster");
+        assert!(worker_row.get("brief").is_none(), "{worker_row}");
+        assert!(worker_row.get("tabId").is_none(), "{worker_row}");
+        assert_eq!(worker_row["lastPostSeq"], seq);
+        let with_briefs = service
+            .execute_for_tests(
+                "mcp.read_board",
+                json!({
+                    "since": seq,
+                    "include_briefs": true,
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert!(with_briefs["roster"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["brief"] == "Implement mcp_control handlers"));
+
+        // An unknown overview field is refused with a plain error naming it and the shape.
+        let bad_overview = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "publish_overview",
+                    "overview": {
+                        "version": 1,
+                        "tasks": [{"id": "t1", "title": "Handlers", "status": "done"}]
+                    },
+                    "caller": {"session": "sess-a", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(bad_overview.message.contains("Unknown field 'status' in overview.tasks[0]"), "{bad_overview:?}");
+        assert!(bad_overview.message.contains("did you mean 'state'"), "{bad_overview:?}");
 
         let overview = service
             .execute_for_tests(
@@ -1385,10 +1552,25 @@ mod swarm_mcp_tests {
             driver.cancelled.lock().unwrap().as_slice(),
             &[("sess-a".to_string(), worker_tab)]
         );
+        // Killed members leave the roster unless asked for.
+        for (include_killed, expected) in [(false, false), (true, true)] {
+            let read = service
+                .execute_for_tests(
+                    "mcp.read_board",
+                    json!({
+                        "since": seq,
+                        "include_killed": include_killed,
+                        "caller": {"session": "sess-a", "tab": "tab-coord"}
+                    }),
+                )
+                .unwrap();
+            let listed = read["roster"].as_array().unwrap().iter().any(|m| m["name"] == "worker-1");
+            assert_eq!(listed, expected, "include_killed={include_killed}");
+        }
 
         // 8. Verify host.json telemetry recorded tool_events and tool_failures.
         let stats = mgr.get_host_stats(&swarm_id).unwrap();
         assert!(stats.tool_events >= 10, "expected >=10 tool events, got {}", stats.tool_events);
-        assert_eq!(stats.tool_failures, 4, "3 forbidden + 1 blocked park");
+        assert_eq!(stats.tool_failures, 4, "3 forbidden + 1 rejected overview");
     }
 }

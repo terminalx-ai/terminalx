@@ -18,10 +18,11 @@ use anyhow::{anyhow, bail, Result};
 
 use crate::store::index::AgentTransport;
 use crate::swarm_board::{
-    normalize_handle, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
+    holds_member_slot, normalize_handle, MemberBoardRead, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
     SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
-    SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, SWARM_BOARD_EVENT,
+    SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, WorkerWorkspaceRequest,
+    SWARM_BOARD_EVENT,
 };
 
 /// Deep-link URL identifying a live swarm board inside TerminalX.
@@ -39,6 +40,16 @@ pub fn worker_dispatch_prompt(name: &str, brief: &str, isolated_worktree: Option
         Some(path) => format!("{base}\nIsolated worktree directory: {path}"),
         None => base,
     }
+}
+
+/// The swarm member cap: `requested`, else the setting, within its range.
+fn configured_max_members(requested: Option<u32>) -> u32 {
+    requested
+        .unwrap_or_else(|| crate::store::settings::load().orchestrator.swarm_max_members)
+        .clamp(
+            crate::store::settings::MIN_SWARM_MAX_MEMBERS,
+            crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+        )
 }
 
 /// Format the wake prompt dispatched to a parked swarm member when new relevant messages arrive.
@@ -171,6 +182,19 @@ pub struct SpawnWorkerInput {
     /// Optional explicit `(session_id, tab_id)` if already created externally.
     pub session_id: Option<String>,
     pub tab_id: Option<String>,
+    /// Optional workspace to work in: a worktree of the swarm's repository (default: its root).
+    pub cwd: Option<String>,
+    /// `branch` mode only: the ref the worker's branch starts from (default `origin/main`).
+    pub base_ref: Option<String>,
+}
+
+/// Result of [`SwarmHost::wait_and_pump`].
+#[derive(Clone, Debug)]
+pub enum SwarmWaitOutcome {
+    /// The member is parked until relevant board messages arrive.
+    Parked(SwarmMember),
+    /// The member had unread delivered messages; its cursor now covers them and it is not parked.
+    Unread(MemberBoardRead),
 }
 
 /// Live Swarm Host coordinating [`SwarmManager`] with real agent tabs.
@@ -277,19 +301,18 @@ impl SwarmHost {
     /// its initial brief.
     pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
         let settings = crate::store::settings::load().orchestrator;
-        let max_members = input
-            .max_members
-            .unwrap_or(settings.swarm_max_members)
-            .clamp(
-                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
-                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
-            );
+        let max_members = configured_max_members(input.max_members);
 
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
-        let live_count = snap.workers.iter().filter(|m| m.is_live()).count();
+        // Workers parked after a done report have finished and do not hold a slot.
+        let live_count = snap
+            .workers
+            .iter()
+            .filter(|m| holds_member_slot(m, &snap.messages))
+            .count();
         if live_count >= max_members as usize {
             bail!(
-                "Swarm member limit reached ({live_count}/{max_members}). Kill a finished worker or raise orchestrator.swarmMaxMembers."
+                "Swarm member limit reached ({live_count}/{max_members} running). Kill a worker, wait for one to park after a [done] report, or raise orchestrator.swarmMaxMembers."
             );
         }
 
@@ -333,7 +356,12 @@ impl SwarmHost {
             .unwrap_or_default();
 
         let brief_clean = input.brief.trim().to_string();
-        let mut member = self.manager.add_worker_with_options(
+        let explicit_cwd = input
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|c| !c.is_empty());
+        let mut member = self.manager.add_worker_in_workspace(
             swarm_id,
             input.name,
             input.role.unwrap_or_default(),
@@ -343,6 +371,10 @@ impl SwarmHost {
             input.machine_target,
             input.owned_slice,
             input.thread_id,
+            &WorkerWorkspaceRequest {
+                cwd: input.cwd,
+                base_ref: input.base_ref,
+            },
         )?;
 
         let explicit_binding = input
@@ -382,11 +414,14 @@ impl SwarmHost {
             let permission_mode = coord_meta
                 .as_ref()
                 .and_then(|m| m.permission_mode.clone());
+            // A `branch` worker gets its own worktree; any worker given an explicit `cwd` is
+            // pointed at it. Otherwise the worker works in the coordinator's workspace.
             let isolated_worktree = match workspace_mode {
-                SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
+                SwarmWorkspaceMode::Branch => member.worktree_path.clone(),
+                SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Inherit if explicit_cwd => {
                     member.worktree_path.clone()
                 }
-                SwarmWorkspaceMode::Inherit => None,
+                SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Inherit => None,
             };
 
             let spawn_req = SpawnWorkerTabRequest {
@@ -499,6 +534,25 @@ impl SwarmHost {
         Ok(member)
     }
 
+    /// `swarm_wait`: park `name`, first reading any delivered wake it has not read. When that
+    /// read finds messages, the member is not parked and gets them back to act on; calling
+    /// again then parks it. Never fails just because `read_board` was skipped.
+    pub fn wait_and_pump(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        mode: SwarmWakeMode,
+    ) -> Result<SwarmWaitOutcome> {
+        if let Some(read) = self.manager.catch_up_before_park(swarm_id, name)? {
+            if !read.messages.is_empty() {
+                return Ok(SwarmWaitOutcome::Unread(read));
+            }
+        }
+        self.park_and_pump(swarm_id, name, since, mode)
+            .map(SwarmWaitOutcome::Parked)
+    }
+
     /// Handle completion of a tab's agent turn: auto-parks idle `Working` swarm members
     /// (or halts members that ended without reading a delivered wake) and pumps pending wakes.
     pub fn on_turn_completed(
@@ -555,9 +609,11 @@ impl SwarmHost {
         let _guard = self.pump_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut delivered = 0usize;
         let mut failed_this_pass = skip;
+        // A finished worker woken again runs again, so it needs a slot under the cap.
+        let max_members = configured_max_members(None) as usize;
 
         loop {
-            let wake = self.manager.take_wake_if(swarm_id, |member| {
+            let wake = self.manager.take_wake_within(swarm_id, max_members, |member| {
                 if failed_this_pass.contains(&member.name) {
                     return false;
                 }
@@ -701,6 +757,8 @@ impl SwarmHost {
                     max_members: None,
                     session_id: params["sessionId"].as_str().map(str::to_owned),
                     tab_id: params["tabId"].as_str().map(str::to_owned),
+                    cwd: params["cwd"].as_str().map(str::to_owned),
+                    base_ref: params["baseRef"].as_str().map(str::to_owned),
                 };
                 let member = self.spawn_worker(swarm_id, input)?;
                 Ok(to_value(member)?)
@@ -1419,5 +1477,107 @@ mod tests {
         assert_eq!(prompts.len(), 2);
         assert_eq!(prompts[1].1, "t-coord");
         assert_eq!(prompts[1].2, wake_prompt(msg.seq));
+    }
+
+    #[test]
+    fn swarm_wait_reads_an_unread_delivered_wake_instead_of_failing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let posted = host
+            .post_message_and_pump(
+                &swarm_id,
+                "backend",
+                "@coordinator need a decision".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 1, "the wake was delivered");
+
+        // The coordinator calls swarm_wait without read_board first.
+        let outcome = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap();
+        let SwarmWaitOutcome::Unread(read) = outcome else {
+            panic!("expected the unread messages back, got {outcome:?}");
+        };
+        assert!(read.messages.iter().any(|m| m.seq == posted.seq));
+        let coord = mgr
+            .get_swarm_snapshot(&swarm_id)
+            .unwrap()
+            .workers
+            .into_iter()
+            .find(|m| m.name == "coordinator")
+            .unwrap();
+        assert!(coord.last_read_seq >= posted.seq, "the read cursor covers them");
+
+        // Called again, it parks.
+        let again = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap();
+        let SwarmWaitOutcome::Parked(member) = again else {
+            panic!("expected a park, got {again:?}");
+        };
+        assert_eq!(member.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(member.wait_since, posted.seq);
+    }
+
+    #[test]
+    fn member_cap_skips_workers_parked_after_a_done_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s1".into(),
+                tab_id: "t0".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let (snap, _) = host
+            .ensure_coordinator("s1", "t0", Some("Cap"), Some("Cap goal"))
+            .unwrap();
+        let spawn = |name: &str| {
+            host.spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: name.into(),
+                    brief: format!("{name} work"),
+                    max_members: Some(2),
+                    ..Default::default()
+                },
+            )
+        };
+        let w1 = spawn("w1").unwrap();
+        let w1_tab = w1.tab_id.clone().unwrap();
+
+        // Parked but not finished: still holds its slot.
+        host.post_message_and_pump(&snap.swarm_id, "w1", "@coordinator question".into(), PostMessageOptions::default())
+            .unwrap();
+        driver.set_busy("s1", &w1_tab, false);
+        host.on_turn_completed("s1", &w1_tab, None).unwrap();
+        let err = spawn("w2").unwrap_err();
+        assert!(err.to_string().contains("limit reached"), "{err}");
+
+        // Parked after a done report: finished, the slot is free.
+        host.post_message_and_pump(&snap.swarm_id, "w1", "@coordinator [done] all shipped".into(), PostMessageOptions::default())
+            .unwrap();
+        let w2 = spawn("w2").unwrap();
+        assert_eq!(w2.name, "w2");
+        // The finished worker is still on the roster, untouched.
+        let w1_after = mgr
+            .get_swarm_snapshot(&snap.swarm_id)
+            .unwrap()
+            .workers
+            .into_iter()
+            .find(|m| m.name == "w1")
+            .unwrap();
+        assert!(w1_after.is_live());
+        // A third worker is refused again: w2 is running.
+        assert!(spawn("w3").unwrap_err().to_string().contains("limit reached"));
     }
 }
