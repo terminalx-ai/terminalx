@@ -394,8 +394,9 @@ moves the tab as on a Mac. A new workspace's first session keeps the PTY engine.
 
 New local Codex automation runs select their transport separately. They use
 structured stdio so an interactive folder prompt cannot stall the first message.
-Enabling **Legacy PTY agent mode** keeps these runs on the terminal, where a
-fresh worktree may require a folder choice.
+**Ask every time** requires the terminal for per-tool approval. That mode and
+**Legacy PTY agent mode** keep runs on the terminal, where a fresh worktree
+may require a folder choice.
 
 The transport choice is persisted. Opening the view never starts or resumes it;
 existing PTY sessions cannot be migrated into this mode. After the app restarts,

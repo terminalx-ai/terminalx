@@ -1182,6 +1182,8 @@ fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
     // Codex's interactive folder choice can block the very first prompt in a
     // fresh worktree. Use the same app server as chat unless PTY was requested.
     let transport = match crate::session::pty_first(&automation.harness) {
+        // Ask every time relies on the terminal's PreToolUse hook.
+        Some(CliKind::Codex) if crate::harness::codex::asks_every_tool(automation.mode.trim()) => Pty,
         Some(CliKind::Codex) if crate::structured_chat::should_use_structured_default(
             &automation.harness,
             &crate::store::settings::load_arc().experimental,
@@ -3078,6 +3080,18 @@ mod tests {
             loaded.mode, "manual",
             "an explicit saved mode is never rewritten"
         );
+    }
+
+    #[test]
+    fn codex_automation_keeps_the_terminal_gate_for_every_tool_approval() {
+        let _home = crate::store::temp_home();
+        let mut run = automation();
+        for mode in ["manual", "ask", "default", " manual "] {
+            run.mode = mode.into();
+            assert_eq!(run_tab(&run).transport, index::AgentTransport::Pty, "{mode}");
+        }
+        run.mode = "auto".into();
+        assert_eq!(run_tab(&run).transport, index::AgentTransport::StructuredStdio);
     }
 
     #[test]
