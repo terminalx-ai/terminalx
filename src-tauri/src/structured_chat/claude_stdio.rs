@@ -413,6 +413,15 @@ impl ClaudeStreamParser {
                             model,
                         });
                     }
+                    "task_started" | "task_notification" => {
+                        if let Some(id) = v["task_id"].as_str().filter(|id| !id.is_empty()) {
+                            out.events.push(StructuredEvent::BackgroundTask {
+                                task_id: id.to_owned(),
+                                tool_use_id: v["tool_use_id"].as_str().map(str::to_owned),
+                                running: subtype == "task_started",
+                            });
+                        }
+                    }
                     "api_retry" => {
                         let attempt = v["attempt"]
                             .as_u64()

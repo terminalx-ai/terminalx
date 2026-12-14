@@ -56,12 +56,28 @@ pub enum WorkKind {
 }
 
 impl Work {
-    fn of(kind: WorkKind, tab: &TabRuntime) -> Self {
+    pub(super) fn of(kind: WorkKind, tab: &TabRuntime) -> Self {
         Self { kind, session_id: Some(tab.session_id.clone()), tab_id: Some(tab.tab_id.clone()), harness: Some(tab.harness.clone()), title: None, pane: None }
     }
 
     fn unnamed(kind: WorkKind) -> Self {
         Self { kind, session_id: None, tab_id: None, harness: None, title: None, pane: None }
+    }
+}
+
+impl TabRuntime {
+    /// Structured provider pipes belong to the chat engine, so there is no
+    /// tab child PID to check. A warm connection alone can be reopened.
+    pub(super) fn structured_work(&self) -> Option<WorkKind> {
+        if !matches!(self.engine, Engine::StructuredStdio(_)) { return None; }
+        if self.turn_open || matches!(self.status, TabStatus::InProgress | TabStatus::Waiting) || !self.pending.is_empty() {
+            return Some(WorkKind::Turn);
+        }
+        if !self.queued.is_empty() { return Some(WorkKind::Prompt); }
+        if !self.structured_bg_tasks.is_empty() || !self.structured_active_subagents.is_empty() || self.has_open_tool_call() {
+            return Some(WorkKind::Processes);
+        }
+        None
     }
 }
 
@@ -83,6 +99,10 @@ impl SessionManager {
         for tab in tabs {
             let tab = tab.lock().unwrap();
             led.extend(tab.child_pid);
+            if let Some(kind) = tab.structured_work() {
+                work.push(Work::of(kind, &tab));
+                continue;
+            }
             let cli = match &tab.engine { Engine::Cli(cli) => Some(cli), _ => None };
             if let Some(cli) = cli { agent_panes.insert(cli.pane_id.clone()); }
             if tab.turn_open || matches!(tab.status, TabStatus::InProgress | TabStatus::Waiting) {
