@@ -38,7 +38,7 @@ vi.mock("@/components/chat/Chat", async importOriginal => {
     return <Chat {...props} />;
   } };
 });
-vi.mock("@/components/chat/Composer", () => ({ Composer: ({ draft }: { draft: string }) => <textarea aria-label="Unsent prompt" value={draft} readOnly /> }));
+vi.mock("@/components/chat/Composer", () => ({ Composer: ({ draft, busy }: { draft: string; busy?: boolean }) => <textarea aria-label="Unsent prompt" data-busy={String(!!busy)} value={draft} readOnly /> }));
 vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: ({ onClose, onDelivered }: {
   onClose: () => void; onDelivered: (to: { sessionId: string; tabId: string }) => void;
 }) => <div role="dialog" aria-label="Continue dialog">
@@ -648,6 +648,21 @@ describe("TabView recovery lifecycle", () => {
     expect(screen.queryByLabelText("Session recovery")).toBeNull();
     expect(screen.getByText("Terminal view · Working")).toBeTruthy();
     expect(getDraft(session.tabs[0].id)).toBe("Keep this unsent prompt");
+  });
+
+  it("exits composer busy/Steer/Stop mode and offers Open terminal in chat view while waiting on recovery", async () => {
+    mocks.views.views[session.tabs[0].id] = "chat";
+    setDraft(session.tabs[0].id, "");
+    render(<Harness />);
+    emit({ type: "user_message", text: "Implement my change", queued: false });
+    emit({ type: "turn_completed", status: "aborted", authFailed: false, durationMs: 26_000 });
+    emit({ type: "recovery", kind: "delivery_unconfirmed" });
+    act(() => setTabStatus(session.id, session.tabs[0].id, "waiting"));
+
+    expect(screen.getByRole("button", { name: "Open terminal" })).toBeTruthy();
+    expect(screen.getByLabelText("Unsent prompt").getAttribute("data-busy")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+    expect(mocks.enterTerminalView).toHaveBeenCalledTimes(1);
   });
 
   it.each(["terminal", "chat"])("keeps usage exhaustion without retry after reopening the local %s view", view => {

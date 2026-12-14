@@ -485,6 +485,9 @@ export function TabView({
   const canReset = !!turnActions?.reset && !readOnly && backend.caps.write && !byHand && !tab.history?.length && !tab.conversation
     && !(local && session.worktreeRemoved);
   const live = !readOnly && (tab.status === "in_progress" || tab.status === "waiting");
+  // Actively running a turn: the composer's working placeholder, TurnTrackPill (Steer/Queue/Interrupt),
+  // and Stop button belong only to an in-progress turn, never to a stopped/waiting/Needs-attention tab.
+  const working = !readOnly && tab.status === "in_progress" && !recovery;
   // Fork from a turn (PRO-379): native fork stays gated to Claude and Codex PTY sessions.
   const canFork = canReset && !tab.transport && (tab.harness === "claude" || tab.harness === "codex");
   const turnSettings = useMemo(() => ({ effort: tab.effort, permissionMode: tab.permissionMode }), [tab.effort, tab.permissionMode]);
@@ -1585,6 +1588,7 @@ export function TabView({
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
+        onOpenTerminal={placement === "composer" && ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
         inlineSignIn={inlineSignInView}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
@@ -1828,7 +1832,14 @@ export function TabView({
 
   const harnessCanSteer = harnesses.find((h) => h.id === tab.harness)?.caps?.steer ?? true;
   const composerCanSteer = !!(backend.caps.steer && harnessCanSteer && backend.caps.write && !gate?.blocked);
-  const canSteer = !!(composerCanSteer && live && (!backend.changeHeldQueue || followUps === "hold"));
+  const canSteer = !!(composerCanSteer && working && (!backend.changeHeldQueue || followUps === "hold"));
+  const heldReplacedSeqs = useMemo(() => {
+    const seqs = new Set<number>();
+    for (const item of heldQueue.items) {
+      if (item.replaces != null) seqs.add(item.replaces);
+    }
+    return seqs.size > 0 ? seqs : undefined;
+  }, [heldQueue.items]);
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 
@@ -1880,7 +1891,7 @@ export function TabView({
           onSendAgain={!readOnly && !gate?.blocked ? resendCommand : undefined}
           onRemove={!readOnly ? removeCommand : undefined}
           // Escape for the running turn; the runtime then sends what it holds.
-          onSendNow={interrupts && live && !readOnly && !gate?.blocked ? interrupt : undefined}
+          onSendNow={interrupts && working && !readOnly && !gate?.blocked ? interrupt : undefined}
         />
       )}
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
@@ -1888,6 +1899,7 @@ export function TabView({
       onRetryInNewChat={onRetryInNewChat}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
+      heldReplacedSeqs={heldReplacedSeqs}
       onRetry={backend.resendMessage && !gate?.blocked && !readOnly ? sendAgain : undefined}
       onSecondOpinion={onSecondOpinion}
       secondOpinionAgent={(counterpart ?? remoteCounterpart)?.name}
@@ -1934,8 +1946,9 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={live}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working}
             onEditingChange={setEditingHeldIndex}
+            onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
             attachmentDraft,
@@ -1966,7 +1979,7 @@ export function TabView({
             prs: local ? null : backend.prs?.(),
             remote: !local,
             attachFiles: backend.caps.files,
-            busy: live,
+            busy: working,
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
             onSendWithTrack: sendWithTrack,

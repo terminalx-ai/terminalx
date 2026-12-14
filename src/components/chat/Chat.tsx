@@ -133,6 +133,7 @@ export const Chat = memo(function Chat({
   pending,
   firstMessage,
   onSendAgain,
+  heldReplacedSeqs,
   onSecondOpinion,
   secondOpinionAgent,
   onFork,
@@ -201,6 +202,8 @@ export const Chat = memo(function Chat({
   firstMessage?: ReactNode;
   /** Send a message the agent dropped unanswered again, as a new message, where the backend can (local, #722). */
   onSendAgain?: (seq: number) => void;
+  /** Prompt sequences currently sitting in the held queue (`item.replaces`). */
+  heldReplacedSeqs?: ReadonlySet<number>;
   onSecondOpinion?: (turn: Turn) => void;
   /** Who a second opinion asks, by name ("Codex"). */
   secondOpinionAgent?: string;
@@ -914,6 +917,7 @@ export const Chat = memo(function Chat({
                 // Only what waits behind the running turn can go now; a note left in a turn that is over cannot (#551).
                 onSendQueuedNow={live && t.live ? onSendQueuedNow : undefined}
                 onSendAgain={live ? onSendAgain : undefined}
+                heldReplacedSeqs={heldReplacedSeqs}
                 onSecondOpinion={onSecondOpinion}
                 secondOpinionAgent={secondOpinionAgent}
                 onFork={onFork}
