@@ -5333,8 +5333,10 @@ fn codex_automation_entry(rig: &Rig, cwd: &Path) -> index::SessionEntry {
 
 #[test]
 fn codex_automation_manual_edit_waits_for_a_decision() {
+    let cwd = fixture_paths("/workspace/app");
     let (card, _) = permission_card(CliKind::Codex, "manual", "PreToolUse", json!({
-        "tool_name": "Bash", "tool_input": { "command": "echo change > file.txt" }
+        "cwd": cwd, "tool_name": "Bash",
+        "tool_input": { "command": "echo change > file.txt", "workdir": cwd }
     }), Decision::Deny);
     assert_eq!(card["reason"], "Approval is required because this session is set to Ask every time.");
 }
