@@ -5323,6 +5323,41 @@ fn structured_stdio_assistant_message_clears_streamed_text_and_persists_before_t
 }
 
 #[test]
+fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
+    let rig = Rig::of(CliKind::Codex, "");
+    let cwd = rig._dir.path().join(".raccoon").join("build run's workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": cwd,
+        "title": "Build Automation", "created": index::now(), "modified": index::now(),
+        "automation": { "id": "build", "name": "Build", "runId": "run", "runNumber": 29 },
+        "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
+    })).unwrap();
+    let project_override = |entry: &index::SessionEntry| {
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, entry, entry.tab(TAB).unwrap());
+        let cmd = crate::structured_chat::codex_pool::build_codex_app_server_command(&config);
+        let args: Vec<_> = cmd.get_args().collect();
+        args.windows(2).find_map(|pair| {
+            let arg = pair[1].to_str()?;
+            (pair[0] == "-c" && arg.starts_with("projects=")).then(|| toml::from_str::<toml::Table>(arg).unwrap())
+        })
+    };
+    let settings = project_override(&entry).expect("Codex can persist trust when the project has no explicit policy");
+    let path = crate::paths::canonicalize(&cwd).unwrap();
+    assert_eq!(settings["projects"][path.to_str().unwrap()]["trust_level"].as_str(), Some("untrusted"));
+    assert!(!crate::store::configuration::is_agent_trusted(&cwd));
+
+    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
+    assert!(project_override(&entry).is_none(), "honor existing hash-bound approval");
+    std::fs::create_dir(cwd.join(".codex")).unwrap();
+    std::fs::write(cwd.join(".codex/config.toml"), "model = 'changed'").unwrap();
+    assert!(project_override(&entry).is_some(), "changed project config requires fresh approval");
+
+    entry.automation = None;
+    assert!(project_override(&entry).is_none(), "ordinary chats keep their existing settings");
+}
+
+#[test]
 fn send_structured_stdio_broadcasts_in_progress_immediately_before_spawn_and_rolls_back_on_error() {
     let rig = Rig::new();
     let entry: index::SessionEntry = serde_json::from_value(json!({

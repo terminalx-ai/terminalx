@@ -1176,12 +1176,19 @@ pub fn issue_prompt(template: &str, issue: &crate::issues::Issue) -> String {
 /// automation's own saved permission mode rather than the session store's
 /// default or whatever an interactive session last used.
 fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
-    let transport = if crate::session::pty_first(&automation.harness).is_some()
-        || crate::harness::custom::is_custom(&automation.harness)
-    {
-        index::AgentTransport::Pty
-    } else {
-        index::AgentTransport::StructuredStdio
+    use crate::harness::CliKind;
+    use index::AgentTransport::{Pty, StructuredStdio};
+
+    // Codex's interactive folder choice can block the very first prompt in a
+    // fresh worktree. Use the same app server as chat unless PTY was requested.
+    let transport = match crate::session::pty_first(&automation.harness) {
+        Some(CliKind::Codex) if crate::structured_chat::should_use_structured_default(
+            &automation.harness,
+            &crate::store::settings::load_arc().experimental,
+        ) => StructuredStdio,
+        Some(_) => Pty,
+        None if crate::harness::custom::is_custom(&automation.harness) => Pty,
+        None => StructuredStdio,
     };
     crate::session_ops::NewTab {
         transport,
@@ -3074,7 +3081,17 @@ mod tests {
     }
 
     #[test]
+    fn codex_automation_respects_the_legacy_terminal_preference() {
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.experimental_legacy_pty_agent = true;
+        crate::store::settings::save(&settings).unwrap();
+        assert_eq!(run_tab(&automation()).transport, index::AgentTransport::Pty);
+    }
+
+    #[test]
     fn every_run_starts_its_tab_in_the_automation_saved_mode() {
+        let _home = crate::store::temp_home();
         // `run_tab` is the one place a run's first tab is shaped, and every
         // trigger (scheduled, manual "Run now", GitHub issue) reaches it.
         let mut scheduled = automation();
@@ -3094,12 +3111,22 @@ mod tests {
 
         let mut bypass = automation();
         bypass.mode = index::DEFAULT_PERMISSION_MODE.into();
+        bypass.model = "gpt-6-astra".into();
+        bypass.effort = Some("medium".into());
         let tab = run_tab(&bypass);
         assert_eq!(tab.permission_mode.as_deref(), Some("bypassPermissions"));
         assert_eq!(tab.harness, bypass.harness);
         assert_eq!(tab.model, bypass.model);
         assert_eq!(tab.effort, bypass.effort);
-        assert_eq!(tab.transport, index::AgentTransport::Pty);
+        assert_eq!(
+            crate::session_ops::new_tab_entry(&tab).transport,
+            index::AgentTransport::StructuredStdio,
+            "a fresh Codex worktree must accept the first prompt without a terminal trust dialog"
+        );
+
+        let mut claude = automation();
+        claude.harness = "claude".into();
+        assert_eq!(run_tab(&claude).transport, index::AgentTransport::Pty);
 
         for harness in ["antigravity", "gemini", "pi", "opencode"] {
             let mut structured = automation();
