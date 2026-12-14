@@ -811,5 +811,11 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.click(screen.getByLabelText("Next post"));
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+1m 06s)");
+
+    // Keyboard stepping (ArrowLeft / ArrowRight) works on the Graph panel
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("1 of 2 · #1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
   });
 });

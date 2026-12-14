@@ -241,4 +241,50 @@ it("progressively reveals workers and done counts during replay and draws curved
   expect(screen.getByTestId("swarm-honeycomb-group-coordinator-hub").textContent).toContain("1 of 2");
   expect(screen.getByTestId("swarm-honeycomb-arc-coordinator-picker").tagName.toLowerCase()).toBe("path");
   expect(screen.getByTestId("swarm-honeycomb-arc-coordinator-writing").tagName.toLowerCase()).toBe("path");
+  // Curved arcs carry a directional arrowhead marker
+  expect(
+    screen.getByTestId("swarm-honeycomb-arc-coordinator-picker").getAttribute("marker-end"),
+  ).toContain("swarm-arc-arrow");
+});
+
+it("derives replay-accurate worker active/retired state per frame instead of showing future kills early", () => {
+  const workers: SwarmWorker[] = [
+    worker("coordinator"),
+    { ...worker("scout"), state: "killed" },
+  ];
+  const overview = {
+    version: 1 as const,
+    goal: { title: "Timeline" },
+    tasks: [],
+    threads: [],
+  };
+  // At frame #1, scout was just dispatched (active, NOT retired yet even though killed later)
+  const { rerender } = render(
+    <SwarmHoneycombGraph
+      workers={workers}
+      overview={overview}
+      isReplaying
+      messages={[
+        { seq: 1, sender: "coordinator", text: "@scout audit files", createdAt: "2026-12-11T12:02:00Z" },
+      ]}
+    />,
+  );
+  expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("data-worker-state")).toBe("working");
+  expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("opacity")).toBe("1");
+
+  // At frame #4 (after scout's lastPostSeq=2), scout is now shown retired/dimmed
+  rerender(
+    <SwarmHoneycombGraph
+      workers={workers}
+      overview={overview}
+      isReplaying
+      messages={[
+        { seq: 1, sender: "coordinator", text: "@scout audit files", createdAt: "2026-12-11T12:02:00Z" },
+        { seq: 2, sender: "scout", text: "@coordinator [done] audited", createdAt: "2026-12-11T12:03:00Z" },
+        { seq: 4, sender: "coordinator", text: "moving on", createdAt: "2026-12-11T12:05:00Z" },
+      ]}
+    />,
+  );
+  expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("data-worker-state")).toBe("killed");
+  expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("opacity")).toBe("0.45");
 });

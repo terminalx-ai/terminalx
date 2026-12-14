@@ -737,6 +737,51 @@ export function SwarmBoardView({
     return () => window.clearTimeout(timer);
   }, [replayPlaying, replayIndex, replayPacing, replaySpeed, state.messages]);
 
+  // Keyboard stepping on the Graph tab (ArrowLeft / ArrowRight / Space / Home / End)
+  useEffect(() => {
+    if (activeTab !== "graph" || graphMode === "dag" || state.messages.length === 0) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const total = state.messages.length;
+      const current = replayIndex === null ? total : replayIndex;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(Math.max(0, current - 1));
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(Math.min(total, current + 1));
+      } else if (event.key === " ") {
+        event.preventDefault();
+        if (!replayPlaying && (replayIndex === null || replayIndex >= total)) {
+          setReplayIndex(0);
+        }
+        setReplayPlaying((p) => !p);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(0);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, graphMode, replayIndex, replayPlaying, state.messages.length]);
+
   const handleToggleExpand = () => {
     const next = !isExpanded;
     if (controlledExpanded === undefined) setInternalExpanded(next);

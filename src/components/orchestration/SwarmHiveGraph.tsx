@@ -695,6 +695,45 @@ export function SwarmHoneycombGraph({
     [workers, threads, tasks, overview, messages, isReplaying],
   );
 
+  const latestMessage = messages[messages.length - 1] ?? null;
+  const currentReplaySeq = latestMessage?.seq ?? 0;
+  const latestActiveHandles = useMemo(() => {
+    const active = new Set<string>();
+    if (!latestMessage) return active;
+    const sender = normalizeHandle(latestMessage.sender);
+    if (sender) active.add(sender);
+    for (const m of getMessageMentions(latestMessage)) {
+      if (m === "all") {
+        for (const w of workers) active.add(normalizeHandle(w.name));
+      } else {
+        active.add(m);
+      }
+    }
+    return active;
+  }, [latestMessage, workers]);
+
+  const donePostSeqByHandle = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const msg of messages) {
+      if (/\[done\]/i.test(msg.text)) {
+        const sender = normalizeHandle(msg.sender);
+        if (sender) map.set(sender, Math.max(map.get(sender) ?? 0, msg.seq));
+      }
+    }
+    return map;
+  }, [messages]);
+
+  const effectiveWorkerState = (w: SwarmWorker): SwarmWorker["state"] => {
+    if (!isReplaying) return w.state;
+    const handle = normalizeHandle(w.name);
+    if (latestActiveHandles.has(handle)) return "working";
+    const doneSeq = donePostSeqByHandle.get(handle);
+    if (w.state === "killed" && doneSeq !== undefined && currentReplaySeq > doneSeq) {
+      return "killed";
+    }
+    return "waiting";
+  };
+
   // Determine ALL targets of the latest message for curved multi-recipient message arcs
   const latestBeams = useMemo(() => {
     const last = messages[messages.length - 1];
@@ -833,6 +872,19 @@ export function SwarmHoneycombGraph({
           style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%`, maxHeight: `${zoom * 20}rem` }}
           className="m-auto shrink-0 select-none"
         >
+          <defs>
+            <marker
+              id="swarm-arc-arrow"
+              viewBox="0 0 8 8"
+              refX="7"
+              refY="4"
+              markerWidth="5"
+              markerHeight="5"
+              orient="auto-start-reverse"
+            >
+              <path d="M 1 1 L 7 4 L 1 7 z" className="fill-accent" />
+            </marker>
+          </defs>
           <g data-testid="swarm-honeycomb-cells">
             {cells.map((cell) => {
               const pts = flatHexVertices(cell.x, cell.y, cell.r);
@@ -950,14 +1002,15 @@ export function SwarmHoneycombGraph({
                         const isSelected = activeHandle === handle;
                         const model = getWorkerEffectiveModel(w);
                         const isBeamSource = latestBeams.some((b) => b.from === handle);
-                        const isRetired = w.state === "killed";
-                        const hasError = w.state === "stopped" || failedHandles.has(handle);
+                        const renderState = effectiveWorkerState(w);
+                        const isRetired = renderState === "killed";
+                        const hasError = !isReplaying && (renderState === "stopped" || failedHandles.has(handle));
 
                         return (
                           <g
                             key={w.id}
                             data-testid={`swarm-honeycomb-cell-${handle}`}
-                            data-worker-state={w.state}
+                            data-worker-state={renderState}
                             className="cursor-pointer"
                             opacity={isRetired ? 0.45 : 1}
                             onMouseEnter={() => setHoveredHandle(handle)}
@@ -968,7 +1021,7 @@ export function SwarmHoneycombGraph({
                             }}
                           >
                             <title>
-                              @{w.name} ({w.state}
+                              @{w.name} ({renderState}
                               {model ? ` · ${model}` : ""})
                             </title>
                             {(isSelected || isBeamSource) && (
@@ -987,7 +1040,7 @@ export function SwarmHoneycombGraph({
                               x={bx}
                               y={by}
                               size={beeSize}
-                              sleeping={w.state === "waiting" || isRetired}
+                              sleeping={renderState === "waiting" || isRetired}
                             />
                             {hasError ? (
                               <circle
@@ -998,7 +1051,7 @@ export function SwarmHoneycombGraph({
                                 className="fill-destructive stroke-card"
                                 strokeWidth={1}
                               />
-                            ) : w.state === "working" ? (
+                            ) : renderState === "working" ? (
                               <circle
                                 cx={bx + beeSize}
                                 cy={by + 2}
@@ -1006,7 +1059,7 @@ export function SwarmHoneycombGraph({
                                 className="fill-add stroke-card"
                                 strokeWidth={1}
                               />
-                            ) : w.state === "blocked" ? (
+                            ) : renderState === "blocked" ? (
                               <circle
                                 cx={bx + beeSize}
                                 cy={by + 2}
@@ -1114,8 +1167,8 @@ export function SwarmHoneycombGraph({
                           className="stroke-accent"
                           strokeWidth={1.4}
                           strokeLinecap="round"
+                          markerEnd="url(#swarm-arc-arrow)"
                         />
-                        <circle cx={b.x} cy={b.y} r={2.5} className="fill-accent" />
                       </g>
                     );
                   })}
