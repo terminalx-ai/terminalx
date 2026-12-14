@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.66
+
+- Active sessions & seamless updates: keep active agent sessions running across TerminalX updates, keep users signed in across server restarts and client updates, preserve Codex replies and queued follow-ups, and let mobile follow-ups steer live PTY Codex/Claude turns (#1924, #1935, #1939, #1940).
+- Swarms, model picker & AI editor: added swarm hive/replay and protocol updates, unified model picker and shared model defaults, AI editor writing help, and ignored completed swarm worker tabs in unread counts while re-marking open mobile tabs read on completion (#1891, #1925, #1940).
+- Antigravity plugins marketplace: added the Science shelf with SKILL.md command detail modal plus the remaining 5 Antigravity marketplace shelves, logos, and detail pages (#1926, #1936).
+- Browser & UI polish: improved HiDPI 2x PNG browser preview sharpness, viewport presets, zoom, navigation, annotation accuracy, and preview stability; unified working indicators, collapsed nested activity groups, handled Antigravity 404 notices, fixed busy/recovery composer states, removed duplicate submenu spacing, and added bulk session and organization admin cleanup actions (#1927, #1933, #1934, #1937, #1938, #1940, #1941).
+- Mobile & build hygiene: bumped mobile app version to `0.1.7`, restored checklist continuity and performance improvements, and added `composer-command-chip` timing to `scripts/webkit/check-times.json` (#1928, #1934).
+
 ## 0.2.65
 
 - Mobile sessions and bots show live status groups and a four-dot status indicator (#1923).
