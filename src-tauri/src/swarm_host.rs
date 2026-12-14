@@ -31,12 +31,24 @@ pub fn swarm_url(swarm_id: &str) -> String {
 
 /// Format the initial prompt dispatched to a newly spawned swarm worker tab.
 pub fn worker_dispatch_prompt(name: &str, brief: &str, isolated_worktree: Option<&str>) -> String {
+    worker_dispatch_prompt_with_workspace(name, brief, isolated_worktree, true)
+}
+
+/// Format the initial worker prompt, distinguishing an isolated branch worktree
+/// from a shared target workspace directory that differs from the coordinator tab's cwd (S4).
+pub fn worker_dispatch_prompt_with_workspace(
+    name: &str,
+    brief: &str,
+    workspace_dir: Option<&str>,
+    is_isolated_branch: bool,
+) -> String {
     let base = format!(
         "You are swarm member {name}. Coordinator is @coordinator. Work only in your assigned paths.\n{}",
         brief.trim()
     );
-    match isolated_worktree.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(path) => format!("{base}\nIsolated worktree directory: {path}"),
+    match workspace_dir.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(path) if is_isolated_branch => format!("{base}\nIsolated worktree directory: {path}"),
+        Some(path) => format!("{base}\nTarget workspace directory: {path}"),
         None => base,
     }
 }
@@ -223,6 +235,18 @@ impl SwarmHost {
         title: Option<&str>,
         goal: Option<&str>,
     ) -> Result<(SwarmSnapshot, String)> {
+        self.ensure_coordinator_with_root(session_id, tab_id, title, goal, None)
+    }
+
+    /// Resolve or auto-register `@coordinator`, optionally targeting another worktree directory (`root_dir`, S4).
+    pub fn ensure_coordinator_with_root(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        title: Option<&str>,
+        goal: Option<&str>,
+        root_dir: Option<&str>,
+    ) -> Result<(SwarmSnapshot, String)> {
         if let Some((swarm_id, member_name)) =
             self.manager.lookup_member_by_tab(session_id, tab_id)
         {
@@ -231,6 +255,24 @@ impl SwarmHost {
         }
 
         let meta = self.driver.tab_meta(session_id, tab_id)?;
+        let resolved_root_dir = match root_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let candidate = std::path::PathBuf::from(raw);
+                let resolved = if candidate.is_relative() && !meta.cwd.trim().is_empty() {
+                    std::path::Path::new(&meta.cwd).join(candidate)
+                } else {
+                    candidate
+                };
+                if !resolved.is_dir() {
+                    bail!(
+                        "target swarm root_dir '{}' does not exist or is not a directory",
+                        resolved.display()
+                    );
+                }
+                resolved.to_string_lossy().into_owned()
+            }
+            None => meta.cwd.clone(),
+        };
         let orch = crate::store::settings::load().orchestrator;
         let resolved_model = if !meta.model.trim().is_empty() {
             Some(meta.model.trim().to_string())
@@ -252,7 +294,7 @@ impl SwarmHost {
         let snap = self.manager.register_or_get_coordinator(
             session_id,
             tab_id,
-            meta.cwd,
+            resolved_root_dir,
             resolved_title,
             resolved_goal,
             resolved_model,
@@ -390,9 +432,20 @@ impl SwarmHost {
             let permission_mode = coord_meta
                 .as_ref()
                 .and_then(|m| m.permission_mode.clone());
-            let isolated_worktree = match workspace_mode {
-                SwarmWorkspaceMode::Branch => member.worktree_path.clone(),
-                SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => None,
+            let (worker_workspace, is_isolated_branch) = match workspace_mode {
+                SwarmWorkspaceMode::Branch => (member.worktree_path.clone(), true),
+                SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => {
+                    let target_root = snap.root_dir.trim();
+                    let differs_from_coord = !target_root.is_empty()
+                        && coord_meta
+                            .as_ref()
+                            .is_none_or(|m| m.cwd.trim() != target_root);
+                    if differs_from_coord {
+                        (Some(target_root.to_string()), false)
+                    } else {
+                        (None, false)
+                    }
+                }
             };
 
             let spawn_req = SpawnWorkerTabRequest {
@@ -402,7 +455,7 @@ impl SwarmHost {
                 model: member.effective_model().to_string(),
                 transport,
                 permission_mode,
-                worktree_path: isolated_worktree.clone(),
+                worktree_path: worker_workspace.clone(),
             };
 
             match self.driver.create_worker_tab(&spawn_req) {
@@ -413,10 +466,11 @@ impl SwarmHost {
                         &target_session_id,
                         &child_tab_id,
                     )?;
-                    let prompt = worker_dispatch_prompt(
+                    let prompt = worker_dispatch_prompt_with_workspace(
                         &member.name,
                         &brief_clean,
-                        isolated_worktree.as_deref(),
+                        worker_workspace.as_deref(),
+                        is_isolated_branch,
                     );
                     if let Err(err) =
                         self.driver

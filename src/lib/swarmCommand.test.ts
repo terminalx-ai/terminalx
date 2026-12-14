@@ -21,6 +21,7 @@ import {
   registerSwarmSnapshot,
   resetSwarmSessionCache,
   resolveEffectiveSwarmId,
+  runningAgentsBeforeSwarmLaunch,
   setActiveSwarmId,
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
@@ -86,6 +87,29 @@ describe("parseSwarmCommand", () => {
     expect(swarmCommandProblem("/swarm --workers 99 Build X")).toBe("invalid_workers");
     expect(swarmCommandProblem("/swarm --workers 4 Build X")).toBeNull();
     expect(swarmCommandProblem("ordinary message")).toBeNull();
+  });
+
+  it("parses --dir / --cwd / --root / --worktree to target another worktree (S4)", () => {
+    expect(
+      parseSwarmCommand('/swarm --dir "/worktrees/feature a" Ship feature A'),
+    ).toEqual({
+      goal: "Ship feature A",
+      rootDir: "/worktrees/feature a",
+    });
+
+    expect(
+      parseSwarmCommand("/swarm Fix parser --worktree=C:/Users/sample/worktrees/parser"),
+    ).toEqual({
+      goal: "Fix parser",
+      rootDir: "C:/Users/sample/worktrees/parser",
+    });
+
+    expect(
+      parseSwarmCommand("/swarm --cwd /worktrees/api --root /worktrees/override Run tests"),
+    ).toEqual({
+      goal: "Run tests",
+      rootDir: "/worktrees/override",
+    });
   });
 
   it("derives concise titles from long goals", () => {
@@ -164,6 +188,61 @@ describe("bootstrapSwarmFromCommand", () => {
     await expect(
       bootstrapSwarmFromCommand("/swarm", { rootDir: "/repo" }),
     ).rejects.toThrow(/Provide a goal/i);
+  });
+
+  it("uses --dir from /swarm command instead of options.rootDir (S4)", async () => {
+    const initialSnapshot = {
+      swarmId: "swarm-dir-1",
+      title: "Work in other tree",
+      goal: "Work in other tree",
+      rootDir: "/worktrees/other",
+      workers: [],
+      threads: [],
+      messages: [],
+      tasks: [],
+      lastReadSeq: 0,
+      createdAt: "2026-12-04T05:00:00Z",
+      updatedAt: "2026-12-04T05:00:00Z",
+    };
+    mocks.invoke.mockResolvedValueOnce(initialSnapshot);
+
+    await bootstrapSwarmFromCommand("/swarm --dir /worktrees/other Work in other tree", {
+      rootDir: "/repo",
+    });
+
+    expect(mocks.invoke).toHaveBeenCalledWith("swarm_create", {
+      title: "Work in other tree",
+      goal: "Work in other tree",
+      rootDir: "/worktrees/other",
+    });
+  });
+});
+
+describe("runningAgentsBeforeSwarmLaunch (S9)", () => {
+  it("reports no conflict when current tab and sibling tabs are idle", () => {
+    const res = runningAgentsBeforeSwarmLaunch(
+      [
+        { id: "tab-1", title: "Main", status: "waiting" },
+        { id: "tab-2", title: "Helper", status: "idle" },
+      ],
+      "tab-1",
+      false,
+    );
+    expect(res).toEqual({ currentTabRunning: false, otherRunningTabs: [] });
+  });
+
+  it("detects when the current tab or sibling background tabs are running", () => {
+    const res = runningAgentsBeforeSwarmLaunch(
+      [
+        { id: "tab-1", title: "Main", status: "in_progress" },
+        { id: "tab-2", title: "Worker A", status: "in_progress" },
+        { id: "tab-3", title: "Idle Tab", status: "waiting" },
+      ],
+      "tab-1",
+      true,
+    );
+    expect(res.currentTabRunning).toBe(true);
+    expect(res.otherRunningTabs).toEqual([{ id: "tab-2", title: "Worker A" }]);
   });
 });
 
