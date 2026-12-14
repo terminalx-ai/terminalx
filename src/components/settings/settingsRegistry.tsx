@@ -1057,13 +1057,13 @@ export const SETTINGS_ROWS = [
     id: "general.aiEditorModel", section: "general", title: "AI Editor model",
     description: "The model that checks your text. It runs through Claude Code with no tools, so your draft is sent to Anthropic.",
     searchTerms: ["general", "writing", "ai", "editor", "model", "haiku", "sonnet", "opus"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditorModel" },
+    storage: { kind: "localStorage", location: "raccoon.prefs#aiEditorModel" },
   }),
   defineSetting({
     id: "general.englishVariant", section: "general", title: "English variant",
     description: "The spelling the AI Editor's Fix uses. System follows your computer's language.",
     searchTerms: ["general", "writing", "english", "spelling", "us", "uk", "british", "american"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.englishVariant" },
+    storage: { kind: "localStorage", location: "raccoon.prefs#englishVariant" },
   }),
   defineSetting({
     id: "general.snippets", section: "general", title: "Prompt snippets",

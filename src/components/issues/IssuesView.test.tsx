@@ -257,6 +257,9 @@ beforeEach(() => {
     lastMode: "auto",
     issueProvider: "github",
     useWorktree: true,
+    // A favourite starred in one test would otherwise become what the next test's new chats start with.
+    favourites: [],
+    favouriteSlots: [],
   });
 });
 
@@ -896,8 +899,9 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
   });
 
   it("opens, navigates, and selects model and effort with the keyboard", async () => {
-    // A first favourite already pinned, so starring one here does not also make it what new chats start with.
-    setPrefs({ lastAgent: "codex", favourites: [{ provider: "claude", model: "opus", effort: null, fast: false }] });
+    // A first favourite already pinned (on the agent this form starts on, as the first favourite leads new chats),
+    // so starring one here does not also make it what new chats start with.
+    setPrefs({ lastAgent: "codex", favourites: [{ provider: "codex", model: "gpt-6-astra", effort: null, fast: false }] });
     await openIssue(provider);
     const button = screen.getByTestId("agent-menu");
     button.focus();

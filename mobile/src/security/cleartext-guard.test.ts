@@ -19,7 +19,8 @@ const PATTERNS: Record<string, RegExp> = {
   fetch: /(?<![\w.$])fetch\s*\(|(?:\?\?|=)\s*fetch(?![\w$])/g,
   // Through an object: `globalThis.fetch(`, `window.fetch(`, `self["fetch"](`, `x?.fetch(`.
   memberFetch: /\.\s*fetch\s*\(|\[\s*["'`]fetch["'`]\s*\]/g,
-  webSocket: /new\s+WebSocket\s*\(/g,
+  // A construction, or the global passed as a default (`?? WebSocket`, `= WebSocket`); `typeof WebSocket` types are not uses.
+  webSocket: /new\s+WebSocket\s*\(|(?:\?\?|=)\s*WebSocket(?![\w$])/g,
   xhr: /\bXMLHttpRequest\b/g,
   eventSource: /\bnew\s+EventSource\b/g,
   ws: /\bws:\/\//gi,
@@ -34,6 +35,10 @@ const VETTED: Record<string, Partial<Record<keyof typeof PATTERNS, number>>> = {
   "src/cloud/api.ts": { fetch: 1 },
   // `relay.cellUrl` passes `canonicalRelayCellUrl`; the protocol is forced to `wss:`.
   "src/cloud/link.ts": { webSocket: 1 },
+  // `prSync.fetch` is the host's `git fetch` over the encrypted host connection, not a request from the phone.
+  "src/components/pr/GitSyncBar.tsx": { memberFetch: 1 },
+  // Declares the `git fetch` host call that `GitSyncBar` makes; no request from the phone.
+  "src/data/use-pr-sync.ts": { fetch: 1 },
   // Origin of `AUTH_CONFIG.sessionEndpoint`.
   "src/notifications/cloud-push.ts": { fetch: 2 },
   // Origin of `AUTH_CONFIG.sessionEndpoint`.
@@ -46,8 +51,9 @@ const VETTED: Record<string, Partial<Record<keyof typeof PATTERNS, number>>> = {
   "src/transport/connection.ts": { fetch: 1 },
   // The placeholder endpoint `ws://127.0.0.1:0`, filtered out before any dial.
   "src/transport/direct-endpoints.ts": { ws: 1 },
-  // Direct endpoints come from `directEndpoints()` (`DirectEndpointUrlSchema`); relay sockets are forced to `wss:`.
-  "src/transport/relay-client.ts": { webSocket: 1 },
+  // Opens only the URL `RelayClient` passes: a direct endpoint from `directEndpoints()` (`DirectEndpointUrlSchema`),
+  // or a relay socket forced to `wss:`. Adds no URL of its own; the iOS native socket takes the same URL.
+  "src/transport/websocket-factory.ts": { webSocket: 1 },
   // Compares a bare `www.` label with its autolink; links open in the system browser, not the app's network stack.
   "src/ui/LinkedText.tsx": { http: 2 },
 };
@@ -94,6 +100,15 @@ describe("S-46: no raw network call or cleartext URL outside the reviewed module
       if (urls) found[path.relative(mobileRoot, file).split(path.sep).join("/")] = urls;
     }
     expect(found).toEqual(CLEARTEXT_URLS);
+  });
+
+  it("a WebSocket constructor passed as a default is caught, and a type is not", () => {
+    for (const use of ["new WebSocket(url)", "options.ctor ?? WebSocket", "const Ctor = WebSocket;"]) {
+      expect(use.match(PATTERNS.webSocket)?.length, use).toBe(1);
+    }
+    for (const type of ["ctor?: typeof WebSocket", "socket: WebSocket | null = null", "(url: string) => WebSocket"]) {
+      expect(type.match(PATTERNS.webSocket), type).toBeNull();
+    }
   });
 
   it("a fetch through an object is caught", () => {

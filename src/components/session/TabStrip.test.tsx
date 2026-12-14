@@ -128,7 +128,15 @@ describe("the new-tab menu's shared picker (P8, new)", () => {
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
     fireEvent.click(screen.getByRole("button", { name: "New tab" }));
     await openSub("new-tab-picker");
-    // Another agent starts on what its new chats start with.
+    // Another agent starts on what its new chats start with: the first favourite when it is that
+    // agent's (Default models Slot 1), ahead of the agent's last pick.
+    fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
+    await flush();
+    expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
+    // Without a favourite for it, the agent's last pick.
+    setPrefs({ favourites: [] });
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await openSub("new-tab-picker");
     fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
     await flush();
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.5" } });

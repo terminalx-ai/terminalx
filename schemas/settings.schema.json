@@ -526,7 +526,7 @@
           ]
         },
         "swarmMaxMembers": {
-          "description": "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+          "description": "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
           "maximum": 16,
           "minimum": 2,
           "type": "integer"
@@ -539,7 +539,7 @@
           ]
         },
         "swarmWorkspaceMode": {
-          "description": "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+          "description": "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
           "enum": [
             "inherit",
             "share",
@@ -690,7 +690,7 @@
           "type": "string"
         },
         "aiEditor": {
-          "description": "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
+          "description": "Fixes, restyles or translates your draft, or only the selected text, in any tab with your Claude Code sign-in. Your text is sent only when you open it, and nothing changes until you accept the suggestions.",
           "type": "boolean"
         },
         "animations": {
@@ -704,7 +704,7 @@
           "type": "integer"
         },
         "autocorrect": {
-          "description": "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",
+          "description": "Underlines misspelled words in prompts, answers to an agent's questions, and notes; right-click one to fix it. On macOS this also turns on smart quotes and dashes and text replacements, which can change code such as --dry-run. Off leaves what you type exactly as typed.",
           "type": "boolean"
         },
         "branchSessions": {

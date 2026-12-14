@@ -33,6 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
+import { copyText } from "@/lib/clipboard";
 import { errorMessage, fs, skills } from "@/lib/api";
 import { invalidateLocalCommands } from "@/lib/localCommands";
 import { googlePluginAuth, type GoogleOAuthConfig, type GooglePluginAccount } from "@/lib/googlePluginAuth";
@@ -68,9 +69,10 @@ type PluginDetailTab = "overview" | "accounts" | "skills" | "mcp" | "agents" | "
 function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    void copyText(code).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }, () => setCopied(false));
   };
   return (
     <div className="my-2.5 overflow-hidden rounded-lg border border-hairline bg-well">
