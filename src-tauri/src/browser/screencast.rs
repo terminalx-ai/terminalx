@@ -868,6 +868,7 @@ async fn handle_command(
                 } else if format_changed {
                     capture_hidpi_frame(rt, page_id, connection, state, backlog).await?;
                 }
+                rt.emit(SCREENCAST_STATE_EVENT, StatePayload { page_id: page_id.to_string(), state: "live", message: None });
             }
             StreamCommand::Call { method, params, reply } => {
                 if !input_batch.is_empty() {

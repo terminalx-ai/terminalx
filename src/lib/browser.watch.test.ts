@@ -33,6 +33,8 @@ import {
   clearBrowserSiteData,
   getBrowserConsoleEntries,
   getBrowserDevtoolsUrl,
+  getBrowserState,
+  setScreencast,
   watchScreencast,
 } from "./browser";
 
@@ -112,5 +114,25 @@ describe("browser console subscription & developer Tauri helpers", () => {
     const url = await getBrowserDevtoolsUrl("page-7");
     expect(url).toContain("devtools/inspector.html");
     expect(invokeMock).toHaveBeenCalledWith("browser_devtools_url", { pageId: "page-7" });
+  });
+
+  it("keeps screencast state live when reconfiguring format on an already-live page", async () => {
+    await bootBrowser();
+    const stateListener = eventHandlers.get("browser_screencast_state");
+    expect(stateListener).toBeDefined();
+
+    stateListener!({ payload: { pageId: "page-reconf", state: "live" } });
+    expect(getBrowserState().screencast["page-reconf"]?.state).toBe("live");
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await setScreencast("page-reconf", true, { format: "jpeg", quality: 94 });
+    expect(getBrowserState().screencast["page-reconf"]?.state).toBe("live");
+    expect(invokeMock).toHaveBeenCalledWith("browser_screencast", {
+      pageId: "page-reconf",
+      live: true,
+      viewport: null,
+      format: "jpeg",
+      quality: 94,
+    });
   });
 });

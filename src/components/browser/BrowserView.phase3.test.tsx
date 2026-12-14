@@ -18,6 +18,7 @@ const clearBrowserSiteData = vi.fn(async () => undefined);
 const getBrowserDevtoolsUrl = vi.fn(async () => "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1");
 const openExternalWebUrl = vi.fn(async () => undefined);
 
+const mockLastFrame = vi.hoisted(() => ({ value: null as { data: string; format: "png"; width: number; height: number } | null }));
 const browserStoreState = vi.hoisted(() => ({
   loaded: true,
   pages: [] as BrowserPage[],
@@ -50,7 +51,7 @@ vi.mock("@/lib/browser", () => ({
   captureFullPageScreenshot: (...args: unknown[]) => captureFullPageScreenshot(...(args as [])),
   clearBrowserSiteData: (...args: unknown[]) => clearBrowserSiteData(...(args as [])),
   getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
-  lastFrame: () => null,
+  lastFrame: () => mockLastFrame.value,
   elementAtPagePoint: vi.fn(async () => "button.primary"),
   elementInfoAtPagePoint: vi.fn(async () => ({
     selector: "button.primary",
@@ -212,10 +213,10 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     expect(screen.getByTestId("browser-viewport-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
     expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
     expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-screenshot-button").className).toContain("@max-[580px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-copy-url-button").className).toContain("@max-[580px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[580px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[580px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-screenshot-button").className).toContain("@max-[780px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-copy-url-button").className).toContain("@max-[780px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[780px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[780px]/browser-toolbar:hidden");
 
     // Overflow & developer action menu stays available and exposes collapsed & developer actions.
     const overflow = screen.getByTestId("browser-toolbar-overflow");
@@ -506,5 +507,41 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
         { allowHttp: true },
       ),
     );
+  });
+
+  it("renders zoomed 150% preview with max-w-none + mx-auto and scrollable surface without left-clip justify-center", () => {
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 600, height: 400 };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/zoom")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-zoom-150"));
+
+    const surface = screen.getByTestId("browser-surface");
+    const img = surface.querySelector("img");
+    expect(surface.className).toContain("overflow-auto");
+    expect(surface.className).not.toContain("justify-center");
+    expect(img?.className).toContain("max-w-none");
+    expect(img?.className).toContain("mx-auto");
+    mockLastFrame.value = null;
+  });
+
+  it("suppresses Starting preview overlay while reconnecting when a cached frame is already displayed", () => {
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 600, height: 400 };
+    browserStoreState.screencast = { "page-1": { state: "starting" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/cached")}
+        active
+      />,
+    );
+    expect(screen.queryByText("Starting preview…")).toBeNull();
+    mockLastFrame.value = null;
   });
 });

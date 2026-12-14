@@ -388,7 +388,9 @@ export async function navigateBrowserPage(
 }
 
 export async function setScreencast(pageId: string, live: boolean, options?: ScreencastOptions) {
-  if (live) set({ screencast: { ...state.screencast, [pageId]: { state: "starting" } } });
+  if (live && state.screencast[pageId]?.state !== "live") {
+    set({ screencast: { ...state.screencast, [pageId]: { state: "starting" } } });
+  }
   try {
     if (options && (options.viewport || options.format || options.quality != null)) {
       await invoke("browser_screencast", {

@@ -619,7 +619,9 @@ export function BrowserView({
           ? null
           : cast?.state === "ended"
             ? "Preview ended."
-            : "Starting preview…";
+            : hasFrame
+              ? null
+              : "Starting preview…";
 
   const captureCurrentSrc = () => {
     const cached = lastFrame(page.id);
@@ -972,7 +974,7 @@ export function BrowserView({
                   ) : (
                     <Monitor className="size-3.5" />
                   )}
-                  <span className="hidden @[580px]/browser-toolbar:inline">{viewportBadge}</span>
+                  <span className="hidden @[640px]/browser-toolbar:inline">{viewportBadge}</span>
                 </Button>
               </PopoverTrigger>
             </WithTooltip>
@@ -1209,12 +1211,12 @@ export function BrowserView({
             data-testid="browser-inspect-button"
             className={cn(
               "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
-              compact ? "px-2 @[580px]/browser-toolbar:px-2.5" : "px-2.5",
+              compact ? "px-2 @[640px]/browser-toolbar:px-2.5" : "px-2.5",
               inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
             )}
           >
             <Crosshair className="size-3.5" />
-            <span className={cn(compact && "hidden @[580px]/browser-toolbar:inline")}>Inspect</span>
+            <span className={cn(compact && "hidden @[640px]/browser-toolbar:inline")}>Inspect</span>
           </Button>
         </WithTooltip>
 
@@ -1229,15 +1231,15 @@ export function BrowserView({
             data-testid="browser-notes-button"
             className={cn(
               "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
-              compact ? "px-2 @[580px]/browser-toolbar:px-2.5" : "px-2.5",
+              compact ? "px-2 @[640px]/browser-toolbar:px-2.5" : "px-2.5",
               annotating && "bg-selected text-foreground shadow-hairline",
             )}
           >
             <MessageSquarePlus className="size-3.5" />
-            <span className={cn(compact && "hidden @[580px]/browser-toolbar:inline")}>
+            <span className={cn(compact && "hidden @[640px]/browser-toolbar:inline")}>
               Notes{notes.length > 0 ? ` ${notes.length}` : ""}
             </span>
-            {compact && notes.length > 0 && <span className="@[580px]/browser-toolbar:hidden tabular-nums">{notes.length}</span>}
+            {compact && notes.length > 0 && <span className="@[640px]/browser-toolbar:hidden tabular-nums">{notes.length}</span>}
           </Button>
         </WithTooltip>
 
@@ -1253,12 +1255,12 @@ export function BrowserView({
               data-testid="browser-console-button"
               className={cn(
                 "h-7 shrink-0 gap-1 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
-                compact ? "px-2 @[580px]/browser-toolbar:px-2.5" : "px-2.5",
+                compact ? "px-2 @[640px]/browser-toolbar:px-2.5" : "px-2.5",
                 consoleOpen && "bg-selected text-foreground shadow-hairline",
               )}
             >
               <Terminal className="size-3.5" />
-              <span className={cn(compact && "hidden @[580px]/browser-toolbar:inline")}>Console</span>
+              <span className={cn(compact && "hidden @[640px]/browser-toolbar:inline")}>Console</span>
               {consoleIssueCount > 0 && (
                 <span
                   data-testid="browser-console-badge"
@@ -1286,7 +1288,7 @@ export function BrowserView({
               data-testid="browser-screenshot-button"
               disabled={!hasFrame || sendingScreenshot}
               onClick={() => void handleSendScreenshot()}
-              className="@max-[580px]/browser-toolbar:hidden"
+              className="@max-[780px]/browser-toolbar:hidden"
             >
               <Camera />
             </Button>
@@ -1302,7 +1304,7 @@ export function BrowserView({
             data-testid="browser-copy-url-button"
             disabled={!effectiveUrl}
             onClick={() => void handleCopyUrl()}
-            className="@max-[580px]/browser-toolbar:hidden"
+            className="@max-[780px]/browser-toolbar:hidden"
           >
             {copiedUrl ? <Check className="text-success" /> : <Copy />}
           </Button>
@@ -1316,7 +1318,7 @@ export function BrowserView({
             aria-label={paused ? "Resume preview" : "Pause preview"}
             aria-pressed={paused}
             onClick={() => setPaused((v) => !v)}
-            className="@max-[580px]/browser-toolbar:hidden"
+            className="@max-[780px]/browser-toolbar:hidden"
           >
             {paused ? <Play /> : <Pause />}
           </Button>
@@ -1330,7 +1332,7 @@ export function BrowserView({
             aria-label="Open in browser"
             disabled={!/^https?:/i.test(page.url)}
             onClick={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))}
-            className="@max-[580px]/browser-toolbar:hidden"
+            className="@max-[780px]/browser-toolbar:hidden"
           >
             <ExternalLink />
           </Button>
@@ -1466,8 +1468,8 @@ export function BrowserView({
           setCaptureKeys(false);
         }}
         className={cn(
-          "relative flex min-h-0 flex-1 items-start justify-center bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-          explicitZoomSize ? "overflow-auto scrollbar-thin" : "overflow-hidden",
+          "relative flex min-h-0 flex-1 items-start bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+          explicitZoomSize ? "overflow-auto scrollbar-thin" : "justify-center overflow-hidden",
           focused && interactive && "ring-1 ring-inset ring-accent/60",
         )}
         data-testid="browser-surface"
@@ -1502,7 +1504,7 @@ export function BrowserView({
             style={explicitZoomSize ?? undefined}
             className={cn(
               // Laid out at this view's size, the page fills it cleanly without stretching.
-              explicitZoomSize ? "shrink-0 select-none" : "h-full w-full select-none object-contain object-top",
+              explicitZoomSize ? "mx-auto max-w-none shrink-0 select-none" : "h-full w-full select-none object-contain object-top",
               interactive ? "cursor-default" : "",
               !hasFrame && "hidden",
             )}
