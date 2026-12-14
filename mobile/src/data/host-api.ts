@@ -560,6 +560,8 @@ export interface LifecycleTabInfo {
 }
 
 export interface SessionDeletePreflight {
+  /** Lower bound from hosts that count scratch files, including moved quick chats. */
+  scratchFiles?: number;
   sessionId: string;
   unpushedCommits: number;
   openPrUrl: string | null;
@@ -3457,6 +3459,8 @@ function readDeletePreflight(value: unknown): SessionDeletePreflight | null {
     openPrUrl: typeof r.openPrUrl === "string" ? r.openPrUrl : null,
     dirtyFiles: r.dirtyFiles,
     isWorktree: r.isWorktree,
+    ...(typeof r.scratchFiles === "number" && Number.isSafeInteger(r.scratchFiles) && r.scratchFiles > 0
+      ? { scratchFiles: r.scratchFiles } : {}),
   };
 }
 

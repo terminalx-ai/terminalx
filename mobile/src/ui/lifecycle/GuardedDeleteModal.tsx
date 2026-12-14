@@ -18,6 +18,7 @@ function extractPrLabel(url: string): string {
 export interface GuardedDeleteModalProps {
   visible: boolean;
   sessionTitle: string;
+  quickChat: boolean;
   branch: string | null;
   project: string;
   hostName: string;
@@ -38,11 +39,12 @@ export interface GuardedDeleteModalProps {
  * Surfaces `sessions.deletePreflight` safety warnings (unpushed commits,
  * open PR badge, uncommitted/dirty files) and requires an explicit dirty
  * confirmation toggle before deleting a session with dirty or unpushed work.
- * Deletion keeps the session's workspace and files.
+ * Project workspaces stay on disk. App-managed scratch files are deleted.
  */
 export function GuardedDeleteModal({
   visible,
   sessionTitle,
+  quickChat,
   branch,
   project,
   hostName,
@@ -68,7 +70,9 @@ export function GuardedDeleteModal({
   const safety = preflight ? deleteSafetySummary(preflight) : null;
   const needsDirtyConfirm = preflight ? requiresDirtyDeleteConfirmation(preflight) : false;
   const deleteDisabled = loadingPreflight || !preflight || deleting || (needsDirtyConfirm && !confirmDirty);
-  const deleteLabel = deleting ? "Deleting…" : "Delete session";
+  const scratchFiles = preflight?.scratchFiles;
+  const removesScratch = quickChat || !!scratchFiles;
+  const deleteLabel = deleting ? "Deleting…" : removesScratch ? "Delete session and scratch files" : "Delete session";
 
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
@@ -106,7 +110,15 @@ export function GuardedDeleteModal({
                 <Text numberOfLines={2} style={[styles.sessionName, { color: palette.ink }]}>
                   {sessionTitle}
                 </Text>
-                <Text style={[styles.meta, { color: palette.muted }]}>Deletes this conversation. Its workspace and files are kept.</Text>
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  Deletes this conversation and its attachments. Project workspaces and their files are kept.
+                </Text>
+                {removesScratch ? (
+                  <Text testID="delete-scratch-warning" accessibilityRole="alert" style={[styles.meta, { color: palette.danger }]}>
+                    This permanently deletes the scratch folder and everything in it.
+                    {scratchFiles ? ` It contains at least ${scratchFiles} ${scratchFiles === 1 ? "file" : "files"}.` : ""}
+                  </Text>
+                ) : null}
                 {branch ? (
                   <Text numberOfLines={1} style={[styles.branch, { color: palette.muted }]}>
                     {branch}
@@ -236,7 +248,7 @@ export function GuardedDeleteModal({
                     Confirm session deletion despite worktree warnings
                   </Text>
                   <Text style={[styles.confirmDetail, { color: palette.muted }]}>
-                    This removes the conversation from {hostName || "this computer"}. Its workspace, files and commits are kept.
+                    This removes the conversation from {hostName || "this computer"}. Its project workspace, files and commits are kept.
                   </Text>
                 </View>
                 <Switch

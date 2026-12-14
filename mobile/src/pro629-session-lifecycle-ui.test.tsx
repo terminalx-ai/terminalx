@@ -495,6 +495,40 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(byTestId("bulk-restore-sessions")).toBeNull();
   });
 
+  it("warns before deleting a single quick chat even on a host without scratch counts", async () => {
+    setupAppMock({
+      sessions: [makeSession("quick", { project: "Quick chats", branch: null })],
+      preflight: { sessionId: "quick", isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null },
+    });
+    await render(<SessionsScreen />);
+    await longPressTestId("session-row-quick");
+    await clickTestId("action-delete");
+    expect(byTestId("delete-scratch-warning")?.textContent).toContain("permanently deletes the scratch folder");
+    expect(byTestId("confirm-delete-button")?.textContent).toContain("Delete session and scratch files");
+    expect(mocks.app.api.deleteSession).not.toHaveBeenCalled();
+    await clickTestId("guarded-delete-backdrop");
+    expect(mocks.app.api.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("discloses scratch files only on the affected row in a mixed deletion", async () => {
+    setupAppMock({ sessions: [makeSession("project"), makeSession("quick", { kind: "quick", project: "Quick chats", branch: null })] });
+    mocks.app.api.deleteSessionPreflight.mockImplementation(async (sessionId: string) => ({
+      ok: true, preflight: { sessionId, isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null,
+        scratchFiles: sessionId === "quick" ? 2 : undefined },
+    }));
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-delete-sessions");
+    expect(byTestId("delete-scratch-warning")).toBeNull();
+    expect(byTestId("guarded-delete-modal")?.textContent).toContain("Project workspaces and their files are kept");
+    await clickTestId("confirm-delete-button");
+    expect(mocks.app.api.deleteSession).toHaveBeenCalledExactlyOnceWith("project", { confirmDirty: false });
+    expect(byTestId("delete-scratch-warning")?.textContent).toContain("at least 2 files");
+    await clickTestId("confirm-delete-button");
+    expect(mocks.app.api.deleteSession).toHaveBeenLastCalledWith("quick", { confirmDirty: false });
+  });
+
   it("reviews each selected delete with its own preflight and dirty confirmation", async () => {
     setupAppMock({ sessions: [makeSession("delete-1"), makeSession("delete-2")] });
     mocks.app.api.deleteSessionPreflight.mockImplementation(async (sessionId: string) => ({
@@ -825,6 +859,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
         <GuardedDeleteModal
           visible
           sessionTitle="Theme Check"
+          quickChat={false}
           branch="feat/theme"
           project="raccoon"
           hostName="MacBook Pro"

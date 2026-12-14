@@ -6,6 +6,7 @@ import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-a
 import {
   chatRows,
   isCloudRow,
+  isQuick,
   listSections,
   LIVE_STATUS_FILTERS,
   liveStatusCounts,
@@ -1159,6 +1160,7 @@ function SessionsScreen() {
       <GuardedDeleteModal
         visible={deleteFlow !== null}
         sessionTitle={deleteFlow?.row.title ?? ""}
+        quickChat={!!deleteFlow && isQuick(deleteFlow.row.session)}
         branch={deleteFlow?.row.branch ?? null}
         project={deleteFlow?.row.session.project ?? ""}
         hostName={hostName}

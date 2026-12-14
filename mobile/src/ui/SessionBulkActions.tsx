@@ -1,4 +1,5 @@
 import { StyleSheet, Text, View } from "react-native";
+import { isQuick } from "@mobile/data/session-list";
 import type { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
 import { Button } from "./primitives";
 import { GuardedDeleteModal } from "./lifecycle/GuardedDeleteModal";
@@ -26,13 +27,14 @@ export function SessionBulkActions({ selection, count, hostName }: {
         <Button testID="bulk-delete-sessions" label="Delete…" accessibilityLabel="Review deletion of selected sessions" size="small" kind="danger"
           disabled={selection.busy || !selection.selected.length} onPress={selection.startDelete} />
       </View>
-      <Text style={{ color: palette.muted }}>Delete reviews each session separately. Workspaces are kept.</Text>
+      <Text style={{ color: palette.muted }}>Review each deletion separately. Project workspaces are kept. Quick chat scratch files are deleted.</Text>
     </> : <Button testID="select-sessions" label="Select sessions" size="small" kind="secondary" disabled={!count} onPress={selection.begin} />}
     {selection.report ? <Text testID="bulk-session-result" accessibilityLiveRegion="polite" style={{ color: palette.ink }}>{selection.report}</Text> : null}
     <GuardedDeleteModal
       key={flow?.row.session.id ?? "none"}
       visible={flow !== null}
       sessionTitle={flow?.row.title ?? ""}
+      quickChat={!!flow && isQuick(flow.row.session)}
       branch={flow?.row.branch ?? null}
       project={flow?.row.session.project ?? ""}
       hostName={hostName}
