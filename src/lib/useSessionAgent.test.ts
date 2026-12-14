@@ -51,7 +51,7 @@ beforeEach(() => {
     model("gpt-6-astra", "codex", { isDefault: true, efforts: ["low", "medium"], defaultEffort: "medium" }),
     model("gpt-5.6-sol", "codex", { efforts: ["medium", "high"], defaultEffort: "high" }),
   ];
-  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favouriteModelSlots: emptyFavouriteSlots(), favouriteSlots: [] });
+  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favourites: [], favouriteModelSlots: emptyFavouriteSlots(), favouriteSlots: [] });
   resetModelLoadoutsForTest(true);
   closeBypass();
   index.views = {};
@@ -442,6 +442,22 @@ describe("default model slot and saved non-probed agents", () => {
     expect(next.result.current.harness?.id).toBe("codex");
     expect(next.result.current.modelId).toBe("gpt-5.6-sol");
     expect(next.result.current.effort).toBe("high");
+  });
+
+  it("keeps a cross-agent search pick in this form even when its agent is pinned to a different model", () => {
+    setFavouriteSlot(0, { agent: "codex", model: "gpt-6-astra", effort: "low" });
+    const { result } = renderHook(() => useSessionAgent(HARNESSES));
+    act(() => result.current.selectHarness("claude"));
+    act(() => result.current.selectChoice({ provider: "codex", model: "gpt-5.6-sol", effort: "medium", source: "search" }));
+    expect(result.current).toMatchObject({ harness: { id: "codex" }, modelId: "gpt-5.6-sol", effort: "medium" });
+    expect(launchDefaults()).toMatchObject({ harness: "codex", model: "gpt-6-astra", effort: "low" });
+  });
+
+  it("selects the agent, model and effort together in a controlled form without saving them", () => {
+    const { result } = renderHook(() => useForm(launchDefaults()));
+    act(() => result.current.selection.selectChoice({ provider: "codex", model: "gpt-5.6-sol", effort: "medium", source: "favourite" }));
+    expect(result.current.value).toMatchObject({ harness: "codex", model: "gpt-5.6-sol", effort: "medium" });
+    expect(getPrefs().lastAgent).toBe("claude");
   });
 
   it("lets a user override model and effort within a form when Slot 1 targets the same agent", () => {

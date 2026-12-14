@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { PageElement } from "@/lib/browserAnnotations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { PageInputEvent } from "@/lib/browserInput";
+import type { ColorSchemeEmulation, NetworkThrottlePreset, PageInputEvent } from "@/lib/browserInput";
 import { browser as browserApi, type BrowserPage } from "@/lib/api";
 import { clearSelectedBrowser, setSelectedBrowser } from "@/lib/terminal";
 import { showPanelTab } from "@/lib/panelTab";
@@ -54,10 +54,18 @@ export interface BrowserConsoleEntry {
 
 export const MAX_CONSOLE_ENTRIES = 100;
 
+interface PreviewSettings {
+  format: ScreencastFormat;
+  colorScheme: ColorSchemeEmulation;
+  networkPreset: NetworkThrottlePreset;
+}
+
 export interface BrowserState {
   loaded: boolean;
   pages: BrowserPage[];
-  screencast: Record<string, { state: ScreencastState; message?: string }>;
+  screencast: Record<string, { state: ScreencastState; message?: string; format?: ScreencastFormat }>;
+  /** Selections belong to the page, including while its stream is starting or between views. */
+  previewSettings: Record<string, Partial<PreviewSettings>>;
   pageState: Record<string, BrowserPageState>;
   consoleEntries: Record<string, BrowserConsoleEntry[]>;
   /** Browser page IDs opened inside the Right Panel (kept out of the main chat tab strip). */
@@ -106,6 +114,7 @@ let state: BrowserState = {
   loaded: false,
   pages: [],
   screencast: {},
+  previewSettings: {},
   pageState: {},
   consoleEntries: {},
   panelPageIds: readSavedPanelPageIds(),
@@ -129,6 +138,11 @@ export function useBrowser(): BrowserState {
 
 export function getBrowserState(): BrowserState {
   return state;
+}
+
+export function setPreviewSettings(pageId: string, patch: Partial<PreviewSettings>) {
+  const settings = { ...state.previewSettings[pageId], ...patch };
+  set({ previewSettings: { ...state.previewSettings, [pageId]: settings } });
 }
 
 /** Whether a browser page belongs to the Right Panel rather than the main session tab strip. */
@@ -235,6 +249,8 @@ function receivePages(pages: BrowserPage[]) {
   const ids = new Set(pages.map((page) => page.id));
   const screencast = { ...state.screencast };
   for (const id of Object.keys(screencast)) if (!ids.has(id)) delete screencast[id];
+  const previewSettings = { ...state.previewSettings };
+  for (const id of Object.keys(previewSettings)) if (!ids.has(id)) delete previewSettings[id];
   const pageState = { ...state.pageState };
   for (const id of Object.keys(pageState)) if (!ids.has(id)) delete pageState[id];
   const consoleEntries = { ...state.consoleEntries };
@@ -254,7 +270,7 @@ function receivePages(pages: BrowserPage[]) {
       savePanelPageIds(panelPageIds);
     }
   }
-  set({ loaded: true, pages, screencast, pageState, consoleEntries, panelPageIds });
+  set({ loaded: true, pages, screencast, previewSettings, pageState, consoleEntries, panelPageIds });
 }
 
 let booted: Promise<void> | null = null;
@@ -298,7 +314,7 @@ async function boot() {
     });
     await listen<{ pageId: string; state: ScreencastState; message?: string }>("browser_screencast_state", (e) => {
       const { pageId, state: next, message } = e.payload;
-      set({ screencast: { ...state.screencast, [pageId]: { state: next, message } } });
+      set({ screencast: { ...state.screencast, [pageId]: { ...state.screencast[pageId], state: next, message } } });
     });
     await listen<{ pageId: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string | null }>("browser_page_state", (e) => {
       const { pageId, loading, canGoBack, canGoForward, error } = e.payload;
@@ -388,8 +404,11 @@ export async function navigateBrowserPage(
 }
 
 export async function setScreencast(pageId: string, live: boolean, options?: ScreencastOptions) {
-  if (live && state.screencast[pageId]?.state !== "live") {
-    set({ screencast: { ...state.screencast, [pageId]: { state: "starting" } } });
+  if (live) {
+    // State events omit the format. Keep the format sent to this stream separate
+    // from the user's selection, which can change before the first live event.
+    const next = state.screencast[pageId]?.state === "live" ? "live" : "starting";
+    set({ screencast: { ...state.screencast, [pageId]: { state: next, format: options?.format ?? "png" } } });
   }
   try {
     if (options && (options.viewport || options.format || options.quality != null)) {

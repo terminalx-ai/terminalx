@@ -3020,6 +3020,13 @@ impl SessionManager {
                         self.set_status(&mut rt, TabStatus::Completed);
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
+                                // The provider queue above has priority. Once it is empty,
+                                // advance the app's held queue just as the CLI does.
+                                if status == TurnStatus::Ok
+                                    || (status == TurnStatus::Aborted && rt.held_queue.next.is_some())
+                                {
+                                    self.schedule_held(&rt);
+                                }
                                 automation_turn_done = Some((status, final_text, detail, turn_generation));
                             }
                         }

@@ -833,6 +833,9 @@ describe("cloud session actions", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Allow/ }));
     await waitFor(() => expect(enqueued.find((entry) => entry.kind === "permission-decision")?.payload).toEqual({ requestId: "req-9", optionId: "allow" }));
 
+    // The runtime resumes the turn after accepting the permission decision.
+    runtime.tabs = [tabInfo({ status: "in_progress" })];
+    await act(async () => runtime.notify("session.tabs", { tabs: runtime.tabs }));
     // Steer while the turn runs, then stop it.
     // A /goal is never steered past the composer's check (PRO-380).
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "/goal keep the tests green" } });
