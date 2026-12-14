@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 // PRO-584: signing in again before deleting the account must really sign in, in a sheet that shares nothing with the
 // browser (the web console's sign-in page approves at once when the browser is signed in), and as the same account.
-const mocks = vi.hoisted(() => ({ store: new Map<string, string>(), exchange: vi.fn(), open: vi.fn(), revoke: vi.fn(async () => undefined), refresh: vi.fn() }));
+const mocks = vi.hoisted(() => ({ store: new Map<string, string>(), getItemError: null as Error | null, exchange: vi.fn(), open: vi.fn(), revoke: vi.fn(async () => undefined), refresh: vi.fn() }));
 vi.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "SHA-256" },
   CryptoEncoding: { BASE64: "base64" },
@@ -12,7 +12,10 @@ vi.mock("expo-crypto", () => ({
 vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: mocks.open }));
 vi.mock("expo-secure-store", () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 0,
-  getItemAsync: async (key: string) => mocks.store.get(key) ?? null,
+  getItemAsync: async (key: string) => {
+    if (mocks.getItemError) throw mocks.getItemError;
+    return mocks.store.get(key) ?? null;
+  },
   setItemAsync: async (key: string, value: string) => { mocks.store.set(key, value); },
   deleteItemAsync: async (key: string) => { mocks.store.delete(key); },
 }));
@@ -35,6 +38,7 @@ const other = { accessToken: "b", refreshToken: "rb", expiresAt: 1, user: { user
 beforeEach(() => {
   resetSessionCacheForTests();
   mocks.store = new Map([[SESSION_KEY, JSON.stringify({ ...ada, accessToken: "a1" })]]);
+  mocks.getItemError = null;
   mocks.exchange.mockReset();
   mocks.revoke.mockClear();
   mocks.refresh.mockReset();
@@ -183,4 +187,16 @@ it("revokes the current stored session on signOut even when a caller passes a st
   await signOut(old);
   expect(mocks.revoke).toHaveBeenCalledWith({}, latest);
   expect(mocks.store.has(SESSION_KEY)).toBe(false);
+});
+
+it("treats a locked Keychain read error as unavailable rather than rejected so background wakes do not sign out", async () => {
+  mocks.store.set(SESSION_KEY, JSON.stringify(old));
+  mocks.getItemError = new Error("errSecInteractionNotAllowed");
+  expect(await refreshStoredSession()).toEqual({
+    status: "unavailable",
+    session: null,
+    reason: "errSecInteractionNotAllowed",
+  });
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  expect(mocks.store.has(SESSION_KEY)).toBe(true);
 });

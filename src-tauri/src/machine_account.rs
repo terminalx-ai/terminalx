@@ -304,7 +304,7 @@ impl std::error::Error for RelaySessionRefused {}
 
 /// What `POST /v1/desktop/machine-host/relay-session` answers.
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RelaySessionGrant {
     pub relay_token: String,
     pub expires_at: i64,
@@ -476,15 +476,16 @@ impl Api {
     }
 
     /// Rotate `session`'s tokens. [`SessionEnded`] when the account service
-    /// refuses the refresh token. Call it holding [`locked`], and save the
-    /// answer before releasing it.
+    /// explicitly refuses the refresh token. Unstructured proxy/WAF/restart
+    /// 400/401/403 answers stay transient so the saved session is not deleted.
+    /// Call it holding [`locked`], and save the answer before releasing it.
     pub fn refresh(&self, session: &Session) -> Result<Session> {
         match self.post(REFRESH_PATH, json!({ "refreshToken": session.refresh_token }), None)? {
             Ok(value) => {
                 let refreshed: Session = serde_json::from_value(value).map_err(|_| anyhow!("the account service sent an unreadable session"))?;
                 refreshed.validated()
             }
-            Err(Answered { status: 400 | 401 | 403, .. }) => Err(SessionEnded.into()),
+            Err(Answered { status, code }) if is_terminal_refresh_refusal(status, &code) => Err(SessionEnded.into()),
             Err(Answered { status, code }) => bail!("the account service refused to refresh the session ({status} {code})"),
         }
     }
@@ -523,6 +524,21 @@ impl Api {
             Err(Answered { status, code }) => bail!("the account service refused to sign out ({status} {code})"),
         }
     }
+}
+
+pub(crate) fn is_terminal_refresh_refusal(status: u16, code: &str) -> bool {
+    (status == 401
+        && matches!(
+            code,
+            "invalid_grant"
+                | "invalid_refresh_token"
+                | "invalid_session"
+                | "session_revoked"
+                | "session_expired"
+                | "token_revoked"
+                | "access_revoked"
+        ))
+        || (status == 403 && code == "SSO_REQUIRED")
 }
 
 #[cfg(test)]
@@ -892,10 +908,17 @@ pub(crate) mod tests {
         let mut rotated = session_body();
         rotated["accessToken"] = json!("access-2");
         rotated["refreshToken"] = json!("refresh-2");
-        let (base, seen, handle) = service(vec![(200, rotated), (401, json!({ "error": "invalid_refresh_token" }))]);
+        let (base, seen, handle) = service(vec![
+            (200, rotated),
+            (403, json!({})),
+            (401, json!({})),
+            (401, json!({ "error": "invalid_refresh_token" })),
+        ]);
         let api = Api::new(&base);
         let session: Session = serde_json::from_value(session_body()).unwrap();
         assert_eq!(api.refresh(&session).unwrap().refresh_token, "refresh-2");
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "unstructured 403 must stay transient");
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "unstructured 401 must stay transient");
         assert!(api.refresh(&session).unwrap_err().is::<SessionEnded>());
         handle.join().unwrap();
         let seen = seen.lock().unwrap();
@@ -986,5 +1009,44 @@ pub(crate) mod tests {
             Api::build_path(&["v1", "desktop", "host-account-bindings", "host_1", "revocations"], &[("bindingGeneration", "4".into())]).unwrap(),
             "/v1/desktop/host-account-bindings/host_1/revocations?bindingGeneration=4"
         );
+    }
+
+    #[test]
+    fn relay_session_grant_ignores_unknown_future_fields() {
+        let grant: RelaySessionGrant = serde_json::from_value(json!({
+            "relayToken": "relay-jwt",
+            "expiresAt": 1_900_000_000_000_i64,
+            "runtimeGeneration": 7,
+            "directorUrl": "https://relay.example",
+            "futureRegion": "us-east-1"
+        }))
+        .unwrap();
+        assert_eq!(grant.runtime_generation, 7);
+    }
+
+    #[test]
+    fn refresh_treats_raw_html_401_and_403_from_proxies_as_transient() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for status in [401_u16, 403_u16] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0_u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = "<html><body>Proxy restart</body></html>";
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Error\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let api = Api::new(&base);
+        let session: Session = serde_json::from_value(session_body()).unwrap();
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "HTML 401 must stay transient");
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "HTML 403 must stay transient");
+        handle.join().unwrap();
     }
 }

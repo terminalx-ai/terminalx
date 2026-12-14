@@ -7,7 +7,7 @@ async function send<T>(owner: string | undefined, action: "preview" | "submit", 
   if (!held || held.user.userId !== owner) throw new Error("unauthorized");
   const refreshed = await refreshStoredSession();
   const current = await readSession();
-  if (!current || refreshed.status === "rejected" || current.user.userId !== owner || current.accessToken !== refreshed.session.accessToken) {
+  if (!current || refreshed.status === "rejected" || !refreshed.session || current.user.userId !== owner || current.accessToken !== refreshed.session.accessToken) {
     throw new Error("unauthorized");
   }
   if (authorize) await authorize();
