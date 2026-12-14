@@ -112,7 +112,7 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(focus?.allKeys.size).toBe(2);
   });
 
-  it("renders bordered step box with 4-dot animated active step pinned above shimmering live focus row", () => {
+  it("renders bordered step box with 4-dot animated active step pinned above stable Working row", () => {
     const turn = makeTurn(
       [
         {
@@ -180,24 +180,25 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(within(box).getByTestId("running-dots-icon")).toBeTruthy();
 
     const fold = screen.getByTestId("turn-fold");
-    expect(fold.textContent).toContain("Installing deps and reading deleteOrganization + tests");
+    expect(fold.textContent).toMatch(/^Working 3[56]s$/);
     expect(fold.querySelector(".text-shimmer")).toBeTruthy();
 
     // Expanding shows only actual work steps (not duplicated update_steps / update_focus rows)
     fireEvent.click(fold);
     const body = screen.getByTestId("turn-fold-body");
+    expect(body.textContent).toContain("Installing deps and reading deleteOrganization + tests");
     expect(body.textContent).toContain("check diff before commit");
     expect(body.textContent).not.toContain("update_steps");
     expect(body.textContent).not.toContain("update_focus");
   });
 
-  it("renders RunningStepsBox cleanly with contextual headers for Steps, Tasks (TodoWrite), and Plan (update_plan)", () => {
+  it("renders progress and the active title under the shared Steps heading", () => {
     const items = [
       { title: "Done step", status: "done" as const },
       { title: "Active step", activeTitle: "Running active step", status: "in_progress" as const },
       { title: "Pending step", status: "pending" as const },
     ];
-    const { rerender } = render(<RunningStepsBox steps={items} />);
+    render(<RunningStepsBox steps={items} />);
     const doneEl = screen.getByText("Done step");
     expect(doneEl.className).not.toContain("line-through");
     expect(screen.getByRole("region", { name: "Running steps" })).toBeTruthy();
@@ -205,28 +206,6 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(screen.getByTestId("running-steps-progress").textContent).toBe("1/3 done");
     expect(screen.getByText("Running active step")).toBeTruthy();
     expect(screen.getByText("Pending step")).toBeTruthy();
-
-    rerender(<RunningStepsBox steps={items} kind="tasks" />);
-    expect(screen.getByTestId("running-steps-header").textContent).toContain("Tasks");
-
-    rerender(<RunningStepsBox steps={items} kind="plan" />);
-    expect(screen.getByTestId("running-steps-header").textContent).toContain("Plan");
-
-    expect(
-      extractTurnSteps([
-        { kind: "tool", key: "t1", call: { seq: 1, callId: "c1", name: "TodoWrite", toolType: "other", input: { todos: [{ content: "A", status: "in_progress" }] } } },
-      ])?.kind,
-    ).toBe("tasks");
-    expect(
-      extractTurnSteps([
-        { kind: "tool", key: "t2", call: { seq: 2, callId: "c2", name: "update_plan", toolType: "other", input: { plan: [{ step: "B", status: "in_progress" }] } } },
-      ])?.kind,
-    ).toBe("plan");
-    expect(
-      extractTurnSteps([
-        { kind: "tool", key: "t3", call: { seq: 3, callId: "c3", name: "update_steps", toolType: "other", input: { steps: [{ title: "C", status: "in_progress" }] } } },
-      ])?.kind,
-    ).toBe("steps");
   });
 
   it("exposes accessible list/status semantics and wraps long unbreakable step labels", () => {
@@ -244,7 +223,10 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(list).toBeTruthy();
 
     const activeIcon = within(list).getByRole("img", { name: "In progress" });
-    expect(activeIcon.getAttribute("data-testid")).toBe("running-dots-icon");
+    expect(activeIcon.getAttribute("data-status-pinwheel")).toBe("working");
+    expect(activeIcon.getAttribute("data-motion")).toBe("live");
+    expect(activeIcon.classList.contains("text-faint")).toBe(true);
+    expect(activeIcon.classList.contains("text-info")).toBe(false);
 
     const longStep = within(list).getByText(longPath);
     expect(longStep.className).toContain("min-w-0");
@@ -277,7 +259,7 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     });
   });
 
-  it("keeps live header shimmering with active step and timer when a mid-turn progress note arrives during incomplete steps", () => {
+  it("keeps Working and its timer stable when a mid-turn progress note arrives during incomplete steps", () => {
     const midTurn = makeTurn(
       [
         {
@@ -332,10 +314,10 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     );
 
     const fold = screen.getByTestId("turn-fold");
-    expect(fold.textContent).toContain("Patching fold header");
+    expect(fold.textContent).not.toContain("Patching fold header");
     expect(fold.textContent).toMatch(/2[23]s/);
     expect(fold.textContent).not.toContain("Ran command");
-    expect(fold.querySelector(".text-shimmer")?.textContent).toBe("Patching fold header");
+    expect(fold.querySelector(".text-shimmer")?.textContent).toBe("Working");
     expect(screen.getByText(/Finished auditing the state machine/)).toBeTruthy();
 
     // Even with only a pending step left (no in_progress step) while still working, do not freeze to "Ran command".
@@ -421,8 +403,7 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
       />,
     );
 
-    expect(fold.querySelector(".text-shimmer")).toBeNull();
-    expect(fold.textContent).toBe("Ran command");
+    expect(fold.textContent).toMatch(/^Working 2[89]s$/);
   });
 
   it("collapses RunningStepsBox into turn-fold-body once completed and shows inline step count on the fold header", () => {
@@ -474,7 +455,7 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(screen.getByTestId("running-steps-box")).toBeTruthy();
     expect(screen.queryByTestId("turn-fold-steps-summary")).toBeNull();
 
-    // Once completed, RunningStepsBox collapses inside turn-fold-body and the fold header shows "· 4/4 steps".
+    // Once completed, RunningStepsBox collapses inside turn-fold-body and the fold header shows "4/4 steps".
     const completedTurn: Turn = {
       ...makeTurn(
         [
@@ -492,15 +473,53 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(screen.queryByTestId("running-steps-box")).toBeNull();
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Worked for 1m 7s · 4/4 steps");
+    expect(fold.textContent).toBe("Worked for 1m 7s 4/4 steps");
     expect(within(fold).getByTestId("turn-fold-steps-summary").textContent).toContain("4/4 steps");
 
     // Expanding the completed fold reveals RunningStepsBox inside turn-fold-body alongside the timeline steps.
     fireEvent.click(fold);
     const body = screen.getByTestId("turn-fold-body");
+    fireEvent.click(within(body).getByRole("button", { name: "Run tests finished" }));
     const insideBox = within(body).getByTestId("running-steps-box");
     expect(within(insideBox).getByText("Inspect transcript")).toBeTruthy();
     expect(within(insideBox).getByText("Run tests")).toBeTruthy();
-    expect(body.textContent).toContain("run unit tests");
+    expect(body.textContent).toContain("unit tests");
+  });
+});
+
+describe("provider checklists", () => {
+  function tool(key: string, name: string, input: object, text = "", isError = false): Turn["work"][number] {
+    return { kind: "tool", key, call: { seq: 1, callId: key, name, toolType: "other", input, result: { text, isError } } };
+  }
+
+  it.each([
+    ["Run update_steps", { steps: [{ title: "Check", status: "in_progress" }] }],
+    ["mcp__terminalx__update_steps", { steps: [{ title: "Check", status: "in_progress" }] }],
+    ["TodoWrite", { todos: [{ content: "Check", status: "in_progress" }] }],
+    ["update_plan", { plan: [{ step: "Check", status: "inProgress" }] }],
+  ])("pins one Steps card for %s", (name, input) => {
+    const turn = makeTurn([tool("1", name, input), tool("2", name, input)]);
+    render(<TurnBlock turn={turn} sessionId="s" stream={[]} working progressing />);
+    expect(screen.getByTestId("running-steps-header").textContent).toContain("Steps");
+    expect(screen.getByTestId("running-steps-progress").textContent).toBe("0/1 done");
+    expect(screen.getByTestId("running-dots-icon")).toBeTruthy();
+  });
+
+  it("joins Claude tasks by returned ID, preserving order and ignoring unrelated or failed changes", () => {
+    const work = [
+      tool("a", "TaskCreate", { subject: "Inspect" }, "Task #7 created successfully: Inspect"),
+      tool("b", "TaskCreate", { subject: "Test", activeForm: "Testing" }, "Task #12 created successfully: Test"),
+      tool("c", "TaskUpdate", { taskId: "12", status: "in_progress" }),
+      tool("d", "TaskUpdate", { taskId: "7", status: "completed" }),
+      tool("e", "TaskUpdate", { taskId: "12", status: "completed" }, "failed", true),
+      tool("f", "TaskUpdate", { taskId: "3", status: "completed" }),
+    ];
+    expect(extractTurnSteps(work)?.allKeys).toEqual(new Set(["a", "b", "c", "d"]));
+    render(<TurnBlock turn={makeTurn(work)} sessionId="s" stream={[]} working progressing />);
+    expect(screen.getByTestId("running-steps-progress").textContent).toBe("1/2 done");
+    expect(screen.getByTestId("running-dots-icon")).toBeTruthy();
+    expect(extractTurnSteps([...work, tool("g", "TaskUpdate", { taskId: "7", status: "deleted" })])?.items)
+      .toEqual([{ title: "Test", activeTitle: "Testing", status: "in_progress" }]);
+    expect(extractTurnSteps(work.slice(2))).toBeNull();
   });
 });

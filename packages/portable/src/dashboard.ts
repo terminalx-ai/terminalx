@@ -3,6 +3,8 @@ export type DashboardTabStatus = "idle" | "in_progress" | "completed" | "waiting
 export interface DashboardTab {
   harness: string;
   status: DashboardTabStatus;
+  title?: string | null;
+  swarmWorker?: string | null;
   markedUnread?: boolean;
   lastMessageAt?: string | null;
   hasMessages?: boolean;
@@ -68,7 +70,9 @@ export function toggleFilter<T extends string>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
 }
 
-export function sessionColumn(session: DashboardSession): ColumnId {
+export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages" | "lastMessageAt" | "rowStatus">;
+
+export function sessionColumn(session: SessionActivityInput): ColumnId {
   if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
   if (session.tabs.some((tab) => tab.status === "in_progress") || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
   // Opening, renaming or configuring a chat changes `modified`, but starts no turn.
@@ -76,8 +80,21 @@ export function sessionColumn(session: DashboardSession): ColumnId {
   return "not-started";
 }
 
-export function isUnread(session: DashboardSession): boolean {
-  return session.tabs.some((tab) => tab.markedUnread) || (sessionColumn(session) === "done" && session.tabs.some((tab) => tab.status === "completed"));
+const LEGACY_SWARM_HANDLE_RE = /^@[a-z0-9][a-z0-9_-]*$/i;
+
+function unreadCandidateTabs(tabs: readonly DashboardTab[]): readonly DashboardTab[] {
+  if (tabs.length <= 1) return tabs;
+  const visible = tabs.filter((tab) => {
+    if (tab.swarmWorker?.trim()) return false;
+    const title = tab.title?.trim();
+    return !(title && LEGACY_SWARM_HANDLE_RE.test(title));
+  });
+  return visible.length > 0 ? visible : tabs;
+}
+
+export function isUnread(session: SessionActivityInput): boolean {
+  const tabs = unreadCandidateTabs(session.tabs);
+  return tabs.some((tab) => tab.markedUnread) || (sessionColumn(session) === "done" && tabs.some((tab) => tab.status === "completed"));
 }
 
 export function workspaceName(session: DashboardSession): string {

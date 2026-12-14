@@ -21,9 +21,40 @@ fn unnamed(tab: &TabEntry) -> bool {
         .is_none_or(|title| title.trim().is_empty())
 }
 
+/// Only naming uses the command's arguments. Keep the submitted prompt intact
+/// for the agent and transcript. Match the command syntax in sessionNames.ts.
+pub(crate) fn title_request(request: &str) -> &str {
+    let text = crate::session_names::body(request);
+    if let Some(input) = text.strip_prefix('/') {
+        static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*(?:\s+|$)").unwrap()
+        });
+        if let Some(command) = COMMAND.find(input) {
+            let args = &input[command.end()..];
+            return if args.is_empty() { input } else { args };
+        }
+    }
+    // A local /swarm is expanded by buildSwarmCoordinatorPrompt before it is logged.
+    if !text.starts_with("You are `@coordinator` for swarm `") {
+        return request;
+    }
+    let Some((_, goal)) = text.split_once("\n\nGoal: ") else {
+        return request;
+    };
+    let Some((goal, _)) = goal.split_once("\n\nCoordinator policy:") else {
+        return request;
+    };
+    goal.split_once("\n\nLaunch configuration:").map_or(goal, |(goal, _)| goal).trim()
+}
+
+/// Provisional first-line title for sessions created outside the desktop composer.
+pub(crate) fn initial_title(prompt: &str) -> Option<String> {
+    title_request(prompt).trim().lines().next().map(|line| line.chars().take(60).collect())
+}
+
 /// A short excerpt, not an extra model request. Keep the user's own task words.
 pub(crate) fn request_title(request: &str) -> Option<String> {
-    let mut request = request.trim();
+    let mut request = title_request(request).trim();
     if let Some(attributed) = request.strip_prefix("[TerminalX Effective User v1] ") {
         if let Some((envelope, text)) = attributed.split_once('\n') {
             if serde_json::from_str::<Value>(envelope)
@@ -128,7 +159,7 @@ pub fn first_title_request(session: &SessionEntry) -> Option<String> {
         if is_bot_envelope(payload) {
             return None;
         }
-        payload["text"].as_str().filter(|text| !text.trim().is_empty()).map(str::to_string)
+        payload["text"].as_str().map(title_request).filter(|text| !text.trim().is_empty()).map(str::to_string)
     })
 }
 
@@ -310,6 +341,43 @@ mod tests {
             &json!({"payload":{"type":"user_message","text":text}}).to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn command_titles_use_the_arguments_or_the_bare_name_and_leave_paths_alone() {
+        for (prompt, expected) in [
+            ("/review Fix the login redirect", "Fix the login redirect"),
+            ("  /plugin:review-pr\nCheck the release\nInclude docs", "Check the release\nInclude docs"),
+            ("/compact", "compact"),
+            ("/tmp/file.rs needs changes", "/tmp/file.rs needs changes"),
+            ("Discuss /review here", "Discuss /review here"),
+            ("/", "/"),
+        ] {
+            assert_eq!(title_request(prompt), expected);
+            assert_eq!(request_title(prompt), request_title(expected));
+        }
+    }
+
+    #[test]
+    fn swarm_titles_use_the_goal_while_the_log_keeps_the_coordinator_prompt() {
+        let _home = super::super::temp_home();
+        seed();
+        let goal = "fix non-test related CI build on main";
+        let launch = format!(
+            "You are `@coordinator` for swarm `swarm-123` (CI). [Open Swarm](terminalx://swarm/swarm-123)\n\nGoal: {goal}\n\nLaunch configuration:\n- Target worker count: 2\n\nCoordinator policy:\n1. Inspect the project."
+        );
+        prompt("claude", &launch);
+        let mut session = index::get("session").unwrap();
+        let first = first_title_request(&session).unwrap();
+        assert_eq!(first, goal);
+        assert_eq!(first_request(&session).as_deref(), Some(launch.as_str()));
+        assert_eq!(request_title(&launch), request_title(goal));
+        session.title = goal.into();
+        assert!(crate::session_ops::automatic_session_title(&session, &first));
+        session.title = "Custom title".into();
+        assert!(!crate::session_ops::automatic_session_title(&session, &first));
+        let ordinary = "Plan the work\n\nGoal: keep this text\n\nCoordinator policy: draft";
+        assert_eq!(title_request(ordinary), ordinary);
     }
 
     #[test]

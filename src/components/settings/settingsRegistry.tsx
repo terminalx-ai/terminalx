@@ -757,6 +757,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.worktreeFromRemoteMain" },
   }),
   defineSetting({
+    id: "experimental.antigravityClaudeGptLimits", section: "experimental", title: "Antigravity Claude & GPT limits",
+    description: "Show Claude and GPT usage limits reported by Antigravity in the status bar, usage popover, and Antigravity settings. Off by default; Gemini limits stay visible.",
+    searchTerms: ["experimental", "antigravity", "claude", "gpt", "limits", "usage", "quota", "status bar", "3p"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.antigravityClaudeGptLimits" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",

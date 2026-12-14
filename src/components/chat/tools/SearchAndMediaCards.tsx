@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Sparkles } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Sparkles } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { cn } from "@/lib/cn";

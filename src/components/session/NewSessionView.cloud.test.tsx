@@ -49,7 +49,7 @@ vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: () => null,
   NEW_SESSION_TARGET: "new-session",
-  useDictationInto: () => ({ dictating: false, toggle: vi.fn() }),
+  useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, toggle: vi.fn() }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/dictation", () => ({ stopDictation: vi.fn() }));
@@ -182,7 +182,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByRole("switch", { name: "New worktree on the cloud workspace" }).getAttribute("aria-checked")).toBe("true");
     // An agent not installed here still runs there.
     expect(screen.queryByText(/isn't installed/)).toBeNull();
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["transcription_personalization_load"]);
+    expect(invoke.mock.calls.map(([command]) => command).filter((command) => !APP_WIDE_READS.has(command))).toEqual(["transcription_personalization_load"]);
     expect(flow.cloudPlacementOffers).not.toHaveBeenCalled();
     expect(flow.checkCloudPlacement).not.toHaveBeenCalled();
   });

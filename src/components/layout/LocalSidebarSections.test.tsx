@@ -212,11 +212,11 @@ describe("personal local sections", () => {
   });
 
   it.each(["simple", "list", "status"] as const)("combines section membership with creation order and project filtering in %s layout", async (sidebarLayout) => {
-    entries[0]!.manualStatus = "in_review";
-    entries[1]!.manualStatus = "done";
-    entries[2]!.manualStatus = "in_review";
-    entries.push(session("newer", "/web", { created: "2026-11-03T00:00:00Z", manualStatus: "in_review" }));
-    entries.push(session("outside", "/web", { manualStatus: "in_review" }));
+    entries[0]!.tabs[0]!.status = "in_progress";
+    entries[1]!.tabs[0]!.status = "completed";
+    entries[2]!.tabs[0]!.status = "in_progress";
+    entries.push(session("newer", "/web", { created: "2026-11-03T00:00:00Z", tabs: [{ id: "newer-tab", harness: "claude", model: "", permissionMode: "manual", status: "in_progress", created: "", modified: "" }] }));
+    entries.push(session("outside", "/web", { tabs: [{ id: "outside-tab", harness: "claude", model: "", permissionMode: "manual", status: "in_progress", created: "", modified: "" }] }));
     await act(() => store.refreshEverything());
     await seed([section("Release", ["one", "two", "old", "newer"])]);
     prefs.setPrefs({ sidebarLayout, sidebarSort: "created", sidebarProject: "/web" });
@@ -227,19 +227,19 @@ describe("personal local sections", () => {
     expect(screen.queryByText("Session two")).toBeNull();
     expect(screen.queryByText("Session old")).toBeNull();
     if (sidebarLayout === "status") {
-      expect(within(release).getByRole("button", { name: "In review 2" })).toBeTruthy();
-      expect(within(release).queryByRole("button", { name: /^Done/ })).toBeNull();
-      fireEvent.click(within(release).getByRole("button", { name: "In review 2" }));
+      expect(within(release).getByRole("button", { name: "Running 2" })).toBeTruthy();
+      expect(within(release).queryByRole("button", { name: /^Unread/ })).toBeNull();
+      fireEvent.click(within(release).getByRole("button", { name: "Running 2" }));
       expect(screen.queryByText("Session one")).toBeNull();
       expect(screen.getByRole("button", { name: "Session outside" })).toBeTruthy();
-      expect(prefs.getPrefs().sidebarSections["status:local-section:Release:in_review"]).toBe("collapsed");
-      fireEvent.click(within(release).getByRole("button", { name: "In review 2" }));
+      expect(prefs.getPrefs().sidebarSections["status:local-section:Release:running"]).toBe("collapsed");
+      fireEvent.click(within(release).getByRole("button", { name: "Running 2" }));
     }
     act(() => store.setShowArchived(true));
     const archivedRelease = within(screen.getByTestId("sidebar-archived-view")).getByRole("region", { name: "Release section" });
     expect(within(archivedRelease).getByText("Session old")).toBeTruthy();
     expect(screen.getAllByText("Session old")).toHaveLength(1);
-    if (sidebarLayout === "status") expect(within(archivedRelease).getByRole("button", { name: "In review 1" })).toBeTruthy();
+    if (sidebarLayout === "status") expect(within(archivedRelease).getByRole("button", { name: "Running 1" })).toBeTruthy();
   });
 
   it("copies the real branch while a cross-project section row also names its project", async () => {

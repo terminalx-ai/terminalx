@@ -9,10 +9,10 @@ import type { SessionEntry } from "@/types/session";
 // Windows paths name their folder by its last part, the same as POSIX paths do.
 describe("folder names from Windows paths", () => {
   it("a quick chat's folder and a session's project", () => {
-    const session = { kind: "local", projectPath: "C:\\Users\\sample\\code\\app\\", cwd: "C:\\Users\\sample\\code\\app\\src" } as Pick<SessionEntry, "kind" | "projectPath" | "cwd">;
+    const session = { kind: "project", projectPath: "C:\\Users\\sample\\code\\app\\", cwd: "C:\\Users\\sample\\code\\app\\src" } as Pick<SessionEntry, "kind" | "projectPath" | "cwd">;
     expect(sessionProjectName(session, null)).toBe("app");
     expect(quickChatPlace({ ...session, kind: "quick", projectPath: "C:\\Users\\sample\\chats" })).toBe("src");
-    expect(sessionProjectName({ kind: "local", projectPath: "/Users/sample/code/app/" } as Pick<SessionEntry, "kind" | "projectPath">, null)).toBe("app");
+    expect(sessionProjectName({ kind: "project", projectPath: "/Users/sample/code/app/" } as Pick<SessionEntry, "kind" | "projectPath">, null)).toBe("app");
   });
 
   it("a repository's label from its Git common directory", () => {

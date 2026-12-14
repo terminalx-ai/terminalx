@@ -65,6 +65,19 @@ export function localAiEditor(sessionId: string, tabId: string): AiEditorBackend
   };
 }
 
+/** A draft-only one-shot AI Editor for Home and non-Claude local tabs, on the default Claude Code account. */
+export function draftAiEditor(cwd?: string | null): AiEditorBackend {
+  return {
+    run: (edit, text, requestId) => {
+      const { aiEditorModel, englishVariant } = getPrefs();
+      return invoke<string>("ai_edit_draft", { cwd: cwd ?? null, requestId, edit, text, model: aiEditorModel, english: englishFor(englishVariant, systemLanguage()) });
+    },
+    cancel: (requestId) => {
+      void invoke("ai_edit_cancel", { requestId }).catch(() => undefined);
+    },
+  };
+}
+
 /** Selected text in the draft, as offsets. */
 export interface DraftSelection {
   start: number;

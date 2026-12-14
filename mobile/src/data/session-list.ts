@@ -1,4 +1,10 @@
-import { SESSION_STATUSES, sessionStatus, statusText, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
+import {
+  MANUAL_STATUSES,
+  MANUAL_STATUS_LABELS,
+  normalizeManualStatus,
+  type ManualStatus,
+} from "@terminalx/portable/manualStatus";
+import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
 import type { SessionSummary } from "./host-api";
@@ -43,6 +49,70 @@ export const needsYou = (status: StatusDescription) => NEEDS_YOU.has(status.id);
 /** One of a session's tabs, as its row lists them when it opens in place. */
 export interface TabRow { id: string; name: string; status: RowStatus; /** Last activity, in ms; 0 when unknown. */ time: number }
 
+/** Live runtime sidebar status groups matching desktop (`src/lib/sidebarView.ts`) in priority order. */
+export const LIVE_STATUS_GROUPS = ["needs_attention", "running", "unread", "idle"] as const;
+export type LiveStatusGroup = (typeof LIVE_STATUS_GROUPS)[number];
+
+export const LIVE_STATUS_LABELS: Record<LiveStatusGroup, string> = {
+  needs_attention: "Needs attention",
+  running: "Running",
+  unread: "Unread",
+  idle: "Idle",
+};
+
+export type LiveStatusFilter = "all" | LiveStatusGroup;
+export const LIVE_STATUS_FILTERS: readonly { id: LiveStatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  ...LIVE_STATUS_GROUPS.map((id) => ({ id, label: LIVE_STATUS_LABELS[id] })),
+];
+
+export const LIVE_STATUS_SECTION_PREFIX = "live-status:";
+
+const LIVE_ACTIVITY_GROUP: Record<AgentActivity, "needs_attention" | "running"> = {
+  needs_permission: "needs_attention",
+  needs_answer: "needs_attention",
+  review_plan: "needs_attention",
+  setup_failed: "needs_attention",
+  setting_up: "running",
+  stopping: "running",
+  background: "running",
+};
+
+/**
+ * Classify a session into desktop's 4 live runtime status groups:
+ * Needs attention → Running → Unread → Idle (`src/lib/sidebarView.ts#sidebarStatusOf`).
+ */
+export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
+  const tabs = session.tabs ?? [];
+  const statusTabs = session.rowStatus?.tabs ?? [];
+  let running = false;
+
+  for (const tab of tabs) {
+    if (tab.status === "waiting") return "needs_attention";
+    if (tab.status === "in_progress") running = true;
+  }
+
+  const hasWaitingTab = tabs.some((tab) => tab.status === "waiting");
+  const hasInProgressTab = tabs.some((tab) => tab.status === "in_progress");
+  for (const tab of statusTabs) {
+    if (tabs.length > 0) {
+      if (tab.status === "waiting" && !hasWaitingTab) continue;
+      if (tab.status === "in_progress" && !hasInProgressTab) continue;
+    }
+    const activityGroup = tab.activity ? LIVE_ACTIVITY_GROUP[tab.activity] : null;
+    if ((tabs.length === 0 && tab.status === "waiting") || activityGroup === "needs_attention") {
+      return "needs_attention";
+    }
+    if ((tabs.length === 0 && tab.status === "in_progress") || activityGroup === "running") {
+      running = true;
+    }
+  }
+
+  if (running) return "running";
+  if (visibleSessionTabs(session).some(tabUnread)) return "unread";
+  return "idle";
+}
+
 /** One session in the list. */
 export interface ChatRow {
   key: string;
@@ -59,12 +129,20 @@ export interface ChatRow {
   branch: string | null;
   /** The status the desktop sidebar shows for the session: its most urgent tab wins. */
   status: RowStatus;
+  /** Desktop live runtime status group: Needs attention → Running → Unread → Idle. */
+  liveStatus: LiveStatusGroup;
+  /** Whether any tab is unread (marked unread or completed turn not yet seen). */
+  unread: boolean;
   /** Whether it waits on the person for an answer or an approval. */
   needsYou: boolean;
   /** Pinned on the Mac (#1403); an older Mac sends nothing, which is not pinned. */
   pinned: boolean;
   /** Its place in the Mac's Pinned group while the sidebar is in its custom order; null otherwise. */
   pinnedRank: number | null;
+  /** Whether the session is archived on the Mac (PRO-629); absent from older Macs means active. */
+  archived: boolean;
+  /** Manual workflow status (`backlog`..`canceled`), or `null` when absent from older Macs. */
+  manualStatus: ManualStatus | null;
   tabs: TabRow[];
   /** Last activity, in ms; 0 when unknown. */
   time: number;
@@ -112,33 +190,76 @@ function tabRowStatus(fact: StatusTab): RowStatus {
   return status.mark === "idle" && fact.status === "completed" ? { ...status, mark: "done" } : status;
 }
 
+const LEGACY_SWARM_HANDLE_RE = /^@[a-z0-9][a-z0-9_-]*$/i;
+
+/**
+ * True for a tab opened by Swarm Mode for a worker (`@worker-1`, `@t3-orca-ux`, …).
+ * Mirrors desktop `isSwarmWorkerTab` (`src/lib/tabFront.ts`): checks `tab.swarmWorker`
+ * plus legacy `@handle` worker tabs when the session has other tabs.
+ */
+export function isSwarmWorkerSummaryTab(
+  tab: SummaryTab,
+  session: Pick<SessionSummary, "tabs">,
+): boolean {
+  if (tab.swarmWorker?.trim()) return true;
+  if (session.tabs.length > 1) {
+    const title = tab.title?.trim();
+    if (title && LEGACY_SWARM_HANDLE_RE.test(title)) return true;
+  }
+  return false;
+}
+
+/**
+ * Non-swarm tabs of a session for the Sessions list expansion and tab strip.
+ * Keeps `selectedTabId` visible if the user explicitly opened a swarm worker tab,
+ * and falls back to all tabs if every tab is a worker tab.
+ */
+export function visibleSessionTabs(
+  session: Pick<SessionSummary, "tabs">,
+  selectedTabId?: string,
+): SummaryTab[] {
+  const visible = session.tabs.filter(
+    (tab) => tab.id === selectedTabId || !isSwarmWorkerSummaryTab(tab, session),
+  );
+  return visible.length > 0 ? visible : [...session.tabs];
+}
+
 function chatRow(session: SessionSummary): ChatRow {
   const status = rowStatus(sessionStatus(statusInput(session)));
-  const facts = tabInputs(session);
+  const allFacts = tabInputs(session);
+  const factById = new Map(session.tabs.map((tab, index) => [tab.id, allFacts[index]]));
+  const visibleTabs = visibleSessionTabs(session);
   const chats = branchChats(session);
-  const tabs = session.tabs.map((tab, index): TabRow => ({
+  const tabs = visibleTabs.map((tab, index): TabRow => ({
     id: tab.id,
-    name: chats[index].name,
-    status: tabRowStatus(facts[index]),
+    name: chats[index]?.name ?? conversationLabel(tab, visibleTabs),
+    status: tabRowStatus(factById.get(tab.id) ?? { status: tab.status }),
     time: parsedTime(tab.modified),
   }));
-  // The tab a tap opens: the most urgent by the same rules, else the first.
-  const urgent = facts.map((fact) => sessionStatus({ tabs: [fact] }).id);
+  // The tab a tap opens: the most urgent visible tab by the same rules, else the first visible tab.
+  const visibleFacts = visibleTabs.map((tab) => factById.get(tab.id) ?? { status: tab.status });
+  const urgent = visibleFacts.map((fact) => sessionStatus({ tabs: [fact] }).id);
   const order = SESSION_STATUSES.map((rule) => rule.id);
   const first = urgent.reduce((best, id, index) => order.indexOf(id) < order.indexOf(urgent[best]) ? index : best, 0);
-  const title = session.title?.trim() || (session.tabs[first] ? conversationLabel(session.tabs[first], session.tabs) : "Untitled chat");
+  const title = session.title?.trim() || (visibleTabs[first] ? conversationLabel(visibleTabs[first], visibleTabs) : "Untitled chat");
   const named = rowName(session, title);
+  const liveStatus = liveStatusOf(session);
+  const unread = visibleTabs.some(tabUnread);
   return {
     key: session.id,
     session,
-    tabId: session.tabs[first]?.id ?? "",
+    tabId: visibleTabs[first]?.id ?? session.tabs[0]?.id ?? "",
     title,
     ...named,
     branch: named.branched ? named.name : null,
     status,
+    liveStatus,
+    unread,
     needsYou: needsYou(status.status),
     pinned: session.pinned === true,
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
+    archived: session.archived === true,
+    manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
     tabs,
     time: parsedTime(session.modified),
   };
@@ -175,10 +296,149 @@ export function projectGroups(rows: ChatRow[]): ProjectGroup[] {
 export type ListFilter = "all" | "needs" | "working";
 export const LIST_FILTERS: readonly { id: ListFilter; label: string }[] = [{ id: "all", label: "All" }, { id: "needs", label: "Needs you" }, { id: "working", label: "Working" }];
 
-const inFilter = (row: ChatRow, filter: ListFilter) => filter === "all" || (filter === "needs" ? row.needsYou : row.status.mark === "working");
+/** Extended list filters including Archived sessions (PRO-629). */
+export type SessionListFilter = ListFilter | "archived";
+export const SESSION_LIST_FILTERS: readonly { id: SessionListFilter; label: string }[] = [
+  ...LIST_FILTERS,
+  { id: "archived", label: "Archived" },
+];
+
+/** Filter choice for manual workflow status (`backlog`..`canceled`, or `"all"`). */
+export type ManualStatusFilter = "all" | ManualStatus;
+export const MANUAL_STATUS_FILTERS: readonly { id: ManualStatusFilter; label: string }[] = [
+  { id: "all", label: "All statuses" },
+  ...MANUAL_STATUSES.map((id) => ({ id, label: MANUAL_STATUS_LABELS[id] })),
+];
+
+/** The Archived section's key. */
+export const ARCHIVED_SECTION = "archived";
+
+/** Non-archived sessions. */
+export function activeRows(rows: ChatRow[]): ChatRow[] {
+  return rows.filter((row) => !row.archived);
+}
+
+/** Archived sessions only. */
+export function archivedRows(rows: ChatRow[]): ChatRow[] {
+  return rows.filter((row) => row.archived);
+}
+
+/** Normalized manual workflow status for a row (older hosts without `manualStatus` default to `"backlog"`). */
+export function rowManualStatus(row: ChatRow): ManualStatus {
+  return normalizeManualStatus(row.manualStatus);
+}
+
+/** Filter rows by manual workflow status (`"all"` returns all rows). */
+export function filterRowsByManualStatus(rows: ChatRow[], filter: ManualStatusFilter): ChatRow[] {
+  if (filter === "all") return rows;
+  return rows.filter((row) => rowManualStatus(row) === filter);
+}
+
+const inFilter = (row: ChatRow, filter: SessionListFilter) => {
+  if (filter === "archived") return row.archived;
+  if (row.archived) return false;
+  return filter === "all" || (filter === "needs" ? row.needsYou : row.status.mark === "working");
+};
 
 export function filterCounts(rows: ChatRow[]): Record<ListFilter, number> {
-  return { all: rows.length, needs: rows.filter((row) => inFilter(row, "needs")).length, working: rows.filter((row) => inFilter(row, "working")).length };
+  const active = activeRows(rows);
+  return { all: active.length, needs: active.filter((row) => inFilter(row, "needs")).length, working: active.filter((row) => inFilter(row, "working")).length };
+}
+
+/** Counts across all filters including Archived (PRO-629). */
+export function sessionFilterCounts(rows: ChatRow[]): Record<SessionListFilter, number> {
+  const base = filterCounts(rows);
+  return { ...base, archived: archivedRows(rows).length };
+}
+
+/** Filter rows by live runtime status group (`"all"` returns all rows). */
+export function filterRowsByLiveStatus(rows: ChatRow[], filter: LiveStatusFilter): ChatRow[] {
+  if (filter === "all") return rows;
+  return rows.filter((row) => row.liveStatus === filter);
+}
+
+/** Count rows in each live runtime status group (`needs_attention`..`idle`). Excludes archived by default. */
+export function liveStatusCounts(
+  rows: ChatRow[],
+  options: { includeArchived?: boolean } = {},
+): Record<LiveStatusGroup, number> {
+  const counts: Record<LiveStatusGroup, number> = {
+    needs_attention: 0,
+    running: 0,
+    unread: 0,
+    idle: 0,
+  };
+  const pool = options.includeArchived ? rows : activeRows(rows);
+  for (const row of pool) {
+    counts[row.liveStatus] += 1;
+  }
+  return counts;
+}
+
+/** Group rows by live runtime status in desktop priority order (`Needs attention` → `Running` → `Unread` → `Idle`). */
+export function liveStatusSections(
+  rows: ChatRow[],
+  options: { includeEmpty?: boolean; includeArchived?: boolean } = {},
+): RowSection[] {
+  const pool = options.includeArchived ? rows : activeRows(rows);
+  const buckets = new Map<LiveStatusGroup, ChatRow[]>(LIVE_STATUS_GROUPS.map((status) => [status, []]));
+  for (const row of pool) {
+    buckets.get(row.liveStatus)!.push(row);
+  }
+  const sections: RowSection[] = [];
+  for (const status of LIVE_STATUS_GROUPS) {
+    const data = buckets.get(status)!;
+    if (data.length || options.includeEmpty) {
+      sections.push({ key: `${LIVE_STATUS_SECTION_PREFIX}${status}`, title: LIVE_STATUS_LABELS[status], data });
+    }
+  }
+  return sections;
+}
+
+/** Extract the live status group id from a `liveStatusSections` section key, if applicable. */
+export function liveStatusFromSectionKey(key: string): LiveStatusGroup | null {
+  if (!key.startsWith(LIVE_STATUS_SECTION_PREFIX)) return null;
+  const candidate = key.slice(LIVE_STATUS_SECTION_PREFIX.length) as LiveStatusGroup;
+  return (LIVE_STATUS_GROUPS as readonly string[]).includes(candidate) ? candidate : null;
+}
+
+/** Count rows in each manual workflow status (`backlog`..`canceled`). Excludes archived by default. */
+export function manualStatusCounts(
+  rows: ChatRow[],
+  options: { includeArchived?: boolean } = {},
+): Record<ManualStatus, number> {
+  const counts: Record<ManualStatus, number> = {
+    backlog: 0,
+    in_progress: 0,
+    in_review: 0,
+    done: 0,
+    canceled: 0,
+  };
+  const pool = options.includeArchived ? rows : activeRows(rows);
+  for (const row of pool) {
+    counts[rowManualStatus(row)] += 1;
+  }
+  return counts;
+}
+
+/** Group rows by manual workflow status in canonical workflow order (`backlog` → `canceled`). */
+export function manualStatusSections(
+  rows: ChatRow[],
+  options: { includeEmpty?: boolean; includeArchived?: boolean } = {},
+): RowSection[] {
+  const pool = options.includeArchived ? rows : activeRows(rows);
+  const buckets = new Map<ManualStatus, ChatRow[]>(MANUAL_STATUSES.map((status) => [status, []]));
+  for (const row of pool) {
+    buckets.get(rowManualStatus(row))!.push(row);
+  }
+  const sections: RowSection[] = [];
+  for (const status of MANUAL_STATUSES) {
+    const data = buckets.get(status)!;
+    if (data.length || options.includeEmpty) {
+      sections.push({ key: `status:${status}`, title: MANUAL_STATUS_LABELS[status], data });
+    }
+  }
+  return sections;
 }
 
 /** A run of rows under a heading; an empty title has none. */
@@ -199,6 +459,15 @@ export function pinnedOrder(rows: ChatRow[]): ChatRow[] {
     : right.time - left.time);
 }
 
+export interface ListSectionsOptions {
+  /** Restrict rows to a specific live runtime status group (defaults to `"all"`). */
+  liveStatus?: LiveStatusFilter;
+  /** Restrict rows to a specific manual workflow status (defaults to `"all"`). */
+  manualStatus?: ManualStatusFilter;
+  /** Group rows by live runtime status (`"status"`), manual status, or project (default `"project"`). */
+  groupBy?: "project" | "status" | "manualStatus";
+}
+
 /**
  * The list as 22.04 lays it out. Under All, what waits on the person comes
  * first in its own section, across projects; then what the Mac pinned, out
@@ -206,9 +475,36 @@ export function pinnedOrder(rows: ChatRow[]): ChatRow[] {
  * project. A pinned session waiting on the person is in "Needs you" only, so
  * no session is listed twice. "Needs you" is that section alone; "Working"
  * and a search keep their rows by project, pinned ones among them.
+ * Under `groupBy: "status"`, sessions group into desktop's 4 live runtime
+ * status groups: Needs attention → Running → Unread → Idle.
+ * Under "archived", only archived sessions are shown. Active filters always
+ * exclude archived sessions.
  */
-export function listSections(rows: ChatRow[], filter: ListFilter, searching = false): RowSection[] {
-  const shown = rows.filter((row) => inFilter(row, filter));
+export function listSections(
+  rows: ChatRow[],
+  filter: SessionListFilter,
+  searching = false,
+  options?: ListSectionsOptions,
+): RowSection[] {
+  const byFilter = rows.filter((row) => inFilter(row, filter));
+  const byLive = options?.liveStatus ? filterRowsByLiveStatus(byFilter, options.liveStatus) : byFilter;
+  const shown = options?.manualStatus ? filterRowsByManualStatus(byLive, options.manualStatus) : byLive;
+  if (filter === "archived") {
+    if (!shown.length) return [];
+    if (options?.groupBy === "status") {
+      return liveStatusSections(shown, { includeArchived: true });
+    }
+    if (options?.groupBy === "manualStatus") {
+      return manualStatusSections(shown, { includeArchived: true });
+    }
+    return projectGroups(shown).map((group) => ({ key: `${ARCHIVED_SECTION}:${group.project}`, title: group.project, data: group.rows }));
+  }
+  if (options?.groupBy === "status") {
+    return liveStatusSections(shown, { includeArchived: false });
+  }
+  if (options?.groupBy === "manualStatus") {
+    return manualStatusSections(shown, { includeArchived: false });
+  }
   if (filter === "needs") return shown.length ? [{ key: "needs", title: "", data: shown }] : [];
   const all = filter === "all";
   const waiting = all ? shown.filter((row) => row.needsYou) : [];
@@ -244,7 +540,7 @@ export const isCloudRow = (row: ListRow): row is CloudPinRow => "kind" in row &&
  * the cloud ones follow; otherwise all go by their latest activity. Only the
  * All list, out of a search, has a Pinned section.
  */
-export function withPinnedCloud(sections: RowSection[], cloud: CloudPinRow[], filter: ListFilter, searching = false): RowSection<ListRow>[] {
+export function withPinnedCloud(sections: RowSection[], cloud: CloudPinRow[], filter: SessionListFilter, searching = false): RowSection<ListRow>[] {
   if (filter !== "all" || searching || !cloud.length) return sections;
   const byTime = [...cloud].sort((left, right) => right.time - left.time);
   const at = sections.findIndex((section) => section.key === PINNED_SECTION);
@@ -306,13 +602,14 @@ export interface BranchChat { id: string; name: string; harness: string; state: 
  * The chats a branch holds, as the Mac's tab strip lists them: each by the
  * name made for it, else its own title, else its agent's name.
  */
-export function branchChats(session: SessionSummary): BranchChat[] {
-  return session.tabs.map((tab) => {
+export function branchChats(session: SessionSummary, options?: { selectedTabId?: string }): BranchChat[] {
+  const visible = visibleSessionTabs(session, options?.selectedTabId);
+  return visible.map((tab) => {
     const title = tabTitle(tab);
     const own = title && title !== providerName(tab.harness);
     return {
       id: tab.id,
-      name: own ? title : conversationLabel(tab, session.tabs),
+      name: own ? title : conversationLabel(tab, visible),
       harness: tab.harness,
       state: tab.status === "waiting" ? "needs" : tab.status === "in_progress" ? "working" : "done",
       unread: tabUnread(tab),

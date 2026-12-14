@@ -31,7 +31,7 @@ vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null 
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: () => null,
-  useDictationInto: () => ({ dictating: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: () => null }));
@@ -43,7 +43,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { refreshHarnesses, upsertSession, useSessionStore } from "@/lib/sessions";
 import { refreshModels } from "@/lib/models";
 import { setFavourites, type Favourite } from "@/lib/favouriteModels";
-import { setPrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs } from "@/lib/prefs";
 import { OPTIMISTIC_SESSION_PREFIX } from "@/lib/optimisticSession";
 import { RECOVERY_PROMPT } from "@/lib/recovery";
 import { applyLiveTab } from "@/lib/cloudAgents";
@@ -351,7 +351,7 @@ describe("TabView Favourites and other agents' models (P6, P7)", () => {
   });
 
   it("normalizes remote permissionMode ('default' / 'dontAsk') before calling openRemoteAgentTab", async () => {
-    setPrefs({ lastMode: "acceptEdits" });
+    setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "acceptEdits" });
     const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-2" }));
     const remoteClient = {
       connection: { state: "connected" },
@@ -440,5 +440,50 @@ describe("TabView Favourites and other agents' models (P6, P7)", () => {
         }),
       );
     });
+    // Remote loadout switches must not overwrite local new-session defaults.
+    expect(getPrefs().lastModel.codex).toBeUndefined();
+  });
+
+  it("persists local favourite switches to prefs and skips persistence when blocked by handLock", async () => {
+    setFavourites([fav("claude", "claude-sonnet-4-6")]);
+    // Saving the list already makes the first favourite the default; start from other defaults so the switch is what writes them.
+    setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: { claude: "high" } });
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "1", code: "Digit1", altKey: true });
+    await waitFor(() => {
+      expect(getPrefs()).toMatchObject({
+        lastAgent: "claude",
+        lastAgentChosen: true,
+        lastModel: { claude: "claude-sonnet-4-6" },
+      });
+    });
+    // A favourite with no effort clears a stale saved effort for that agent.
+    expect(getPrefs().lastEffort.claude).toBeUndefined();
+
+    // A hand-started Codex CLI tab (front: "by_hand" -> handLock.model) must not mutate prefs when blocked.
+    setFavourites([fav("claude", "claude-sonnet-4-6"), fav("codex", "gpt-5.4", "high")]);
+    const byHandTab = { ...session.tabs[0], harness: "codex", model: "gpt-5.6-sol", front: "by_hand" as const };
+    rerender(
+      <TooltipProvider>
+        <TabView session={{ ...session, tabs: [byHandTab] }} tab={byHandTab} active />
+      </TooltipProvider>,
+    );
+    fireEvent.keyDown(composer, { key: "2", code: "Digit2", altKey: true });
+    expect(getPrefs().lastAgent).toBe("claude");
+    expect(getPrefs().lastModel.claude).toBe("claude-sonnet-4-6");
+    expect(getPrefs().lastModel.codex).toBeUndefined();
+    expect(getPrefs().lastEffort.claude).toBeUndefined();
   });
 });

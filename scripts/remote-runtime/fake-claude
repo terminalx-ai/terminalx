@@ -40,7 +40,16 @@ import uuid
 
 
 def parse_args(argv):
-    opts = {"session": None, "resume": False, "model": "", "effort": "", "mode": "manual", "settings": {}}
+    opts = {
+        "session": None,
+        "resume": False,
+        "model": "",
+        "effort": "",
+        "mode": "manual",
+        "settings": {},
+        "input_format": "",
+        "output_format": "",
+    }
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -67,7 +76,15 @@ def parse_args(argv):
             # How a tab with no mode is launched: nothing is asked.
             opts["mode"] = "bypassPermissions"
             i += 1
-        elif arg == "--name":
+        elif arg == "--allow-dangerously-skip-permissions":
+            i += 1
+        elif arg == "--input-format":
+            opts["input_format"] = value or ""
+            i += 2
+        elif arg == "--output-format":
+            opts["output_format"] = value or ""
+            i += 2
+        elif arg in ("--name", "--setting-sources", "--permission-prompt-tool", "--append-system-prompt"):
             i += 2
         elif arg == "--settings":
             try:
@@ -75,7 +92,7 @@ def parse_args(argv):
             except (TypeError, ValueError):
                 opts["settings"] = {}
             i += 2
-        elif arg == "--fork-session":
+        elif arg in ("--fork-session", "--verbose", "--include-partial-messages"):
             i += 1
         elif arg in ("--version", "-v"):
             print("0.0.0 (fake-claude)")
@@ -113,11 +130,24 @@ class Fake:
         self.path = transcript_path(self.cwd, self.session)
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self.lock = threading.Lock()
+        self.out_lock = threading.Lock()
+        self.stream_json = opts.get("input_format") == "stream-json"
+        self.pending_approvals = {}
         self.parent = None
         self.busy = False
         self.interrupted = threading.Event()
         self.steers = []
         self.last_text = ""
+
+    def emit_json(self, frame):
+        if not self.stream_json:
+            return
+        with self.out_lock:
+            try:
+                sys.stdout.write(json.dumps(frame) + "\n")
+                sys.stdout.flush()
+            except OSError:
+                pass
 
     # ------------------------------------------------------------ transcript
 
@@ -137,18 +167,33 @@ class Fake:
 
     def user(self, content):
         self.append({"type": "user", "message": {"role": "user", "content": content}})
+        if self.stream_json and isinstance(content, list):
+            self.emit_json({
+                "type": "user",
+                "session_id": self.session,
+                "message": {"role": "user", "content": content},
+            })
 
     def assistant(self, content):
-        self.append({
-            "type": "assistant",
-            "message": {
-                "id": "msg_" + uuid.uuid4().hex[:16],
-                "role": "assistant",
-                "model": self.opts["model"] or "fake",
-                "content": content,
-                "usage": {"input_tokens": 10, "output_tokens": 5},
-            },
-        })
+        message = {
+            "id": "msg_" + uuid.uuid4().hex[:16],
+            "role": "assistant",
+            "model": self.opts["model"] or "fake",
+            "content": content,
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+        self.append({"type": "assistant", "message": message})
+        if self.stream_json:
+            self.emit_json({
+                "type": "stream_event",
+                "session_id": self.session,
+                "event": {"type": "message_start"},
+            })
+            self.emit_json({
+                "type": "assistant",
+                "session_id": self.session,
+                "message": message,
+            })
 
     def say(self, text):
         self.last_text = text
@@ -188,6 +233,8 @@ class Fake:
     # ------------------------------------------------------------------ turn
 
     def screen(self, text):
+        if self.stream_json:
+            return
         try:
             os.write(1, ("\r\n" + text.replace("\n", "\r\n") + "\r\n> ").encode())
         except OSError:
@@ -205,15 +252,33 @@ class Fake:
 
     def run_turn(self, prompt):
         self.interrupted.clear()
+        self.last_text = ""
         self.user(prompt)
         self.hook("UserPromptSubmit", {"prompt": prompt})
         try:
             if not self.act(prompt):
                 self.user([{"type": "text", "text": "[Request interrupted by user]"}])
                 self.screen("Interrupted")
+                if self.stream_json:
+                    self.emit_json({
+                        "type": "result",
+                        "subtype": "interrupted",
+                        "is_error": True,
+                        "terminal_reason": "aborted_by_user",
+                        "session_id": self.session,
+                        "result": "",
+                    })
                 return
             self.take_steers()
             self.hook("Stop", {"last_assistant_message": self.last_text, "stop_hook_active": False})
+            if self.stream_json:
+                self.emit_json({
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "session_id": self.session,
+                    "result": self.last_text,
+                })
         finally:
             with self.lock:
                 self.busy = False
@@ -241,9 +306,33 @@ class Fake:
             self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": tool_input, "tool_use_id": call})
             allowed = self.opts["mode"] == "bypassPermissions"
             if not allowed:
-                reply = self.hook("PermissionRequest", {"tool_name": "Bash", "tool_input": tool_input, "permission_suggestions": []})
-                decision = ((reply.get("hookSpecificOutput") or {}).get("decision") or {})
-                allowed = decision.get("behavior") == "allow"
+                if self.stream_json:
+                    req_id = "req_" + uuid.uuid4().hex[:16]
+                    ev = threading.Event()
+                    box = [False]
+                    with self.lock:
+                        self.pending_approvals[req_id] = (ev, box)
+                    self.emit_json({
+                        "type": "control_request",
+                        "request_id": req_id,
+                        "request": {
+                            "subtype": "can_use_tool",
+                            "tool_name": "Bash",
+                            "tool_use_id": call,
+                            "input": tool_input,
+                            "permission_suggestions": [],
+                        },
+                    })
+                    while not ev.wait(0.05):
+                        if self.interrupted.is_set():
+                            break
+                    with self.lock:
+                        self.pending_approvals.pop(req_id, None)
+                    allowed = box[0]
+                else:
+                    reply = self.hook("PermissionRequest", {"tool_name": "Bash", "tool_input": tool_input, "permission_suggestions": []})
+                    decision = ((reply.get("hookSpecificOutput") or {}).get("decision") or {})
+                    allowed = decision.get("behavior") == "allow"
             if self.interrupted.is_set():
                 return False
             if allowed:
@@ -285,8 +374,71 @@ class Fake:
     def interrupt(self):
         with self.lock:
             busy = self.busy
+            pending = list(self.pending_approvals.values())
         if busy:
             self.interrupted.set()
+            for ev, _ in pending:
+                ev.set()
+
+    def stream_json_loop(self):
+        self.emit_json({
+            "type": "system",
+            "subtype": "init",
+            "session_id": self.session,
+            "model": self.opts["model"] or "fake",
+        })
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                frame = json.loads(line)
+            except ValueError:
+                continue
+            kind = frame.get("type")
+            if kind == "user":
+                content = (frame.get("message") or {}).get("content")
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    text = "\n".join(
+                        block.get("text", "")
+                        for block in content
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+                else:
+                    text = ""
+                self.submit(text)
+            elif kind == "control_request":
+                req_id = frame.get("request_id", "")
+                req = frame.get("request") or {}
+                subtype = req.get("subtype")
+                if subtype == "interrupt":
+                    self.interrupt()
+                elif subtype == "set_permission_mode":
+                    mode = req.get("mode")
+                    if mode:
+                        self.opts["mode"] = mode
+                if req_id:
+                    self.emit_json({
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "success",
+                            "request_id": req_id,
+                            "response": {},
+                        },
+                    })
+            elif kind == "control_response":
+                resp = frame.get("response") or {}
+                req_id = resp.get("request_id")
+                inner = resp.get("response") or {}
+                allowed = inner.get("behavior") == "allow"
+                with self.lock:
+                    waiter = self.pending_approvals.get(req_id)
+                if waiter is not None:
+                    ev, box = waiter
+                    box[0] = allowed
+                    ev.set()
 
     def read_byte(self, timeout=None):
         if timeout is not None:
@@ -347,6 +499,12 @@ class Fake:
 def main():
     opts = parse_args(sys.argv[1:])
     fake = Fake(opts)
+    if fake.stream_json:
+        try:
+            fake.stream_json_loop()
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return
     old = None
     if os.isatty(0):
         old = termios.tcgetattr(0)

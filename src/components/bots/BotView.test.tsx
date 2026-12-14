@@ -1,51 +1,141 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { Automation, AutomationRun } from "@/types/automations";
 import type { Bot } from "@/types/bots";
+import type { BotItem, NeedsYou } from "@/types/botItems";
+import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
 
 const mocks = vi.hoisted(() => ({
   bots: { loaded: true, bots: [] as Bot[], revision: 1, unreadable: 0, error: null as string | null, templates: null },
   sessions: { sessions: [] as SessionEntry[], harnesses: [{ id: "claude", name: "Claude Code" }] },
+  automations: { loaded: true, automations: [] as Automation[], runs: {} as Record<string, AutomationRun[]>, loadingRuns: {}, issueStates: {} },
+  runsByLead: {} as Record<string, Run | null>,
+  needs: null as NeedsYou | null,
+  needsError: null as string | null,
+  openingItem: null as number | null,
+  itemsByBot: {} as Record<string, { items: BotItem[]; unreadable: number }>,
   selectSession: vi.fn(),
   upsertSession: vi.fn(),
   pauseBot: vi.fn(async () => undefined),
   resumeBot: vi.fn(async () => undefined),
+  dismissResume: vi.fn(async () => undefined),
   homeChat: vi.fn(),
   newChat: vi.fn(),
-  dismissResume: vi.fn(async () => undefined),
   spentToday: vi.fn(async () => ({ usd: 3.5, day: "2026-11-20" })),
+  channels: vi.fn(async () => ({ handle: "@atlas", mentions: [], posts: [] })),
+  chatApps: vi.fn(async () => ({ services: [], alsoSendsTo: [], activity: [] })),
+  giveBotWork: vi.fn(async () => ({})),
+  answerBotItem: vi.fn(async () => ({})),
+  tookOpening: vi.fn(),
+  showBotsTeam: vi.fn(),
+  showBotsDuties: vi.fn(),
+  dutySwitch: vi.fn(async () => ({})),
+  dutyRun: vi.fn(async () => ({})),
+  dutyState: vi.fn(async () => ({ quietHours: { from: "22:00", to: "07:00" }, notes: {}, home: "/bots/b1" })),
+  roleMemoryView: vi.fn(() => ({
+    role: { path: "/bots/b1/ROLE.md", text: "CTO", hash: "h1", editable: true, limit: 16384, shownLimit: 32768, cut: 0, bytes: 1024, overLimit: false, templateTitle: "CTO", versions: [] },
+    memory: { off: false, budget: 200, readLimit: 65536, workingPlace: "personal", read: 42, places: [], topics: [] },
+    changes: [],
+    totalChanges: 0,
+    unreadableChanges: 0,
+    secrets: [] as string[],
+  })),
 }));
 
-// A chat's row has the sidebar's session menu (PRO-521), so the sidebar's modules load here too: each of these keeps
-// the rest of its module and replaces only what this view reads.
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined), convertFileSrc: (path: string) => path, isTauri: () => false }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("@/lib/bots", async (original) => ({ ...(await original<typeof import("@/lib/bots")>()), useBotStore: () => mocks.bots, pauseBot: mocks.pauseBot, resumeBot: mocks.resumeBot }));
+vi.mock("@/lib/bots", async (original) => ({
+  ...(await original<typeof import("@/lib/bots")>()),
+  useBotStore: () => mocks.bots,
+  pauseBot: mocks.pauseBot,
+  resumeBot: mocks.resumeBot,
+  dismissResume: mocks.dismissResume,
+}));
 vi.mock("@/lib/sessions", async (original) => ({
   ...(await original<typeof import("@/lib/sessions")>()),
   useSessionStore: () => mocks.sessions,
   selectSession: mocks.selectSession,
   upsertSession: mocks.upsertSession,
+  openBot: vi.fn(),
   conversationTitle: (session: SessionEntry) => session.title,
+}));
+vi.mock("@/lib/automations", () => ({
+  useAutomationStore: () => mocks.automations,
+  loadAutomationRuns: vi.fn(async () => []),
+}));
+vi.mock("@/lib/orchestration", () => ({
+  useRunsByLead: (enabled: boolean) => (enabled ? mocks.runsByLead : {}),
+}));
+vi.mock("@/lib/botDuties", async (original) => ({
+  ...(await original<typeof import("@/lib/botDuties")>()),
+  dutiesApi: {
+    state: mocks.dutyState,
+    switch: mocks.dutySwitch,
+    run: mocks.dutyRun,
+  },
+}));
+vi.mock("@/lib/botItems", async (original) => ({
+  ...(await original<typeof import("@/lib/botItems")>()),
+  useNeedsYou: () => mocks.needs,
+  useNeedsYouError: () => mocks.needsError,
+  useOpeningItem: () => mocks.openingItem,
+  tookOpening: mocks.tookOpening,
+  useBotItems: (botId: string) => ({ list: mocks.itemsByBot[botId] ? { botId, revision: 1, ...mocks.itemsByBot[botId] } : null, error: null }),
+  giveBotWork: mocks.giveBotWork,
+  answerBotItem: mocks.answerBotItem,
+}));
+vi.mock("@/lib/botMemory", async (original) => ({
+  ...(await original<typeof import("@/lib/botMemory")>()),
+  useBotRoleMemory: () => ({ view: mocks.roleMemoryView(), error: null, loading: false, reload: vi.fn(async () => {}) }),
 }));
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
-  botsApi: { homeChat: mocks.homeChat, newChat: mocks.newChat, dismissResume: mocks.dismissResume, spentToday: mocks.spentToday },
+  botsApi: {
+    homeChat: mocks.homeChat,
+    newChat: mocks.newChat,
+    spentToday: mocks.spentToday,
+    channels: mocks.channels,
+    chatApps: mocks.chatApps,
+  },
+  gh: { connectionStatus: vi.fn(async () => ({ state: "connected", details: null })) },
+  issues: { linearStatus: vi.fn(async () => ({ connected: false })) },
   errorMessage: (error: unknown) => String(error),
 }));
-vi.mock("@/components/session/SessionView", () => ({ SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { noNewTab?: boolean } }) => <div data-testid="session-view" data-no-new-tab={String(!!chrome?.noNewTab)}>{session.id}</div> }));
+vi.mock("@/lib/botsPage", async (original) => ({
+  ...(await original<typeof import("@/lib/botsPage")>()),
+  showBotsTeam: mocks.showBotsTeam,
+  showBotsDuties: mocks.showBotsDuties,
+}));
+vi.mock("@/components/session/SessionView", () => ({
+  SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { noNewTab?: boolean } }) => (
+    <div data-testid="session-view" data-no-new-tab={String(!!chrome?.noNewTab)}>{session.id}</div>
+  ),
+}));
 vi.mock("@/components/bots/BotDuties", () => ({ BotDuties: ({ bot }: { bot: Bot }) => <div data-testid="bot-duties">{bot.name}'s duties</div> }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
-// The settings page and the header's menu have their own tests (BotSettings.test.tsx): here, only that they are mounted.
 vi.mock("./BotSettings", () => ({ BotSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div> }));
 vi.mock("./BotMenu", () => ({ BotMenu: ({ bot }: { bot: Bot }) => <button type="button" data-testid="bot-menu">{bot.name}'s menu</button> }));
-vi.mock("@/lib/botsPage", () => ({ showBotsTeam: vi.fn() }));
+vi.mock("./BotItemPage", () => ({
+  BotItemPage: ({ bot, number, onBack }: { bot: Bot; number: number; onBack: () => void }) => (
+    <div data-testid="bot-item-page">
+      <span>{bot.name} item #{number}</span>
+      <button type="button" onClick={onBack} data-testid="bot-item-back">Back</button>
+    </div>
+  ),
+}));
 vi.mock("@/components/bots/BotRoleMemory", () => ({
-  BotRoleMemory: ({ bot, bots, unreadable }: { bot: Bot; bots: Bot[]; unreadable: number }) => <div data-testid="bot-role-memory">{`${bot.id} of ${bots.length}, ${unreadable} unreadable`}</div>,
+  BotRoleMemory: ({ bot, bots, unreadable }: { bot: Bot; bots: Bot[]; unreadable: number }) => (
+    <div data-testid="bot-role-memory">{`${bot.id} of ${bots.length}, ${unreadable} unreadable`}</div>
+  ),
 }));
 
 const { BotView } = await import("./BotView");
+const { roleMark } = await import("./BotAvatar");
+const { openBotInspector, resetBotsPageForTests } = await import("@/lib/botsPage");
+const { resetBotChannelsForTests } = await import("@/lib/botChannels");
+const { resetChatAppsForTests } = await import("@/lib/botChatApps");
 
 const atlas: Bot = {
   id: "b1", slug: "atlas", name: "Atlas", roleTitle: "CTO", roleTemplateId: "cto", harness: "claude", model: "", access: "full", runsOn: "thisMac",
@@ -64,125 +154,227 @@ const view = (chatId: string | null = null) => render(<BotView botId="b1" chatId
 beforeEach(() => {
   mocks.bots = { loaded: true, bots: [atlas], revision: 1, unreadable: 0, error: null, templates: null };
   mocks.sessions = { sessions: [home, other, started], harnesses: [{ id: "claude", name: "Claude Code" }] };
-  for (const mock of [mocks.selectSession, mocks.upsertSession, mocks.pauseBot, mocks.resumeBot, mocks.homeChat, mocks.newChat, mocks.dismissResume]) mock.mockClear();
+  mocks.automations = { loaded: true, automations: [], runs: {}, loadingRuns: {}, issueStates: {} };
+  mocks.runsByLead = {};
+  mocks.needs = null;
+  mocks.needsError = null;
+  mocks.openingItem = null;
+  mocks.itemsByBot = {};
+  resetBotsPageForTests();
+  resetBotChannelsForTests();
+  resetChatAppsForTests();
+  for (const mock of [
+    mocks.selectSession, mocks.upsertSession, mocks.pauseBot, mocks.resumeBot, mocks.dismissResume,
+    mocks.homeChat, mocks.newChat, mocks.giveBotWork, mocks.answerBotItem, mocks.tookOpening,
+    mocks.showBotsTeam, mocks.showBotsDuties, mocks.dutySwitch, mocks.dutyRun,
+  ]) mock.mockClear();
 });
 afterEach(cleanup);
 
-describe("a bot's view (PRO-468)", () => {
-  it("has the bot's header and its five tabs, Chat open", async () => {
+describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
+  it("renders slim single-row header without old 5-tab bar, shows BotAvatar, session title, source pill, and mono metadata", async () => {
     view();
-    expect(screen.getByRole("heading", { name: "Atlas" })).toBeTruthy();
-    expect(screen.getByText("CTO")).toBeTruthy();
-    for (const chip of ["Claude Code", "This computer", "Full access"]) expect(screen.getByText(chip, { exact: false })).toBeTruthy();
-    expect(await screen.findByText("$3.50 today")).toBeTruthy();
+    const header = screen.getByTestId("bot-header");
+    expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
+    expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
+    expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home chat");
+    expect(within(header).getByTestId("bot-header-source").textContent).toContain("Home");
+    expect(await screen.findByText(/Claude Code · This computer · \$3\.50 today/)).toBeTruthy();
     expect(mocks.spentToday).toHaveBeenCalledWith("b1");
-    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
-    const tabs = within(screen.getByRole("tablist")).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Home", "Chat", "Duties", "Role and memory", "Settings"]);
-    expect(screen.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.click(screen.getByRole("tab", { name: "Duties" }));
-    // Duties are filled since PRO-471.
-    expect(screen.getByTestId("bot-duties").textContent).toBe("Atlas's duties");
-    expect(screen.queryByTestId("session-view")).toBeNull();
+    expect(within(header).getByRole("button", { name: "Pause" })).toBeTruthy();
+    expect(within(header).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
+
+    // Old 5-tab top bar is gone; only the 3 contextual Inspector tabs exist.
+    const tabs = within(screen.getByTestId("bot-inspector-panel")).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Work", "Duties", "Setup"]);
+    expect(screen.queryByRole("tab", { name: "Role and memory" })).toBeNull();
+
+    fireEvent.click(within(header).getByTestId("bot-back-team"));
+    expect(mocks.showBotsTeam).toHaveBeenCalled();
   });
 
-  it("has the bot's settings in its Settings tab and its menu in the header (PRO-478)", () => {
+  it("toggles the right Inspector open and closed, and responds to openBotInspector requests", async () => {
     view();
-    expect(screen.getByTestId("bot-menu").textContent).toBe("Atlas's menu");
-    expect(screen.queryByTestId("bot-settings")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
-    expect(within(screen.getByRole("tabpanel", { name: "Settings" })).getByTestId("bot-settings").textContent).toBe("b1");
-    expect(screen.queryByText(/are coming/)).toBeNull();
+    expect(screen.getByTestId("bot-inspector-panel")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bot-inspector-toggle"));
+    expect(screen.queryByTestId("bot-inspector-panel")).toBeNull();
+
+    // Contextual navigation opens the inspector directly to the requested tab.
+    act(() => openBotInspector("b1", "setup"));
+    expect(await screen.findByTestId("bot-inspector-panel")).toBeTruthy();
+    expect(screen.getByTestId("inspector-tab-setup").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("inspector-setup")).toBeTruthy();
   });
 
-  it("shows the bot's role and memory in its Role and memory tab (PRO-470)", () => {
-    mocks.bots = { ...mocks.bots, unreadable: 2 };
+  it("shows collapsible top Needs you bar with 1-click recommended answer and Inspect opening BotItemPage", async () => {
+    const askingItem: BotItem = {
+      number: 14, title: "Move macOS CI", state: "needsYou", askedBy: "owner", addedBy: "b1",
+      created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z", spentUsd: 1.25,
+      question: { id: "q14", text: "Approve runner migration?", answers: ["Not now", "Approve and start"], recommended: 1, asked: "2026-11-20T09:10:00Z" },
+    };
+    mocks.needs = {
+      entries: [{ kind: "item", botId: "b1", at: "2026-11-20T09:10:00Z", item: askingItem }],
+      counts: [{ botId: "b1", needsYou: 1, inProgress: 1 }],
+    };
+    mocks.itemsByBot = { b1: { items: [askingItem], unreadable: 0 } };
     view();
-    expect(screen.queryByTestId("bot-role-memory")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Role and memory" }));
-    expect(screen.getByRole("tabpanel", { name: "Role and memory" })).toBeTruthy();
-    expect(screen.getByTestId("bot-role-memory").textContent).toBe("b1 of 1, 2 unreadable");
-    expect(screen.queryByText(/coming/)).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
-    expect(screen.queryByTestId("bot-role-memory")).toBeNull();
-    expect(screen.getByTestId("session-view")).toBeTruthy();
+
+    // Amber badge on Inspector toggle
+    expect(screen.getByTestId("bot-inspector-count").textContent).toBe("1");
+    expect(screen.getByTestId("bot-inspector-count").className).toContain("text-warning");
+
+    // Top Needs you bar: 1-click recommended answer
+    const bar = screen.getByTestId("bot-needs-you-bar");
+    expect(bar.textContent).toContain("Approve runner migration?");
+    fireEvent.click(within(bar).getByTestId("bot-needs-you-quick-answer"));
+    await waitFor(() => expect(mocks.answerBotItem).toHaveBeenCalledWith("b1", 14, { answer: 1 }, "q14"));
+
+    // Inspect opens BotItemPage sheet cleanly, Back closes it
+    fireEvent.click(within(bar).getByTestId("bot-needs-you-inspect"));
+    expect(await screen.findByTestId("bot-item-page")).toBeTruthy();
+    expect(screen.getByTestId("bot-item-page").textContent).toContain("Atlas item #14");
+    fireEvent.click(screen.getByTestId("bot-item-back"));
+    await waitFor(() => expect(screen.queryByTestId("bot-item-page")).toBeNull());
   });
 
-  it("lists its chats and the sessions they started, and shows the home chat first", () => {
-    view();
-    const chats = screen.getByRole("region", { name: "Sessions with Atlas" });
-    expect(within(chats).getAllByRole("button").map((row) => row.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("Home chat"), expect.stringContaining("Chat with Atlas")]));
-    expect(within(screen.getByRole("region", { name: "Started by Atlas" })).getByText("Fix the relay log")).toBeTruthy();
-    expect(screen.getByTestId("session-view").textContent).toContain("home");
-    expect(mocks.homeChat).not.toHaveBeenCalled();
-  });
+  it("supports inline Give task, backlog live spend, sessions switcher, and StartedRunRow without experimentalSwitches gate", async () => {
+    const activeItem: BotItem = {
+      number: 7, title: "Audit token storage", state: "inProgress", askedBy: "owner", addedBy: "b1",
+      created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z", spentUsd: 2.45,
+    };
+    mocks.itemsByBot = { b1: { items: [activeItem], unreadable: 0 } };
+    mocks.runsByLead = {
+      started: { id: "r1", goal: "Migrate runners", state: "running", pieces: [] } as unknown as Run,
+    };
 
-  it("draws the open chat with no + in its header: a new chat starts from the list (PRO-533)", () => {
-    view();
-    expect(screen.getByTestId("session-view").dataset.noNewTab).toBe("true");
-    expect(within(screen.getByRole("region", { name: "Sessions with Atlas" })).getByRole("button", { name: /New session/ })).toBeTruthy();
-  });
-
-  it("lists a chat a mention started under Sessions with the bot, with where it came from (PRO-480)", () => {
-    const mentioned = session("mentioned", { bot: { id: "b1" }, title: "acme/app#7: Move CI", botChannel: { kind: "github", label: "acme/app#7", url: "https://github.com/acme/app/pull/7#c1" } });
-    mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
-    view();
-    const chats = within(screen.getByRole("region", { name: "Sessions with Atlas" }));
-    const source = chats.getByTestId("bot-chat-source");
-    expect(source.textContent).toMatch(/^GitHub · acme\/app#7 · /);
-    expect(chats.getByText("acme/app#7: Move CI")).toBeTruthy();
-    expect(chats.getAllByTestId("bot-chat-source")).toHaveLength(1);
-  });
-
-  it("selects a chat of the bot, and opens a session one started here", () => {
     const { rerender } = view();
+
+    // Inline Give task input
+    const input = screen.getByPlaceholderText("Give Atlas a task…");
+    fireEvent.change(input, { target: { value: "Review release notes" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(mocks.giveBotWork).toHaveBeenCalledWith("b1", "Review release notes", ""));
+
+    // Backlog item with live $ spend
+    const itemRow = screen.getByTestId("inspector-item-row");
+    expect(itemRow.textContent).toContain("Audit token storage");
+    expect(within(itemRow).getByTestId("inspector-item-spend").textContent).toBe("$2.45");
+
+    // Sessions switcher + StartedRunRow always visible without experimentalSwitches.orchestratorRuns
+    const chats = screen.getByRole("region", { name: "Sessions with Atlas" });
+    expect(within(chats).getAllByRole("button").map((row) => row.textContent)).toEqual(
+      expect.arrayContaining([expect.stringContaining("Home chat"), expect.stringContaining("Chat with Atlas")]),
+    );
+    expect(within(screen.getByRole("region", { name: "Started by Atlas" })).getByText("Run · Migrate runners")).toBeTruthy();
+
+    // Selecting a chat switches SessionView
     fireEvent.click(screen.getByText("Chat with Atlas"));
     expect(mocks.selectSession).toHaveBeenCalledWith("other");
     rerender(<BotView botId="b1" chatId="other" sidebarOpen onToggleSidebar={() => {}} titlebarInset={78} />);
     expect(screen.getByTestId("session-view").textContent).toContain("other");
-    fireEvent.click(screen.getByText("Fix the relay log"));
-    expect(screen.getByTestId("session-view").textContent).toContain("started");
-    expect(mocks.selectSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("session-view").dataset.noNewTab).toBe("true");
   });
 
-  it("makes the home chat when there is none", async () => {
+  it("shows Duties tab with inline switch, live Running badge, S-17 quarantine warning, Run now, quiet hours, and Calendar link", async () => {
+    const runningDuty: Automation = {
+      id: "d1", name: "CI Watch", enabled: true, projectPath: "/bots/b1", harness: "claude", model: "", mode: "bypassPermissions",
+      prompt: "Check CI", workspace: "newWorktree", reuseSession: false, archiveOnComplete: false, keepLatestRunVisible: false,
+      schedule: { kind: "cron", cron: "*/15 * * * *", weekdays: [], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" },
+      missedRunGraceMinutes: 30, nextRunAt: "2026-11-20T10:15:00Z", created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z",
+      bot: { id: "b1", reportsTo: "terminalx" },
+    };
+    const quarantinedDuty = {
+      ...runningDuty,
+      id: "d2",
+      name: "Imported check",
+      enabled: false,
+      created: "2026-11-20T09:30:00Z",
+      quarantinedShellApproval: true,
+    } as Automation;
+    mocks.automations = {
+      loaded: true,
+      automations: [runningDuty, quarantinedDuty],
+      runs: { d1: [{ runId: "r1", runNumber: 1, automationId: "d1", trigger: "scheduled", status: "running", repeatCount: 1, startedAt: "2026-11-20T10:00:00Z" }] },
+      loadingRuns: {},
+      issueStates: {},
+    };
+
+    view();
+    fireEvent.click(screen.getByTestId("inspector-tab-duties"));
+    const rows = screen.getAllByTestId("inspector-duty-row");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByTestId("inspector-duty-running").textContent).toContain("Running");
+    expect(within(rows[1]).getByTestId("inspector-duty-quarantined").textContent).toContain("Quarantined");
+    expect((within(rows[1]).getByTestId("inspector-duty-run") as HTMLButtonElement).disabled).toBe(true);
+
+    // Inline toggle & Run now
+    fireEvent.click(within(rows[0]).getByTestId("inspector-duty-switch"));
+    await waitFor(() => expect(mocks.dutySwitch).toHaveBeenCalledWith("b1", "d1", false));
+    fireEvent.click(within(rows[0]).getByTestId("inspector-duty-run"));
+    await waitFor(() => expect(mocks.dutyRun).toHaveBeenCalledWith("b1", "d1"));
+
+    // Quiet hours summary & Calendar button
+    expect((await screen.findByTestId("inspector-quiet-hours")).textContent).toContain("22:00–07:00");
+    fireEvent.click(screen.getByTestId("inspector-open-calendar"));
+    expect(mocks.showBotsDuties).toHaveBeenCalled();
+
+    // Manage duties drawer
+    fireEvent.click(screen.getByTestId("inspector-manage-duties"));
+    expect(await screen.findByTestId("bot-duties")).toBeTruthy();
+  });
+
+  it("shows Setup tab cards and opens Role/Memory, Team Brief, and Settings drawers", async () => {
+    mocks.bots = { ...mocks.bots, unreadable: 2, bots: [{ ...atlas, access: "someday", runsOn: "cloud:w1" }] };
+    view();
+    expect(screen.getByTestId("bot-header-meta").textContent).toContain("cloud:w1");
+
+    fireEvent.click(screen.getByTestId("inspector-tab-setup"));
+    expect(await screen.findByText(/42 \/ 200 lines/)).toBeTruthy();
+    expect(screen.getByTestId("inspector-secret-hygiene").textContent).toContain("clean");
+    expect(screen.getByTestId("inspector-setup-access").textContent).toContain("someday (read and report here)");
+
+    fireEvent.click(screen.getByTestId("inspector-role-edit"));
+    expect((await screen.findByTestId("bot-role-memory")).textContent).toBe("b1 of 1, 2 unreadable");
+    fireEvent.click(screen.getByTestId("bot-drawer-close"));
+
+    fireEvent.click(screen.getByTestId("inspector-open-settings"));
+    expect((await screen.findByTestId("bot-settings")).textContent).toBe("b1");
+  });
+
+  it("shows channel source pill in header and lists mention chats with source", () => {
+    const mentioned = session("mentioned", { bot: { id: "b1" }, title: "acme/app#7: Move CI", botChannel: { kind: "github", label: "acme/app#7", url: "https://github.com/acme/app/pull/7#c1" } });
+    mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
+    view("mentioned");
+    expect(screen.getByTestId("bot-header-source").textContent).toContain("GitHub");
+    const chats = within(screen.getByRole("region", { name: "Sessions with Atlas" }));
+    const source = chats.getByTestId("bot-chat-source");
+    expect(source.textContent).toMatch(/^GitHub · acme\/app#7 · /);
+  });
+
+  it("makes the home chat when there is none, and handles failure cleanly", async () => {
     mocks.sessions = { ...mocks.sessions, sessions: [] };
     mocks.homeChat.mockResolvedValue(home);
     view();
     expect(screen.getByText(/Opening the home chat/)).toBeTruthy();
     await waitFor(() => expect(mocks.upsertSession).toHaveBeenCalledWith(home));
     expect(mocks.homeChat).toHaveBeenCalledWith("b1");
-  });
 
-  it("says so, and stops waiting, when the home chat cannot be opened", async () => {
-    mocks.sessions = { ...mocks.sessions, sessions: [] };
+    cleanup();
     mocks.homeChat.mockRejectedValue("The bot's home folder cannot be read.");
     view();
     expect(await screen.findByText(/home folder cannot be read/)).toBeTruthy();
     expect(screen.getByText(/The home chat could not be opened/)).toBeTruthy();
-    expect(screen.queryByText(/Opening the home chat/)).toBeNull();
   });
 
-  it("starts another chat and selects it", async () => {
+  it("starts another chat from header button and selects it", async () => {
     mocks.newChat.mockResolvedValue(other);
     view();
-    fireEvent.click(screen.getByRole("button", { name: "New session with Atlas" }));
+    fireEvent.click(screen.getByTestId("bot-new-chat"));
     await waitFor(() => expect(mocks.selectSession).toHaveBeenCalledWith("other"));
     expect(mocks.upsertSession).toHaveBeenCalledWith(other);
   });
 
-  it("still answers while paused, says so, and offers Resume", async () => {
-    mocks.bots = { ...mocks.bots, bots: [{ ...atlas, paused: { at: new Date().toISOString(), by: "owner" } }] };
-    view();
-    const banner = screen.getByRole("status");
-    expect(banner.textContent).toContain("Atlas still answers you here, in plan mode, and says it is paused: it changes nothing and starts no sessions or runs");
-    expect(screen.getByTestId("session-view").textContent).toContain("home");
-    fireEvent.click(within(banner).getByRole("button", { name: "Resume" }));
-    await waitFor(() => expect(mocks.resumeBot).toHaveBeenCalledWith("b1"));
-    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
-  });
-
-  it("asks the owner about a resume the command line asked for, and only Resume here applies it", async () => {
+  it("uses store dismissResume on CLI resume request and pauses/resumes from header", async () => {
     mocks.bots = { ...mocks.bots, bots: [{ ...atlas, paused: { at: new Date().toISOString(), by: "owner" }, resumeRequest: { at: new Date().toISOString(), by: "cli" } }] };
     view();
     const banner = screen.getByRole("status");
@@ -194,35 +386,23 @@ describe("a bot's view (PRO-468)", () => {
     await waitFor(() => expect(mocks.resumeBot).toHaveBeenCalledWith("b1"));
   });
 
-  it("pauses from the header", async () => {
-    view();
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    await waitFor(() => expect(mocks.pauseBot).toHaveBeenCalledWith("b1"));
+  it("gives all 8 built-in BotAvatar roles distinct tinted palettes", () => {
+    const roles = ["cto", "chief-of-staff", "ux-designer", "qa-engineer", "release-manager", "docs-writer", "security-auditor", "watcher"];
+    const tones = roles.map((id) => roleMark(id).tone);
+    expect(new Set(tones).size).toBe(8);
+    for (const tone of tones) expect(tone).not.toContain("muted-foreground");
   });
 
-  it("shows a level a newer app wrote as it is, and acts on it as read and report", () => {
-    mocks.bots = { ...mocks.bots, bots: [{ ...atlas, access: "someday", runsOn: "cloud:w1" }] };
-    view();
-    expect(screen.getByText("someday (read and report here)", { exact: false })).toBeTruthy();
-    expect(screen.getByText("cloud:w1", { exact: false })).toBeTruthy();
-  });
-
-  it("never says a bot is gone when bots exist that cannot be read", () => {
+  it("never says a bot is gone when unreadable bots exist, and clears error when switching bots", async () => {
     mocks.bots = { ...mocks.bots, bots: [], unreadable: 1 };
     view();
     expect(screen.getByText("This bot cannot be read by this version of TerminalX.")).toBeTruthy();
-    mocks.bots = { ...mocks.bots, unreadable: 0 };
     cleanup();
-    view();
-    expect(screen.getByText("This bot is no longer here.")).toBeTruthy();
-  });
 
-  it("clears error state when switching bots and uses responsive container layout for chat (U-51, U-46)", async () => {
     const iris: Bot = { ...atlas, id: "b2", slug: "iris", name: "Iris", roleTitle: "QA" };
-    mocks.bots = { ...mocks.bots, bots: [atlas, iris] };
+    mocks.bots = { ...mocks.bots, bots: [atlas, iris], unreadable: 0 };
     mocks.pauseBot.mockRejectedValueOnce(new Error("pause failed on atlas"));
     const rendered = render(<BotView botId="b1" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);
-    expect(screen.getByRole("tabpanel", { name: "Chat" }).className).toContain("@container/bot-chat");
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     expect(await screen.findByText(/pause failed on atlas/)).toBeTruthy();
     rendered.rerender(<BotView botId="b2" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);

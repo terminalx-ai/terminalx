@@ -1189,3 +1189,22 @@ it("deletes a session's workspace from the PR panel through the settling dialog,
   workspaceDeleteAction({ projectPath: "/repo", name: "feature" }, "/repo/.wt/feature", undefined)();
   expect(dialogs.openWorkspaceDelete).toHaveBeenCalledWith("/repo", "/repo/.wt/feature", "feature");
 });
+
+it("labels the computer tab Desktop and renders cloudDesktop when provided on a cloud session", () => {
+  showPanelTab("computer");
+  render(
+    <RightPanel
+      cwd="/w"
+      isGit={false}
+      sessionId="sess-cloud-desktop"
+      computer
+      cloudDesktop={() => <div data-testid="live-cloud-desktop-body">Cloud VM Desktop</div>}
+    />,
+  );
+  const tab = screen.getByTestId("panel-core-tab-computer");
+  expect(tab.textContent).toBe("Desktop");
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
+  expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Cloud VM Desktop");
+  expect(computerPanel).not.toHaveBeenCalled();
+});

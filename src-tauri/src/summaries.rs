@@ -356,7 +356,8 @@ pub fn generated_tab_titles(session: &SessionEntry) -> BTreeMap<String, String> 
             .flatten()
             .and_then(|id| crate::agent_data::locate_claude(tab, &session.cwd, id))
             .and_then(|path| cached_agent_title(&path));
-        if let Some(title) = crate::session_names::chosen_name(&first, agent_title) {
+        let request = store::conversation_titles::title_request(&first);
+        if let Some(title) = crate::session_names::chosen_name(request, agent_title) {
             out.insert(tab.id.clone(), title);
         }
     }

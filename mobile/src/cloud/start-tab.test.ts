@@ -76,6 +76,8 @@ describe("what the start sheet offers (25.10)", () => {
 
   it("names a conversation after the first line of its message, as the runtime names a launched tab, else the next Agent number", () => {
     expect(conversationTitle("Fix the login bug\nthen push", 0)).toBe("Fix the login bug");
+    expect(conversationTitle("/review check the login redirect", 0)).toBe("check the login redirect");
+    expect(conversationTitle("/plugin:check-pr\nAudit the release build", 0)).toBe("Audit the release build");
     expect(conversationTitle("   ", 1)).toBe("Agent 2");
     const long = "x".repeat(90);
     expect(conversationTitle(long, 0)).toBe(`${"x".repeat(79)}…`);

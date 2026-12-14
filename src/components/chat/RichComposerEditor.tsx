@@ -12,6 +12,9 @@ import {
 import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, placeholder as cmPlaceholder, type DecorationSet } from "@codemirror/view";
 import { defaultKeymap, history as cmHistory, historyKeymap } from "@codemirror/commands";
+import { createRoot, type Root } from "react-dom/client";
+import { PluginGlyph } from "@/components/skills/PluginLogo";
+import { findCatalogPluginForCommand } from "@/lib/pluginCatalog";
 import { deleteChipBeforeCaret, findComposerChips, type ChipParseContext, type ComposerChipToken, type PastedSnippetChip } from "@/lib/composerChips";
 import { cn } from "@/lib/cn";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -40,6 +43,8 @@ function staticIcon(icon: SlashIcon): string {
  * any chip shows its full path (`title`), and Backspace removes it as one unit.
  */
 class ComposerChipWidget extends WidgetType {
+  private iconRoot: Root | null = null;
+
   constructor(private readonly chip: ComposerChipToken, private readonly icon: string | null = null) {
     super();
   }
@@ -60,6 +65,30 @@ class ComposerChipWidget extends WidgetType {
     span.setAttribute("data-chip-raw", this.chip.raw);
     span.setAttribute("title", this.chip.fullPath);
     span.setAttribute("contenteditable", "false");
+
+    const plugin =
+      this.chip.kind === "command" || this.chip.kind === "skill"
+        ? findCatalogPluginForCommand(this.chip.raw.replace(/^\//, ""))
+        : null;
+
+    if (plugin) {
+      span.setAttribute("data-plugin-chip", plugin.name);
+      span.className = cn(
+        "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1.5 truncate rounded-control px-1 py-px align-baseline font-sans text-sm font-medium leading-snug text-accent select-none transition-colors",
+      );
+      const iconHost = document.createElement("span");
+      iconHost.className = "inline-flex shrink-0 items-center";
+      span.appendChild(iconHost);
+      const root = createRoot(iconHost);
+      root.render(<PluginGlyph name={plugin.name} icon={plugin.icon} tint={plugin.tint} className="size-4 shrink-0" />);
+      this.iconRoot = root;
+      const text = document.createElement("span");
+      text.className = "min-w-0 truncate";
+      text.textContent = this.chip.raw.replace(/^\//, "");
+      span.appendChild(text);
+      return span;
+    }
+
     const tone =
       this.chip.kind === "file"
         ? "bg-mention/16 text-mention"
@@ -86,6 +115,14 @@ class ComposerChipWidget extends WidgetType {
     }
     span.appendChild(document.createTextNode(this.chip.label));
     return span;
+  }
+
+  destroy(): void {
+    const root = this.iconRoot;
+    this.iconRoot = null;
+    if (root) {
+      queueMicrotask(() => root.unmount());
+    }
   }
 
   ignoreEvent(): boolean {
@@ -303,7 +340,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
         const max = view.state.doc.length;
         const anchor = Math.max(0, Math.min(start, max));
         const head = Math.max(0, Math.min(end, max));
-        view.dispatch({ selection: { anchor, head } });
+        view.dispatch({ selection: { anchor, head }, scrollIntoView: true });
       },
       addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
         if (type === "input") inputListeners.current.add(listener);

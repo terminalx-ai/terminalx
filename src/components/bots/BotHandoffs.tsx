@@ -203,7 +203,7 @@ export function TeamBriefRow({ selected, onOpen }: { selected: boolean; onOpen: 
 }
 
 /** The team brief's editor, where a chat would be. Unsaved text survives a failed save and the runtime's restart. */
-export function TeamBriefEditor() {
+export function TeamBriefEditor({ hideHeading = false }: { hideHeading?: boolean } = {}) {
   const { brief, error: readError, reload } = useTeamBrief();
   const [draft, setDraft] = useState<string | null>(null);
   const [base, setBase] = useState<string | null>(null);
@@ -255,7 +255,7 @@ export function TeamBriefEditor() {
   return (
     <form onSubmit={save} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 scrollbar-thin" aria-label="Team brief" data-testid="bot-team-brief">
       <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="flex items-center gap-2 text-sm font-semibold text-foreground"><FileText className="size-4 text-muted-foreground" /> Team brief</h1>
+        {!hideHeading && <h1 className="flex items-center gap-2 text-sm font-semibold text-foreground"><FileText className="size-4 text-muted-foreground" /> Team brief</h1>}
         <p className="max-w-[640px] text-xs text-muted-foreground">
           Every bot is given this at the start of each conversation, as your standing instruction to the whole team. Keep it short: house rules, who to ask, what never to do.
         </p>

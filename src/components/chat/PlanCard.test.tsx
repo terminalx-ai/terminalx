@@ -38,6 +38,7 @@ describe("ReadOnlyPlanCard cohesion and collapsible markdown", () => {
     // In-progress step uses RunningDotsIcon (static when historical/inactive), not a spinner
     const dots = within(card).getByTestId("running-dots-icon");
     expect(dots.getAttribute("data-status-pinwheel")).toBe("queued");
+    expect(dots.getAttribute("data-motion")).toBe("still");
     expect(card.querySelector(".animate-spin")).toBeNull();
 
     // Completed step uses subtle muted text without strikethrough
@@ -55,6 +56,7 @@ describe("ReadOnlyPlanCard cohesion and collapsible markdown", () => {
       />,
     );
     expect(within(screen.getByTestId("readonly-plan-card")).getByTestId("running-dots-icon").getAttribute("data-status-pinwheel")).toBe("working");
+    expect(within(screen.getByTestId("readonly-plan-card")).getByTestId("running-dots-icon").getAttribute("data-motion")).toBe("live");
   });
 
   it("keeps short markdown plans expanded by default and lets users collapse and expand them", () => {
@@ -149,14 +151,17 @@ describe("ReadOnlyPlanCard cohesion and collapsible markdown", () => {
 
     const { rerender } = render(<ToolCallRow call={liveCall} />);
     expect(screen.getByTestId("running-dots-icon").getAttribute("data-status-pinwheel")).toBe("working");
+    expect(screen.getByTestId("running-dots-icon").getAttribute("data-motion")).toBe("live");
 
     // Paused suppresses dot animation.
     rerender(<ToolCallRow call={liveCall} paused />);
     expect(screen.getByTestId("running-dots-icon").getAttribute("data-status-pinwheel")).toBe("queued");
+    expect(screen.getByTestId("running-dots-icon").getAttribute("data-motion")).toBe("still");
 
     // Completed call (with result) suppresses dot animation.
     rerender(<ToolCallRow call={{ ...liveCall, result: { text: "Updated plan", isError: false } }} />);
     expect(screen.getByTestId("running-dots-icon").getAttribute("data-status-pinwheel")).toBe("queued");
+    expect(screen.getByTestId("running-dots-icon").getAttribute("data-motion")).toBe("still");
   });
 });
 

@@ -7,7 +7,7 @@ import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
-import { getPrefs, usePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
@@ -661,6 +661,20 @@ export function TabView({
         && !/^\s*[/!]/.test(text)
         && goalCommand(text) === null
       ) {
+        if (local) {
+          const pressedAt = Date.now();
+          let drawnAt: number | undefined;
+          afterPaint(() => { drawnAt = Date.now(); });
+          const out = await backend.send(tab.id, text, images, { pressedAt });
+          const answeredAt = Date.now();
+          for (const ev of out.events) applyEvent(ev);
+          if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+          const seq = out.events.find((ev) => ev.payload.type === "user_message")?.seq;
+          if (seq != null) {
+            afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
+          }
+          return;
+        }
         await backend.steer(tab.id, text);
         return;
       }
@@ -1031,6 +1045,23 @@ export function TabView({
   useShortcut("session.interrupt", () => (takesKey() ? (actions.pressedWith("shortcut"), interrupt(), true) : false), {
     enabled: focused && active && !continuationOpen && !terminalMode && interrupts,
   });
+  // A model or effort picked in a local chat is remembered for new chats.
+  const rememberLocalLaunch = useCallback((agent: string, patch: { model?: string; effort?: string | null }) => {
+    if (!local) return;
+    const currentPrefs = getPrefs();
+    const nextEffort = { ...currentPrefs.lastEffort };
+    if ("effort" in patch) {
+      if (patch.effort) nextEffort[agent] = patch.effort;
+      else delete nextEffort[agent];
+    }
+    setPrefs({
+      lastAgent: agent,
+      lastAgentChosen: true,
+      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [agent]: patch.model } } : {}),
+      ...("effort" in patch ? { lastEffort: nextEffort } : {}),
+    });
+  }, [local]);
+
   const retryRef = useRef(retry);
   retryRef.current = retry;
   // What cannot be changed from the chat for a CLI the reader started by hand, and why: said under the pickers too,
@@ -1074,6 +1105,7 @@ export function TabView({
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
+        rememberLocalLaunch(provider, { model: fav.model, effort });
         const created = await addTab(session.id, provider, fav.model, effort, mode);
         if (provider === "claude" && fav.fast && backend.setFastMode && created?.id) {
           void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
@@ -1087,7 +1119,7 @@ export function TabView({
     } catch (e) {
       setError(local ? safeError(e) : commandError(e));
     }
-  }, [allLocalModels, backend, harnesses, local, openRemoteAgentTab, runtimeModels, session.id, tab.id, tab.permissionMode]);
+  }, [allLocalModels, backend, harnesses, local, openRemoteAgentTab, rememberLocalLaunch, runtimeModels, session.id, tab.id, tab.permissionMode]);
 
   const applyFavourite = useCallback(async (fav: Favourite) => {
     const blocker = favouriteBlocker();
@@ -1106,6 +1138,7 @@ export function TabView({
       refuseFavourite(fav, handLock.model);
       return;
     }
+    rememberLocalLaunch(provider, { model: fav.model, effort: fav.effort });
     if (recovery) {
       await retryRef.current(fav.model, "chat", fav.effort);
       return;
@@ -1138,7 +1171,7 @@ export function TabView({
         setError(local ? safeError(e) : commandError(e));
       }
     }
-  }, [backend, favouriteBlocker, handLock.model, hasHistory, local, models, openFavouriteTab, recovery, refuseFavourite, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model]);
+  }, [backend, favouriteBlocker, handLock.model, hasHistory, local, models, openFavouriteTab, recovery, refuseFavourite, rememberLocalLaunch, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model]);
 
   const applyFavouriteByIndex = useCallback((index: number) => {
     const fav = getFavourites()[index];
@@ -1535,7 +1568,7 @@ export function TabView({
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
   ) : (placement === "composer" && asksInChat ? null :
-    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
+    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
@@ -1785,8 +1818,9 @@ export function TabView({
     [canAskSideQuestion, session.id, session.cwd, tab.id, tab.harness, tab.model],
   );
 
-  const composerCanSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live);
-  const canSteer = !!(composerCanSteer && (!backend.changeHeldQueue || followUps === "hold"));
+  const harnessCanSteer = harnesses.find((h) => h.id === tab.harness)?.caps?.steer ?? true;
+  const composerCanSteer = !!(backend.caps.steer && harnessCanSteer && backend.caps.write && !gate?.blocked);
+  const canSteer = !!(composerCanSteer && live && (!backend.changeHeldQueue || followUps === "hold"));
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 
@@ -1945,6 +1979,7 @@ export function TabView({
             stopMode: !interrupts ? "stop" : unanswered ? "force" : "interrupt",
             onSetModel: (m) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
+              rememberLocalLaunch(tab.harness, { model: m });
               if (recovery) { void retry(m, "chat"); return; }
               // Not patched in here: the tab's model is what the agent is running, and the
               // session's own update says when that has changed or is still on its way (#404).
@@ -1952,6 +1987,7 @@ export function TabView({
             },
             onSetEffort: (e) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
+              rememberLocalLaunch(tab.harness, { effort: e });
               void backend.setEffort(tab.id, e).catch((err) => setError(local ? safeError(err) : commandError(err)));
             },
             onSetMode: (m) => {

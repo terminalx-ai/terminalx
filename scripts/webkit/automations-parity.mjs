@@ -455,7 +455,7 @@ try {
       await page.getByRole("listbox").waitFor();
       await page.keyboard.press("Escape");
       await page.getByRole("listbox").waitFor({ state: "detached" });
-      assert.equal(await page.getByText("Discard unsaved changes?").count(), 0, `${mode}/${width}px Escape from TimePicker does not open Discard dialog`);
+      assert.equal(await page.getByText(/Discard unsaved changes\?|Save changes as a draft\?/).count(), 0, `${mode}/${width}px Escape from TimePicker does not open Discard dialog`);
 
       // Exercise Onyx dropdowns (Repeats -> Every N min / hrs interval preset + Weekdays & Time) and verify popover stays inside viewport
       await page.getByRole("combobox", { name: "Repeats" }).click();
@@ -498,9 +498,9 @@ try {
         await page.getByRole("textbox", { name: "Name" }).fill("Draft automation");
       }
 
-      // Dirty Escape guard on inline canvas
+      // Dirty Escape guard on inline canvas (new automations ask to save as draft or discard)
       await page.keyboard.press("Escape");
-      await page.getByText("Discard unsaved changes?").waitFor();
+      await page.getByText("Save changes as a draft?").waitFor();
       await page.getByRole("button", { name: "Discard" }).click();
       await page.getByTestId("automation-editor-canvas").waitFor({ state: "detached" });
 

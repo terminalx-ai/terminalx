@@ -61,6 +61,7 @@ export function StatusPinwheel({
   label,
   decorative = false,
   iconBox = false,
+  active = true,
   className,
   ref,
   ...data
@@ -72,6 +73,8 @@ export function StatusPinwheel({
   decorative?: boolean;
   /** Sized like a drawn icon (16 by attribute, no size class), so the place's own `[&_svg]:size-*` rule sets the box. */
   iconBox?: boolean;
+  /** Hold the still frame for a historical or paused activity. */
+  active?: boolean;
   className?: string;
   ref?: Ref<SVGSVGElement>;
 } & { [key: `data-${string}`]: string | undefined }) {
@@ -87,7 +90,7 @@ export function StatusPinwheel({
       {...(iconBox ? { width: 16, height: 16 } : {})}
       focusable="false"
       data-status-pinwheel={state}
-      data-motion={reduced ? "still" : "live"}
+      data-motion={!active || reduced ? "still" : "live"}
       className={cn("status-pinwheel shrink-0 overflow-visible", !iconBox && "size-3.5", TONE[state], className)}
     >
       {ARMS.map((angle, arm) => (

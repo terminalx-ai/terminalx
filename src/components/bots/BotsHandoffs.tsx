@@ -91,11 +91,13 @@ export function unreadableNotes(list: Pick<HandoffList, "unreadable" | "unreadab
   return notes;
 }
 
-/** A state's colour: working is under way, answered is done, could-not is a failure; the rest are quiet. */
-function stateTone(handoff: Pick<Handoff, "state">): string {
+/** Canonical Onyx 5-state hand-off tone: working is info blue, waiting is warning amber (muted if paused), answered is add, failed is destructive, stopped is muted. */
+function stateTone(handoff: Pick<Handoff, "state">, paused = false): string {
   switch (handoff.state) {
     case "working":
-      return "text-warning";
+      return "text-info";
+    case "waiting":
+      return paused ? "text-muted-foreground" : "text-warning";
     case "answered":
       return "text-add";
     case "failed":
@@ -193,7 +195,7 @@ export function BotsHandoffs() {
         {/* No counts until the read ends, and none over a read that failed. */}
         {list && !error && (open > 0 || waitsPaused > 0) && (
           <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2" data-testid="bots-handoffs-counts">
-            {open > 0 && <Chip className="whitespace-nowrap text-warning">{open} open</Chip>}
+            {open > 0 && <Chip className="whitespace-nowrap text-info">{open} open</Chip>}
             {waitsPaused > 0 && <Chip className="whitespace-nowrap text-muted-foreground">{waitsPaused === 1 ? "1 waits" : `${waitsPaused} wait`} for a paused bot</Chip>}
           </div>
         )}
@@ -316,7 +318,7 @@ function ChainList({ chains, bots, selected, folded, onPick }: { chains: readonl
                   >
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <BotPath ids={chain.bots} bots={bots} />
-                      <Chip className={cn("ml-auto min-w-0 whitespace-nowrap", stateTone(chain.lead))} title={state} data-testid="bots-handoffs-chain-state">
+                      <Chip className={cn("ml-auto min-w-0 whitespace-nowrap", stateTone(chain.lead, !!bots.find((bot) => bot.id === chain.lead.to)?.paused))} title={state} data-testid="bots-handoffs-chain-state">
                         {chain.lead.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                         <span className="truncate">{state}</span>
                       </Chip>
@@ -485,7 +487,7 @@ function Step({ step, bots, list, now, last, current, folded, busy, stopError, o
           </span>
           {/* Folded, the state, Stop and the time take their own line under the names. */}
           <span className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1", folded ? "basis-full" : "ml-auto justify-end")} data-testid="bots-handoffs-step-status">
-            <Chip className={cn("min-w-0 whitespace-nowrap", stateTone(handoff))} title={state} data-testid="bots-handoffs-step-state">
+            <Chip className={cn("min-w-0 whitespace-nowrap", stateTone(handoff, !!to?.paused))} title={state} data-testid="bots-handoffs-step-state">
               {handoff.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
               <span className="truncate">{state}</span>
             </Chip>

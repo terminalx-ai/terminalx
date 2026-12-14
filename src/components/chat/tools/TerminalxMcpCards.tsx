@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import {
   Check,
   ChevronRight,
@@ -11,6 +10,7 @@ import {
   MessageSquare,
   Terminal,
 } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { openBrowserTab } from "@/lib/browser";
 import { McpServerBadge } from "../mcp/mcpIcons";

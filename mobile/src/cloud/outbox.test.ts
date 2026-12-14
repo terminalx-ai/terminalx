@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CloudApiError, type CloudCommand } from "./api";
 import { b64, commandAad, open, receiptAad, seal, type CommandEnvelope } from "./crypto";
 import { WorkspaceKeys } from "./keys";
-import { CloudOutbox } from "./outbox";
+import { CloudOutbox, decodedBase64ByteLength, estimateOutboxPayloadSize, MAX_OUTBOX_COMMAND_BYTES, offlineAttachmentSizeGuidance } from "./outbox";
 
 const scope = { organizationId: "org-1", workspaceId: "ws-1" };
 const key = new Uint8Array(randomBytes(32));
@@ -316,5 +316,28 @@ describe("the phone's command outbox", () => {
     const afterClear = h.outbox.entries();
     expect(afterClear[0]).not.toBe(afterUpdate[0]);
     expect(afterClear[0].text).toBeNull();
+  });
+
+  it("estimates encrypted outbox payload sizes and surfaces clear 64 KB offline attachment guidance (PRO-632)", () => {
+    expect(decodedBase64ByteLength(btoa("hello"))).toBe(5);
+    expect(decodedBase64ByteLength("")).toBe(0);
+
+    const small = estimateOutboxPayloadSize({ text: "run tests" });
+    expect(small.fits).toBe(true);
+    expect(small.maxBytes).toBe(MAX_OUTBOX_COMMAND_BYTES);
+    expect(small.guidance).toBeNull();
+
+    const oversizedText = estimateOutboxPayloadSize({ text: "x".repeat(MAX_OUTBOX_COMMAND_BYTES) });
+    expect(oversizedText.fits).toBe(false);
+    expect(oversizedText.guidance).toContain("64 KB");
+
+    const smallImage = offlineAttachmentSizeGuidance("look", [{ data: btoa("12345678"), mediaType: "image/png", name: "a.png" }]);
+    expect(smallImage.fits).toBe(false);
+    expect(smallImage.guidance).toContain("stopped");
+
+    const largeImage = offlineAttachmentSizeGuidance("look", [{ data: "A".repeat(120_000), mediaType: "image/png", name: "big.png" }]);
+    expect(largeImage.fits).toBe(false);
+    expect(largeImage.guidance).toContain("exceed the 64 KB");
+    expect(largeImage.guidance).toContain("5 MB");
   });
 });

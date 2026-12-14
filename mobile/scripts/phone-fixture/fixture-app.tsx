@@ -149,6 +149,108 @@ function conversation(sessionId: string, tabId: string, ending: "working" | "que
     events.push(event(3, { type: "tool_call_started", callId, name: "Bash", toolType: "shell", input: { command: step.command, description: step.title }, title: step.title }));
     events.push(event(2, { type: "tool_call_completed", callId, result: { text: step.output, isError: false, exitCode: 0 } }));
   });
+  if (Settings.get("fixtureDemo") === "tasks" && tabId === "review-0") {
+    const recentTs = (secsAgo: number) => new Date(Date.now() - secsAgo * 1_000).toISOString();
+    const recentEvent = (secsAgo: number, payload: Payload): AgentEvent => ({
+      id: `${tabId}-${++seq}`,
+      sessionId,
+      tabId,
+      harness: "claude",
+      seq,
+      ts: recentTs(secsAgo),
+      messageTs: recentTs(secsAgo),
+      payload,
+    });
+    // Replace the final turn's timestamp with 2 seconds ago so "Working for 2s / 3s / 4s" ticks live.
+    const livePromptIdx = events.findIndex((e) => e.payload.type === "user_message" && e.payload.text === "What's the latest status?");
+    if (livePromptIdx >= 0) {
+      events[livePromptIdx] = { ...events[livePromptIdx]!, ts: recentTs(2), messageTs: recentTs(2) };
+      if (events[livePromptIdx + 1]) {
+        events[livePromptIdx + 1] = { ...events[livePromptIdx + 1]!, ts: recentTs(2), messageTs: recentTs(2) };
+      }
+    }
+    const stepsCallId = `${tabId}-steps-1`;
+    events.push(recentEvent(2, {
+      type: "tool_call_started",
+      callId: stepsCallId,
+      name: "update_steps",
+      toolType: "plan",
+      input: {
+        steps: [
+          { title: "Inspect desktop RunningStepsBox & CSS", status: "done" },
+          { title: "Add mobile expandable work fold", activeForm: "Building mobile work fold", status: "in_progress" },
+          { title: "Hide Read Aloud when local TTS missing", status: "pending" },
+          { title: "Verify durable queue & publish v0.2.63", status: "pending" },
+        ],
+      },
+    }));
+    events.push(recentEvent(2, { type: "tool_call_completed", callId: stepsCallId, result: { text: "OK", isError: false } }));
+    const lsCallId = `${tabId}-ls-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: lsCallId,
+      name: "list_dir",
+      toolType: "file_read",
+      input: { path: "mobile/src/ui" },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: lsCallId,
+      result: { text: "RunningStepsBox.tsx\nTurnActivityFold.tsx\nTranscriptList.tsx\nWorkGroup.tsx", isError: false },
+    }));
+    const readCallId = `${tabId}-read-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: readCallId,
+      name: "default_api:read_file",
+      toolType: "other",
+      input: { Path: "src/styles/app.css" },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: readCallId,
+      result: { text: "[data-chat-scrollbox=\"activity\"] { max-height: min(360px, 45dvh); }", isError: false },
+    }));
+    const acpExecId = `${tabId}-acp-exec-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: acpExecId,
+      name: "execute",
+      toolType: "other",
+      input: { command: 'git grep -n "Steering" src/ src-tauri/src/' },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: acpExecId,
+      result: { text: "src/components/session/TabView.tsx:1829: const harnessCanSteer = ...", isError: false },
+    }));
+    const acpCmdId = `${tabId}-acp-cmd-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: acpCmdId,
+      name: "default_api:run_command",
+      toolType: "other",
+      input: { CommandLine: "xcrun devicectl list devices", toolSummary: "List physical iOS devices" },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: acpCmdId,
+      result: { text: "iPhone 17 Pro Max (16EC2243-E956-5D19-A519-8A29AE89DE44)", isError: false },
+    }));
+    const acpTaskId = `${tabId}-acp-task-1`;
+    events.push(recentEvent(1, {
+      type: "tool_call_started",
+      callId: acpTaskId,
+      name: "default_api:manage_task",
+      toolType: "other",
+      input: { Action: "status", TaskId: "task-3075" },
+    }));
+    events.push(recentEvent(1, {
+      type: "tool_call_completed",
+      callId: acpTaskId,
+      result: { text: "DONE (exit 0)", isError: false },
+    }));
+  }
   if (ending === "question") events.push(event(1, { type: "questions_asked", requestId: `${tabId}-ask`, toolUseId: `${tabId}-ask-tool`, questions: [{ question: "Merge now, or wait for the macOS job?", header: "Merge", multiSelect: false, freeText: false, options: [{ label: "Merge now" }, { label: "Wait for it" }] }] }));
   if (ending === "done") events.push(event(1, { type: "turn_completed", status: "ok", authFailed: false, durationMs: 120_000 }));
   return events;

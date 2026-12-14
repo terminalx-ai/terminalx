@@ -258,7 +258,7 @@ fn signed_out(message: &str) -> bool {
     ["not logged in", "please log in", "sign in", "unauthorized", "authentication required"].iter().any(|part| message.contains(part))
 }
 
-fn edit_for_tab(session_id: &str, tab_id: &str, request_id: &str, edit: &Edit, text: &str, model: Option<&str>, english: Option<English>) -> Result<String, String> {
+fn validate_input(request_id: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Type something to edit first.".into());
     }
@@ -268,6 +268,11 @@ fn edit_for_tab(session_id: &str, tab_id: &str, request_id: &str, edit: &Edit, t
     if request_id.is_empty() || request_id.len() > 64 {
         return Err("The AI Editor could not start.".into());
     }
+    Ok(())
+}
+
+fn edit_for_tab(session_id: &str, tab_id: &str, request_id: &str, edit: &Edit, text: &str, model: Option<&str>, english: Option<English>) -> Result<String, String> {
+    validate_input(request_id, text)?;
     let entry = crate::store::index::get(session_id).map_err(|_| "This chat is no longer available.".to_string())?;
     let tab = entry.tabs.iter().find(|tab| tab.id == tab_id).ok_or_else(|| "This tab is no longer available.".to_string())?;
     let model = writing_model(model)?;
@@ -285,9 +290,32 @@ fn edit_for_tab(session_id: &str, tab_id: &str, request_id: &str, edit: &Edit, t
     result
 }
 
+/// A draft from Home or another agent's tab: the default Claude Code account.
+fn edit_draft(cwd: Option<&str>, request_id: &str, edit: &Edit, text: &str, model: Option<&str>, english: Option<English>) -> Result<String, String> {
+    validate_input(request_id, text)?;
+    let model = writing_model(model)?;
+    let dir = Path::new(cwd.filter(|path| !path.trim().is_empty()).unwrap_or("."));
+    let grant = crate::agent_keys::launch_grant_on("claude", dir, crate::agent_keys::Choice::default()).map_err(|_| SIGN_IN.to_string())?;
+    // A workspace's route is for its own sessions: a draft does not go through it.
+    if grant.route.is_some() {
+        return Err("The AI Editor isn't available for a routed workspace.".into());
+    }
+    let program = crate::binpath::resolve("claude").ok_or_else(|| INSTALL.to_string())?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(request_id.to_string(), cancel.clone());
+    let result = run(&program, grant.env, &Request { edit, english, model, text }, &cancel);
+    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(request_id);
+    result
+}
+
 #[tauri::command]
 pub async fn ai_edit(session_id: String, tab_id: String, request_id: String, edit: Edit, text: String, model: Option<String>, english: Option<English>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || edit_for_tab(&session_id, &tab_id, &request_id, &edit, &text, model.as_deref(), english)).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn ai_edit_draft(cwd: Option<String>, request_id: String, edit: Edit, text: String, model: Option<String>, english: Option<English>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || edit_draft(cwd.as_deref(), &request_id, &edit, &text, model.as_deref(), english)).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -397,5 +425,15 @@ mod tests {
         assert_eq!(serde_json::from_value::<Edit>(serde_json::json!({ "kind": "fix" })).unwrap(), Edit::Fix);
         assert_eq!(serde_json::from_value::<Edit>(serde_json::json!({ "kind": "style", "style": "improve" })).unwrap(), Edit::Style { style: Style::Improve });
         assert_eq!(serde_json::from_value::<Edit>(serde_json::json!({ "kind": "translate", "language": "Hindi" })).unwrap(), Edit::Translate { language: "Hindi".into() });
+    }
+
+    #[test]
+    fn draft_validation_rejects_empty_oversized_and_invalid_request_ids() {
+        assert_eq!(edit_draft(None, "req-1", &Edit::Fix, "   ", None, None).unwrap_err(), "Type something to edit first.");
+        let too_long = "a".repeat(MAX_INPUT_CHARS + 1);
+        assert!(edit_draft(None, "req-1", &Edit::Fix, &too_long, None, None).unwrap_err().contains("too long"));
+        assert_eq!(edit_draft(None, "", &Edit::Fix, "hello", None, None).unwrap_err(), "The AI Editor could not start.");
+        let long_id = "r".repeat(65);
+        assert_eq!(edit_draft(None, &long_id, &Edit::Fix, "hello", None, None).unwrap_err(), "The AI Editor could not start.");
     }
 }

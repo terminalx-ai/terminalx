@@ -84,7 +84,7 @@ pub(super) fn selected(tab: &TabEntry) -> bool {
 /// `cloud_grants` quote for a terminal launch: split on unquoted whitespace,
 /// `'…'` taken literally, `"…"` with `\` escaping `"`, `\`, `$` and a
 /// backquote, and `\` escaping any one character outside quotes.
-fn shell_words(text: &str) -> Vec<String> {
+pub(crate) fn shell_words(text: &str) -> Vec<String> {
     let (mut words, mut word, mut started) = (Vec::new(), String::new(), false);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -717,7 +717,7 @@ impl SessionManager {
         let repo_prompt = project
             .as_deref()
             .and_then(|p| crate::store::projects::repository_general_prompt(Path::new(p)));
-        let note = crate::bots::chat::join_notes(&[repo_prompt.as_deref(), sparse.as_deref(), bot.as_deref()]);
+        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), repo_prompt.as_deref(), sparse.as_deref(), bot.as_deref()]);
         let mut native = native_launch(&grant, &config, &computer, note.as_deref());
         // The cloud desktop's browser, only while the workspace offers it
         // (PRO-209): its server ahead of `app-server`, and the hook socket its

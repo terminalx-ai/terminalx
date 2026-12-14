@@ -1,25 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Eye, Info, Lock, Monitor, PauseCircle, Sparkles } from "@/icons";
+import { Eye, Info, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
 import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { VncView, type VncState } from "@/components/computer/VncView";
 import { CloudDesktopChannel } from "@/lib/cloudDesktopChannel";
+import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import type { CloudDesktopAgent } from "@/lib/cloudBrowser";
 
 const SETUP_RETRY_MS = 10_000;
 
-export function CloudDesktopPane({ client, asleep, control, visible = true, agent = null, onReconnect }: {
+export function CloudDesktopPane({
+  client,
+  asleep,
+  control,
+  visible = true,
+  agent = null,
+  workspaceName,
+  expanded = false,
+  onToggleExpand,
+  compact = false,
+  onReconnect,
+}: {
   client: CloudSessionModel["client"];
   asleep: boolean;
   control: boolean;
   visible?: boolean;
   /** An agent driving the desktop's browser (PRO-209): local input is not sent meanwhile. */
   agent?: CloudDesktopAgent | null;
+  workspaceName?: string;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+  compact?: boolean;
   onReconnect: () => void;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<VncState>("connecting");
+  const [interactive, setInteractive] = useState(true);
   const [watchFallback, setWatchFallback] = useState<typeof client>(null);
   const effectiveControl = control && watchFallback !== client;
   const [failure, setFailure] = useState<"image" | "setup" | "access" | "chrome" | null>(null);
@@ -68,6 +85,8 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
     try { await client.call(method, {}); } catch { /* the next desktop.agent says where it stands */ } finally { setHanding(false); }
   };
   const driving = available && !asleep && agent && !agent.held ? agent : null;
+  const showBar = available && !asleep && !failure;
+  const isInteractive = effectiveControl && !driving && interactive;
   const message = asleep ? "Workspace stopped" : failure === "image" ? "Not available in this workspace image."
     : failure === "setup" ? "Setting up the cloud desktop…"
     : failure === "chrome" ? "Chrome could not start in this workspace image."
@@ -75,6 +94,12 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
     : !online || state === "disconnected" ? "Disconnected" : "Connecting…";
   const connecting = message === "Connecting…" || failure === "setup";
   const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
+  const barLabel = `${state === "connected" ? "Live" : state === "connecting" ? "Connecting" : "Disconnected"} · ${workspaceName || "Cloud desktop"}`;
+  const barHint = driving
+    ? `${driving.agent} is driving`
+    : isInteractive
+      ? "Click or type to interact with Chrome & desktop apps"
+      : "Watch-only";
 
   return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="cloud-desktop">
     {watchOnly && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs text-muted-foreground">
@@ -95,15 +120,77 @@ export function CloudDesktopPane({ client, asleep, control, visible = true, agen
       <span className="min-w-0 flex-1">Your clicks and keys are not sent while {driving.agent} drives. Take control to stop it; it waits until you hand the desktop back.</span>
       {driving.action && <span className="shrink-0 text-accent" data-testid="cloud-desktop-agent-action">{driving.action} · action {driving.actions}</span>}
     </div>}
-    {available && !asleep && !failure && <VncView key={String(effectiveControl)} openChannel={open} control={visible && effectiveControl && !driving} attempt={attempt} onState={setState}
-      className="min-h-0 flex-1" />}
-    {(asleep || !available || state !== "connected" || failure) &&
-      <div className={`absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground ${watchOnly ? "top-9" : ""}`}>
-        <Icon className="size-5" aria-hidden />
-        <p role="status" className="font-medium text-foreground">{message}</p>
-        {failure === "setup" && !asleep && <p className="max-w-sm text-xs">This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready.</p>}
-        {!asleep && (!online || (available && state === "disconnected" && failure !== "image" && failure !== "setup")) &&
-          <Button size="sm" variant="outline" onClick={reconnect}>Reconnect</Button>}
-      </div>}
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {showBar && <VncView key={String(effectiveControl)} openChannel={open} control={visible && isInteractive} attempt={attempt} onState={setState}
+        className="min-h-0 flex-1" />}
+      {showBar && state === "connected" && isInteractive && (
+        <div
+          className="pointer-events-none absolute inset-0 ring-2 ring-inset ring-ring/45"
+          data-testid="cloud-desktop-interactive-ring"
+          aria-hidden
+        />
+      )}
+      {(asleep || !available || state !== "connected" || failure) &&
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
+          <Icon className="size-5" aria-hidden />
+          <p role="status" className="font-medium text-foreground">{message}</p>
+          {failure === "setup" && !asleep && <p className="max-w-sm text-xs">This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready.</p>}
+          {!showBar && !asleep && (!online || (available && state === "disconnected" && failure !== "image" && failure !== "setup")) &&
+            <Button size="sm" variant="outline" onClick={reconnect}>Reconnect</Button>}
+        </div>}
+    </div>
+    {showBar && (
+      <div
+        data-testid="cloud-desktop-control-bar"
+        className={cn(
+          "flex shrink-0 items-center gap-2 border-t border-hairline bg-card/80 text-xs",
+          compact ? "px-2.5 py-1.5" : "px-3 py-1.5",
+        )}
+      >
+        <span
+          data-testid="cloud-desktop-status-dot"
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info" : "bg-faint",
+          )}
+          aria-hidden
+        />
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
+          <span className="shrink-0 font-medium text-foreground">{barLabel}</span>
+          <span className="min-w-0 truncate text-muted-foreground" title={barHint}>· {barHint}</span>
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {effectiveControl && !driving && (
+            <Button
+              size="xs"
+              variant={interactive ? "outline" : "default"}
+              aria-pressed={interactive}
+              data-testid="cloud-desktop-input-toggle"
+              onClick={() => setInteractive((on) => !on)}
+            >
+              {interactive ? <Eye className="size-3" aria-hidden /> : <MousePointerClick className="size-3" aria-hidden />}
+              <span>{interactive ? "Pause input" : "Interact"}</span>
+            </Button>
+          )}
+          {state === "disconnected" && (
+            <Button size="xs" variant="outline" onClick={reconnect}>
+              <RefreshCw className="size-3" aria-hidden />
+              <span>Reconnect</span>
+            </Button>
+          )}
+          {onToggleExpand && (
+            <Button
+              size="xs"
+              variant="ghost"
+              data-testid="cloud-desktop-expand-toggle"
+              onClick={onToggleExpand}
+            >
+              {expanded ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+              <span>{expanded ? "Side-by-side" : "Expand"}</span>
+            </Button>
+          )}
+        </div>
+      </div>
+    )}
   </div>;
 }

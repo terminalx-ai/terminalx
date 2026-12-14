@@ -1845,10 +1845,17 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden(format!("{method} needs the workspace's member list, which has not arrived yet"))
                 .with_data(json!({ "role": Role::None, "reason": "access-unknown" })));
         }
+        // PRO-626: a phone attachment inspects files and diffs on demand and
+        // never holds persistent filesystem watch subscriptions on the runtime.
+        if method == "fs.watch" && peer.phone.load(Ordering::SeqCst) {
+            return Err(RpcError::forbidden("fs.watch is not available from a phone connection"));
+        }
         let needed = match method {
             "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "lease.acquire" | "lease.release" => Role::Driver,
             // Escape for a running turn is driving it, as a mailbox stop is.
             "session.interrupt" => Role::Driver,
+            // PRO-632: live model/effort/mode switching and prompt attachments need driver access.
+            "session.setModel" | "session.setEffort" | "session.setMode" | "session.attach" => Role::Driver,
             // Bytes sent to a port are input to whatever listens there.
             "ports.list" | "ports.open" | "ports.write" => Role::Driver,
             "lease.takeOver" => Role::Manager,
@@ -1858,8 +1865,10 @@ impl WorkspaceRpc {
             _ => Role::Viewer,
         };
         let access = self.access(peer);
-        if (matches!(method, "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal")
-            || protocol::MANAGER_START.contains(&method))
+        if (matches!(
+            method,
+            "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode"
+        ) || protocol::MANAGER_START.contains(&method))
             && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or(""))
         {
             return Err(everyone_configuration_refusal());
@@ -1870,6 +1879,10 @@ impl WorkspaceRpc {
         // needs (PRO-88): a manager, or a driver who may approve permissions.
         if matches!(method, "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal") && access.can_drive() && !access.can_configure() {
             return Err(RpcError::forbidden(format!("{method} needs the right to approve permissions: a terminal runs anything as the workspace's user"))
+                .with_data(json!({ "role": access.role, "needs": "canApprove", "reason": "approval-required" })));
+        }
+        if matches!(method, "session.setModel" | "session.setEffort" | "session.setMode") && access.can_drive() && !access.can_configure() {
+            return Err(RpcError::forbidden(format!("{method} needs the right to approve permissions: changing agent settings decides what the agent may do"))
                 .with_data(json!({ "role": access.role, "needs": "canApprove", "reason": "approval-required" })));
         }
         // A port is held to the terminal's rule (PRO-28): what listens on
@@ -2166,7 +2179,22 @@ impl WorkspaceRpc {
 
     fn execute_blocking(self: &Arc<Self>, peer: &Arc<Peer>, method: &str, params: Value, policy_stamp: Option<collab::v2::Stamp>) -> Result<Value, RpcError> {
         self.check_named_project(method, &params)?;
-        let configuration = matches!(method, "session.configure" | "session.create" | "session.create.repository" | "session.addTab" | "session.handoff" | "session.toTerminal" | "pty.create" | "pty.write" | "pty.control" | "pty.resize");
+        let configuration = matches!(
+            method,
+            "session.configure"
+                | "session.setModel"
+                | "session.setEffort"
+                | "session.setMode"
+                | "session.create"
+                | "session.create.repository"
+                | "session.addTab"
+                | "session.handoff"
+                | "session.toTerminal"
+                | "pty.create"
+                | "pty.write"
+                | "pty.control"
+                | "pty.resize"
+        );
         // Raw input only enters a queue here. Its final physical writer holds
         // admission after acquiring the PTY lock; taking it at ingress would
         // block acknowledgement of a queued request behind a partial write.
@@ -2320,6 +2348,9 @@ impl WorkspaceRpc {
             "session.prs" => self.session_prs(peer, params),
             "session.prContext" => self.session_pr_context(peer, params),
             "session.configure" => self.session_configure(peer, params),
+            "session.setModel" => self.session_set_model(peer, params),
+            "session.setEffort" => self.session_set_effort(peer, params),
+            "session.setMode" => self.session_set_mode(peer, params),
             "session.markRead" => self.session_mark_read(peer, params),
             "session.update" => self.session_update(peer, params),
             "session.addTab" => self.session_add_tab(peer, self.start_params(peer, method, params)?),
@@ -3999,10 +4030,15 @@ impl WorkspaceRpc {
             effort: p.effort,
             permission_mode: p.mode,
         };
-        // The desktop's Native Codex setting, under the same rules as a Mac's:
-        // a session that carries a pipeline keeps the terminal engine.
+        // Follow the same structured-default transport rules as local TerminalX (PRO-606):
+        // explicit Native Codex keeps Codex's app-server path where supported, and all other
+        // interactive tabs default to StructuredStdio unless Legacy PTY agent mode is enabled.
+        let background = p.issue.is_some() || p.pipeline == Some(true);
         if p.native_codex {
-            crate::session_ops::native_codex(&mut first_tab, p.issue.is_some() || p.pipeline == Some(true));
+            crate::session_ops::native_codex(&mut first_tab, background);
+        }
+        if first_tab.transport == crate::store::index::AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut first_tab, background);
         }
         let entry = crate::session_ops::create_session_blocking(
             &*self.sink,
@@ -4257,7 +4293,7 @@ impl WorkspaceRpc {
         // Codex's list depends on the signed-in account; ask only when it can run.
         let codex = if installed.iter().any(|agent| agent.id == "codex") {
             match &self.sessions {
-                Some(manager) => manager.codex_models().get(false),
+                Some(manager) => manager.codex_models().get(refresh),
                 None => crate::harness::codex::models::fallback(),
             }
         } else {
@@ -4867,6 +4903,9 @@ impl WorkspaceRpc {
         self.check_new_tab(&p.agent, &p.model, mode.as_deref())?;
         let mut new_tab = crate::session_ops::NewTab { transport: Default::default(), harness: p.agent, model: p.model, effort: p.effort, permission_mode: mode };
         if p.native_codex { crate::session_ops::native_codex(&mut new_tab, false); }
+        if new_tab.transport == crate::store::index::AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        }
         // Through the session manager where there is one, which checks the caller's configuration permit again. It refuses no
         // mode: `allowed_while_shared` takes every one. A participate caller's Bypass is refused in `participant_start`.
         let tab = match &self.sessions {
@@ -5730,6 +5769,122 @@ impl WorkspaceRpc {
         Ok(json!({ "tab": agents.tab(&tab.tab_id) }))
     }
 
+    /// PRO-632: live setting changes from a `participate` attachment respect
+    /// driver access and the tab's driver lease ("The Wheel"), matching
+    /// `session.send` and `agent_input_refusal`.
+    fn check_tab_lease_for_setting(&self, peer: &Peer, session_id: &str, tab_id: &str) -> Result<(), RpcError> {
+        if self.authority(peer) == Authority::Participate && !self.access(peer).can_drive() {
+            return Err(RpcError::forbidden("changing agent settings needs driver access to the workspace"));
+        }
+        match peer.user_id.as_deref() {
+            Some(user) => {
+                let busy = agents_busy(&self.agents, session_id, tab_id);
+                if let Some(held) = self.collab.held_by_other(tab_id, user, crate::cloud_agents::now_ms(), busy) {
+                    return Err(lease_refusal(LeaseRefusal::Held(held)));
+                }
+                Ok(())
+            }
+            None if self.authority(peer) == Authority::Participate => {
+                Err(RpcError::forbidden("changing agent settings needs a signed-in person"))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// `session/4` (PRO-632): switch an agent tab's model live.
+    fn session_set_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let model = required_str(&params, "model")?;
+        if model.trim().is_empty() || model.len() > 200 {
+            return Err(RpcError::invalid("model must be a non-empty short string"));
+        }
+        crate::harness::claude::models::validate(&tab.harness, model).map_err(|error| RpcError::invalid(error.to_string()))?;
+        let settings = crate::cloud_agents::Settings { model: Some(model.to_string()), effort: None, mode: None };
+        let agents = self.agents()?;
+        agents.ops.configure(&tab.session_id, &tab.tab_id, &settings).map_err(RpcError::internal)?;
+        agents.changed(Some(&tab.tab_id), true);
+        Ok(json!({ "tab": agents.tab(&tab.tab_id) }))
+    }
+
+    /// `session/4` (PRO-632): switch or clear an agent tab's effort level live.
+    fn session_set_effort(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let effort = match params.get("effort") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.trim().is_empty() => None,
+            Some(Value::String(text)) if text.len() <= 200 => Some(text.clone()),
+            Some(_) => return Err(RpcError::invalid("effort must be a short string or null")),
+        };
+        let agents = self.agents()?;
+        if effort.is_none() {
+            let has_effort = crate::harness::HarnessId::parse(&tab.harness).settings().effort
+                != crate::harness::settings::Apply::Unsupported;
+            if let Ok(manager) = self.manager() {
+                if has_effort {
+                    manager.set_effort(&tab.session_id, &tab.tab_id, None).map_err(RpcError::internal)?;
+                }
+            } else {
+                agents.ops.configure(&tab.session_id, &tab.tab_id, &crate::cloud_agents::Settings::default()).map_err(RpcError::internal)?;
+            }
+        } else {
+            let settings = crate::cloud_agents::Settings { model: None, effort, mode: None };
+            agents.ops.configure(&tab.session_id, &tab.tab_id, &settings).map_err(RpcError::internal)?;
+        }
+        agents.changed(Some(&tab.tab_id), true);
+        Ok(json!({ "tab": agents.tab(&tab.tab_id) }))
+    }
+
+    /// `session/4` (PRO-632): switch an agent tab's permission mode live.
+    /// Phones (`terminalx-mobile`) and `participate` attachments are strictly
+    /// refused Bypass mode (preserving `BYPASS_NOT_FROM_PHONE`).
+    fn session_set_mode(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let restricted = self.authority(peer) == Authority::Participate || peer.phone.load(Ordering::SeqCst);
+        let mode = if restricted {
+            let asks: Vec<&str> = PERMISSION_MODES
+                .iter()
+                .copied()
+                .filter(|mode| *mode != crate::harness::settings::BYPASS_MODE)
+                .collect();
+            let one_of = asks.join(", ");
+            match params.get("mode") {
+                Some(Value::String(mode)) if mode == crate::harness::settings::BYPASS_MODE || mode == "bypass" => {
+                    return Err(RpcError::forbidden(format!(
+                        "session.setMode from a phone or participate connection cannot switch an agent to Bypass: name one of {one_of}, or change it from a desktop"
+                    ))
+                    .with_data(json!({ "reason": "mode-needs-manage", "mode": mode, "modes": asks })));
+                }
+                Some(Value::String(mode)) if asks.contains(&mode.as_str()) => mode.clone(),
+                Some(Value::String(mode)) if !mode.trim().is_empty() => {
+                    return Err(RpcError::invalid(format!(
+                        "session.setMode does not know the permission mode {mode}: name one of {one_of}"
+                    ))
+                    .with_data(json!({ "reason": "mode-unknown", "mode": mode, "modes": asks })));
+                }
+                _ => {
+                    return Err(RpcError::invalid(format!(
+                        "session.setMode must name its permission mode: one of {one_of}"
+                    ))
+                    .with_data(json!({ "reason": "mode-required", "modes": asks })));
+                }
+            }
+        } else {
+            let mode = required_str(&params, "mode")?;
+            if !PERMISSION_MODES.contains(&mode) && mode != "default" {
+                return Err(RpcError::invalid(format!("unknown permission mode {mode}")));
+            }
+            mode.to_string()
+        };
+        let settings = crate::cloud_agents::Settings { model: None, effort: None, mode: Some(mode) };
+        let agents = self.agents()?;
+        agents.ops.configure(&tab.session_id, &tab.tab_id, &settings).map_err(RpcError::internal)?;
+        agents.changed(Some(&tab.tab_id), true);
+        Ok(json!({ "tab": agents.tab(&tab.tab_id) }))
+    }
+
     /// What a finished turn changed, from the checkpoint this runtime kept of
     /// it (`checkpoints/1`, #1326), as a local tab's turn card reads it: null
     /// for a turn with no checkpoint (not a Git checkout, or still running).
@@ -5891,6 +6046,9 @@ impl WorkspaceRpc {
         self.check_new_tab(&p.agent, &p.model, mode.as_deref())?;
         let mut new_tab = crate::session_ops::NewTab { transport: Default::default(), harness: p.agent, model: p.model, effort: p.effort, permission_mode: mode };
         if p.native_codex { crate::session_ops::native_codex(&mut new_tab, false); }
+        if new_tab.transport == crate::store::index::AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        }
         // The session manager refuses a Bypass tab in a shared session, as for `session.addTab`.
         let tab = manager.add_tab(&session.id, &new_tab).map_err(|error| RpcError::new("refused", error.to_string()))?;
         let updated = index::get(&session.id).map_err(RpcError::internal)?;

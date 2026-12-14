@@ -8,6 +8,10 @@
 export const NOTIFICATION_KINDS = ["question", "approval", "finished", "failed", "usage_limit", "pr_checks_failed", "pr_merged"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
+/** Phase 3 extended notification event kinds (PRO-639 & PRO-640). */
+export const PHASE3_NOTIFICATION_KINDS = ["swarm_needs_you", "run_approval_gate", "automation_failed"] as const;
+export type Phase3NotificationKind = (typeof PHASE3_NOTIFICATION_KINDS)[number];
+
 /** Per session: follow the page's choices, only what needs me, everything from it, or nothing. */
 export type SessionOverride = "default" | "needsMe" | "everything" | "mute";
 export type LockScreenShow = "everything" | "sessionName" | "nothing";
@@ -27,6 +31,12 @@ export interface NotificationSettings {
   /** The master switch. */
   allow: boolean;
   kinds: Record<NotificationKind, boolean>;
+  /**
+   * Optional explicit overrides for Phase 3 notification kinds (`swarm_needs_you`,
+   * `run_approval_gate`, `automation_failed`). When omitted for a kind, it inherits
+   * its parent preference (`question`, `approval`, or `failed`).
+   */
+  extraKinds?: Partial<Record<Phase3NotificationKind, boolean>>;
   /** "mine": sessions started from this phone, and sessions followed with an override. */
   sessions: SessionScope;
   /** Per Mac (host id). A Mac not listed is on. */
@@ -70,6 +80,44 @@ export function isNotificationKind(value: unknown): value is NotificationKind {
   return typeof value === "string" && (NOTIFICATION_KINDS as readonly string[]).includes(value);
 }
 
+export function isPhase3NotificationKind(value: unknown): value is Phase3NotificationKind {
+  return typeof value === "string" && (PHASE3_NOTIFICATION_KINDS as readonly string[]).includes(value);
+}
+
+/** Parent `NotificationKind` whose preference governs a Phase 3 kind when not explicitly overridden. */
+export function phase3KindFallback(kind: Phase3NotificationKind): NotificationKind {
+  switch (kind) {
+    case "swarm_needs_you":
+      return "question";
+    case "run_approval_gate":
+      return "approval";
+    case "automation_failed":
+      return "failed";
+  }
+}
+
+/** Whether a Phase 3 notification kind is enabled (explicit override or inherited parent toggle). */
+export function isExtraKindEnabled(settings: NotificationSettings, kind: Phase3NotificationKind): boolean {
+  const override = settings.extraKinds?.[kind];
+  return typeof override === "boolean" ? override : settings.kinds[phase3KindFallback(kind)];
+}
+
+/** Set or clear (`"default"`) an explicit preference override for a Phase 3 notification kind. */
+export function withExtraKind(
+  settings: NotificationSettings,
+  kind: Phase3NotificationKind,
+  value: boolean | "default",
+): NotificationSettings {
+  const nextExtra: Partial<Record<Phase3NotificationKind, boolean>> = { ...(settings.extraKinds ?? {}) };
+  if (value === "default") delete nextExtra[kind];
+  else nextExtra[kind] = value;
+  if (Object.keys(nextExtra).length === 0) {
+    const { extraKinds: _removed, ...rest } = settings;
+    return rest;
+  }
+  return { ...settings, extraKinds: nextExtra };
+}
+
 /** A stored value read back: anything missing or unreadable takes its default. */
 export function parseSettings(value: unknown): NotificationSettings {
   const defaults = defaultSettings();
@@ -80,6 +128,13 @@ export function parseSettings(value: unknown): NotificationSettings {
     for (const kind of NOTIFICATION_KINDS) {
       const on = (record.kinds as Record<string, unknown>)[kind];
       if (typeof on === "boolean") kinds[kind] = on;
+    }
+  }
+  const extraKinds: Partial<Record<Phase3NotificationKind, boolean>> = {};
+  if (record.extraKinds && typeof record.extraKinds === "object") {
+    for (const kind of PHASE3_NOTIFICATION_KINDS) {
+      const on = (record.extraKinds as Record<string, unknown>)[kind];
+      if (typeof on === "boolean") extraKinds[kind] = on;
     }
   }
   const machines: Record<string, boolean> = {};
@@ -110,6 +165,7 @@ export function parseSettings(value: unknown): NotificationSettings {
     v: 1,
     allow: typeof record.allow === "boolean" ? record.allow : defaults.allow,
     kinds,
+    ...(Object.keys(extraKinds).length > 0 ? { extraKinds } : {}),
     sessions: record.sessions === "mine" ? "mine" : "all",
     machines,
     quietHours: {

@@ -79,13 +79,13 @@ function nextLabel(at: string, now = Date.now()): string {
   return today ? clockOf(at) : relativeNext(at, now);
 }
 
-/** Suggestions from its look around, with how the last look went. */
-function Suggestions({ bot }: { bot: Bot }) {
+/** Suggestions from its look around, with how the last look went. Reused by both BotHomeAside and BotInspectorPanel. */
+export function Suggestions({ bot, compact = false }: { bot: Bot; compact?: boolean }) {
   const { view, error, reload } = useBotSuggestions(bot.id);
   const look = view?.status.lookAround ?? null;
   const open = view?.suggestions ?? [];
   const latest = open.find((suggestion) => suggestion.from.kind === "lookAround");
-  const detail = latest ? `from Look around, ${clockOf(latest.created) || relativeTime(latest.created)}` : undefined;
+  const detail = !compact && latest ? `from Look around, ${clockOf(latest.created) || relativeTime(latest.created)}` : undefined;
   return (
     <section aria-label="Suggestions" className="flex min-w-0 flex-col gap-2" data-testid="bot-suggestions">
       <Heading detail={detail}>Suggestions{open.length > 0 && <span className="ml-1">{open.length}</span>}</Heading>
@@ -122,7 +122,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground" data-testid="bot-look-status">
       <p className="min-w-0 break-words">
-        {look?.running && <ProcessingMark tone="current" decorative className="mr-1 inline size-3 align-[-2px]" />}
+        {look?.running && <ProcessingMark state="working" tone="info" decorative className="mr-1 inline size-3 align-[-2px]" />}
         {line}
         {bot.paused && " Paused: it does not look while paused."}
       </p>

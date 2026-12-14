@@ -53,7 +53,7 @@ impl Cache {
             }
             Err(e) => {
                 log::warn!("could not read the Codex model list ({e:#}); using the built-in list");
-                fallback()
+                return fallback();
             }
         };
         *self.models.lock().unwrap() = Some(models.clone());

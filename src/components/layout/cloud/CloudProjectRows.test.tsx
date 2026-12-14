@@ -6,6 +6,10 @@ import { takeAgentLoginsRequest, takeOrganizationRequest } from "@/lib/settingsL
 import { reconcileCloudAttention, resolveCloudAttention } from "@/lib/cloudAttention";
 import { buildCloudSessions, type CloudSessionRow } from "@/lib/cloudSessions";
 import type { CloudAgentTab } from "@/lib/cloudAgents";
+import { getPrefs, setPrefs } from "@/lib/prefs";
+import { resetPanelTabs, takePanelTab } from "@/lib/panelTab";
+import { OPEN_CLOUD_DESKTOP_EVENT } from "@/lib/cloudBrowser";
+import { getSessionStore, openWelcome } from "@/lib/sessions";
 import { loadedSidebarSessions, sidebarOwner, unavailableSidebarOwner } from "./cloudSessionFixtures.test-utils";
 import { CloudProjectGroup, RowToneMark } from "./CloudProjectRows";
 
@@ -177,6 +181,38 @@ describe("flat cloud session rows and authorized owner identity", () => {
     expect(screen.queryByRole("img", { name: "Workspace owner unavailable" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Workspace owner: Avery/ })).toBeNull();
     expect(screen.queryByText(sidebarOwner.email)).toBeNull();
+  });
+
+  it("offers a 1-click Desktop action on running workspace rows and opens the computer panel + cloud desktop", () => {
+    resetPanelTabs();
+    setPrefs({ panelOpen: false });
+    openWelcome();
+    const events: Event[] = [];
+    const onDesktop = (event: Event) => events.push(event);
+    window.addEventListener(OPEN_CLOUD_DESKTOP_EVENT, onDesktop);
+    try {
+      const value = project(false);
+      value.workspaces[0].item.workspace.launch = null;
+      const { rerender } = render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+
+      const desktopBtn = screen.getByRole("button", { name: "Open desktop for One" });
+      fireEvent.click(desktopBtn);
+
+      expect(getSessionStore().selectedCloudWorkspace).toBe("cloud:workspace-org:one");
+      expect(getPrefs().panelOpen).toBe(true);
+      expect(takePanelTab()).toBe("computer");
+      expect(events.length).toBeGreaterThanOrEqual(1);
+
+      // Suspended workspace rows do not render the quick Desktop icon button.
+      const suspended = project(false);
+      suspended.workspaces[0].item.workspace.launch = null;
+      suspended.workspaces[0].item.workspace.state = "suspended";
+      rerender(<CloudProjectGroup project={suspended} onLifecycle={() => undefined} />);
+      expect(screen.queryByRole("button", { name: "Open desktop for One" })).toBeNull();
+    } finally {
+      window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, onDesktop);
+      resetPanelTabs();
+    }
   });
 });
 

@@ -104,6 +104,10 @@ fn computer_launch(
     Ok((guest.env, crate::container_vm::VmLaunch { args: guest.args, note: None }))
 }
 
+// Apply only to agent conversations. Title generation and other one-shot
+// helpers must not start planning or call a tool to announce their work.
+const STEP_GUIDANCE: &str = "For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
+
 /// The one appended prompt a terminal launch of `tab` gives its agent: the
 /// workspace's prompts, the desktop tools' note, a sparse checkout's folders
 /// and, in a bot's chat, the bot's rules, role and memory as they are now.
@@ -2464,7 +2468,27 @@ impl SessionManager {
             }
         }
 
+        let launch_key = format!("{session_id}/{tab_id}");
+        let cloud_cfg = crate::cloud_config::launch_config(provider.as_str(), &launch_key);
+        for (k, v) in cloud_cfg.env {
+            env.insert(k, v);
+        }
+
         let mut extra_args = Vec::new();
+        if !cloud_cfg.args.trim().is_empty() {
+            extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
+        }
+        extra_args.extend(crate::cloud_config::prompt_argv(
+            provider.as_str(),
+            &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE)],
+        ));
+        if *provider == ProviderKind::Claude && !crate::harness::claude::trust::is_trusted(cwd) {
+            extra_args.push("--setting-sources".to_string());
+            extra_args.push("user".to_string());
+        }
+        if *provider == ProviderKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
+            env.entry("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_owned()).or_insert_with(|| "1".into());
+        }
         let loaded_settings = store::settings::load_arc();
         if loaded_settings.experimental.agent_tools_mcp {
             match provider {
@@ -2546,19 +2570,88 @@ impl SessionManager {
         });
 
         let resolved_binary = match &provider {
-            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
+            ProviderKind::Claude => {
+                #[cfg(test)]
+                let pinned = crate::harness::claude::pty::test_program_override();
+                #[cfg(not(test))]
+                let pinned = None;
+                pinned.or_else(|| crate::binpath::resolve(provider.default_binary()))
+            }
+            ProviderKind::Codex | ProviderKind::Pi => {
                 crate::binpath::resolve(provider.default_binary())
             }
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
+        if provider == ProviderKind::Claude {
+            if let Err(err) = crate::harness::claude::trust::prepare(&entry.cwd) {
+                log::warn!("prepare the Claude Code config for {}: {err:#}", entry.cwd);
+            }
+        }
         let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
-        let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
+        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args(
             &provider,
             &session_id,
             &tab_id,
             &entry.cwd,
             &permission_mode,
         );
+        // Attach cloud workspace grants / saved API keys / org routes (`cloud_grants`,
+        // `agent_keys`) after `cloud_config` so credentials always win — matching `start_cli`
+        // and `session_codex_stdio`.
+        let launch_key = format!("{session_id}/{tab_id}");
+        let asked = crate::session_ops::tab_account(tab);
+        let grant = crate::agent_keys::launch_grant_on(
+            provider.as_str(),
+            Path::new(&entry.cwd),
+            crate::agent_keys::Choice {
+                account: asked,
+                project: crate::session_ops::project_key(entry),
+            },
+        )
+        .unwrap_or_else(|err| {
+            log::warn!(
+                "load launch grant for structured stdio ({}/{}): {err:#}",
+                session_id,
+                tab_id
+            );
+            crate::cloud_grants::LaunchGrant::default()
+        });
+        if let Some(route) = grant.route.as_ref() {
+            if provider == ProviderKind::Codex && !route.codex_args.trim().is_empty() {
+                let mut route_args = codex_stdio::shell_words(&route.codex_args);
+                route_args.extend(extra_args);
+                extra_args = route_args;
+            }
+        }
+        if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
+            match crate::harness::codex::home::prepare_native(&entry.cwd, grant.codex_auth.clone())
+            {
+                Ok(codex_home) => {
+                    env.insert(
+                        "CODEX_HOME".to_string(),
+                        codex_home.to_string_lossy().into_owned(),
+                    );
+                }
+                Err(err) => {
+                    log::warn!(
+                        "prepare native Codex home with cloud grant for structured Codex launch: {err:#}"
+                    );
+                }
+            }
+        }
+        for (name, value) in &grant.env {
+            match value {
+                Some(v) => {
+                    env.insert(name.clone(), v.clone());
+                }
+                None => {
+                    env.remove(name);
+                }
+            }
+        }
+        if !grant.env.is_empty() || grant.codex_auth.is_some() || grant.route.is_some() {
+            crate::cloud_grants::record_launch(&launch_key, &grant);
+        }
         if !env.contains_key("PATH") {
             env.insert("PATH".to_string(), crate::binpath::login_path());
         }
@@ -2567,7 +2660,13 @@ impl SessionManager {
             store::settings::load_arc().experimental.agent_tools_mcp,
             &env,
         );
-        let account_key = "local".to_string();
+        let account_key = grant
+            .account
+            .clone()
+            .or_else(|| {
+                (grant.codex_auth.is_some() || !grant.env.is_empty()).then(|| "cloud".to_string())
+            })
+            .unwrap_or_else(|| "local".to_string());
         let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
             let agy_cfg =
                 crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
@@ -2579,6 +2678,11 @@ impl SessionManager {
         } else {
             (None, None, None)
         };
+        let effective_model = grant
+            .route
+            .as_ref()
+            .and_then(|route| route.model.clone())
+            .or_else(|| (!tab.model.is_empty()).then(|| tab.model.clone()));
 
         let config = StructuredSessionConfig {
             session_id,
@@ -2586,7 +2690,7 @@ impl SessionManager {
             provider: provider.clone(),
             cwd: PathBuf::from(&entry.cwd),
             binary: resolved_binary,
-            model: (!tab.model.is_empty()).then(|| tab.model.clone()),
+            model: effective_model,
             effort: tab.effort.clone(),
             permission_mode: Some(permission_mode),
             provider_session_id: tab.provider_session_id.clone(),
@@ -2669,6 +2773,7 @@ impl SessionManager {
             return;
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
+        let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<PendingMessage> = None;
         {
             let mut rt = rt_arc.lock().unwrap();
@@ -2826,6 +2931,7 @@ impl SessionManager {
                 {
                     self.recovery_cleared(&mut rt, "turn_ended");
                 }
+                let mut turn_done_parts: Option<(TurnStatus, Option<String>, Option<String>)> = None;
                 if let Payload::TurnCompleted {
                     status,
                     ref detail,
@@ -2833,6 +2939,7 @@ impl SessionManager {
                     ..
                 } = payload
                 {
+                    turn_done_parts = Some((status, final_text.clone(), detail.clone()));
                     // A stopped turn arrives as `Aborted`: the person's choice, not a
                     // failure for the coordinator. Workers still see it as the error it
                     // was reported as before.
@@ -2855,6 +2962,8 @@ impl SessionManager {
                 }
                 self.publish(&mut rt, payload, None);
                 if closes_turn {
+                    let turn_was_open = rt.turn_open;
+                    let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
                     rt.structured_active_subagents.clear();
@@ -2882,10 +2991,16 @@ impl SessionManager {
                         next_queued = Some(next);
                     } else {
                         self.set_status(&mut rt, TabStatus::Completed);
+                        if turn_was_open {
+                            if let Some((status, final_text, detail)) = turn_done_parts {
+                                automation_turn_done = Some((status, final_text, detail, turn_generation));
+                            }
+                        }
                     }
                 }
             }
         }
+        let mut queued_send_error: Option<String> = None;
         if let Some(next) = next_queued {
             let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
                 .message
@@ -2903,12 +3018,13 @@ impl SessionManager {
                 &next.message.text,
                 &prompt_images,
             ) {
+                let message = err.to_string();
                 let mut rt = rt_arc.lock().unwrap();
                 self.publish(
                     &mut rt,
                     Payload::TurnCompleted {
                         status: TurnStatus::Error,
-                        final_text: Some(err.to_string()),
+                        final_text: Some(message.clone()),
                         detail: None,
                         duration_ms: None,
                         usage: None,
@@ -2919,6 +3035,28 @@ impl SessionManager {
                 );
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Completed);
+                queued_send_error = Some(message);
+            }
+        }
+        if let Some(message) = queued_send_error {
+            self.observer.automation_failed(session_id, tab_id, &message);
+        } else if let Some((status, final_text, detail, generation)) = automation_turn_done {
+            match status {
+                TurnStatus::Ok => {
+                    self.observer.automation_completed(session_id, tab_id, final_text, generation);
+                }
+                TurnStatus::Error => {
+                    let message = detail
+                        .or(final_text)
+                        .unwrap_or_else(|| "The automation turn failed.".to_string());
+                    self.observer.automation_failed(session_id, tab_id, &message);
+                }
+                TurnStatus::Aborted => {
+                    let message = detail
+                        .or(final_text)
+                        .unwrap_or_else(|| "The automation turn was interrupted.".to_string());
+                    self.observer.automation_failed(session_id, tab_id, &message);
+                }
             }
         }
         if let Some(outcome) = closed_turn_outcome {
@@ -3100,10 +3238,16 @@ impl SessionManager {
             rt.structured_active_subagents.clear();
         }
 
-        // Queue follow-ups sent while a StructuredStdio turn is still open so the
-        // previous turn's TurnCompleted attaches to the previous turn before the
-        // follow-up starts (preserving transcript order and live progress status).
-        if !needs_start && rt.turn_open {
+        // When the provider natively supports mid-turn steering (Antigravity,
+        // Codex `turn/steer`, Claude `stream-json`, Pi) and no permission ask is
+        // blocking, deliver the follow-up directly to the agent immediately
+        // instead of holding it in our local `rt.queued` buffer.
+        let steering_mid_turn = !needs_start
+            && rt.turn_open
+            && rt.pending.is_empty()
+            && self.structured_chat.supports_steering(&session_id, &tab_id);
+
+        if !needs_start && rt.turn_open && !steering_mid_turn {
             let user_ev = self.publish_prompt(
                 &mut rt,
                 Payload::UserMessage {
@@ -3167,11 +3311,13 @@ impl SessionManager {
             },
             prompt.request_id,
         );
-        rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        if !steering_mid_turn {
+            rt.open_turn();
+            rt.turn_started_at = Some(Instant::now());
+        }
         drop(rt);
 
-        if !needs_start {
+        if !needs_start && !steering_mid_turn {
             if had_no_ui_pending
                 && !self
                     .structured_chat
@@ -3200,6 +3346,7 @@ impl SessionManager {
             self.set_status(&mut rt, TabStatus::Idle);
             return Err(err);
         }
+        self.observer.automation_running(&session_id, &tab_id);
         if let Some(tx) = receipt {
             let _ = tx.send(Ok(()));
         }
@@ -4313,11 +4460,19 @@ impl SessionManager {
             }
         }
         if ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) {
-            match store::conversation_titles::name_tab(&ev.session_id, &ev.tab_id) {
-                Ok(Some(session)) => self.sink.emit("session_updated", &session),
-                Ok(None) => {}
-                Err(error) => log::warn!("name conversation: {error:#}"),
-            }
+            let fresh = match store::conversation_titles::name_tab(&ev.session_id, &ev.tab_id) {
+                Ok(Some(session)) => {
+                    self.sink.emit("session_updated", &session);
+                    true
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    log::warn!("name conversation: {error:#}");
+                    false
+                }
+            };
+            // Then a meaningful title from the opening message, off this thread.
+            crate::session_title::spawn(&ev.session_id, fresh, self.sink.clone());
         }
         if self.should_record_message_activity(rt, &ev) {
             #[cfg(test)]
@@ -6071,7 +6226,24 @@ impl SessionManager {
         if let Some(left) = self.left_the_terminal(&rt) {
             return Err(follow::Refusal(left).into());
         }
-        if prompt.mobile.is_some() && (rt.turn_open || !rt.pending.is_empty()) {
+        let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
+            && rt.pending.is_empty()
+            && self.structured_chat.supports_steering(session_id, tab_id);
+        // PTY-backed Codex and Claude Code CLIs (such as automations and legacy
+        // PTY tabs) accept mid-turn keystrokes directly in `send_to_cli`, which
+        // enforces the mobile permit at the writer lock and lets the CLI absorb
+        // follow-ups (including replies to `request_user_input_async` + `sleep`)
+        // without deadlocking behind `mobile::Queue`.
+        let can_steer_cli = tab.transport == index::AgentTransport::Pty
+            && receipt.is_none()
+            && pty_first(&tab.harness).is_some()
+            && matches!(&rt.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id))
+            && rt.pending.is_empty();
+        if prompt.mobile.is_some()
+            && !can_steer_structured
+            && !can_steer_cli
+            && (rt.turn_open || !rt.pending.is_empty())
+        {
             return Err(crate::local_runtime::mobile::Busy.into());
         }
         let maybe_codex_fallback = codex_stdio::selected(&tab)
@@ -9093,6 +9265,9 @@ impl SessionManager {
         // binding, else the computer the tab chose, else the Local VM while
         // the reader has it on (`container_vm.rs`).
         let (guest_env, computer) = computer_launch(guest, || crate::computer_targets::launch_args(&rt.session_id, tab))?;
+        if kind == CliKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
+            env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into()));
+        }
         env.extend(config.env);
         env.extend(guest_env);
         // The agent credentials read above; names to unset are dropped after
@@ -9117,7 +9292,8 @@ impl SessionManager {
         // The text itself travels in a variable the shell expands as one
         // word, never on its command line, and the agent is not left with it.
         crate::bots::chat::look_before_launch(self.sink().as_ref(), entry);
-        let prompt = cli_prompt(entry, tab, config.prompt.as_deref(), computer.note)?;
+        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE)]);
+        let prompt = cli_prompt(entry, tab, workspace.as_deref(), computer.note)?;
         if let Some(value) = prompt.value {
             env.push((crate::cloud_config::APPENDED_PROMPT_ENV.to_string(), value));
             unset.push(crate::cloud_config::APPENDED_PROMPT_ENV.to_string());
@@ -9323,18 +9499,21 @@ impl SessionManager {
         // model of the tab's name.
         let route_model = route.and_then(|route| route.model.clone());
         let added_dirs = tab.added_dirs();
-        let command = claude::pty::launch_command(claude::pty::LaunchOptions {
-            provider_session_id: &provider_id,
-            resume,
-            fork_from: fork_from.as_deref(),
-            model: route_model.as_deref().unwrap_or(&tab.model),
-            effort: tab.effort.as_deref(),
-            permission_mode: &tab.permission_mode,
-            title: tab.title.as_deref(),
-            settings: &settings,
-            added_dirs: &added_dirs,
-            mcp_config: mcp_config.as_deref(),
-        })
+        let command = claude::pty::launch_command_with_trust(
+            claude::pty::LaunchOptions {
+                provider_session_id: &provider_id,
+                resume,
+                fork_from: fork_from.as_deref(),
+                model: route_model.as_deref().unwrap_or(&tab.model),
+                effort: tab.effort.as_deref(),
+                permission_mode: &tab.permission_mode,
+                title: tab.title.as_deref(),
+                settings: &settings,
+                added_dirs: &added_dirs,
+                mcp_config: mcp_config.as_deref(),
+            },
+            claude::trust::is_trusted(&entry.cwd),
+        )
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
 
         // The CLI's first-run screens — onboarding's theme picker on a fresh
@@ -10730,6 +10909,7 @@ impl SessionManager {
     fn cancel_shared_prompt(&self, rt: &mut TabRuntime, seq: u64) {
         let owns_pending = if let Engine::Cli(cli) = &mut rt.engine {
             cli.echoed.retain(|echo| echo.seq != seq);
+            cli.held.retain(|&held_seq| held_seq != seq);
             if cli.awaiting_delivery == Some(seq) { cli.awaiting_delivery = None; true } else { false }
         } else { false };
         if owns_pending {

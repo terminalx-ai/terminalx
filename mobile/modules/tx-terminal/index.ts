@@ -14,6 +14,8 @@ export interface TxTerminalNativeModule {
   engine?: string;
   hardwareKeyRevision?: number;
   outputRevision?: number;
+  /** True only when the linked native view actually draws terminal glyphs (not a buffer-only stub). */
+  rendersGlyphs?: boolean;
 }
 
 export interface TxTerminalViewHandle {

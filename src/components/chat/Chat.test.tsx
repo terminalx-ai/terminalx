@@ -207,6 +207,22 @@ describe("chat scroll follow", () => {
     expect(latestShown()).toBe(false);
   });
 
+  it.each(["activity", "prompt"])("keeps following the chat while scrolling inside a long %s", (kind) => {
+    const { output } = setup(4);
+    const list = document.createElement("div");
+    list.dataset.chatScrollbox = kind;
+    Object.defineProperties(list, { clientHeight: { value: 380 }, scrollHeight: { value: 3500 } });
+    scroller.append(list);
+    list.scrollTop = 200;
+    fireEvent.wheel(list, { deltaY: -20 });
+    list.scrollTop = 0;
+    fireEvent.wheel(list, { deltaY: -20 });
+    output();
+    expect(distFromBottom()).toBe(0);
+    expect(latestShown()).toBe(false);
+    list.remove();
+  });
+
   it("keeps a small upward step inside the near-bottom zone through a render and resize", () => {
     const { output } = setup(4);
     wheel(-8);

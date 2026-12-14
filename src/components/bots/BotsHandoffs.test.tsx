@@ -133,6 +133,7 @@ describe("the Hand-offs page: the list of chains (PRO-540, 23.16)", () => {
     const chain = open[1];
     expect(within(chain).getAllByTestId("bot-avatar").map((avatar) => avatar.dataset.role)).toEqual(["cto", "chief-of-staff", "ux-designer", "qa-engineer"]);
     expect(within(chain).getByTestId("bots-handoffs-chain-state").textContent).toBe("Working");
+    expect(within(chain).getByTestId("bots-handoffs-chain-state").className).toContain("text-info");
     expect(within(chain).getByText("Offline mode: get the screens designed before any build work")).toBeTruthy();
     expect(within(chain).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^4 hand-offs · 3 deep · started (\d|yesterday)/);
     expect(within(closed[1]).getByTestId("bots-handoffs-chain-state").textContent).toBe("Answered");

@@ -7,14 +7,15 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { callTarget, compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
-import { basename, shortPath } from "@/lib/paths";
+import { compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { basename } from "@/lib/paths";
+import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
@@ -24,15 +25,12 @@ import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { ChatLink } from "./ChatLink";
-import { cleanShellCommandLabel, extractShellDescription, gitStep, humanizeStreamingTool, shellSummaryOf, ToolCallRow, ToolGroupRow, toolVerb } from "./ToolCallRow";
-import { humanizeToolSearchQuery } from "./tools/OneLineToolCards";
+import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { swarmMcpToolName } from "./tools/SwarmToolCards";
 import {
   extractTurnFocus,
   extractTurnSteps,
-  isFocusToolName,
-  isStepListToolName,
   RunningStepsBox,
   summarizeTurnSteps,
 } from "./RunningStepsBox";
@@ -42,6 +40,7 @@ import { usePrefs } from "@/lib/prefs";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { TurnChanges } from "./TurnChanges";
 import { DisclosureScope, useDisclosure, useSearchSection } from "./disclosures";
+import { ActivityList } from "./ActivityList";
 import { ChatMedia } from "./ChatMedia";
 import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { processingSignal } from "@/lib/statusSignals";
@@ -372,7 +371,7 @@ function TurnBody({
       }),
     [work, turnSteps, turnFocus, todoState.latestKey, progressState.latestKey],
   );
-  const hasActiveToolSpinner = hasVisibleRunningTool || !!effectiveStreamingTool;
+  const hasActiveTool = hasVisibleRunningTool || !!effectiveStreamingTool;
   const renderWorkItem = (w: WorkItem, compact = false) => {
     if (!isVisibleWorkItem(w)) return null;
     const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
@@ -415,7 +414,7 @@ function TurnBody({
     const { verb, preview } = humanizeStreamingTool(effectiveStreamingTool.toolName, rawPreview, effectiveStreamingTool.partialJson);
     const isShellStream = effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false;
     return (
-      <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-xs" data-testid="streaming-tool">
+      <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-control py-1 text-sm" data-testid="streaming-tool">
         <ProcessingMark state="working" tone="info" decorative className="size-3.5 shrink-0" />
         <span className="shrink-0 font-medium text-warning">{verb}</span>
         {preview && (
@@ -428,25 +427,16 @@ function TurnBody({
   })() : null;
 
   const renderTimelineSteps = (items: WorkItem[], trailingStreamTool?: ReactNode) => {
-    const visible = items.filter(isVisibleWorkItem);
+    // The timeline already groups consecutive activity. Unpack transcript
+    // shell groups here so each command is one disclosure below that heading.
+    const visible = items.filter(isVisibleWorkItem).flatMap<WorkItem>((item) =>
+      item.kind === "tool_group" && item.calls.every(isShell)
+        ? item.calls.map((call) => ({ kind: "tool" as const, key: call.callId || `seq-${call.seq}`, call }))
+        : [item],
+    );
     const segments = segmentTimelineWork(visible);
     const lastSeg = segments[segments.length - 1];
     const attachStreamToLastGroup = Boolean(trailingStreamTool && lastSeg?.kind === "activity_group");
-    // Pure shell command turns render their indented command rows directly without a redundant "Ran commands" sub-toggle.
-    const unwrapSingleShellGroup =
-      segments.length === 1 &&
-      segments[0].kind === "activity_group" &&
-      segments[0].items.every(isShellWorkItem) &&
-      (!effectiveStreamingTool || !trailingStreamTool || (effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false));
-    if (unwrapSingleShellGroup && segments[0].kind === "activity_group") {
-      const ordered = orderActivityGroupItems(segments[0].items);
-      return (
-        <>
-          {ordered.map((item) => renderWorkItem(item, true))}
-          {trailingStreamTool ?? null}
-        </>
-      );
-    }
     return (
       <>
         {segments.map((segment, index) => {
@@ -454,6 +444,10 @@ function TurnBody({
             return renderWorkItem(segment.item, true);
           }
           const withStream = attachStreamToLastGroup && index === segments.length - 1 ? effectiveStreamingTool : undefined;
+          const first = segment.items[0];
+          if (!withStream && segment.items.length === 1 && first.kind === "tool" && isShell(first.call)) {
+            return renderWorkItem(first, true);
+          }
           const ordered = orderActivityGroupItems(segment.items);
           const label = summarizeActivityGroup(ordered, withStream);
           const groupHasRunning =
@@ -482,14 +476,6 @@ function TurnBody({
     </div>
   ) : null;
 
-  const activeStepLabel = useMemo(
-    () => (turn.live && isActivelyProgressing ? liveActiveStepLabel(work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd) : null),
-    [turn.live, isActivelyProgressing, work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd],
-  );
-  const currentChecklistFocus = useMemo(() => {
-    const active = turnSteps?.items.find((step) => step.status === "in_progress");
-    return active ? (active.activeTitle ?? active.title) : null;
-  }, [turnSteps]);
   const hasActiveChecklistStep = useMemo(
     () => Boolean(turnSteps?.items.some((step) => step.status === "in_progress")),
     [turnSteps],
@@ -507,11 +493,7 @@ function TurnBody({
     () => (turn.live && isActivelyProgressing ? processingSignal(work.flatMap((w) => (w.kind === "tool" ? [w.call] : w.kind === "tool_group" ? w.calls : []))) : null),
     [turn.live, isActivelyProgressing, work],
   );
-  const liveHeaderLabel = liveProcessing?.label || effectiveFocus || activeStepLabel || currentChecklistFocus || "Working";
-  const isLiveRunningStep = Boolean(activeStepLabel || effectiveFocus || hasActiveChecklistStep);
-  const isLiveActivelyWorking =
-    isActivelyProgressing &&
-    (working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0 || hasActiveChecklistStep);
+  const isLiveActivelyWorking = turn.live && isActivelyProgressing;
   const isLiveThinkingOnly =
     !hasToolOrSubagentWork &&
     !effectiveStreamingTool &&
@@ -521,7 +503,9 @@ function TurnBody({
   const isLiveStepsDone =
     turn.live &&
     hasFoldableWork &&
-    !isLiveRunningStep &&
+    !(isActivelyProgressing && (hasRunningTool || effectiveStreamingTool)) &&
+    !effectiveFocus &&
+    !hasActiveChecklistStep &&
     !(isActivelyProgressing && working && hasIncompleteChecklistStep) &&
     !streamThinking.length &&
     (hasStreamingOrTrailingAnswer || !isActivelyProgressing || !working);
@@ -531,14 +515,10 @@ function TurnBody({
     () => (!turn.live && turnSteps ? summarizeTurnSteps(turnSteps.items) : null),
     [turn.live, turnSteps],
   );
-  const liveDoneSummary = useMemo(
-    () => (isLiveStepsDone ? summarizeLiveDoneSteps(liveInnerSteps, turn) : ""),
-    [isLiveStepsDone, liveInnerSteps, turn],
-  );
   const showWorkingLine =
-    working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveToolSpinner;
+    working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveTool;
   const runningStepsNode = turnSteps ? (
-    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} kind={turnSteps.kind} />
+    <RunningStepsBox steps={turnSteps.items} active={isLiveActivelyWorking} />
   ) : null;
 
   // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.
@@ -607,12 +587,7 @@ function TurnBody({
             className="mb-1.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg -mx-2 px-2 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
-            {isLiveStepsDone ? (
-              <>
-                <span className="min-w-0 truncate tabular-nums">{liveDoneSummary}</span>
-                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
-              </>
-            ) : isLiveActivelyWorking ? (
+            {isLiveActivelyWorking ? (
               isLiveThinkingOnly ? (
                 <>
                   <StatusPinwheel state="thinking" decorative />
@@ -625,7 +600,7 @@ function TurnBody({
                 <>
                   <StatusPinwheel state={liveProcessing ? "processing" : "working"} decorative />
                   <span className={cn("min-w-0 truncate", !expanded && "text-shimmer")}>
-                    {liveHeaderLabel}
+                    {liveProcessing?.label ?? "Working"}
                   </span>
                   <CompactElapsed since={workingSince} active={isActivelyProgressing} />
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
@@ -640,10 +615,15 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mt-1 mb-2.5 space-y-1.5" data-testid="turn-fold-body">
+              <ActivityList
+                className="mt-1 mb-2.5 min-w-0 space-y-1.5 pl-4 scroll-pt-8"
+                testId="turn-fold-body"
+                liveCount={isActivelyProgressing ? turn.toolCount : undefined}
+              >
+                {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
                 {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
                 {streamingThinkingNodes}
-              </div>
+              </ActivityList>
               {liveTrailing.map(row)}
             </>
           ) : (
@@ -664,30 +644,34 @@ function TurnBody({
             data-testid="turn-fold"
           >
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
+            <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
             {completedStepsSummary && (
               <span
-                className="inline-flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-faint"
+                className="inline-flex shrink-0 items-center gap-1.5 tabular-nums text-faint"
                 data-testid="turn-fold-steps-summary"
               >
-                <span aria-hidden> · </span>
-                <span className="inline-flex items-center gap-1">
-                  {completedStepsSummary.allDone ? (
-                    <CheckCircle2 className="size-3.5 shrink-0 text-faint" aria-hidden />
-                  ) : completedStepsSummary.failed > 0 ? (
-                    <CircleX className="size-3.5 shrink-0 text-destructive/75" aria-hidden />
-                  ) : (
-                    <Circle className="size-3.5 shrink-0 text-faint/80" aria-hidden />
-                  )}
-                  <span>{completedStepsSummary.label}</span>
-                </span>
+                {completedStepsSummary.failed > 0 ? (
+                  <CircleX className="size-3.5 text-destructive/75" aria-hidden />
+                ) : (
+                  <Circle className="size-3 text-faint" strokeWidth={3} aria-hidden />
+                )}
+                <span> {completedStepsSummary.label}</span>
               </span>
             )}
-            <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
           </button>
           {expanded ? (
             <>
-              <div className="mt-1 mb-3 space-y-1.5" data-testid="turn-fold-body">
-                {runningStepsNode}
+              <ActivityList className="mt-1 mb-3 min-w-0 space-y-1.5 pl-4 scroll-pt-8" testId="turn-fold-body">
+                {completedStepsSummary?.allDone && turnSteps ? (
+                  <ActivityGroupRow
+                    key={turnSteps.latestKey}
+                    name="completed-steps"
+                    label={`${turnSteps.items[turnSteps.items.length - 1].title} finished`}
+                    defaultOpen={false}
+                  >
+                    {runningStepsNode}
+                  </ActivityGroupRow>
+                ) : runningStepsNode}
                 {foldedSteps.length > 0 ? (
                   <div className="space-y-1.5">
                     {renderTimelineSteps(foldedSteps)}
@@ -695,7 +679,7 @@ function TurnBody({
                 ) : !runningStepsNode ? (
                   <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
                 ) : null}
-              </div>
+              </ActivityList>
               {trailingSteps.map(row)}
             </>
           ) : (
@@ -734,7 +718,7 @@ function TurnBody({
           <span className="text-shimmer">Working</span>
           <CompactElapsed since={workingSince} active={isActivelyProgressing} immediate />
         </div>
-      ) : working && !liveFoldable && hasActiveToolSpinner ? (
+      ) : working && !liveFoldable && hasActiveTool ? (
         <span role="status" className="sr-only" data-testid="working-live-status">Working</span>
       ) : null}
 
@@ -1247,8 +1231,9 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
       );
     case "subagent":
       return (
-        <div className="flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground">
-          <StatusPinwheel state={item.done ? "done" : "subagent"} label={item.done ? "Subagent done" : "Subagent running"} />
+        <div className="flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-sm text-muted-foreground">
+          <StatusPinwheel state={item.done ? "done" : "subagent"} decorative />
+          <span className="sr-only">{item.done ? "Subagent done" : "Subagent running"}</span>
           <span className={cn("min-w-0 truncate", !item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
         </div>
       );
@@ -1351,7 +1336,7 @@ export function QueuedCard({
         const swarmUserPrompt = parseSwarmUserPrompt(text);
         if (swarmUserPrompt) {
           return (
-            <div className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text">
+            <div data-chat-scrollbox="prompt" className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text scrollbar-visible">
               <span className="mr-1.5 font-medium text-foreground">swarm</span>
               <span {...section}><LinkedText text={swarmUserPrompt.goal} context={linkContext} /></span>
               {time}
@@ -1367,7 +1352,7 @@ export function QueuedCard({
           );
         }
         return (
-          <div className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text">
+          <div data-chat-scrollbox="prompt" className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text scrollbar-visible">
             <span {...section}><LinkedText text={text} context={linkContext} /></span>{time}
           </div>
         );
@@ -1744,25 +1729,27 @@ function ReaderMessage({
       ) : (
         <div
           className={cn(
-            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-[16px] border-[0.5px] bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] border-[0.5px] bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
             layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
             steered ? "border-info/40" : "border-hairline",
           )}
         >
-          {mediaNode}
-          {filesNode}
-          {authorNode}
-          <div {...(message.seq == null ? {} : section)} className={cn((message.replaced || message.withdrawn) && "text-muted-foreground")}>
-            {/* A pasted table reads as a table; every other line stays the plain text that was typed. Web links only, no
-                remote images: it is someone's paste, not the agent's reply. */}
-            {hasMarkdownTable(message.text)
-              ? splitMarkdownTables(message.text).map((part, i) =>
-                  part.table
-                    ? <div key={i} className="my-2 whitespace-normal"><Markdown text={part.text} streaming={false} linkContext={linkContext} webLinksOnly remoteImages={false} /></div>
-                    : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
-              : <LinkedText text={message.text} context={linkContext} mentions />}
+          <div data-chat-scrollbox="prompt" className="min-h-0 -mr-3 pr-3 scrollbar-visible">
+            {mediaNode}
+            {filesNode}
+            {authorNode}
+            <div {...(message.seq == null ? {} : section)} className={cn((message.replaced || message.withdrawn) && "text-muted-foreground")}>
+              {/* A pasted table reads as a table; every other line stays the plain text that was typed. Web links only, no
+                  remote images: it is someone's paste, not the agent's reply. */}
+              {hasMarkdownTable(message.text)
+                ? splitMarkdownTables(message.text).map((part, i) =>
+                    part.table
+                      ? <div key={i} className="my-2 whitespace-normal"><Markdown text={part.text} streaming={false} linkContext={linkContext} webLinksOnly remoteImages={false} /></div>
+                      : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
+                : <LinkedText text={message.text} context={linkContext} mentions />}
+            </div>
+            {deliveryNotes}
           </div>
-          {deliveryNotes}
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
@@ -1950,7 +1937,6 @@ export function segmentTimelineWork(items: WorkItem[]): TimelineSegment[] {
 }
 
 const EDIT_TOOL_NAMES = new Set(["Edit", "Write", "MultiEdit", "apply_patch", "NotebookEdit", "fileChange", "edit"]);
-const SHELL_TOOL_NAMES = new Set(["Bash", "shell", "BashOutput", "commandExecution", "exec_command", "execute"]);
 const EXPLORE_TOOL_NAMES = new Set([
   "Read",
   "read",
@@ -2023,7 +2009,7 @@ export function summarizeActivityGroup(items: WorkItem[], streamingTool?: Stream
       collectEditPaths(call, editedPaths);
       return;
     }
-    if (call.toolType === "shell" || SHELL_TOOL_NAMES.has(call.name)) {
+    if (isShell(call) || call.name === "BashOutput") {
       commandCount++;
       return;
     }
@@ -2097,138 +2083,38 @@ export function summarizeActivityGroup(items: WorkItem[], streamingTool?: Stream
   return joined.charAt(0).toUpperCase() + joined.slice(1);
 }
 
-function isShellWorkItem(item: WorkItem): boolean {
-  if (item.kind === "tool") {
-    return item.call.toolType === "shell" || SHELL_TOOL_NAMES.has(item.call.name);
-  }
-  if (item.kind === "tool_group") {
-    return item.calls.length > 0 && item.calls.every((call) => call.toolType === "shell" || SHELL_TOOL_NAMES.has(call.name));
-  }
-  return false;
-}
-
-/** Concise human-readable header label for an actively running tool call (e.g. "Running git pull"). */
-function runningToolStepLabel(call: ToolCall, cwd?: string): string {
-  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
-  if (call.name === "ToolSearch" || call.name === "tool_search") {
-    const query = typeof input.query === "string" ? input.query : "";
-    const { verb, target } = humanizeToolSearchQuery(query, false);
-    return target ? `${verb} ${target}` : verb;
-  }
-  const swarmTool = swarmMcpToolName(call.name);
-  if (swarmTool === "manage_swarm" || swarmTool === "swarm") {
-    const action = typeof input.action === "string" ? input.action.toLowerCase() : "";
-    const verbByAction: Record<string, string> = {
-      add: "Spawning worker",
-      kill: "Killing worker",
-      status: "Checking swarm status",
-      publish_overview: "Updating swarm overview",
-      model: "Switching swarm model",
-      title: "Titling swarm",
-    };
-    return verbByAction[action] ?? "Updating swarm";
-  }
-  if (call.name === "TodoWrite") return "Updating todo list";
-  if (isProgressUpdateTool(call.name)) {
-    const title = typeof input.title === "string" && input.title.trim() ? input.title.trim() : "";
-    return title || "Updating progress";
-  }
-  if (call.toolType === "shell" || SHELL_TOOL_NAMES.has(call.name)) {
-    const command = callTarget(call) ?? "";
-    const cleaned = cleanShellCommandLabel(command);
-    const described = extractShellDescription(call, command);
-    const git = !described ? gitStep(cleaned) : null;
-    if (git) {
-      if (git.kind === "push") {
-        const pushTarget = cleaned.replace(/^git\s+(?:-\S+\s+)*push\b(?:\s+-[a-zA-Z]+)*\s*/, "").trim() || "branch";
-        return `${git.running} ${pushTarget}`;
-      }
-      return git.running;
-    }
-    const summary = shellSummaryOf(call);
-    return summary ? `Running ${summary}` : "Running command";
-  }
-  const verb = toolVerb(call.name, false);
-  if (call.toolType === "search" && typeof input.pattern === "string" && input.pattern) {
-    return `${verb} "${input.pattern}"`;
-  }
-  const rawTarget = callTarget(call);
-  if (!rawTarget) return verb;
-  const target =
-    call.toolType === "file_read" || call.toolType === "file_edit" || call.toolType === "file_write"
-      ? shortPath(rawTarget, cwd)
-      : rawTarget;
-  return target ? `${verb} ${target}` : verb;
-}
-
-/** Label of the most recent active step while a turn is running, or null when no step is currently active. */
-function liveActiveStepLabel(
-  work: WorkItem[],
-  streamingTool: StreamBlock | undefined,
-  latestTodoKey: string | null,
-  latestProgressKey: string | null,
-  cwd?: string,
-): string | null {
-  if (streamingTool) {
-    const rawPreview = previewFromPartialJson(streamingTool.partialJson);
-    const { verb, preview } = humanizeStreamingTool(streamingTool.toolName, rawPreview, streamingTool.partialJson);
-    return preview ? `${verb} ${preview}` : verb;
-  }
-  for (let i = work.length - 1; i >= 0; i--) {
-    const w = work[i];
-    if (w.kind === "tool") {
-      if (isStepListToolName(w.call.name) || isFocusToolName(w.call.name)) continue;
-      if (w.call.name === "TodoWrite" && latestTodoKey && w.key !== latestTodoKey) continue;
-      if (isProgressUpdateTool(w.call.name) && latestProgressKey && w.key !== latestProgressKey) continue;
-      if (!w.call.result && !w.call.abandoned) return runningToolStepLabel(w.call, cwd);
-    } else if (w.kind === "tool_group") {
-      for (let j = w.calls.length - 1; j >= 0; j--) {
-        const call = w.calls[j];
-        if (!call.result && !call.abandoned) return runningToolStepLabel(call, cwd);
-      }
-    } else if (w.kind === "subagent" && !w.done) {
-      return w.label?.trim() || "Running subagent";
-    }
-  }
-  return null;
-}
-
-/** Calm summary for a live turn whose tool/command steps finished while the assistant reply streams (e.g. "Ran commands"). */
-function summarizeLiveDoneSteps(items: WorkItem[], turn: Turn): string {
-  const activity = items.filter(isActivityStep);
-  if (activity.length > 0) {
-    return summarizeActivityGroup(activity);
-  }
-  return summarize(turn);
-}
-
 function ActivityGroupRow({
   name,
   label,
   running = false,
+  defaultOpen = true,
   children,
 }: {
   name: string;
   label: string;
   running?: boolean;
+  defaultOpen?: boolean;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useDisclosure(name, true);
+  const [open, setOpen] = useDisclosure(name, defaultOpen);
   return (
     <div className="min-w-0" data-testid="activity-group">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        data-testid="activity-group-toggle"
-        className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-      >
-        {running && !open && <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />}
-        <span className="min-w-0 truncate">{label}</span>
-        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
-      </button>
+      <div className="sticky top-0 z-10 bg-chat">
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-busy={running}
+          data-testid="activity-group-toggle"
+          className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          {running && !open && <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />}
+          <span className="min-w-0 truncate">{label}</span>
+          <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+        </button>
+      </div>
       {open && (
-        <div className="ml-2 mt-1 space-y-1 border-l border-border-subtle/50 pl-2.5" data-testid="activity-group-body">
+        <div className="mt-1 min-w-0 space-y-1 pl-4" data-testid="activity-group-body">
           {children}
         </div>
       )}
@@ -2269,7 +2155,7 @@ function StreamingThinkingRow({
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <div className="mt-1 mb-2 pl-3 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text">
+        <div className="mt-1 mb-2 pl-4 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text">
           <LinkedText text={text.slice(-600)} context={linkContext} />
         </div>
       )}
@@ -2296,7 +2182,7 @@ function ReasoningRow({ name, text, durationMs, linkContext, compact = false }: 
           <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
         </button>
         {open && (
-          <div {...section} className="mt-1 mb-2 pl-3 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
+          <div {...section} className="mt-1 mb-2 pl-4 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
             <LinkedText text={text} context={linkContext} />
           </div>
         )}

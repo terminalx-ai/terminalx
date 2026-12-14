@@ -1,9 +1,10 @@
 /**
  * Favourite model slots (PRO-154): five places for an agent, model, effort
- * and mode. Slot 1 is the default for new chats. Until the slot editor of
- * PRO-219 lands, slots are filled from the current model or by equipping a
- * teammate's set, which replaces all five after a confirmation.
+ * and mode, shared between teammates. Equipping a teammate's set, after a
+ * confirmation, puts its models at the top of the Favourites list, so Slot 1
+ * is the default for new chats and the five carry the Alt+1–5 shortcuts.
  */
+import { asFavourite, normalizeFavourites, type Favourite } from "@/lib/favouriteList";
 import { getPrefs, setPrefs, type FavouriteSlot } from "@/lib/prefs";
 import { modelLabel } from "@/lib/models";
 
@@ -36,21 +37,37 @@ export function currentModelSlot(): FavouriteSlot | null {
   return { agent, model, effort: prefs.lastEffort[agent] ?? null, mode: prefs.lastMode || null, fast: false };
 }
 
+function toFavourite(slot: FavouriteSlot | null): Favourite | null {
+  return slot ? asFavourite({ provider: slot.agent, model: slot.model, effort: slot.effort, fast: slot.fast }) : null;
+}
+
+/** A set's models first, in slot order, then the favourites that were past the first five. */
+function favouritesWithSlots(slots: readonly (FavouriteSlot | null)[], current: readonly Favourite[]): Favourite[] {
+  const fromSlots = padSlots(slots).map(toFavourite).filter((fav): fav is Favourite => !!fav);
+  return normalizeFavourites([...fromSlots, ...current.slice(SLOT_COUNT)]);
+}
+
 /** Slot 1 is what new chats start with: its agent, model, effort and mode. */
 function applyDefault(slot: FavouriteSlot | null) {
   if (!slot) return;
   const prefs = getPrefs();
+  const nextEffort = { ...prefs.lastEffort };
+  if (slot.effort) nextEffort[slot.agent] = slot.effort;
+  else delete nextEffort[slot.agent];
   setPrefs({
     lastAgent: slot.agent,
+    lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [slot.agent]: slot.model },
-    lastEffort: slot.effort ? { ...prefs.lastEffort, [slot.agent]: slot.effort } : prefs.lastEffort,
+    lastEffort: nextEffort,
     ...(slot.mode ? { lastMode: slot.mode } : {}),
   });
 }
 
 export interface EquipUndo {
   slots: (FavouriteSlot | null)[];
+  favourites: Favourite[];
   lastAgent: string;
+  lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
   lastMode: string;
@@ -59,21 +76,47 @@ export interface EquipUndo {
 /** Replace all five slots with a teammate's; what to restore if the person undoes it. */
 export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo {
   const prefs = getPrefs();
-  const undo: EquipUndo = { slots: mySlots(), lastAgent: prefs.lastAgent, lastModel: prefs.lastModel, lastEffort: prefs.lastEffort, lastMode: prefs.lastMode };
+  const undo: EquipUndo = {
+    slots: mySlots(),
+    favourites: [...prefs.favourites],
+    lastAgent: prefs.lastAgent,
+    lastAgentChosen: prefs.lastAgentChosen,
+    lastModel: prefs.lastModel,
+    lastEffort: prefs.lastEffort,
+    lastMode: prefs.lastMode,
+  };
   const next = padSlots(slots);
-  setPrefs({ favouriteSlots: next });
+  setPrefs({ favouriteSlots: next, favourites: favouritesWithSlots(next, prefs.favourites) });
   applyDefault(next[0] ?? null);
   return undo;
 }
 
 export function undoEquip(undo: EquipUndo) {
-  setPrefs({ favouriteSlots: undo.slots, lastAgent: undo.lastAgent, lastModel: undo.lastModel, lastEffort: undo.lastEffort, lastMode: undo.lastMode });
+  setPrefs({
+    favouriteSlots: undo.slots,
+    favourites: undo.favourites,
+    lastAgent: undo.lastAgent,
+    lastAgentChosen: undo.lastAgentChosen,
+    lastModel: undo.lastModel,
+    lastEffort: undo.lastEffort,
+    lastMode: undo.lastMode,
+  });
 }
 
 export function setSlot(index: number, slot: FavouriteSlot | null) {
+  if (index < 0 || index >= SLOT_COUNT) return;
   const next = mySlots();
   next[index] = slot;
-  setPrefs({ favouriteSlots: next });
+  // Only the favourite at this place changes; an empty slot takes its favourite out of the list.
+  const favourites = [...getPrefs().favourites];
+  const fav = toFavourite(slot);
+  if (index < favourites.length) {
+    if (fav) favourites[index] = fav;
+    else favourites.splice(index, 1);
+  } else if (fav) {
+    favourites.push(fav);
+  }
+  setPrefs({ favouriteSlots: next, favourites: normalizeFavourites(favourites) });
   if (index === 0) applyDefault(slot);
 }
 

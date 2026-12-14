@@ -7,7 +7,7 @@ import { ChatLink } from "./ChatLink";
 
 /** Keep syntax colours while making URLs clickable even when the highlighter
  * splits a URL across several tokens. Copy still uses the raw code. */
-export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugin, context }: { code: string; language: string; mode: string; plugin: CodeHighlighterPlugin; context?: ChatLinkContext }) {
+export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugin, context, inline = false }: { inline?: boolean; code: string; language: string; mode: string; plugin: CodeHighlighterPlugin; context?: ChatLinkContext }) {
   const [highlight, setHighlight] = useState<{ code: string; language: string; result: HighlightResult } | null>(null);
   const trimmedCode = useMemo(() => code.replace(/\n+$/, ""), [code]);
   useEffect(() => {
@@ -53,6 +53,7 @@ export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugi
     }),
     [lines, lineLinkParts, mode, context],
   );
+  if (inline) return <>{renderedLines}</>;
   return <CodeBlockContainer language={language}>
     <div className="flex items-center justify-between"><CodeBlockHeader language={language} /><div className="flex gap-1 pr-2"><CodeBlockCopyButton code={code} /></div></div>
     <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed select-text"><code>{renderedLines}</code></pre>

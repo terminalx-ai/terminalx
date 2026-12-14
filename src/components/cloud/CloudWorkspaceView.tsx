@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Cloud, FolderTree, GitBranch, Globe, Plus, TerminalSquare, UserPlus, X } from "@/icons";
+import { Bot, Cloud, FolderTree, GitBranch, Globe, Monitor, Plus, TerminalSquare, UserPlus, X } from "@/icons";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { TerminalView, createTerminal } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { CloudTerminalPane } from "./CloudTerminalPane";
 import { CloudFilesView } from "./CloudFiles";
 import { CloudGitView } from "./CloudGit";
 import { CloudPortsView } from "./CloudPorts";
+import { CloudDesktopPane } from "./CloudDesktopPane";
 import { NotSharedNotice, ParticipantsBar } from "./CloudCollab";
 import { CloudShareDialog } from "./CloudShareDialog";
 import { ensureCloudSyncReady } from "@/lib/cloudMirror";
@@ -28,6 +29,8 @@ import { closeTerminal, openTerminal, useTerminals } from "@/lib/terminal";
 import { canTypeInTerminals, mayUsePreviews, sharingKnown, effectiveYou, notShared, presenceTab, rememberYou, startCollab, useCollab } from "@/lib/cloudCollab";
 import { rememberPeople } from "@/lib/cloudPeople";
 import { getCloudAgents } from "@/lib/cloudAgents";
+import { useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { reconnectCloudWorkspace } from "@/lib/cloudConnections";
 import { useTheme } from "@/lib/theme";
 import { cloudProviderName } from "@/lib/cloudSession";
 import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
@@ -80,7 +83,7 @@ export function ExecutionLocation({ provider, name }: { provider: string | null;
   );
 }
 
-type View = { kind: "terminal" } | { kind: "agent" } | { kind: "files" } | { kind: "git" } | { kind: "ports" };
+type View = { kind: "terminal" } | { kind: "agent" } | { kind: "files" } | { kind: "git" } | { kind: "ports" } | { kind: "desktop" };
 
 type WorkspaceViewProps = {
   opened: OpenedWorkspace;
@@ -138,6 +141,8 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   if (view.kind === "files" && !filesShown) setFilesShown(true);
   const [gitShown, setGitShown] = useState(false);
   if (view.kind === "git" && !gitShown) setGitShown(true);
+  const [desktopShown, setDesktopShown] = useState(false);
+  if (view.kind === "desktop" && !desktopShown) setDesktopShown(true);
   const [error, setError] = useState<string | null>(null);
   const { resolvedMode } = useTheme();
   const mode = useRef(resolvedMode);
@@ -159,6 +164,8 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   }, [portsOffered]);
   const [sharing, setSharing] = useState(false);
   const cloudTarget = connection.target.kind === "cloud" ? connection.target : null;
+  const desktopOffered = Boolean(cloudTarget && !opened.machine);
+  const desktopAgent = useCloudDesktopAgent(desktopOffered ? rpcClient : null, desktopOffered ? key : null);
 
   const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}` : null;
 
@@ -424,6 +431,17 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             <Globe className="size-3.5" /> Ports
           </Button>
         )}
+        {desktopOffered && (
+          <Button
+            size="sm"
+            role="tab"
+            aria-selected={view.kind === "desktop"}
+            variant={view.kind === "desktop" ? "secondary" : "ghost"}
+            onClick={() => setView({ kind: "desktop" })}
+          >
+            <Monitor className="size-3.5" /> Desktop
+          </Button>
+        )}
         </div>
         {(cloudTarget || collab.available) && (
           <div className="flex shrink-0 items-center gap-1.5" data-testid="cloud-collab-bar">
@@ -522,6 +540,24 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       {view.kind === "ports" && portsOffered && (
         <div className="flex min-h-0 flex-1 flex-col">
           <CloudPortsView workspaceKey={key} cloudTarget={cloudTarget} client={client} unifiedClient={unified.client} state={state} connectionId={connection.connectionId?.() ?? null} mayOpen={mayControl} active />
+        </div>
+      )}
+      {/* Mounted on demand when first opened, then kept alive across view switches. */}
+      {desktopOffered && desktopShown && (
+        <div className={view.kind === "desktop" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          <CloudDesktopPane
+            key={`${key}:${mayControl}`}
+            client={rpcClient}
+            asleep={opened.workspaceState === "suspended"}
+            control={mayControl}
+            visible={view.kind === "desktop"}
+            workspaceName={opened.name}
+            agent={desktopAgent?.driving ?? null}
+            onReconnect={() => {
+              if (cloudTarget) reconnectCloudWorkspace({ orgId: cloudTarget.organizationId, workspaceId: cloudTarget.workspaceId });
+              else void unified.reconnect();
+            }}
+          />
         </div>
       )}
     </div>

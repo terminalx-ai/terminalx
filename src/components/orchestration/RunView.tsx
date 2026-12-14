@@ -1431,7 +1431,6 @@ function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabl
   const models = useModels(piece.agent);
   const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.menu.picker.setQuery(""); } });
   const current = modelForTab(models, piece.model);
-  const listed = models.some((model) => model.id === piece.model);
   const efforts = effortChoices(current, piece.effort);
   // The empty choice is "not named by the plan": the piece's kind decides, and it shows what that came to.
   const byKind = piece.kind ? `by kind: ${piece.kind}` : "by kind";

@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { ChevronDown, ChevronRight, CircleAlert, Clock3, Monitor, Sparkles, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
-import { useSessionAgent } from "@/lib/useSessionAgent";
+import { defaultLaunchForAgent, launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Switch } from "@/components/ui/controls";
@@ -38,7 +38,9 @@ import {
 } from "@/lib/automationSchedule";
 import promptTokens from "@/lib/automationPromptTokens.json";
 import { createAutomation, updateAutomation } from "@/lib/automations";
-import { confirmInApp } from "@/lib/confirm";
+import { deleteAutomationDraft, saveAutomationDraft, type AutomationDraft } from "@/lib/automationDrafts";
+import { chooseInApp, confirmInApp } from "@/lib/confirm";
+import { showError } from "@/lib/errorToasts";
 import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, modeLabel, useModels } from "@/lib/models";
 import { usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
@@ -249,6 +251,7 @@ function initialInput(
   model: string,
   prefill?: AutomationEditorPrefill,
   duplicateFrom?: Automation | null,
+  draft?: AutomationDraft | null,
 ): AutomationInput {
   const source = automation ?? duplicateFrom ?? null;
   if (source) {
@@ -274,6 +277,14 @@ function initialInput(
       issueTrigger: source.issueTrigger ?? null,
       eventTrigger: source.eventTrigger ?? null,
       pipeline: source.pipeline,
+    };
+  }
+  if (draft) {
+    return {
+      ...draft.input,
+      projectPath: draft.input.projectPath || projectPath,
+      harness: draft.input.harness || harness,
+      model: draft.input.model || model,
     };
   }
   return {
@@ -315,20 +326,26 @@ export function AutomationEditor({
   open,
   automation,
   duplicateFrom = null,
+  draft = null,
   prefill,
   presentation = "modal",
   onOpenChange,
   onSaved,
+  onDraftSaved,
+  onDraftDeleted,
   backLabel = "Automations",
 }: {
   open: boolean;
   automation: Automation | null;
   duplicateFrom?: Automation | null;
+  draft?: AutomationDraft | null;
   prefill?: AutomationEditorPrefill;
   /** "inline" renders a calm full-pane canvas inside AutomationsView; "modal" preserves Dialog framing (e.g. from IssuesView). */
   presentation?: "inline" | "modal";
   onOpenChange: (open: boolean) => void;
   onSaved: (automation: Automation) => void;
+  onDraftSaved?: (draft: AutomationDraft) => void;
+  onDraftDeleted?: (draftId: string) => void;
   backLabel?: string;
 }) {
   const store = useSessionStore();
@@ -336,17 +353,19 @@ export function AutomationEditor({
   const formId = useId();
   const promptId = useId();
   const firstProject = store.projects.find((project) => project.path === prefs.lastProject) ?? store.projects[0] ?? null;
-  const firstHarness = store.harnesses.find((harness) => harness.id === prefs.lastAgent && harness.available) ?? store.harnesses.find((harness) => harness.available) ?? null;
+  const launch = launchDefaults(prefs);
+  const firstHarness = store.harnesses.find((harness) => harness.id === launch.harness && harness.available) ?? store.harnesses.find((harness) => harness.available) ?? null;
   const allModels = useModels();
+  const preferredModel = firstHarness ? defaultLaunchForAgent(firstHarness.id, prefs).model : "";
   const defaultModel = firstHarness
-    ? (allModels.find((model) => model.harness === firstHarness.id && model.id === prefs.lastModel[firstHarness.id])?.id ?? allModels.find((model) => model.harness === firstHarness.id && model.isDefault)?.id ?? "")
+    ? (allModels.find((model) => model.harness === firstHarness.id && model.id === preferredModel)?.id ?? allModels.find((model) => model.harness === firstHarness.id && model.isDefault)?.id ?? "")
     : "";
-  const [input, setInput] = useState(() => initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom));
+  const [input, setInput] = useState(() => initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom, draft));
   const [cadenceMode, setCadenceMode] = useState<CadenceChoice>(() => initialCadenceFor(input.schedule));
   const [onceDate, setOnceDate] = useState(() => initialOnceParts(input.schedule).date);
   const [onceTime, setOnceTime] = useState(() => initialOnceParts(input.schedule).time);
   const [timeoutText, setTimeoutText] = useState(() => (input.runTimeoutMinutes != null ? String(input.runTimeoutMinutes) : ""));
-  const [moreOpen, setMoreOpen] = useState(() => Boolean((automation ?? duplicateFrom)?.precheck || (automation ?? duplicateFrom)?.baseRef || ((automation ?? duplicateFrom)?.missedRunGraceMinutes ?? 60) !== 60 || (automation ?? duplicateFrom)?.runTimeoutMinutes != null));
+  const [moreOpen, setMoreOpen] = useState(() => Boolean((automation ?? duplicateFrom ?? draft?.input)?.precheck || (automation ?? duplicateFrom ?? draft?.input)?.baseRef || ((automation ?? duplicateFrom ?? draft?.input)?.missedRunGraceMinutes ?? 60) !== 60 || (automation ?? duplicateFrom ?? draft?.input)?.runTimeoutMinutes != null));
   const [startsText, setStartsText] = useState(() => toLocalDateTimeValue(input.schedule.dtstart));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -364,7 +383,7 @@ export function AutomationEditor({
 
   useEffect(() => {
     if (open) {
-      const fresh = initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom);
+      const fresh = initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom, draft);
       const parts = initialOnceParts(fresh.schedule);
       setInput(fresh);
       setCadenceMode(initialCadenceFor(fresh.schedule));
@@ -380,7 +399,7 @@ export function AutomationEditor({
       setError(null);
     }
     // Refreshing the model catalog must not reset an in-progress edit.
-  }, [open, automation, duplicateFrom, prefill]);
+  }, [open, automation, duplicateFrom, draft, prefill]);
 
   useEffect(() => {
     // Projects may arrive after the editor opens (e.g., before session boot completes).
@@ -631,6 +650,16 @@ export function AutomationEditor({
   const canSave = validationIssues.length === 0;
   const isDirty = userEditedRef.current && JSON.stringify(input) !== baselineRef.current;
 
+  const saveDraft = () => {
+    if (saving || automation) return;
+    const current = { ...input, pipeline: pipelineLaunch.value, model: selection.modelId, effort: selection.effort };
+    const savedDraft = saveAutomationDraft(current, draft?.id ?? null);
+    userEditedRef.current = false;
+    baselineRef.current = JSON.stringify(input);
+    onDraftSaved?.(savedDraft);
+    onOpenChange(false);
+  };
+
   const requestClose = async () => {
     if (saving) return;
     if (!isDirty) {
@@ -640,13 +669,30 @@ export function AutomationEditor({
     if (confirmingCloseRef.current) return;
     confirmingCloseRef.current = true;
     try {
-      const discard = await confirmInApp({
-        title: "Discard unsaved changes?",
-        body: "Your edits to this automation have not been saved yet.",
-        action: "Discard",
-        destructive: true,
-      });
-      if (discard) onOpenChange(false);
+      if (!automation) {
+        const answer = await chooseInApp({
+          title: "Save changes as a draft?",
+          body: "Your edits to this automation have not been saved yet.",
+          cancel: "Keep editing",
+          alternative: "Save as draft",
+          action: "Discard",
+          destructive: true,
+        });
+        if (answer === "alternative") {
+          saveDraft();
+        } else if (answer === "action") {
+          onOpenChange(false);
+        }
+      } else {
+        const discard = await confirmInApp({
+          title: "Discard unsaved changes?",
+          body: "Your edits to this automation have not been saved yet.",
+          cancel: "Keep editing",
+          action: "Discard",
+          destructive: true,
+        });
+        if (discard) onOpenChange(false);
+      }
     } finally {
       confirmingCloseRef.current = false;
     }
@@ -686,12 +732,18 @@ export function AutomationEditor({
     try {
       const validated = { ...input, pipeline: pipelineLaunch.value, model: selection.modelId, effort: selection.effort };
       const saved = automation ? await updateAutomation(automation.id, validated) : await createAutomation(validated);
+      if (!automation && draft) {
+        deleteAutomationDraft(draft.id);
+        onDraftDeleted?.(draft.id);
+      }
       userEditedRef.current = false;
       baselineRef.current = JSON.stringify(input);
       onSaved(saved);
       onOpenChange(false);
     } catch (cause) {
-      setError(errorMessage(cause));
+      const message = errorMessage(cause);
+      setError(message);
+      showError(automation ? "Save automation" : "Create automation", cause);
     } finally {
       setSaving(false);
     }
@@ -775,14 +827,34 @@ export function AutomationEditor({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="secondary" size="default" className="rounded-full px-4" onClick={() => void requestClose()}>
+          <Button type="button" variant="secondary" size="default" className="rounded-full px-4" onClick={() => void requestClose()}>
             Cancel
           </Button>
+          {!automation && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="default"
+              className="rounded-full px-3.5"
+              disabled={saving}
+              data-testid="automation-save-draft"
+              onClick={saveDraft}
+            >
+              Save draft
+            </Button>
+          )}
           <Button type="submit" variant="accent" size="default" className="rounded-full px-4" disabled={!canSave || saving}>
             {saving ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Saving…</> : submitLabel}
           </Button>
         </div>
       </div>
+
+      {error && (
+        <div role="alert" data-testid="automation-editor-error" className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+        </div>
+      )}
 
       {/* Row 2: Compact context pill dropdowns (Computer/Project + Agent/Model/Effort/Mode) */}
       <div className="mt-4 flex flex-wrap items-center gap-2 [&>button]:h-8 [&>button]:rounded-xl [&>button]:border [&>button]:border-hairline [&>button]:bg-card/80 [&>button]:shadow-none [&>button]:hover:border-hairline-strong [&>button]:hover:bg-surface-hover">
@@ -1412,13 +1484,6 @@ export function AutomationEditor({
           <span data-testid="automation-validation-hint" className="truncate">
             {!canSave && validationIssues[0] ? validationIssues[0] : "Press ⌘/Ctrl+Enter to save"}
           </span>
-        </div>
-      )}
-
-      {error && (
-        <div role="alert" className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 break-words">{error}</span>
         </div>
       )}
     </div>

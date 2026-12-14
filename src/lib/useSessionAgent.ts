@@ -7,6 +7,7 @@ import { getPrefs, setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { tabAccount, type ModelInfo } from "@/lib/api";
 import { agentAccounts, resolveAccount, showsAccounts, switchesIn, takesAccounts, type AgentAccount, type AgentAccounts, type LaunchAccountChoice } from "@/lib/agentAccounts";
 import { useStatus } from "@/lib/status";
+import { effectiveDefaultSlot } from "@/lib/modelDefaultsSync";
 import type { HarnessInfo, TabEntry } from "@/types/session";
 import { startingAgent, type AgentReadinessMap } from "@/lib/agentReadiness";
 
@@ -40,8 +41,40 @@ export interface ControlledLaunch {
   bypassWarning?: boolean;
 }
 
+/** The preferences a new tab's starting model is read from. */
+export interface LaunchDefaultsPrefs {
+  lastModel: Record<string, string>;
+  lastEffort: Record<string, string | null>;
+  favourites?: Prefs["favourites"];
+  favouriteSlots?: Prefs["favouriteSlots"];
+}
+
+/** What a new tab for `harness` starts with: the first favourite if it targets `harness`, else the remembered choice for `harness`. */
+export function defaultLaunchForAgent(
+  harness: string,
+  prefs: LaunchDefaultsPrefs = getPrefs(),
+): { model: string; effort: string | null } {
+  const slot = effectiveDefaultSlot(prefs);
+  if (slot && slot.agent === harness) {
+    return { model: slot.model, effort: slot.effort ?? null };
+  }
+  return {
+    model: prefs.lastModel[harness] ?? "",
+    effort: prefs.lastEffort[harness] ?? null,
+  };
+}
+
 /** What New Session would launch with now: where a controlled form starts. */
 export function launchDefaults(prefs: Prefs = getPrefs()): LaunchSettings {
+  const slot = effectiveDefaultSlot(prefs);
+  if (slot) {
+    return {
+      harness: slot.agent,
+      model: slot.model,
+      effort: slot.effort ?? null,
+      permissionMode: prefs.lastMode,
+    };
+  }
   return {
     harness: prefs.lastAgent,
     model: prefs.lastModel[prefs.lastAgent] ?? "",
@@ -192,15 +225,20 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
   const [pickedAgent, setPickedAgent] = useState<string | null>(null);
   // An account picked here, per agent: a choice for this start, never saved (the defaults are Settings').
   const [pickedAccount, setPickedAccount] = useState<Record<string, string>>({});
-  // A model picked in this form, per agent. On a list that is only this
-  // computer's (`foreign`), a pinned version nobody picked here, such as the
-  // saved one, is not sent: the machine runs its own default (#1580).
+  // A model or effort picked in this form, per agent. On a list that is only
+  // this computer's (`foreign`), a pinned version nobody picked here, such as
+  // the saved one, is not sent: the machine runs its own default (#1580).
   const [pickedModel, setPickedModel] = useState<Record<string, string>>({});
+  const [pickedEffort, setPickedEffort] = useState<Record<string, string>>({});
   // The bypass confirmation answers later: it must change the value as it is then.
   const latest = useRef(controlled);
   latest.current = controlled;
   const chosen = controlled?.value;
-  const preferred = harnesses.find((h) => h.id === (chosen ? chosen.harness : prefs.lastAgent));
+  // The first favourite (else an equipped set's first slot) is the default for
+  // new chats until the user overrides it in this form.
+  const defaultSlot = !chosen ? effectiveDefaultSlot(prefs) : null;
+  const savedAgent = chosen ? chosen.harness : (pickedAgent ?? defaultSlot?.agent ?? prefs.lastAgent);
+  const preferred = harnesses.find((h) => h.id === savedAgent);
   // A cloud or controlled form owns its choice. For a local start, a missing
   // default should not hide the agent that is already installed. Derive this
   // without replacing the saved provider/model preferences during discovery.
@@ -208,22 +246,31 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
   const eligible = (state: "ready" | "unknown") => harnesses.filter((h) => h.available && readiness?.[h.id]?.state === state);
   const ready = localDefaults ? eligible("ready") : [];
   const unknown = localDefaults ? eligible("unknown") : [];
-  // Known logins win over an unknown probe, including a saved unknown agent: `startingAgent` is the rule.
+  // Known logins win over an unchosen unknown probe, while an explicitly chosen
+  // agent (or the first favourite, or an agent without a login probe) is preserved.
   const harness = localDefaults
-    ? startingAgent(harnesses, readiness, prefs.lastAgent, pickedAgent)
+    ? startingAgent(harnesses, readiness, savedAgent, pickedAgent, !!defaultSlot || prefs.lastAgentChosen)
     : (!chosen && here && !preferred?.available ? harnesses.find((h) => h.available) : preferred) ?? preferred ?? harnesses[0] ?? null;
   const catalog = useModels(controlled?.preserveUnavailableModel ? undefined : harness?.id);
   const listed = controlled?.preserveUnavailableModel ? catalog.filter((m) => m.harness === harness?.id) : catalog;
   const picker = usePickerModels(listed, !here, modelClient, harness?.id);
   const models = harness ? picker.models : [];
-  const savedModel = harness ? (chosen ? chosen.model : prefs.lastModel[harness.id]) : undefined;
+  const pickedModelForHarness = harness ? pickedModel[harness.id] : undefined;
+  const slotModelForHarness = harness && defaultSlot?.agent === harness.id ? defaultSlot.model : undefined;
+  const savedModel = harness
+    ? (chosen ? chosen.model : (pickedModelForHarness ?? slotModelForHarness ?? prefs.lastModel[harness.id]))
+    : undefined;
   // A retired model, another provider's id, or a local pin unavailable in the
   // cloud must never reach the launch payload. Keep prefs intact while loading.
   const unavailableModel = controlled?.preserveUnavailableModel && savedModel && !models.some((m) => m.id === savedModel) ? savedModel : null;
   const offered = unavailableModel ? null : models.find((m) => m.id === savedModel) ?? models.find((m) => m.isDefault) ?? models[0] ?? null;
   const agentDefault = !!offered && picker.foreign && !offered.alias && pickedModel[harness?.id ?? ""] !== offered.id;
   const model = agentDefault ? null : offered;
-  const savedEffort = harness ? (chosen ? chosen.effort : prefs.lastEffort[harness.id]) : undefined;
+  const pickedEffortForHarness = harness ? pickedEffort[harness.id] : undefined;
+  const usesSlotEffort = !!harness && defaultSlot?.agent === harness.id && (!pickedModelForHarness || pickedModelForHarness === defaultSlot.model);
+  const savedEffort = harness
+    ? (chosen ? chosen.effort : (pickedEffortForHarness ?? (usesSlotEffort ? (defaultSlot.effort ?? null) : prefs.lastEffort[harness.id])))
+    : undefined;
   const effort = savedEffort && model?.efforts.includes(savedEffort)
     ? savedEffort
     : controlled?.allowDefaultEffort ? null
@@ -288,17 +335,18 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
       if (!controlled) {
         if (localDefaults && ![...ready, ...unknown].some((h) => h.id === id)) return;
         setPickedAgent(id);
-        setPrefs({ lastAgent: id });
+        setPrefs({ lastAgent: id, lastAgentChosen: true });
       }
       // Another agent starts on its own saved model and effort, as it would on New Session.
       else if (id !== harness?.id) {
+        const defaults = defaultLaunchForAgent(id, prefs);
         if (!controlled.preserveUnavailableModel) {
-          change({ harness: id, model: prefs.lastModel[id] ?? "", effort: prefs.lastEffort[id] ?? null, account: undefined });
+          change({ harness: id, model: defaults.model, effort: defaults.effort, account: undefined });
           return;
         }
         const available = catalog.filter((m) => m.harness === id);
-        const next = available.find((m) => m.id === prefs.lastModel[id]) ?? available.find((m) => m.isDefault) ?? available[0];
-        const saved = prefs.lastEffort[id];
+        const next = available.find((m) => m.id === defaults.model) ?? available.find((m) => m.isDefault) ?? available[0];
+        const saved = defaults.effort;
         change({ harness: id, model: next?.id ?? "", effort: saved && next?.efforts.includes(saved) ? saved : null, account: undefined });
       }
     },
@@ -312,8 +360,11 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
       if (localDefaults && ![...ready, ...unknown].some((h) => h.id === id)) return;
       setPickedAgent(id);
       setPickedModel((picked) => ({ ...picked, [id]: target.model }));
+      const targetEffort = target.effort;
+      if (targetEffort) setPickedEffort((picked) => ({ ...picked, [id]: targetEffort }));
       setPrefs({
         lastAgent: id,
+        lastAgentChosen: true,
         lastModel: { ...prefs.lastModel, [id]: target.model },
         ...(target.effort ? { lastEffort: { ...prefs.lastEffort, [id]: target.effort } } : {}),
       });
@@ -332,7 +383,10 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
         return;
       }
       if (!harness || !model?.efforts.includes(value)) return;
-      if (!controlled) setPrefs({ lastEffort: { ...prefs.lastEffort, [harness.id]: value } });
+      if (!controlled) {
+        setPickedEffort((picked) => ({ ...picked, [harness.id]: value }));
+        setPrefs({ lastEffort: { ...prefs.lastEffort, [harness.id]: value } });
+      }
       else change({ effort: value });
     },
     // Bypass is confirmed once unless the controlled surface supplies its own warning.

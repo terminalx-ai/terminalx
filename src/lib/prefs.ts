@@ -206,6 +206,8 @@ export interface Prefs {
   followUps: "now" | "hold";
   lastProject: string | null;
   lastAgent: string;
+  /** True once the user explicitly chose an agent (or configured Slot 1), distinguishing it from the built-in `"claude"` fallback. */
+  lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
   /** The one Favourites list (P7): provider, model, effort and Claude Fast mode. The first five carry Alt+1–5. */
@@ -401,6 +403,7 @@ const DEFAULTS: Prefs = {
   followUps: "now",
   lastProject: null,
   lastAgent: "claude",
+  lastAgentChosen: false,
   lastModel: {},
   lastEffort: {},
   favourites: [],
@@ -634,6 +637,9 @@ function load(legacyOnly = false): Prefs {
       prefs.favourites = normalizeFavourites(prefs.favourites);
     }
     delete (prefs as Record<string, unknown>).favouriteModelSlots;
+    prefs.lastAgentChosen = typeof parsed.lastAgentChosen === "boolean"
+      ? parsed.lastAgentChosen
+      : prefs.lastAgent !== DEFAULTS.lastAgent;
     const rawReview = prefs.reviewModel as unknown;
     prefs.reviewModel =
       rawReview && typeof rawReview === "object" && !Array.isArray(rawReview)

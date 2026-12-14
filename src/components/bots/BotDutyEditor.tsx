@@ -27,15 +27,15 @@ const WAKE_GROUPS: { value: WakeGroup; label: string }[] = [
   { value: "watch", label: "Wait until" },
 ];
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
+const INPUT = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 text-xs outline-none ring-offset-background focus:border-ring focus:ring-2 focus:ring-ring/30";
 const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
 const DAYS = [["MO", "Monday"], ["TU", "Tuesday"], ["WE", "Wednesday"], ["TH", "Thursday"], ["FR", "Friday"], ["SA", "Saturday"], ["SU", "Sunday"]];
 
 /**
- * Add or change a duty that wakes on a schedule (PRO-471) or an event (PRO-472): GitHub, Linear, another bot, or a
+ * Add or change a duty that wakes on a schedule (PRO-471) or an event (PRO-472): GitHub, Linear, Slack, another bot, or a
  * change it waits for. `start` is the tile it was opened from. Its agent, model, access and folder are its bot's, so the
  * editor asks only what the duty does: its name, when it wakes, its first check, what the bot looks at, and where the
- * result goes. Slack, Telegram and a pull request are shown, switched off, until their tickets land.
+ * result goes (TerminalX, its lead, Slack, Telegram, or the pull request).
  */
 export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedule", onClose }: {
   bot: Bot;
@@ -198,7 +198,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
             value={input.prompt}
             onChange={(event) => patch({ prompt: event.target.value })}
             rows={5}
-            className="w-full resize-y rounded-lg bg-well px-3 py-2 text-xs leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
+            className="w-full resize-y rounded-lg border border-hairline bg-background px-3 py-2 text-xs leading-relaxed outline-none focus:border-ring focus:ring-2 focus:ring-ring/30"
             placeholder="Say which jobs are slow and why. Say nothing new when nothing changed."
           />
         </label>}
@@ -233,7 +233,13 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
           <span className="text-2xs text-faint">
             {input.reportsTo === "lead"
               ? "A note in its lead's home chat. Nothing reaches your notifications unless it is urgent."
-              : "A note in its home chat and a notification. In quiet hours only urgent ones notify."}
+              : input.reportsTo === "slack"
+                ? "Posts to a linked Slack channel or direct chat, plus a note in its home chat."
+                : input.reportsTo === "telegram"
+                  ? "Sends to a linked Telegram chat, plus a note in its home chat."
+                  : input.reportsTo === "pullRequest"
+                    ? "Comments on the pull request when relevant, plus a note in its home chat."
+                    : "A note in its home chat and a notification. In quiet hours only urgent ones notify."}
           </span>
         </div>}
 

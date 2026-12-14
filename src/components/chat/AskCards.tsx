@@ -402,7 +402,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
         {options.filter(({ option }) => option.kind !== "deny").map(({ option: o, primary }) => {
           const button = render({ option: o, primary });
           // "Open Desktop tab" sits between Deny and the answer.
-          return primary ? [<Button key="open-desktop" size="sm" variant="outline" onClick={openCloudDesktop}><Monitor /> Open Desktop tab</Button>, button] : button;
+          return primary ? [<Button key="open-desktop" size="sm" variant="outline" onClick={() => openCloudDesktop()}><Monitor /> Open Desktop tab</Button>, button] : button;
         })}
       </>}
     >

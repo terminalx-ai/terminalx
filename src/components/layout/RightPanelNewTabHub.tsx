@@ -103,6 +103,7 @@ export interface RightPanelPullRequestSummary {
   title?: string;
   url?: string;
   state?: "open" | "merged" | "closed" | "draft";
+  source?: "linked" | "created" | "mentioned";
 }
 
 export interface RightPanelSubagentSummary {
@@ -232,6 +233,7 @@ export interface RightPanelNewTabHubProps {
   hasPorts: boolean;
   portsCount: number;
   hasComputer: boolean;
+  isCloudDesktop?: boolean;
   hasTerminals: boolean;
   canOpenLocalShell?: boolean;
   showLegacyBottomDock?: boolean;
@@ -337,6 +339,7 @@ export function RightPanelNewTabHub({
   hasPorts,
   portsCount,
   hasComputer,
+  isCloudDesktop = false,
   hasTerminals,
   canOpenLocalShell = false,
   showLegacyBottomDock = false,
@@ -406,6 +409,16 @@ export function RightPanelNewTabHub({
           shortcut: "panel.files",
           onSelect: () => onOpenCoreTab("files"),
         },
+        ...(hasComputer && isCloudDesktop
+          ? [{
+              id: "computer",
+              testId: "hub-open-computer",
+              label: "Desktop",
+              keywords: "computer desktop vm screen browser vnc",
+              icon: Monitor,
+              onSelect: () => onOpenCoreTab("computer"),
+            }]
+          : []),
         {
           id: "terminal",
           testId: "hub-open-terminal",
@@ -462,7 +475,7 @@ export function RightPanelNewTabHub({
       ];
       return items;
     },
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
   const secondaryActions = useMemo<LauncherActionRow[]>(() => {
@@ -514,7 +527,7 @@ export function RightPanelNewTabHub({
         onSelect: () => onOpenCoreTab("ports"),
       });
     }
-    if (hasComputer) {
+    if (hasComputer && !isCloudDesktop) {
       items.push({
         id: "computer",
         testId: "hub-open-computer",
@@ -526,7 +539,7 @@ export function RightPanelNewTabHub({
       });
     }
     return items;
-  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, onOpenCoreTab, onOpenHubTab]);
+  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, isCloudDesktop, onOpenCoreTab, onOpenHubTab]);
 
   const visibleActions = useMemo(() => {
     if (!normalizedQuery) return primaryActions;
@@ -817,7 +830,8 @@ export function RightPanelNewTabHub({
                 <button
                   key={`pr-${pr.number}-${pr.url ?? ""}`}
                   type="button"
-                  data-pr-state={pr.state ?? "open"}
+                  data-pr-state={pr.state ?? "unknown"}
+                  aria-description={pr.state ?? "Status unknown"}
                   onClick={() => {
                     if (onOpenPullRequest) {
                       onOpenPullRequest(pr);
@@ -827,20 +841,23 @@ export function RightPanelNewTabHub({
                       onOpenCoreTab("branch");
                     }
                   }}
-                  title={pr.title ? `#${pr.number} ${pr.title}` : `#${pr.number}`}
+                  title={`#${pr.number} ${pr.title ?? ""} · ${pr.state ?? "Status unknown"}`}
                   className={ITEM_ROW_CLASS}
                 >
                   {pr.state === "merged" ? (
-                    <GitMerge aria-hidden className="size-3.5 shrink-0 text-merge" />
+                    <GitMerge aria-hidden className="size-3.5 shrink-0 text-merged" />
                   ) : pr.state === "draft" ? (
                     <GitPullRequestDraft aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                   ) : pr.state === "closed" ? (
                     <GitPullRequestClosed aria-hidden className="size-3.5 shrink-0 text-destructive" />
                   ) : (
-                    <GitPullRequest aria-hidden className="size-3.5 shrink-0 text-add" />
+                    <GitPullRequest aria-hidden className={cn("size-3.5 shrink-0", pr.state === "open" ? "text-add" : "text-muted-foreground")} />
                   )}
                   <span className="shrink-0 font-mono text-2xs text-foreground">#{pr.number}</span>
                   {pr.title && <span className="min-w-0 flex-1 truncate text-muted-foreground">{pr.title}</span>}
+                  {pr.state ? (
+                    <span className={cn("shrink-0 text-2xs capitalize", pr.state === "merged" ? "text-merged" : "text-muted-foreground")}>{pr.state}</span>
+                  ) : pr.source === "mentioned" && <span className="shrink-0 text-2xs text-faint">Mentioned</span>}
                 </button>
               ))}
               {!normalizedQuery && filteredPrs.length > 4 && (

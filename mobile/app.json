@@ -2,18 +2,19 @@
   "expo": {
     "name": "TerminalX",
     "slug": "terminalx-mobile",
-    "version": "0.1.3",
-    "orientation": "portrait",
+    "version": "0.1.7",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "terminalx",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": false,
+      "supportsTablet": true,
       "bundleIdentifier": "com.terminalx.next.mobile",
-      "buildNumber": "4",
+      "buildNumber": "11",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": true,
         "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair.",
+        "NSCameraUsageDescription": "Allow TerminalX to scan pairing QR codes on your computer and take photos to attach to chats.",
         "UIBackgroundModes": [
           "remote-notification"
         ]
@@ -41,7 +42,7 @@
     },
     "android": {
       "package": "com.terminalx.next.mobile",
-      "versionCode": 4,
+      "versionCode": 11,
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -66,7 +67,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow TerminalX to attach the photos you choose to a message for your agent."
+          "photosPermission": "Allow TerminalX to attach the photos you choose to a message for your agent.",
+          "cameraPermission": "Allow TerminalX to scan pairing QR codes on your computer and take photos to attach to chats."
         }
       ],
       [
@@ -85,7 +87,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow TerminalX to scan a pairing code shown on your computer."
+          "cameraPermission": "Allow TerminalX to scan pairing QR codes on your computer and take photos to attach to chats."
         }
       ],
       [

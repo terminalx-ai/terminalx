@@ -342,7 +342,7 @@ export function AgentModelMenu({ picker, testIdPrefix = "model-picker", lock = n
                   <DropdownMenuSeparator />
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger data-testid={`${testIdPrefix}-more`}>
-                      <span className="text-muted-foreground">More agents</span>
+                      <span className="flex-1 text-muted-foreground">More agents</span>
                       <span className="ml-auto pl-3 text-2xs text-faint">{agent.moreHint ?? `${more.length} not installed`}</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="min-w-[14rem]">{more.map(agentItem)}</DropdownMenuSubContent>

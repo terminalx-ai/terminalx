@@ -1,7 +1,7 @@
 import type { RandomSource } from "../transport/e2ee-session";
 import { secureRandom } from "../transport/random";
 import { CloudApiError, WORKSPACE_STOPPED, type CloudApi, type CloudCommand } from "./api";
-import { commandAad, IV_LEN, open, openReceipt, parseV1, sealCommand, type CommandEnvelope, type CommandKind, type CommandReceipt, type CommandScope } from "./crypto";
+import { commandAad, IV_LEN, MAX_COMMAND_CIPHERTEXT, open, openReceipt, parseV1, sealCommand, type CommandEnvelope, type CommandKind, type CommandReceipt, type CommandScope } from "./crypto";
 import type { WorkspaceKeys } from "./keys";
 import type { BlobStorage } from "./transcripts";
 
@@ -43,7 +43,94 @@ const KNOWN_STATES: ReadonlySet<string> = new Set(["queued", "leased", "applied"
 /** Settled entries kept for display, per workspace. */
 const SETTLED_KEPT = 50;
 
-export type OutboxPayload = { text: string; model?: string; effort?: string | null; mode?: string } | { requestId: string; optionId: string } | { requestId: string; answers: Record<string, string> } | Record<string, never>;
+export interface OutboxImageRef {
+  id: string;
+  mediaType?: string;
+  name?: string;
+}
+
+export interface OutboxFileRef {
+  id: string;
+  name: string;
+  mediaType?: string;
+}
+
+export type OutboxPayload =
+  | { text: string; model?: string; effort?: string | null; mode?: string; images?: OutboxImageRef[]; files?: OutboxFileRef[] }
+  | { requestId: string; optionId: string }
+  | { requestId: string; answers: Record<string, string> }
+  | Record<string, never>;
+
+/** Maximum encrypted mailbox command size in bytes (64 KiB, contract §11.1). */
+export const MAX_OUTBOX_COMMAND_BYTES = MAX_COMMAND_CIPHERTEXT;
+/** AES-256-GCM authentication tag appended to ciphertext. */
+const GCM_TAG_BYTES = 16;
+
+export interface OutboxSizeGuidance {
+  /** Estimated ciphertext size in bytes (UTF-8 payload + 16-byte GCM tag). */
+  estimatedBytes: number;
+  /** Maximum encrypted mailbox command size in bytes (64 KiB). */
+  maxBytes: number;
+  /** Whether the payload fits inside the encrypted offline mailbox cap. */
+  fits: boolean;
+  /** Human-readable size guidance when oversized or unsupported offline; null when it fits. */
+  guidance: string | null;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/** Decoded byte length of a base64 / base64url string. */
+export function decodedBase64ByteLength(base64: string): number {
+  const cleaned = base64.replace(/\s+/g, "");
+  if (!cleaned) return 0;
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+}
+
+/** Estimate whether a mailbox command payload fits within the 64 KiB encrypted outbox cap. */
+export function estimateOutboxPayloadSize(payload: OutboxPayload): OutboxSizeGuidance {
+  const plaintextBytes = utf8Encoder.encode(JSON.stringify({ ...payload, v: 1 })).length;
+  const estimatedBytes = plaintextBytes + GCM_TAG_BYTES;
+  if (estimatedBytes <= MAX_OUTBOX_COMMAND_BYTES) {
+    return { estimatedBytes, maxBytes: MAX_OUTBOX_COMMAND_BYTES, fits: true, guidance: null };
+  }
+  const kb = Math.ceil(estimatedBytes / 1024);
+  const maxKb = Math.floor(MAX_OUTBOX_COMMAND_BYTES / 1024);
+  return {
+    estimatedBytes,
+    maxBytes: MAX_OUTBOX_COMMAND_BYTES,
+    fits: false,
+    guidance: `This message is ~${kb} KB, which exceeds the ${maxKb} KB offline mailbox limit. Shorten the message or start the workspace first.`,
+  };
+}
+
+/**
+ * Evaluate queueing a prompt with attachments while a workspace is stopped.
+ * Images upload directly to a running runtime via `session.attach` (up to 5 MB each)
+ * and cannot ride inline inside the 64 KB encrypted mailbox envelope.
+ */
+export function offlineAttachmentSizeGuidance(
+  text: string,
+  attachments: readonly { data: string; name?: string; mediaType?: string }[],
+): OutboxSizeGuidance {
+  const textBytes = utf8Encoder.encode(JSON.stringify({ v: 1, text })).length + GCM_TAG_BYTES;
+  const attachmentBytes = attachments.reduce((sum, item) => sum + decodedBase64ByteLength(item.data), 0);
+  const estimatedBytes = textBytes + attachmentBytes;
+  const maxKb = Math.floor(MAX_OUTBOX_COMMAND_BYTES / 1024);
+  if (attachments.length > 0) {
+    const kb = Math.max(1, Math.ceil(estimatedBytes / 1024));
+    return {
+      estimatedBytes,
+      maxBytes: MAX_OUTBOX_COMMAND_BYTES,
+      fits: false,
+      guidance:
+        estimatedBytes > MAX_OUTBOX_COMMAND_BYTES
+          ? `Attachments (~${kb} KB) exceed the ${maxKb} KB offline mailbox limit and require a running workspace. Start the workspace to attach images up to 5 MB.`
+          : `Attachments can't be queued while the workspace is stopped (the offline mailbox limit is ${maxKb} KB). Start the workspace to upload and send images.`,
+    };
+  }
+  return estimateOutboxPayloadSize({ text });
+}
 
 interface Stored {
   envelope: CommandEnvelope;

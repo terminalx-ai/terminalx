@@ -1,14 +1,15 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { Bell, Bot as BotIcon, CalendarClock, CircleDot, LayoutGrid, Laptop, MessageSquare, Plus, ShieldOff, SquareTerminal, GitPullRequest } from "@/icons";
+import { Bell, Bot as BotIcon, CalendarClock, CircleDot, GitPullRequest, Laptop, LayoutGrid, MessageSquare, Plus, ShieldOff, SquareTerminal } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import { createBot, loadBotTemplates, useBotStore } from "@/lib/bots";
-import { getBotsPage, showBotsTeam, showHireBot } from "@/lib/botsPage";
-import { getSessionStore } from "@/lib/sessions";
+import { getBotsPage, showHireBot } from "@/lib/botsPage";
+import { getSessionStore, openBot } from "@/lib/sessions";
 import type { BotDutyWake, BotRoleTemplate } from "@/types/bots";
 import { BotAvatar } from "./BotAvatar";
+import { accessLabel } from "./botLabels";
 import { BotsHeader } from "./BotsHeader";
 
 /** The three roles the first-bot page offers (23.11), lead first. */
@@ -49,21 +50,23 @@ export function FirstBot() {
 
   useEffect(() => {
     if (templates) return;
-    let live = true;
-    loadBotTemplates().then((list) => live && setTemplates(list), (cause) => live && setError(errorMessage(cause)));
+    let active = true;
+    loadBotTemplates().then((list) => active && setTemplates(list), (cause) => active && setError(errorMessage(cause)));
     return () => {
-      live = false;
+      active = false;
     };
   }, [templates]);
 
-  const offered = templates ? FIRST_ROLES.map((id) => templates.find((template) => template.id === id)).filter((template): template is BotRoleTemplate => !!template) : [];
-  // One click: the role's own title is its first name, and it can be renamed any time.
+  const offered = templates
+    ? FIRST_ROLES.map((id) => templates.find((template) => template.id === id)).filter((template): template is BotRoleTemplate => !!template)
+    : [];
+
+  // One click: the role's own title is its first name (rename any time), then open the new bot's chat directly.
   const hire = (template: BotRoleTemplate) => {
     setHiring(template.id);
     createBot(template.id, template.title).then(
-      () => {
-        // The cards are gone with the focus on them: give it to the team page, if that is still what shows.
-        if (getBotsPage().page === "team" && getSessionStore().view === "bots") showBotsTeam(true);
+      (created) => {
+        if (getBotsPage().page === "team" && getSessionStore().view === "bots") openBot(created.id);
         else if (live.current) setHiring(null);
       },
       (cause) => {
@@ -86,7 +89,7 @@ export function FirstBot() {
           <div>
             <h2 className="text-xl font-semibold text-foreground">Hire your first bot</h2>
             <p className="mt-1.5 max-w-[720px] text-sm leading-[1.6] text-muted-foreground">
-              A bot is an agent with a standing job. It keeps a role, a memory and a list of work, and comes to you only when it needs a decision. Duties that wake it without being asked come in a later build.
+              A bot is an agent with a standing job. It keeps a role, a memory, scheduled or event-driven duties, and a list of work — and comes to you only when it needs a decision.
             </p>
           </div>
 
@@ -105,11 +108,11 @@ export function FirstBot() {
             <Point icon={Laptop} title={`Runs on ${thisComputer}, with no account`}>
               Uses the Claude Code and Codex logins you already have.
             </Point>
-            <Point icon={ShieldOff} title="Full access, with a brake">
-              Works without asking, like your sessions. Pause stops one bot or all of them at once.
+            <Point icon={ShieldOff} title="Safe access, with a brake">
+              Each role starts with its recommended access level. Pause stops one bot or all of them at once.
             </Point>
             <Point icon={Bell} title="Asks you when it needs you">
-              A question comes to you with its answers. One choice and the bot goes on. Coming with the Needs you queue.
+              A question comes to you with its answers. One choice and the bot goes on.
             </Point>
           </ul>
 
@@ -130,13 +133,16 @@ export function FirstBot() {
 }
 
 function RoleCard({ template, lead, hiring, disabled, onHire }: { template: BotRoleTemplate; lead: boolean; hiring: boolean; disabled: boolean; onHire: () => void }) {
+  const restrictedAccess = template.recommendedAccess && template.recommendedAccess !== "full" ? template.recommendedAccess : null;
   return (
     <article className="flex min-w-0 flex-col rounded-xl border border-hairline bg-card p-4" aria-label={template.title} data-testid="bots-role-card" data-role={template.id}>
       <div className="flex min-w-0 items-start gap-3">
         <BotAvatar roleTemplateId={template.id} size="md" />
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-sm font-medium text-foreground">{template.title}</h3>
-          <p className="truncate text-xs text-faint">named {template.title} · rename any time</p>
+          <p className="truncate text-xs text-faint">
+            {restrictedAccess ? accessLabel(restrictedAccess) : `named ${template.title} · rename any time`}
+          </p>
         </div>
         {lead && <span className="shrink-0 text-2xs text-accent">start here</span>}
       </div>

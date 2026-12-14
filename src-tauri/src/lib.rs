@@ -172,6 +172,8 @@ mod checkpoint_worker;
 mod github_pat;
 mod google_plugin_oauth;
 pub mod google_workspace_mcp;
+mod build_with_google_plugins;
+mod design_creative_media_plugins;
 mod marketplace_plugins;
 mod linear_oauth;
 mod fork_allocation;
@@ -295,6 +297,7 @@ mod sidebar_activity;
 mod session_archive;
 mod session_usage;
 mod session_names;
+mod session_title;
 mod session_fork;
 mod session_ops;
 mod workspace_setup;
@@ -1007,6 +1010,8 @@ pub fn run() {
             google_plugin_oauth::google_plugin_set_label,
             google_plugin_oauth::google_plugin_sign_out,
             google_workspace_mcp::google_plugin_sync_runtime,
+            build_with_google_plugins::build_with_google_sync_runtime,
+            design_creative_media_plugins::design_creative_media_sync_runtime,
             marketplace_plugins::marketplace_plugins_get,
             marketplace_plugins::marketplace_plugins_set,
             commands::nudge_send,
@@ -1319,6 +1324,7 @@ pub fn run() {
             commands::set_tab_unread,
             commands::tab_status,
             commands::list_models,
+            commands::save_model_loadouts,
             commands::frontend_log,
             commands::search_files,
             commands::count_files,
@@ -1345,6 +1351,7 @@ pub fn run() {
             commands::git_hunk_count,
             commands::generate_commit_message,
             ai_edit::ai_edit,
+            ai_edit::ai_edit_draft,
             ai_edit::ai_edit_cancel,
             side_question::ask_side_question,
             side_question::cancel_side_question,
@@ -1407,6 +1414,7 @@ pub fn run() {
             commands::pr_attach,
             commands::pr_associations,
             commands::pr_associations_batch,
+            commands::pr_overview,
             commands::pr_link_candidates,
             commands::pr_link,
             commands::pr_unlink,

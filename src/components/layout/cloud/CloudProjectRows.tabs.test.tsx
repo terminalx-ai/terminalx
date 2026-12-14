@@ -87,7 +87,7 @@ describe("a cloud session's agent tabs under its sidebar row", () => {
       ["tab-codex-2", "Codex", TAB_STATUS_LABEL.idle],
     ]);
     // Working outranks an unread reply and idle.
-    expect(sessionStatusText()).toMatch(/^Working\. /);
+    expect(sessionStatusText()).toBe("Working");
   });
 
   it("opens the chosen tab: the session is selected and that tab is asked for", () => {
@@ -122,7 +122,7 @@ describe("a cloud session's agent tabs under its sidebar row", () => {
     expect(rows.map(([tab]) => tab)).toEqual(["tab-codex", "tab-claude", "tab-codex-2"]);
     expect(rows[0][2]).toBe(TAB_STATUS_LABEL.idle);
     expect(rows.map(([, , status]) => status)).not.toContain(TAB_STATUS_LABEL.in_progress);
-    expect(sessionStatusText()).toMatch(/^No changes\. /);
+    expect(sessionStatusText()).toBe("No changes");
   });
 
   it("reads waiting on the tab with a pending permission and on the session row", () => {
@@ -130,7 +130,7 @@ describe("a cloud session's agent tabs under its sidebar row", () => {
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()], agentTabs: [threeAgentTab("tab-claude", "claude", "idle", 1)] });
     renderNamed(item);
     expect(tabRows()[1]).toEqual(["tab-claude", "Review the fix", TAB_STATUS_LABEL.waiting]);
-    expect(sessionStatusText()).toMatch(/^Needs you\. /);
+    expect(sessionStatusText()).toBe("Needs you");
   });
 
   it("lists no tabs for a workspace not shared with this person", () => {

@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MediaPreviewProvider } from "./transcript-tools/MediaPreviewRow";
+import { mediaLinkPath } from "../data/media-path";
 import { Markdown } from "./Markdown";
 
 // Exercise real native primitives through their web adapter; formatting and
@@ -106,4 +108,30 @@ it("renders GitHub-style alert callouts with semantic labels while keeping norma
   expect(callout?.textContent).toContain("Check credentials before pushing.");
   expect(callout?.textContent).not.toContain("[!WARNING]");
   expect(container.textContent).toContain("Plain quote");
+});
+
+it("previews a desktop video link and Markdown image on tap using the paired session", async () => {
+  const load = vi.fn(async () => ({ status: "loading" as const }));
+  const loader = { supported: true, load, get: () => ({ status: "loading" as const }), clear: vi.fn() };
+  await act(async () => root.render(
+    <MediaPreviewProvider loader={loader}>
+      <Markdown text={"[Watch](file:///workspace/My%20clip.MP4)\n\n![Screenshot](./out/chart.png)"} />
+    </MediaPreviewProvider>,
+  ));
+  expect(load).not.toHaveBeenCalled();
+  const links = container.querySelectorAll<HTMLElement>('[role="link"]');
+  expect([...links].map((el) => el.textContent)).toEqual(["Watch", "Screenshot"]);
+  await act(async () => links[0].click());
+  expect(load).toHaveBeenCalledWith("/workspace/My clip.MP4");
+  await act(async () => document.querySelector<HTMLElement>('[aria-label="Close media preview"]')!.click());
+  await act(async () => links[1].click());
+  expect(load).toHaveBeenLastCalledWith("out/chart.png");
+});
+
+it("keeps external, malformed, executable and escaping references out of the preview loader", () => {
+  for (const href of ["file://another-mac/x.png", "//host/a.png", "data:image/png,x.png", "javascript:foo.mp4",
+    "file:///work/%2e%2e/clip.mp4", "./%2Fother/a.png", "bad%xx.png", "dir\\a.png", "a.svg", "https://a/b.mp4"]) {
+    expect(mediaLinkPath(href), href).toBeNull();
+  }
+  expect(mediaLinkPath("file://localhost/work/chart%231.png#view")).toBe("/work/chart#1.png");
 });

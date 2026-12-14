@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Circle, Clock, ListChecks, Plus } from "@/icons";
+import { ChevronDown, ChevronRight, Circle, CircleAlert, Clock, ListChecks, Plus } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
@@ -46,7 +46,7 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
 
           {asking.length > 0 && (
             <Section label="Needs you" count={asking.length} accent testId="bot-home-needs-you">
-              <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-accent/40 bg-card">
+              <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-warning/40 bg-card">
                 {asking.map((entry) =>
                   entry.kind === "item" ? (
                     <ItemQuestionCard key={`item-${entry.item.number}`} bot={bot} item={entry.item} onOpen={() => onOpenItem(entry.item.number)} />
@@ -101,7 +101,7 @@ function Section({ label, count, accent = false, action, testId, children }: { l
   return (
     <section aria-label={label} data-testid={testId} className="flex min-w-0 flex-col gap-2">
       <div className="flex h-6 items-center justify-between gap-2">
-        <h2 className={cn("text-2xs font-medium uppercase tracking-[.08em]", accent ? "text-accent" : "text-faint")}>
+        <h2 className={cn("text-2xs font-medium uppercase tracking-[.08em]", accent ? "text-warning" : "text-faint")}>
           {label} <span className="ml-1">{count}</span>
         </h2>
         {action}
@@ -125,8 +125,10 @@ function Fold({ label, count, open, onToggle }: { label: string; count: number; 
 
 export function StateIcon({ item, className }: { item: Pick<BotItem, "state">; className?: string }) {
   switch (item.state) {
+    case "needsYou":
+      return <CircleAlert aria-label="Needs you" className={cn("text-warning", className)} />;
     case "inProgress":
-      return <ProcessingMark state="working" tone="warning" size="icon" label="In progress" className={className} />;
+      return <ProcessingMark state="working" tone="info" size="icon" label="In progress" className={className} />;
     case "waiting":
       return <Clock aria-label="Waiting" className={cn("text-muted-foreground", className)} />;
     case "done":
@@ -196,7 +198,7 @@ function GiveWork({ bot, onClose, onGiven }: { bot: Bot; onClose: () => void; on
         onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
         placeholder="What should it do?"
         aria-label="What should it do?"
-        className="h-8 min-w-0 rounded-md border border-border bg-transparent px-2 text-xs text-foreground outline-none focus:border-ring"
+        className="h-8 min-w-0 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
       />
       <textarea
         spellCheck={false}
@@ -206,7 +208,7 @@ function GiveWork({ bot, onClose, onGiven }: { bot: Bot; onClose: () => void; on
         onChange={(event) => setSummary(event.target.value)}
         placeholder="More about it (optional)"
         aria-label="More about it"
-        className="min-w-0 resize-y rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
+        className="min-w-0 resize-y rounded-md border border-hairline bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
       />
       <div className="flex flex-wrap items-center justify-end gap-2">
         <p className="mr-auto min-w-0 text-xs text-faint">{bot.name} is told in its home chat, and plans it in its list.</p>

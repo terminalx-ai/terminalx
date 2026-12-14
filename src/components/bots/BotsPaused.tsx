@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CircleStop, Github, Handshake, Inbox, ListChecks, MessageSquare, MessageSquareReply, Pause, Play, Receipt, Timer } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { useAccount } from "@/lib/account";
 import { botsApi, errorMessage } from "@/lib/api";
 import { resumeBot } from "@/lib/bots";
 import { clockTime, heldEntryStatus, heldEntryText, heldLine, heldNote, keptCount, numberWord, pausedBySentence, skippedCount, usePauseHeld, usePauseHeldError, wasLine } from "@/lib/botPause";
@@ -11,7 +12,8 @@ import { cn } from "@/lib/cn";
 import { openBot } from "@/lib/sessions";
 import type { Bot, PauseHeld, PauseHeldEntry } from "@/types/bots";
 import { BotAvatar, RunsOnIcon } from "./BotAvatar";
-import { runsOnLabel } from "./botLabels";
+import { worksInLabel } from "./botLabels";
+import { usePlaceName } from "./useBotPlace";
 
 /** "$9.80": what the page shows for spend, which is shown and never capped. */
 export function dollars(usd: number): string {
@@ -30,7 +32,13 @@ function useSpentToday(bots: readonly Bot[]): Record<string, Spent> {
   useEffect(() => {
     let live = true;
     const ids = key ? key.split("|").map((part) => part.split(":")[0]) : [];
-    void Promise.all(ids.map((id) => botsApi.spentToday(id).then((answer): [string, Spent] => [id, answer], (): [string, Spent] => [id, null]))).then((pairs) => {
+    void Promise.all(
+      ids.map((id) =>
+        Promise.resolve()
+          .then(() => botsApi.spentToday(id))
+          .then((answer): [string, Spent] => [id, answer ?? null], (): [string, Spent] => [id, null]),
+      ),
+    ).then((pairs) => {
       if (live) setSpent(Object.fromEntries(pairs));
     });
     return () => {
@@ -56,16 +64,32 @@ export function spendSincePause(bots: readonly Bot[], spent: Record<string, Spen
 }
 
 /**
- * Every bot paused (23.12): who paused them, from where and when; what is working, what needs you, what is held and
- * what was spent; each bot's state with what is held for it and its Resume; "Held while paused"; and what pause does.
- * Pause is loud, and says what it stopped. Resume all and Resume one by one are the way out.
+ * Every bot paused (V2.1 calm card & status-strip grammar): who paused them, from where and when; live fleet spend
+ * and held summary; single-column paused bot cards with individual Resume; "Held while paused"; and what pause does.
  */
-export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bots: Bot[]; busy: boolean; onResumeAll: () => void; onError: (error: string | null) => void; children?: ReactNode }) {
+export function BotsPaused({
+  bots,
+  busy,
+  onResumeAll,
+  onError,
+  children,
+}: {
+  bots: Bot[];
+  busy: boolean;
+  onResumeAll: () => void;
+  onError: (error: string | null) => void;
+  children?: ReactNode;
+}) {
   const held = usePauseHeld();
   const heldError = usePauseHeldError();
   const needs = useNeedsYou();
   const needsError = useNeedsYouError();
   const spent = useSpentToday(bots);
+  const { status: accountStatus } = useAccount();
+  const orgs = useMemo(
+    () => (accountStatus.state === "signed-in" ? (accountStatus.organizations ?? []) : []),
+    [accountStatus],
+  );
   const team = useRef<HTMLDivElement>(null);
   const [, tick] = useState(0);
   // "18 minutes ago" moves on while the page is open.
@@ -79,7 +103,11 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
   const workersStopped = bots.reduce((sum, bot) => sum + (bot.paused?.stopped?.workers ?? 0), 0);
   const asking = needsYouCount(needs, null);
   const spentValues = bots.map((bot) => spent[bot.id]);
-  const spentToday = spentValues.some((value) => value === undefined) ? undefined : spentValues.some((value) => value === null) ? null : spentValues.reduce<number>((sum, value) => sum + (value?.usd ?? 0), 0);
+  const spentToday = spentValues.some((value) => value === undefined)
+    ? undefined
+    : spentValues.some((value) => value === null)
+      ? null
+      : spentValues.reduce<number>((sum, value) => sum + (value?.usd ?? 0), 0);
   const since = spentToday === undefined ? undefined : spendSincePause(bots, spent);
 
   const resumeOneByOne = () => {
@@ -89,29 +117,68 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="bots-paused">
-      <section role="status" aria-labelledby="bots-paused-title" className="flex flex-wrap items-start gap-3.5 rounded-lg border border-warning/40 bg-warning/[.07] px-4 py-3.5" data-testid="bots-paused-banner">
-        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-warning/15 text-warning"><Pause className="size-[18px]" /></span>
+      <section
+        role="status"
+        aria-labelledby="bots-paused-title"
+        className="flex flex-wrap items-start gap-3.5 rounded-xl border border-hairline-strong bg-card px-4 py-3.5"
+        data-testid="bots-paused-banner"
+      >
+        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg border border-hairline bg-veil text-muted-foreground">
+          <Pause className="size-[18px]" />
+        </span>
         <div className="min-w-[240px] flex-1">
           <h2 id="bots-paused-title" className="text-sm font-semibold text-foreground">
             {bots.length === 1 ? `${bots[0].name} is paused` : bots.length === 2 ? "Both bots are paused" : `All ${numberWord(bots.length)} bots are paused`}
           </h2>
           <p className="mt-0.5 text-xs leading-5 text-muted-foreground" data-testid="bots-paused-by">
-            {pausedBySentence(bots)} {inTurn > 0 ? `Nothing new starts on its own; ${inTurn === 1 ? "1 worker finishes the step it is on" : `${inTurn} workers finish the step they are on`}, then stops.` : "Nothing runs on its own."} A message you send to a bot is still answered, and the answer says the bot is paused; answering is the only thing it spends on.
+            {pausedBySentence(bots)}{" "}
+            {inTurn > 0
+              ? `Nothing new starts on its own; ${inTurn === 1 ? "1 worker finishes the step it is on" : `${inTurn} workers finish the step they are on`}, then stops.`
+              : "Nothing runs on its own."}{" "}
+            A message you send to a bot is still answered, and the answer says the bot is paused; answering is the only thing it spends on.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2 pt-1">
-          <Button variant="outline" size="sm" onClick={resumeOneByOne} data-testid="bots-resume-one-by-one"><ListChecks /> Resume one by one</Button>
+          <Button variant="outline" size="sm" onClick={resumeOneByOne} data-testid="bots-resume-one-by-one">
+            <ListChecks /> Resume one by one
+          </Button>
           <Button variant="accent" size="sm" disabled={busy} onClick={onResumeAll} data-testid="bots-paused-resume-all">
             {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume all
           </Button>
         </div>
       </section>
 
-      <div className="grid grid-cols-2 gap-3 @4xl/editor-host:grid-cols-4" data-testid="bots-stats">
-        <Stat label="Working now" value={String(inTurn)} note={inTurn > 0 ? `${inTurn === 1 ? "1 worker finishes" : `${inTurn} workers finish`} its current step` : workersStopped > 0 ? `${workersStopped === 1 ? "1 worker" : `${workersStopped} workers`} stopped at a safe point` : "Nothing was cut short"} />
-        <Stat label="Needs you" value={needsError ? "—" : String(asking)} note={needsError ? "Couldn't be read" : "you can still answer; used on resume"} warn={asking > 0} />
-        <Stat label="Held while paused" value={heldError && !held ? "—" : String(skippedCount(entries) + keptCount(entries))} note={heldError && !held ? "Couldn't be read" : heldNote(entries)} />
-        <Stat label="Spent today" value={spentToday === undefined ? "…" : spentToday === null ? "—" : dollars(spentToday)} note={since === undefined ? "Reading…" : since === null ? "Since the pause: not known" : `${dollars(since)} since the pause`} />
+      <div className="grid grid-cols-2 gap-2.5 @4xl/editor-host:grid-cols-4" data-testid="bots-stats">
+        <Stat
+          label="Working now"
+          value={String(inTurn)}
+          note={
+            inTurn > 0
+              ? `${inTurn === 1 ? "1 worker finishes" : `${inTurn} workers finish`} its current step`
+              : workersStopped > 0
+                ? `${workersStopped === 1 ? "1 worker" : `${workersStopped} workers`} stopped at a safe point`
+                : "Nothing was cut short"
+          }
+          tone={inTurn > 0 ? "info" : "default"}
+        />
+        <Stat
+          label="Needs you"
+          value={needsError ? "—" : String(asking)}
+          note={needsError ? "Couldn't be read" : "you can still answer; used on resume"}
+          tone={needsError ? "destructive" : asking > 0 ? "warning" : "default"}
+        />
+        <Stat
+          label="Held while paused"
+          value={heldError && !held ? "—" : String(skippedCount(entries) + keptCount(entries))}
+          note={heldError && !held ? "Couldn't be read" : heldNote(entries)}
+          tone={heldError && !held ? "destructive" : "default"}
+        />
+        <Stat
+          label="Spent today"
+          value={spentToday === undefined ? "…" : spentToday === null ? "—" : dollars(spentToday)}
+          note={since === undefined ? "Reading…" : since === null ? "Since the pause: not known" : `${dollars(since)} since the pause`}
+          mono
+        />
       </div>
 
       {/* What needs you, to answer while paused: the answer is kept and used on resume. */}
@@ -119,20 +186,21 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
 
       <div className="flex min-w-0 flex-col gap-6 @5xl/editor-host:flex-row">
         <div className="min-w-0 flex-1" ref={team}>
-          <h2 className="mb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">Team</h2>
-          <div className="min-w-0 overflow-x-auto scrollbar-thin" data-testid="bots-paused-team-scroll">
-            <div className="min-w-[600px]" role="table" aria-label="Team">
-              <div role="row" className="grid h-8 grid-cols-[190px_minmax(0,1fr)_150px_92px] items-center gap-x-3 border-b border-hairline px-4 text-2xs font-medium uppercase tracking-[.06em] text-faint">
-                <span role="columnheader">Bot</span>
-                <span role="columnheader">State and what is held</span>
-                <span role="columnheader">Runs on</span>
-                <span role="columnheader"><span className="sr-only">Resume</span></span>
-              </div>
-              {bots.map((bot) => <PausedRow key={bot.id} bot={bot} held={held} onError={onError} />)}
-            </div>
+          <h2 className="mb-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">Team</h2>
+          <div className="flex min-w-0 flex-col gap-2" role="list" aria-label="Paused team" data-testid="bots-paused-list">
+            {bots.map((bot) => (
+              <PausedCard
+                key={bot.id}
+                bot={bot}
+                orgs={orgs}
+                held={held}
+                spendUsd={spent[bot.id]?.usd ?? null}
+                onError={onError}
+              />
+            ))}
           </div>
 
-          <h2 className="mb-1 mt-5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Held while paused</h2>
+          <h2 className="mb-1.5 mt-5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Held while paused</h2>
           <HeldList entries={entries} bots={bots} held={held} error={heldError} />
         </div>
         <WhatPauseDoes />
@@ -141,18 +209,53 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
   );
 }
 
-function Stat({ label, value, note, warn = false }: { label: string; value: string; note: string; warn?: boolean }) {
+function Stat({
+  label,
+  value,
+  note,
+  tone = "default",
+  mono = false,
+}: {
+  label: string;
+  value: string;
+  note: string;
+  tone?: "default" | "warning" | "info" | "destructive";
+  mono?: boolean;
+}) {
   return (
-    <div className="min-w-0 rounded-lg border border-hairline bg-card px-4 py-3" data-testid="bots-stat">
+    <div className="min-w-0 rounded-xl border border-hairline bg-card/80 px-3.5 py-2.5" data-testid="bots-stat">
       <p className="truncate text-2xs font-medium uppercase tracking-[.08em] text-faint">{label}</p>
-      <p className={cn("mt-1 truncate text-xl font-semibold tracking-[-.01em]", warn ? "text-warning" : "text-foreground")}>{value}</p>
+      <p
+        className={cn(
+          "mt-1 truncate text-base font-semibold tracking-[-.01em]",
+          mono && "font-mono tabular-nums",
+          tone === "warning" ? "text-warning" : tone === "info" ? "text-info" : tone === "destructive" ? "text-destructive" : "text-foreground",
+        )}
+      >
+        {value}
+      </p>
       <p className="mt-0.5 text-xs text-faint">{note}</p>
     </div>
   );
 }
 
-function PausedRow({ bot, held, onError }: { bot: Bot; held: PauseHeld | null; onError: (error: string | null) => void }) {
+/** Calm single-column paused bot card matching BotsView's Onyx card grammar. */
+function PausedCard({
+  bot,
+  orgs,
+  held,
+  spendUsd,
+  onError,
+}: {
+  bot: Bot;
+  orgs: readonly { id: string; name: string }[];
+  held: PauseHeld | null;
+  spendUsd: number | null;
+  onError: (error: string | null) => void;
+}) {
   const [busy, setBusy] = useState(false);
+  const placeName = usePlaceName(bot.runsOn);
+  const worksIn = worksInLabel(bot.worksIn, orgs);
   const resume = () => {
     setBusy(true);
     resumeBot(bot.id).then(() => onError(null), (cause) => onError(errorMessage(cause))).finally(() => setBusy(false));
@@ -160,33 +263,72 @@ function PausedRow({ bot, held, onError }: { bot: Bot; held: PauseHeld | null; o
   const was = wasLine(bot);
   const holding = heldLine(bot, held);
   return (
-    <div role="row" className="grid h-[54px] grid-cols-[190px_minmax(0,1fr)_150px_92px] items-center gap-x-3 border-b border-hairline px-4" data-testid="bots-paused-row" data-bot={bot.id}>
-      <span role="cell" className="min-w-0">
-        <button type="button" onClick={() => openBot(bot.id)} aria-label={`Open ${bot.name}`} className="flex w-full min-w-0 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+    <article
+      role="listitem"
+      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-hairline bg-card/70 px-4 py-3"
+      data-testid="bots-paused-row"
+      data-bot={bot.id}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        <button
+          type="button"
+          onClick={() => openBot(bot.id)}
+          aria-label={`Open ${bot.name}`}
+          className="mt-0.5 shrink-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
           <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" paused />
-          <span className="min-w-0 leading-4">
-            <span className="block truncate text-xs text-foreground" title={bot.name}>{bot.name}</span>
-            <span className="block truncate text-xs text-faint">{bot.roleTitle}</span>
-          </span>
         </button>
-      </span>
-      <span role="cell" className="flex min-w-0 items-start gap-2 text-xs leading-4">
-        <Pause className="mt-px size-[13px] shrink-0 text-warning" />
-        <span className="min-w-0">
-          <span className="block truncate text-foreground" title={was} data-testid="bots-paused-was">{bot.resumeRequest ? "Paused · asks to resume" : was}</span>
-          <span className="mt-0.5 block truncate text-xs text-faint" title={holding} data-testid="bots-paused-held">{holding}</span>
-        </span>
-      </span>
-      <span role="cell" className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
-        <RunsOnIcon runsOn={bot.runsOn} className="size-[13px] shrink-0" />
-        <span className="truncate">{runsOnLabel(bot.runsOn)}</span>
-      </span>
-      <span role="cell" className="justify-self-end">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <button
+              type="button"
+              onClick={() => openBot(bot.id)}
+              className="flex min-w-0 items-baseline gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <span className="truncate text-sm font-medium text-foreground hover:underline" title={bot.name}>{bot.name}</span>
+              <span aria-hidden className="text-xs text-faint">·</span>
+              <span className="truncate text-xs text-muted-foreground">{bot.roleTitle}</span>
+            </button>
+            <span
+              className="inline-flex max-w-[280px] items-center gap-1 rounded-full border border-hairline bg-veil px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+              title={was}
+              data-testid="bots-paused-was"
+            >
+              <Pause className="size-3 shrink-0" />
+              <span className="truncate">{bot.resumeRequest ? "Paused · asks to resume" : was}</span>
+            </span>
+          </div>
+
+          <p className="mt-1 truncate text-xs text-faint" title={holding} data-testid="bots-paused-held">
+            {holding}
+          </p>
+
+          <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-2xs text-faint">
+            <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
+              <RunsOnIcon runsOn={bot.runsOn} className="size-3 shrink-0" />
+              <span className="truncate">{placeName}</span>
+            </span>
+            <span aria-hidden className="text-hairline-strong">·</span>
+            <span className="truncate">{worksIn}</span>
+            {spendUsd !== null && (
+              <>
+                <span aria-hidden className="text-hairline-strong">·</span>
+                <span className="whitespace-nowrap tabular-nums">{dollars(spendUsd)} today</span>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2">
+        <Button variant="ghost" size="xs" onClick={() => openBot(bot.id)}>
+          <MessageSquare /> Open chat
+        </Button>
         <Button variant="outline" size="xs" disabled={busy} onClick={resume} aria-label={`Resume ${bot.name}`} data-testid="bots-paused-resume">
           {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume
         </Button>
-      </span>
-    </div>
+      </div>
+    </article>
   );
 }
 
@@ -213,7 +355,7 @@ export function HeldList({ entries, bots, held, error }: { entries: readonly Pau
       {problems.map((problem) => (
         <p key={problem} role="alert" className="mb-1.5 rounded-md bg-destructive/10 px-3 py-1.5 text-xs text-destructive">{problem}</p>
       ))}
-      <ul className="rounded-lg border border-hairline bg-card/60 px-3.5" aria-label="Held while paused">
+      <ul className="rounded-xl border border-hairline bg-card/60 px-3.5" aria-label="Held while paused">
         {!held && !error && <li className="flex h-9 items-center text-xs text-faint">Reading what is held…</li>}
         {held && entries.length === 0 && <li className="flex h-9 items-center text-xs text-faint" data-testid="bots-held-empty">Nothing has come due or arrived since the pause.</li>}
         {entries.map((entry, index) => {
@@ -237,17 +379,17 @@ export function HeldList({ entries, bots, held, error }: { entries: readonly Pau
 function WhatPauseDoes() {
   const keys = useKeymap()["app.pauseAllBots"] ?? [];
   const items = [
-    { icon: CircleStop, warn: true, title: "Stops everything unattended", text: "Duties, look-arounds, hand-offs and runs. A worker finishes the step it is on, then stops." },
-    { icon: MessageSquare, title: "Keeps direct chat", text: "Your own messages are answered. The bot starts no work from them until you resume." },
-    { icon: Inbox, title: "Keeps what arrives", text: "Events are kept and handled on resume. Scheduled checks that were due are skipped, not run late." },
-    { icon: Receipt, title: "Stops spending", text: "Nothing starts on its own, so once the workers finish their step only the answers to your own messages are spent on." },
+    { icon: CircleStop, muted: false, title: "Stops everything unattended", text: "Duties, look-arounds, hand-offs and runs. A worker finishes the step it is on, then stops." },
+    { icon: MessageSquare, muted: true, title: "Keeps direct chat", text: "Your own messages are answered. The bot starts no work from them until you resume." },
+    { icon: Inbox, muted: true, title: "Keeps what arrives", text: "Events are kept and handled on resume. Scheduled checks that were due are skipped, not run late." },
+    { icon: Receipt, muted: true, title: "Stops spending", text: "Nothing starts on its own, so once the workers finish their step only the answers to your own messages are spent on." },
   ];
   return (
-    <aside className="w-full shrink-0 @5xl/editor-host:w-[300px]" aria-labelledby="bots-pause-does" data-testid="bots-pause-does">
+    <aside className="w-full shrink-0 @5xl/editor-host:w-[280px]" aria-labelledby="bots-pause-does" data-testid="bots-pause-does">
       <h2 id="bots-pause-does" className="mb-1 text-2xs font-medium uppercase tracking-[.08em] text-faint">What pause does</h2>
-      {items.map(({ icon: Icon, warn, title, text }) => (
+      {items.map(({ icon: Icon, muted, title, text }) => (
         <div key={title} className="flex gap-3 border-t border-hairline py-2.5 first-of-type:border-t-0">
-          <Icon className={cn("mt-0.5 size-[15px] shrink-0", warn ? "text-warning" : "text-muted-foreground")} />
+          <Icon className={cn("mt-0.5 size-[15px] shrink-0", muted ? "text-muted-foreground" : "text-foreground")} />
           <div className="leading-[18px]">
             <p className="text-xs font-medium text-foreground">{title}</p>
             <p className="mt-0.5 text-xs text-faint">{text}</p>
@@ -256,7 +398,7 @@ function WhatPauseDoes() {
       ))}
       <h2 className="mb-1.5 mt-4 text-2xs font-medium uppercase tracking-[.08em] text-faint">Where you can pause</h2>
       <p className="text-xs leading-[19px] text-muted-foreground" data-testid="bots-pause-where">
-        The Pause button on every bot and its row's menu, Pause all here
+        The Pause switch on every bot and its sidebar menu, Pause all here
         {keys.length > 0 ? <>, and <kbd className="rounded border border-hairline bg-well px-1 font-sans text-xs text-foreground">{bindingText(keys[0])}</kbd> from anywhere in TerminalX</> : null}
         . From a terminal, <code className="font-mono text-xs">terminalx bots pause-all</code>.
       </p>

@@ -54,6 +54,14 @@ function codePluginFor(codeTheme: CodeThemeId): CodeHighlighterPlugin {
   return created;
 }
 
+/** Render an expanded command using the chat code theme, without a second toolbar. */
+export function ShellCommandText({ command, context }: { command: string; context?: ChatLinkContext }) {
+  const { resolvedMode } = useTheme();
+  const codeTheme = useSyncExternalStore(subscribePrefs, () => getPrefs().codeTheme, () => getPrefs().codeTheme);
+  if (command.length > 16_384) return <LinkedText text={command} context={context} />;
+  return <LinkedCode inline code={command} language="shellscript" mode={resolvedMode} plugin={codePluginFor(codeTheme)} context={context} />;
+}
+
 function streamdownPluginsFor(codeTheme: CodeThemeId): { code: CodeHighlighterPlugin } {
   const existing = themedStreamdownPlugins.get(codeTheme);
   if (existing) return existing;

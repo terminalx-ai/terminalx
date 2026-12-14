@@ -1689,6 +1689,30 @@ impl SwarmManager {
         matches.into_iter().next()
     }
 
+    /// Find the most recently updated swarm associated with `session_id` (via any member's `session_id`).
+    pub fn find_swarm_by_session(&self, session_id: &str) -> Option<String> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return None;
+        }
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        swarms
+            .iter()
+            .filter(|(_, inst)| {
+                inst.plan
+                    .members
+                    .iter()
+                    .any(|m| m.session_id.as_deref() == Some(sid))
+            })
+            .max_by(|a, b| {
+                a.1.plan
+                    .updated_at
+                    .cmp(&b.1.plan.updated_at)
+                    .then_with(|| a.0.cmp(b.0))
+            })
+            .map(|(swarm_id, _)| swarm_id.clone())
+    }
+
     /// Register a new worker on the swarm roster, optionally provisioning an isolated git
     /// worktree (`share` / `branch`), and post its `@name` assignment brief to the shared board.
     ///
@@ -3117,6 +3141,40 @@ impl SwarmManager {
             if let Some(next_threads) = threads {
                 inst.plan.threads = next_threads;
             }
+            inst.plan.updated_at = now;
+            inst.persist_plan()?;
+            (inst.plan.clone(), inst.tx.clone())
+        };
+
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::PlanUpdated {
+                swarm_id: swarm_id.to_string(),
+                goal: plan.goal.clone(),
+                tasks: plan.tasks.clone(),
+                threads: plan.threads.clone(),
+            },
+        );
+
+        Ok(plan)
+    }
+
+    /// Update a swarm's human-readable title, persisting atomically to `plan.json`.
+    pub fn set_title(&self, swarm_id: &str, title: &str) -> Result<SwarmPlan> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            bail!("swarm title must not be empty");
+        }
+        if trimmed.chars().count() > 200 {
+            bail!("swarm title must be at most 200 characters");
+        }
+        let now = Utc::now().to_rfc3339();
+        let (plan, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            inst.plan.title = trimmed.to_string();
             inst.plan.updated_at = now;
             inst.persist_plan()?;
             (inst.plan.clone(), inst.tx.clone())

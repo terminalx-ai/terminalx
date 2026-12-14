@@ -39,16 +39,35 @@ class TxLiveActivitiesModule : Module() {
     return activeSessionIds.computeIfAbsent(sessionId) { 40_000 + (sessionId.hashCode() and 0x7FFF) }
   }
 
+  private fun accentColorFor(status: String, privacyMode: String): Int {
+    if (privacyMode == "nothing") return 0xFFA0A0A6.toInt()
+    return when (status) {
+      "starting", "running" -> 0xFF5B8DEF.toInt()
+      "waiting_for_approval", "waiting_for_input" -> 0xFFD6A744.toInt()
+      "completed" -> 0xFF55B979.toInt()
+      "failed" -> 0xFFDB695F.toInt()
+      else -> 0xFFA0A0A6.toInt()
+    }
+  }
+
   private fun postLiveNotification(sessionId: String, payload: Map<String, Any?>): Boolean {
     val context = appContext.reactContext ?: return false
     val manager = notificationManager() ?: return false
     ensureChannel(manager)
 
     val status = payload["status"] as? String ?: "running"
+    val privacyMode = payload["privacyMode"] as? String ?: "everything"
     val title = payload["title"] as? String ?: "TerminalX Agent"
     val detail = payload["detail"] as? String ?: ""
-    val shortChip = payload["shortChip"] as? String ?: status
+    val hostName = payload["hostName"] as? String ?: ""
+    val shortChip = payload["shortChip"] as? String ?: if (privacyMode == "nothing") "Active" else status
+    val progress = (payload["progress"] as? Number)?.toDouble()
     val ongoing = status == "starting" || status == "running" || status == "waiting_for_approval" || status == "waiting_for_input"
+    val visibility = if (privacyMode == "everything") {
+      NotificationCompat.VISIBILITY_PUBLIC
+    } else {
+      NotificationCompat.VISIBILITY_PRIVATE
+    }
 
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -56,9 +75,25 @@ class TxLiveActivitiesModule : Module() {
       .setContentText(detail)
       .setOngoing(ongoing)
       .setOnlyAlertOnce(true)
+      .setColor(accentColorFor(status, privacyMode))
       .setColorized(false)
+      .setVisibility(visibility)
       .setCategory(NotificationCompat.CATEGORY_PROGRESS)
       .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+
+    if (privacyMode == "everything" && hostName.isNotBlank()) {
+      builder.setSubText(hostName)
+    }
+
+    if ((status == "starting" || status == "running") && privacyMode != "nothing") {
+      if (progress != null && progress in 0.0..1.0) {
+        builder.setProgress(100, (progress * 100.0).toInt(), false)
+      } else {
+        builder.setProgress(0, 0, true)
+      }
+    } else {
+      builder.setProgress(0, 0, false)
+    }
 
     // Android 16 (API 36) Promoted Ongoing Live Updates contract.
     if (Build.VERSION.SDK_INT >= 36) {

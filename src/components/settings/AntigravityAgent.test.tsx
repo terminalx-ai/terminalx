@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInfo } from "@/types/session";
 
@@ -29,6 +29,7 @@ vi.mock("./settingsRegistry", () => ({
 }));
 
 import { AntigravityAgent } from "./AntigravityAgent";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 
 const HARNESS: HarnessInfo = {
   id: "antigravity",
@@ -153,7 +154,8 @@ describe("AntigravityAgent settings panel", () => {
     });
   });
 
-  it("renders Antigravity usage bars, formatted reset times, untouched buckets, and Refresh usage action", async () => {
+  it("hides Claude & GPT usage by default, reveals it when experimental flag is on, and supports Refresh usage", async () => {
+    resetExperimentalSettingsForTests();
     const now = Date.now();
     const resetsInMs = now + (2 * 60 + 15) * 60_000;
     const isoReset = new Date(now + (3 * 24 + 4) * 60 * 60_000).toISOString();
@@ -193,9 +195,12 @@ describe("AntigravityAgent settings panel", () => {
     await screen.findByText("Antigravity usage");
     expect(screen.getByRole("meter", { name: "Gemini · 5h usage" }).getAttribute("aria-valuenow")).toBe("42");
     expect(screen.getByRole("meter", { name: "Gemini · Weekly usage" }).getAttribute("aria-valuenow")).toBe("85");
-    expect(screen.getByRole("meter", { name: "Claude & GPT · 5h usage" }).getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.queryByRole("meter", { name: "Claude & GPT · 5h usage" })).toBeNull();
     expect(screen.getByText(/Resets in 2h 1[45]m/)).toBeTruthy();
     expect(screen.getByText(/Resets in 3d [34]h/)).toBeTruthy();
+
+    act(() => noteExperimentalSettings({ nativeCodex: false, antigravityClaudeGptLimits: true }));
+    expect(screen.getByRole("meter", { name: "Claude & GPT · 5h usage" }).getAttribute("aria-valuenow")).toBe("0");
     const untouchedRow = screen.getByText("Claude & GPT · 5h").parentElement as HTMLElement;
     expect(untouchedRow.textContent).toBe("Claude & GPT · 5h0% used");
 
@@ -205,5 +210,6 @@ describe("AntigravityAgent settings panel", () => {
       expect(usageCalls).toHaveLength(2);
       expect(usageCalls[1][1]).toEqual({ accountKey: "local", forceRefresh: true });
     });
+    resetExperimentalSettingsForTests();
   });
 });

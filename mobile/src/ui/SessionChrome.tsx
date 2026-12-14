@@ -82,7 +82,7 @@ export function HeaderLine({ text, label, testID }: { text: string; label?: stri
  */
 export function ChatTabs({ session, selectedTabId, onSelect, onAdd, onClose, actionsDisabled = false }: { session: SessionSummary; selectedTabId: string; onSelect(tabId: string): void; onAdd?(): void; onClose?(tabId: string): void; actionsDisabled?: boolean }) {
   const { palette } = useTheme();
-  const chats = branchChats(session);
+  const chats = branchChats(session, { selectedTabId });
   const scroll = useRef<ScrollViewInstance>(null);
   const offsets = useRef<Record<string, number>>({});
   useEffect(() => { scroll.current?.scrollTo({ x: Math.max(0, (offsets.current[selectedTabId] ?? 0) - 16), animated: true }); }, [selectedTabId]);

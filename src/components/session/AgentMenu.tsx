@@ -97,8 +97,8 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
               <DropdownMenuSeparator />
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
-                  <span>Permissions</span>
-                  <span className="ml-auto pl-3 text-2xs text-faint">{permission?.label ?? mode}</span>
+                  <span className="flex-1">Permissions</span>
+                  <span className="ml-auto pl-3 text-xs text-faint">{permission?.label ?? mode}</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="min-w-[14rem]">{permissions}</DropdownMenuSubContent>
               </DropdownMenuSub>

@@ -540,6 +540,24 @@ impl StructuredChatEngine {
         }
     }
 
+    /// Whether the live structured session supports immediate mid-turn steering
+    /// (e.g. Antigravity ACP, Codex `turn/steer`, Claude `stream-json`, Pi RPC).
+    pub fn supports_steering(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        entry.is_some_and(|e| {
+            let guard = e.driver.lock().unwrap_or_else(|err| err.into_inner());
+            guard
+                .as_ref()
+                .is_some_and(|d| d.is_alive() && d.capabilities().supports_steering)
+        })
+    }
+
     /// Send a prompt on an active structured session (auto-restarting the
     /// structured driver on its saved `provider_session_id` if it exited).
     pub fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: &str) -> anyhow::Result<()> {

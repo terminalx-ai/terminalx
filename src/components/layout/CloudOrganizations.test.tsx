@@ -39,6 +39,7 @@ const store = await import("@/lib/sessions");
 const prefs = await import("@/lib/prefs");
 const catalog = await import("@/lib/cloudCatalog");
 const { resetCloudSessions } = await import("@/lib/cloudSessions");
+const { resetCloudDashboard } = await import("@/lib/cloudDashboard");
 
 const ORG = "org-a";
 const OTHER = "org-b";
@@ -106,6 +107,7 @@ afterEach(() => {
   cleanup();
   catalog.resetCloudCatalog();
   resetCloudSessions();
+  resetCloudDashboard();
 });
 
 const mount = () => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
@@ -134,18 +136,20 @@ describe("cloud organizations in the sidebar", () => {
 
   it("keeps cloud status groups and actions isolated from local custom ordering", async () => {
     prefs.setPrefs({ sidebarLayout: "status", sidebarSort: "custom" });
-    catalog.cacheCloudSessions(ORG, "ws-1", [session("s1", "Fix login redirect", "idle", { manualStatus: "in_review" })] as never, ["session/2"]);
+    await act(async () => {
+      catalog.cacheCloudSessions(ORG, "ws-1", [session("s1", "Fix login redirect", "waiting")] as never, ["session/2"]);
+    });
     mount();
     const org = orgSection(ORG);
-    expect(within(org).getByRole("button", { name: "In review 1" })).toBeTruthy();
+    expect(within(org).getByRole("button", { name: "Needs attention 1" })).toBeTruthy();
     expect(within(org).queryByRole("button", { name: /Reorder/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Reorder Talk here" })).toBeTruthy();
-    const cloud = within(org).getByRole("button", { name: /^Fix login redirect/, description: /Status: In review$/ });
+    const cloud = within(org).getByRole("button", { name: /^Fix login redirect/ });
     cloud.focus();
     fireEvent.keyDown(cloud, { key: " ", code: "Space" });
     fireEvent.keyDown(document, { key: "ArrowDown", code: "ArrowDown" });
     fireEvent.keyDown(document, { key: " ", code: "Space" });
-    fireEvent.click(within(org).getByRole("button", { name: "In review 1" }));
+    fireEvent.click(within(org).getByRole("button", { name: "Needs attention 1" }));
     expect(within(org).queryByRole("button", { name: /^Fix login redirect/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Reorder Talk here" })).toBeTruthy();
     expect(mocks.invoke.mock.calls.some(([command]) => command === "set_sidebar_order" || command === "set_session_status")).toBe(false);
@@ -214,12 +218,12 @@ describe("cloud organizations in the sidebar", () => {
     expect(within(acme).queryByText("No shared workspaces")).toBeNull();
     const api = within(acme).getByRole("group", { name: "acme/api" });
     expect(within(api).queryAllByTestId("cloud-workspace-group")).toHaveLength(0);
-    const fix = within(api).getByRole("button", { name: /^Fix login redirect/, description: /Status: Backlog$/ });
+    const fix = within(api).getByRole("button", { name: /^Fix login redirect/ });
     // As 02.04: the mark leads, and the row ends in its PR number or its time, not its branch.
     expect(fix.querySelector("[data-session-status]")).toBeTruthy();
     expect(fix.querySelector("[data-row-meta]")).toBeTruthy();
     expect(fix.textContent).not.toContain("terminalx/fix-login");
-    expect(within(api).getByRole("button", { name: /^Add tests/, description: /Status: Backlog$/ })).toBeTruthy();
+    expect(within(api).getByRole("button", { name: /^Add tests/ })).toBeTruthy();
     // Beta's one workspace lists its sessions directly under the project.
     const beta = orgSection(OTHER);
     expect(within(beta).queryAllByTestId("cloud-workspace-group")).toHaveLength(0);

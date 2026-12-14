@@ -4,7 +4,7 @@
  * five carry the Alt+1–5 shortcuts; the first is also what new chats start with.
  */
 import { useSyncExternalStore } from "react";
-import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, subscribePrefs, type FavouriteSlot } from "@/lib/prefs";
 import {
   FAVOURITE_SHORTCUT_COUNT,
   favouriteKey,
@@ -73,21 +73,45 @@ export function useFavourites(): readonly Favourite[] {
   return useSyncExternalStore(subscribePrefs, read, read);
 }
 
+/**
+ * Equipped team slots follow the first five favourites, so a teammate's set
+ * and the list never disagree. A slot keeps its mode while its model stays the
+ * same. Nothing is written while no set is equipped.
+ */
+function mirroredTeamSlots(list: readonly Favourite[]): { favouriteSlots?: (FavouriteSlot | null)[] } {
+  const current = getPrefs().favouriteSlots ?? [];
+  if (!current.length) return {};
+  const next = Array.from({ length: FAVOURITE_SHORTCUT_COUNT }, (_, index): FavouriteSlot | null => {
+    const fav = list[index];
+    if (!fav) return null;
+    const before = current[index];
+    const mode = before && before.agent === fav.provider && before.model === fav.model ? before.mode : null;
+    return { agent: fav.provider, model: fav.model, effort: fav.effort, mode, fast: fav.provider === "claude" && fav.fast };
+  });
+  return { favouriteSlots: next };
+}
+
 /** Save the list; a new first favourite becomes what new chats start with. */
 export function setFavourites(next: readonly Favourite[]): void {
   const list = normalizeFavourites(next);
   const before = read()[0];
   const first = list[0];
+  const team = mirroredTeamSlots(list);
   if (!first || (before && favouriteKey(before) === favouriteKey(first))) {
-    setPrefs({ favourites: list });
+    setPrefs({ favourites: list, ...team });
     return;
   }
   const prefs = getPrefs();
+  const nextEffort = { ...prefs.lastEffort };
+  if (first.effort) nextEffort[first.provider] = first.effort;
+  else delete nextEffort[first.provider];
   setPrefs({
     favourites: list,
+    ...team,
     lastAgent: first.provider,
+    lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [first.provider]: first.model },
-    ...(first.effort ? { lastEffort: { ...prefs.lastEffort, [first.provider]: first.effort } } : {}),
+    lastEffort: nextEffort,
   });
 }
 

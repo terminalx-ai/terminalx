@@ -1,19 +1,29 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Ellipsis, Monitor } from "@/icons";
+import { Cloud, Ellipsis, Monitor, Play } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { api, errorMessage, type LocalVmStatus } from "@/lib/api";
+import { OnyxSelect } from "@/components/ui/select";
+import { api, errorMessage, type CloudWorkspaceListItem, type LocalVmStatus } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { VncView, type VncState } from "./VncView";
 import { ComputerSelection } from "./ComputerSelection";
+import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import type { ComputerContext, ComputerTarget } from "@/types/computer";
 import { computerKey } from "@/types/computer";
+import { cloudWorkspaceKey } from "@/types/target";
 import { localVmRequest } from "@/lib/localVm";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { isMac } from "@/lib/platform";
+import { useAccount } from "@/lib/account";
+import { resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
+import { reconnectCloudWorkspace, retainCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
+import { useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { isArchived, machineRunning, machineStarting } from "@/lib/cloudLifecycle";
+import { openCloudVms } from "@/lib/sessions";
+import { openCloudSetup } from "@/lib/cloudSetupFlow";
 
 type Place = "local" | "cloud";
 type Busy = "start" | "stop" | "reset" | "runtime" | null;
@@ -27,9 +37,8 @@ const BUSY_TEXT: Record<Exclude<Busy, null>, string> = {
 
 /**
  * The right panel's Computer tab: a desktop the reader can watch, and take
- * control of, while agents use it to see and test what they build. The Local
- * VM runs in a container on this machine (`container_vm.rs`); a cloud VM is not
- * built yet.
+ * control of, while agents use it to see and test what they build. Supports
+ * both the Local VM (`container_vm.rs`) and live Cloud VM desktops.
  */
 export function ComputerPanel({ active, context }: { active: boolean; context?: ComputerContext }) {
   const [place, setPlace] = useState<Place>("local");
@@ -55,7 +64,7 @@ export function ComputerPanel({ active, context }: { active: boolean; context?: 
           </button>
         ))}
       </div>
-      <div className="min-h-0 flex-1">{place === "local" ? context && choosing ? <ComputerSelection key={JSON.stringify(context)} context={context} active={active}>{(target) => <LocalVm key={target ? computerKey(target) : "manage"} active={active} target={target ?? undefined} />}</ComputerSelection> : <LocalVm active={active} /> : <CloudVm />}</div>
+      <div className="min-h-0 flex-1">{place === "local" ? context && choosing ? <ComputerSelection key={JSON.stringify(context)} context={context} active={active}>{(target) => <LocalVm key={target ? computerKey(target) : "manage"} active={active} target={target ?? undefined} />}</ComputerSelection> : <LocalVm active={active} /> : <CloudVm active={active} />}</div>
     </div>
   );
 }
@@ -274,10 +283,271 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   );
 }
 
-function CloudVm() {
+function vmKeyOf(item: CloudWorkspaceListItem): string {
+  return `${item.workspace.orgId}:${item.workspace.id}`;
+}
+
+function vmStateLabel(item: CloudWorkspaceListItem): string {
+  if (machineRunning(item)) return "Running";
+  if (machineStarting(item)) return "Starting";
+  if (item.workspace.state === "suspended") return "Stopped";
+  if (item.workspace.state === "attention-required") return "Needs attention";
+  return item.workspace.state;
+}
+
+function CloudVm({ active }: { active: boolean }) {
+  const catalog = useCloudCatalog();
+  const { status: account } = useAccount();
+  const signedIn = account.state === "signed-in";
+
+  const orgNames = useMemo(() => {
+    const map = new Map<string, string>();
+    if (account.state === "signed-in") {
+      for (const org of account.organizations ?? []) map.set(org.id, org.name);
+    }
+    return map;
+  }, [account]);
+
+  const vms = useMemo(() => {
+    if (!signedIn) return [] as CloudWorkspaceListItem[];
+    const items: CloudWorkspaceListItem[] = [];
+    for (const org of Object.values(catalog.orgs)) {
+      for (const item of org.workspaces) {
+        if (isArchived(item.workspace) || item.workspace.state === "destroyed") continue;
+        items.push(item);
+      }
+    }
+    const rank = (item: CloudWorkspaceListItem) => {
+      if (machineRunning(item)) return 0;
+      if (machineStarting(item)) return 1;
+      if (item.workspace.state === "suspended") return 2;
+      return 3;
+    };
+    return items.sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        (b.workspace.lastActivityAt ?? b.workspace.updatedAt ?? 0) -
+          (a.workspace.lastActivityAt ?? a.workspace.updatedAt ?? 0) ||
+        a.workspace.name.localeCompare(b.workspace.name),
+    );
+  }, [signedIn, catalog.orgs]);
+
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const selected = useMemo(() => {
+    if (vms.length === 0) return null;
+    if (pickedId) {
+      const match = vms.find((item) => vmKeyOf(item) === pickedId);
+      if (match) return match;
+    }
+    return vms.find((item) => machineRunning(item)) ?? vms[0] ?? null;
+  }, [vms, pickedId]);
+
+  const selectedOrgId = selected?.workspace.orgId ?? null;
+  const selectedWorkspaceId = selected?.workspace.id ?? null;
+  const isRunning = selected ? machineRunning(selected) : false;
+  const isStarting = selected ? machineStarting(selected) : false;
+  const isSuspended = selected?.workspace.state === "suspended";
+
+  const [lease, setLease] = useState<CloudLease | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectAttempt, setConnectAttempt] = useState(0);
+  const [, setConnTick] = useState(0);
+  const [resumingVm, setResumingVm] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setResumeError(null);
+  }, [selectedOrgId, selectedWorkspaceId]);
+
+  useEffect(() => {
+    if (!active || !selectedOrgId || !selectedWorkspaceId || !isRunning) {
+      setLease(null);
+      setConnectError(null);
+      return;
+    }
+    let cancelled = false;
+    let held: CloudLease | null = null;
+    let unwatchClient: (() => void) | null = null;
+    setConnectError(null);
+    void retainCloudConnection({ orgId: selectedOrgId, workspaceId: selectedWorkspaceId }, "connect")
+      .then((nextLease) => {
+        if (cancelled) {
+          nextLease.release();
+          return;
+        }
+        held = nextLease;
+        setLease(nextLease);
+        const client = nextLease.current()?.client ?? nextLease.client;
+        if (client && typeof client.onState === "function") {
+          unwatchClient = client.onState(() => setConnTick((t) => t + 1));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLease(null);
+          setConnectError(errorMessage(err));
+        }
+      });
+    const unsub = subscribeCloudConnections(() => setConnTick((t) => t + 1));
+    return () => {
+      cancelled = true;
+      unsub();
+      unwatchClient?.();
+      held?.release();
+      setLease(null);
+    };
+  }, [active, selectedOrgId, selectedWorkspaceId, isRunning, connectAttempt]);
+
+  const activeClient = lease ? (lease.current()?.client ?? lease.client) : null;
+  const workspaceKey = selectedOrgId && selectedWorkspaceId ? cloudWorkspaceKey(selectedOrgId, selectedWorkspaceId) : null;
+  const desktopAgent = useCloudDesktopAgent(activeClient, workspaceKey);
+  const mayControl = activeClient?.connection.state === "connected"
+    ? activeClient.connection.authority !== "participate"
+    : selected?.workspace.authority !== "participate";
+
+  if (!signedIn || vms.length === 0) {
+    return (
+      <Screen>
+        <Message
+          title={!signedIn ? "Sign in to use Cloud VMs" : "No Cloud VMs yet"}
+          actions={
+            <>
+              <Button size="sm" onClick={() => openCloudSetup({ kind: "create" })}>
+                Set up Cloud VMs
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => openCloudVms()}>
+                Open Cloud VMs
+              </Button>
+            </>
+          }
+        >
+          {!signedIn
+            ? "Sign in to view and interact with browsers and desktop apps running in your Cloud VMs."
+            : "Launch a Cloud VM to view and interact with its desktop and browser right beside your chat."}
+        </Message>
+      </Screen>
+    );
+  }
+
+  const multiOrg = orgNames.size > 1;
+  const options = vms.map((item) => {
+    const orgLabel = multiOrg ? orgNames.get(item.workspace.orgId) : null;
+    return {
+      value: vmKeyOf(item),
+      label: orgLabel
+        ? `${item.workspace.name} · ${orgLabel} · ${vmStateLabel(item)}`
+        : `${item.workspace.name} · ${vmStateLabel(item)}`,
+    };
+  });
+
   return (
-    <Screen>
-      <Message title="Cloud VM — coming soon">Connect a desktop on your own server (over SSH) or a hosted VM, and use it like the Local VM.</Message>
-    </Screen>
+    <div className="flex h-full min-h-0 flex-col" data-testid="cloud-vm-panel">
+      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2.5 py-1.5 text-xs">
+        {isStarting && !isRunning ? (
+          <ProcessingMark state="processing" tone="info" decorative className="size-3" />
+        ) : (
+          <span
+            className={cn("size-1.5 shrink-0 rounded-full", isRunning ? "bg-add" : isSuspended ? "bg-faint" : "bg-warning")}
+            aria-hidden
+          />
+        )}
+        <OnyxSelect
+          variant="compact"
+          aria-label="Cloud VM"
+          value={selected ? vmKeyOf(selected) : ""}
+          onValueChange={(next) => setPickedId(next)}
+          options={options}
+          className="h-6 min-w-0 flex-1 rounded-md px-2 text-xs"
+        />
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Open Cloud VMs"
+          title="Open Cloud VMs"
+          onClick={() => openCloudVms()}
+        >
+          <Cloud className="size-3.5" aria-hidden />
+        </Button>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {selected && isRunning ? (
+          connectError ? (
+            <Screen>
+              <Message
+                title={`Couldn’t connect to ${selected.workspace.name}`}
+                actions={
+                  <Button size="sm" variant="outline" onClick={() => setConnectAttempt((n) => n + 1)}>
+                    Try again
+                  </Button>
+                }
+              >
+                <span role="alert" className="text-destructive">{connectError}</span>
+              </Message>
+            </Screen>
+          ) : (
+            <CloudDesktopPane
+              key={`${selected.workspace.orgId}:${selected.workspace.id}:${mayControl}`}
+              client={activeClient}
+              asleep={false}
+              control={mayControl}
+              visible={active}
+              compact
+              workspaceName={selected.workspace.name}
+              agent={desktopAgent?.driving ?? null}
+              onReconnect={() => {
+                reconnectCloudWorkspace({ orgId: selected.workspace.orgId, workspaceId: selected.workspace.id });
+                setConnectAttempt((n) => n + 1);
+              }}
+            />
+          )
+        ) : selected && isSuspended ? (
+          <Screen>
+            <Message
+              title={`${selected.workspace.name} is stopped`}
+              actions={
+                <Button
+                  size="sm"
+                  disabled={resumingVm}
+                  onClick={() => {
+                    setResumingVm(true);
+                    setResumeError(null);
+                    void resumeCloudWorkspace(selected)
+                      .catch((err) => setResumeError(errorMessage(err)))
+                      .finally(() => setResumingVm(false));
+                  }}
+                >
+                  {resumingVm ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Play className="size-3.5" aria-hidden />}
+                  <span>{resumingVm ? "Resuming…" : "Resume VM"}</span>
+                </Button>
+              }
+            >
+              Resume this Cloud VM to view and interact with its live desktop and browser.
+              {resumeError && <p role="alert" className="mt-2 text-destructive">{resumeError}</p>}
+            </Message>
+          </Screen>
+        ) : selected && isStarting ? (
+          <Screen>
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
+              <ProcessingMark tone="current" decorative className="size-4" />
+              <p className="text-sm font-medium text-foreground">Starting {selected.workspace.name}…</p>
+              <span className="max-w-[34ch] leading-relaxed">The live desktop will connect automatically once the VM is ready.</span>
+            </div>
+          </Screen>
+        ) : (
+          <Screen>
+            <Message
+              title={selected ? `${selected.workspace.name} needs attention` : "Cloud VM unavailable"}
+              actions={
+                <Button size="sm" variant="outline" onClick={() => openCloudVms()}>
+                  Open Cloud VMs
+                </Button>
+              }
+            >
+              Open Cloud VMs to inspect or restart this workspace before connecting to its desktop.
+            </Message>
+          </Screen>
+        )}
+      </div>
+    </div>
   );
 }

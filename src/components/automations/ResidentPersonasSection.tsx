@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  ArrowRight,
   Bot,
   CalendarClock,
   ChevronDown,
@@ -12,7 +13,9 @@ import {
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
+import { showBotsTeam } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import {
   evaluateResidentRotation,
   formatHabitOccurrence,
@@ -75,6 +78,7 @@ export function ResidentPersonasSection({
 }: {
   defaultExpanded?: boolean;
 } = {}) {
+  const botsOn = useExperimentalSettings()?.bots === true;
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [personas, setPersonas] = useState<ResidentPersona[]>([]);
   const [loading, setLoading] = useState(defaultExpanded);
@@ -206,6 +210,30 @@ export function ResidentPersonasSection({
           </Button>
         </div>
       </div>
+
+      {botsOn && (
+        <div
+          data-testid="resident-personas-bots-link"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-surface-subtle/60 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Bot className="size-3.5 shrink-0 text-accent" aria-hidden />
+            <span className="truncate">
+              Persistent teammates with memory, duties, and Slack/Telegram live in Bots.
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => showBotsTeam()}
+            data-testid="resident-personas-open-bots"
+            className="shrink-0 gap-1 text-foreground hover:bg-surface-hover"
+          >
+            Open Bots <ArrowRight className="size-3" aria-hidden />
+          </Button>
+        </div>
+      )}
 
       {expanded && error && (
         <p role="alert" className="mt-3 text-xs text-destructive" data-testid="resident-personas-error">

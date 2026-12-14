@@ -153,7 +153,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
           <div className="flex min-w-0 flex-col gap-2">
             <h1 className="text-lg font-semibold break-words text-foreground">{item.title}</h1>
             <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-faint">
-              <Chip className={cn(item.state === "needsYou" && "text-accent", item.state === "inProgress" && "text-warning")}>
+              <Chip className={cn(item.state === "needsYou" && "text-warning", item.state === "inProgress" && "text-info", item.state === "waiting" && "text-muted-foreground", item.state === "done" && "text-add", item.state === "dropped" && "text-faint")}>
                 <StateIcon item={item} className="size-3" /> {itemStateLabel(item.state)}
               </Chip>
               {sessions.length > 0 && <Chip><SquareTerminal className="size-3" /> {sessions.length === 1 ? "1 session" : `${sessions.length} sessions`}</Chip>}
@@ -170,7 +170,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
           <NotDelivered bot={bot} item={item} />
 
           {item.question && (
-            <section aria-label="Needs you" className="overflow-hidden rounded-lg border border-accent/40 bg-card">
+            <section aria-label="Needs you" className="overflow-hidden rounded-lg border border-warning/40 bg-card">
               <ItemQuestionCard bot={bot} item={item} />
             </section>
           )}
@@ -443,7 +443,7 @@ function CommentBox({ bot, item }: { bot: Bot; item: BotItem }) {
   };
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-1" data-testid="bot-item-comment">
-      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-hairline-strong bg-card px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-hairline bg-background px-3 py-2 focus-within:border-ring">
         <input
           spellCheck={false}
           value={text}

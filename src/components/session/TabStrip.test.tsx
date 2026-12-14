@@ -564,4 +564,15 @@ describe("the saved model a new cloud tab starts with (#1580)", () => {
     expect(cloudTabModel([entry("gpt-6.2-astra", "codex")], false, "codex", prefs)).toEqual({ model: "gpt-6.2-astra", effort: "high" });
     expect(cloudTabModel([entry("gpt-6.1-sol", "codex")], false, "codex", prefs)).toEqual({ model: undefined, effort: "high" });
   });
+  it("shows the first favourite as the starting model for its harness in newChatStartsWith", async () => {
+    const { newChatStartsWith } = await import("./TabStrip");
+    const models = [
+      { ...entry("opus", "claude", true), label: "Opus", isDefault: true },
+      { ...entry("sonnet", "claude", true), label: "Sonnet" },
+    ];
+    expect(newChatStartsWith(models, "claude", {
+      ...prefs,
+      favourites: [{ provider: "claude", model: "sonnet", effort: "medium", fast: false }],
+    })).toBe("Sonnet Medium");
+  });
 });

@@ -340,11 +340,15 @@ try {
       // A way in: the hand-off row among an item's links opens the thread that holds it, at that step.
       await setCase("chain");
       const mira = await openSession(page, "mira-home", "Mira, Chief of staff");
-      await mira.getByRole("tab", { name: /Home/ }).click();
+      if (!(await mira.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
+        await mira.getByTestId("bot-inspector-toggle").click();
+      }
+      await mira.getByTestId("inspector-tab-work").click();
       await mira.getByText("Offline mode: get the screens designed before any build work").first().click();
-      const row = mira.getByTestId("bot-item-handoff-link");
+      const sheet = page.getByTestId("bot-item-sheet");
+      const row = sheet.getByTestId("bot-item-handoff-link");
       await row.waitFor();
-      const [rowBox, asideBox] = await Promise.all([box(row), box(mira.getByTestId("bot-item-aside"))]);
+      const [rowBox, asideBox] = await Promise.all([box(row), box(sheet.getByTestId("bot-item-aside"))]);
       const rowText = (await row.textContent())?.replace(/\s+/g, " ").trim();
       await shot("item-row");
       await row.click();

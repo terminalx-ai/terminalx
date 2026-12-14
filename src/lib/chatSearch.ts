@@ -2,7 +2,8 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import { remarkCodexFileCitations } from "./codexCitations";
-import { callTarget, type Transcript, type Turn } from "./transcript";
+import { isShell, shellCommandInput } from "./shellCommand";
+import type { Transcript, Turn } from "./transcript";
 import { codexFileCitationLabel, codexFileCitationParts } from "@terminalx/portable/codexCitations";
 
 export interface ChatSearchOptions {
@@ -80,7 +81,7 @@ export function createChatSearchIndex() {
           const calls = item.kind === "tool" ? [item.call] : item.calls;
           for (const call of calls) {
             const reveal = ["fold", ...(item.kind === "tool_group" ? [`group:${calls[0].callId}`] : []), `call:${call.callId}`];
-            if (call.name === "Bash" || call.name === "shell") add(`command:${call.callId}`, callTarget(call) ?? "", true, reveal);
+            if (isShell(call)) add(`command:${call.callId}`, shellCommandInput(call.input), true, reveal);
             add(`output:${call.callId}`, call.result?.text, true, reveal);
           }
           break;

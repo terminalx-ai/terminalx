@@ -337,6 +337,18 @@
       scrollbar-color: var(--scrollbar-thumb) transparent;
     }
   }
+  /* Long prompts scroll at 500px; expanded work/activity blocks stay tighter at 360px. */
+  .prompt-bubble,
+  [data-chat-scrollbox] {
+    max-height: min(500px, 50dvh);
+  }
+  [data-chat-scrollbox="activity"] {
+    max-height: min(360px, 45dvh);
+  }
+  [data-chat-scrollbox] {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
   /* A bar the reader can see and drag: the chat transcript and the composer (#1287).
      Pseudo-elements only: WebKit (and Chromium) drop every ::-webkit-scrollbar rule once
      scrollbar-width or scrollbar-color is set, and fall back to the native overlay bar,
@@ -862,7 +874,6 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   font-size: 0.84em;
   color: color-mix(in oklab, var(--accent) 55%, var(--foreground));
   background: var(--veil-raised);
-  border: 1px solid var(--hairline);
   border-radius: 5px;
   padding: 0.12em 0.38em;
   /* Its own line box is no taller than the text's, so a pill on a line does not open it up. */
