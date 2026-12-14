@@ -2349,4 +2349,217 @@ mod tests {
             } if text == "rustc 1.85.0"
         ));
     }
+
+    #[test]
+    fn antigravity_handles_not_found_404_warning_notices_and_rebuilds_cleanly() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.model = None;
+        let mut proto = AcpProtocol::new(&cfg);
+
+        // Handshake -> session/new("agy-404-1")
+        let init = proto.build_initialize();
+        let r1 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 2,
+                    "agentCapabilities": { "loadSession": true },
+                    "authMethods": []
+                }
+            }),
+            1,
+        );
+        let new_id = r1.outbound_frames[0]["id"].as_u64().unwrap();
+        let opened1 = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": new_id, "result": { "sessionId": "agy-404-1" } }),
+            2,
+        );
+        for frame in &opened1.outbound_frames {
+            if let Some(cid) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 2);
+            }
+        }
+
+        // 1. Standalone `⚠ NOT_FOUND (code 404): Requested entity was not found.` before any work runs
+        //    -> suppresses TokenDelta (no warning leak) and auto-rebuilds session once.
+        let p1 = proto.build_prompt("Check the video").expect("prompt 1");
+        let warn1 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "⚠ NOT_FOUND (code 404): Requested entity was not found." }
+                    }
+                }
+            }),
+            3,
+        );
+        assert!(warn1.events.is_empty(), "standalone 404 warning must not stream into TokenDelta");
+        let rebuild = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p1["id"], "result": { "stopReason": "end_turn" } }),
+            4,
+        );
+        assert!(
+            !rebuild.events.iter().any(|e| matches!(e, StructuredEvent::TurnFailed { .. } | StructuredEvent::TurnCompleted { .. })),
+            "pre-work 404 warning should rebuild session once instead of failing or falsely completing"
+        );
+        assert_eq!(rebuild.outbound_frames.len(), 1);
+        assert_eq!(rebuild.outbound_frames[0]["method"], "session/new");
+        let new2_id = rebuild.outbound_frames[0]["id"].as_u64().unwrap();
+        let opened2 = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": new2_id, "result": { "sessionId": "agy-404-2" } }),
+            5,
+        );
+        let mut retried_opt = opened2
+            .outbound_frames
+            .iter()
+            .find(|f| f["method"] == "session/prompt")
+            .cloned();
+        for frame in &opened2.outbound_frames {
+            if frame["method"] != "session/prompt" {
+                if let Some(cid) = frame["id"].as_u64() {
+                    let cfg_out = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 5);
+                    if let Some(p) = cfg_out.outbound_frames.into_iter().find(|f| f["method"] == "session/prompt") {
+                        retried_opt = Some(p);
+                    }
+                }
+            }
+        }
+        let retried = retried_opt.expect("retried prompt on fresh session");
+
+        // 2. Mid-turn after a tool call runs, `⚠ NOT_FOUND (code 404): Requested entity was not found.`
+        //    -> surfaces recoverable TurnFailed (never TurnCompleted(Ok)) and preserves session_id.
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Found both root causes." }
+                    }
+                }
+            }),
+            6,
+        );
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "read-1",
+                        "title": "read_file",
+                        "kind": "read",
+                        "rawInput": { "Path": "/repo/src/app.tsx" }
+                    }
+                }
+            }),
+            7,
+        );
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "⚠ NOT_FOUND (code 404): Requested entity was not found." }
+                    }
+                }
+            }),
+            8,
+        );
+        let mid_turn_fail = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": retried["id"], "result": { "stopReason": "end_turn" } }),
+            9,
+        );
+        assert_eq!(proto.session_id(), Some("agy-404-2"), "mid-turn transient 404 must preserve session history");
+        assert!(
+            !mid_turn_fail.events.iter().any(|e| matches!(e, StructuredEvent::TurnCompleted { .. } | StructuredEvent::AssistantMessage { .. })),
+            "must not commit raw warning as assistant reply or mark turn Completed"
+        );
+        assert!(matches!(
+            mid_turn_fail.events.as_slice(),
+            [StructuredEvent::TurnFailed { message, recoverable: true, .. }]
+                if message == "NOT_FOUND (code 404): Requested entity was not found."
+        ));
+
+        // 3. Trailing `⚠ NOT_FOUND (code 404)` appended after buffered assistant narration
+        //    -> preserves the legitimate prefix as AssistantMessage and emits TurnFailed.
+        let p3 = proto.build_prompt("Continue").expect("prompt 3");
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Implementing both fixes now.\n\n⚠ NOT_FOUND (code 404): Requested entity was not found." }
+                    }
+                }
+            }),
+            10,
+        );
+        let trailing_fail = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p3["id"], "result": { "stopReason": "end_turn" } }),
+            11,
+        );
+        assert!(matches!(
+            trailing_fail.events.as_slice(),
+            [
+                StructuredEvent::AssistantMessage { text, .. },
+                StructuredEvent::TurnFailed { message, recoverable: true, .. }
+            ] if text == "Implementing both fixes now."
+                && message == "NOT_FOUND (code 404): Requested entity was not found."
+        ));
+
+        // 4. After a normal successful turn with a tool call, `had_tool_call_in_turn` resets so a
+        //    later turn hitting pre-work 404 still auto-rebuilds once.
+        let p4 = proto.build_prompt("Run a check").expect("prompt 4");
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "read-2",
+                        "title": "read_file",
+                        "kind": "read",
+                        "rawInput": { "Path": "/repo/src/lib.rs" }
+                    }
+                }
+            }),
+            12,
+        );
+        let _ = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p4["id"], "result": { "stopReason": "end_turn" } }),
+            13,
+        );
+        let p5 = proto.build_prompt("Next turn").expect("prompt 5");
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "⚠ NOT_FOUND (code 404): Requested entity was not found." }
+                    }
+                }
+            }),
+            14,
+        );
+        let rebuild_later = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p5["id"], "result": { "stopReason": "end_turn" } }),
+            15,
+        );
+        assert_eq!(rebuild_later.outbound_frames.len(), 1);
+        assert_eq!(rebuild_later.outbound_frames[0]["method"], "session/new");
+    }
 }

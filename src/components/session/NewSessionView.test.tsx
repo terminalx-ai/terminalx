@@ -37,9 +37,10 @@ vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
 const autocorrect = vi.hoisted(() => ({ on: false, listeners: new Set<() => void>() }));
 // The last agent chosen is saved like the app saves it: a pick is the agent once it is the saved one.
 const savedAgent = vi.hoisted(() => ({ lastAgent: "claude", lastMode: "bypassPermissions" }));
+const favourites = vi.hoisted(() => []);
 vi.mock("@/lib/prefs", () => ({
   usePrefs: () => ({ useWorktree: true, aiEditor: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
-  getPrefs: () => ({ autocorrect: autocorrect.on }),
+  getPrefs: () => ({ favourites, autocorrect: autocorrect.on }),
   setPrefs: vi.fn((patch: { lastAgent?: string }) => { if (patch.lastAgent) savedAgent.lastAgent = patch.lastAgent; }),
   subscribePrefs: (listener: () => void) => {
     autocorrect.listeners.add(listener);
@@ -936,7 +937,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(screen.queryByTestId("agent-setup-notice")).toBeNull();
 
     fireEvent.click(screen.getByTestId("agent-menu"));
-    fireEvent.keyDown(screen.getByTestId("agent-menu-agent"), { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitem", { name: /^Codex/, hidden: true }));
     const notice = await screen.findByTestId("agent-setup-notice");
     expect(screen.getAllByTestId("agent-setup-notice")).toHaveLength(1);
@@ -986,7 +987,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     const pick = async (name: string) => {
       fireEvent.click(screen.getByTestId("agent-menu"));
-      fireEvent.keyDown(screen.getByTestId("agent-menu-agent"), { key: "ArrowRight" });
+      fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
       fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`^${name}`), hidden: true }));
       for (const menu of screen.queryAllByRole("menu", { hidden: true }).reverse()) fireEvent.keyDown(menu, { key: "Escape" });
     };

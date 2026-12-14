@@ -1,7 +1,7 @@
-import { CircleAlert, Clock, LoaderCircle, ShieldAlert } from "@/icons";
+import { CircleAlert, Clock, ShieldAlert } from "@/icons";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { joinKeycaps, useShortcutKeys } from "@/lib/hotkeys";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { resetClock } from "@/lib/orchestration";
 import type { Run } from "@/types/orchestration";
 
@@ -26,10 +26,9 @@ export function runPillOf(run: Run | null | undefined): { kind: "needs" | "appro
 
 /** The pill itself: opens the Run view. */
 export function RunPill({ run, onOpen }: { run: Run | null | undefined; onOpen: () => void }) {
-  const reduced = useReducedMotion();
   const pill = runPillOf(run);
   if (!pill) return null;
-  const Icon = pill.kind === "running" ? LoaderCircle : pill.kind === "waiting" ? Clock : pill.kind === "approval" ? ShieldAlert : CircleAlert;
+  const Icon = pill.kind === "waiting" ? Clock : pill.kind === "approval" ? ShieldAlert : CircleAlert;
   return (
     <div
       role="button" tabIndex={0} data-testid="run-pill" data-pill={pill.kind} title={pill.why}
@@ -41,7 +40,9 @@ export function RunPill({ run, onOpen }: { run: Run | null | undefined; onOpen: 
           : "border-transparent bg-accent text-accent-foreground shadow-surface hover:bg-accent/90",
       )}
     >
-      <Icon aria-hidden className={cn("size-3.5", pill.kind === "running" && !reduced && "animate-spin")} />
+      {pill.kind === "running"
+        ? <WorkingIndicator decorative className="text-current" />
+        : <Icon aria-hidden className="size-3.5" />}
       {pill.text}
     </div>
   );

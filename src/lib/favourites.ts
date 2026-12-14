@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { normalizeModelChoice } from "@/lib/modelChoice";
 import { getPrefs, setPrefs, subscribePrefs, type FavouriteSlot } from "@/lib/prefs";
 
 /** One saved model in the unified Favourites list (P7). */
@@ -36,11 +37,9 @@ export function favouriteKey(entry: { provider: string; model: string }): string
 export function normalizeFavouriteEntry(raw: unknown): FavouriteModel | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const rawProvider = typeof r.provider === "string" ? r.provider : typeof r.agent === "string" ? r.agent : "";
-  const provider = rawProvider.trim().toLowerCase();
-  const model = typeof r.model === "string" ? r.model.trim() : "";
-  if (!provider || !model) return null;
-  const effort = typeof r.effort === "string" && r.effort.trim() ? r.effort.trim() : null;
+  const choice = normalizeModelChoice(typeof r.provider === "string" ? r.provider : r.agent, r.model, r.effort);
+  if (!choice) return null;
+  const { agent: provider, model, effort } = choice;
   const fast = provider === "claude" && r.fast === true;
   const mode = typeof r.mode === "string" && r.mode.trim() ? r.mode.trim() : null;
   const label = typeof r.label === "string" && r.label.trim() ? r.label.trim() : undefined;
@@ -131,18 +130,34 @@ export function isFavourite(provider: string, model: string): boolean {
   return findFavourite(provider, model) !== -1;
 }
 
+function isPinnedDefault(entry: FavouriteModel): boolean {
+  const prefs = getPrefs();
+  const pinned = prefs.favouriteModelSlots[0] ?? prefs.favouriteSlots[0];
+  return pinned?.agent === entry.provider && pinned.model === entry.model;
+}
+
 function syncNewChatDefault(first: FavouriteModel | undefined, next: FavouriteModel[]): void {
+  const prefs = getPrefs();
+  // Launch forms and the mobile loadout sync still read Slot 1 before the
+  // last-used agent. Mirror explicit defaults there, including custom agents.
+  const favouriteSlots = [...prefs.favouriteSlots];
+  const favouriteModelSlots = [...prefs.favouriteModelSlots];
+  favouriteSlots[0] = first
+    ? { agent: first.provider, model: first.model, effort: first.effort, fast: first.fast, mode: first.mode ?? null }
+    : null;
+  favouriteModelSlots[0] = first && (first.provider === "claude" || first.provider === "codex")
+    ? { agent: first.provider, model: first.model, effort: first.effort, fast: first.fast }
+    : null;
+  const saved = { favourites: next, favouritesMigrated: true, favouriteSlots, favouriteModelSlots };
   if (!first) {
-    setPrefs({ favourites: next, favouritesMigrated: true });
+    setPrefs(saved);
     return;
   }
-  const prefs = getPrefs();
   const nextEffort = { ...prefs.lastEffort };
   if (first.effort) nextEffort[first.provider] = first.effort;
   else delete nextEffort[first.provider];
   setPrefs({
-    favourites: next,
-    favouritesMigrated: true,
+    ...saved,
     lastAgent: first.provider,
     lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [first.provider]: first.model },
@@ -153,7 +168,7 @@ function syncNewChatDefault(first: FavouriteModel | undefined, next: FavouriteMo
 /**
  * Append a favourite, or update effort/fast/label in place if provider+model already exists.
  * Returns its index, or -1 if the list is already at `FAVOURITES_MAX`.
- * Never alters the new-chat default on its own.
+ * Adding a star never pins it. Updating a pinned choice also updates launch settings.
  */
 export function addFavourite(
   entry: Omit<FavouriteModel, "fast" | "effort"> & Partial<Pick<FavouriteModel, "fast" | "effort">>,
@@ -170,7 +185,8 @@ export function addFavourite(
       ...(normalized.label ? { label: normalized.label } : {}),
       ...(normalized.mode !== undefined ? { mode: normalized.mode } : {}),
     };
-    setPrefs({ favourites: list, favouritesMigrated: true });
+    if (existing === 0 && isPinnedDefault(normalized)) syncNewChatDefault(list[0], list);
+    else setPrefs({ favourites: list, favouritesMigrated: true });
     return existing;
   }
   if (list.length >= FAVOURITES_MAX) return -1;
@@ -208,7 +224,12 @@ export function updateFavourite(index: number, patch: Partial<FavouriteModel>): 
 export function removeFavourite(index: number): void {
   const list = [...getFavourites()];
   if (index < 0 || index >= list.length) return;
-  list.splice(index, 1);
+  const [removed] = list.splice(index, 1);
+  // A star alone does not pin a launch default. Only replace a pinned choice.
+  if (index === 0 && isPinnedDefault(removed)) {
+    syncNewChatDefault(list[0], list);
+    return;
+  }
   setPrefs({ favourites: list, favouritesMigrated: true });
 }
 

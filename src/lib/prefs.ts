@@ -11,7 +11,7 @@ import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
 import { migrateFavourites, normalizeFavourites, type FavouriteModel } from "@/lib/favourites";
-import type { ReviewModelChoice } from "@/lib/onDemandReview";
+import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/modelChoice";
 import {
   clampTerminalScrollbackMb,
   DEFAULT_TERMINAL_SCROLLBACK_MB,
@@ -211,7 +211,7 @@ export interface Prefs {
   lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
-  /** @deprecated Read once into `favourites`; kept untouched so earlier versions still find it. */
+  /** @deprecated Migrated into `favourites`. Slot 1 mirrors supported defaults for older launchers. */
   favouriteModelSlots: (FavouriteModelSlot | null)[];
   /** Unified Favourites list (`@/lib/favourites`): first 5 carry shortcuts, index 0 is the new-chat default when chosen. */
   favourites: FavouriteModel[];
@@ -645,20 +645,7 @@ function load(legacyOnly = false): Prefs {
     prefs.lastAgentChosen = typeof parsed.lastAgentChosen === "boolean"
       ? parsed.lastAgentChosen
       : prefs.lastAgent !== DEFAULTS.lastAgent;
-    const rawReview = prefs.reviewModel as unknown;
-    prefs.reviewModel =
-      rawReview && typeof rawReview === "object" && !Array.isArray(rawReview)
-        && ((rawReview as Record<string, unknown>).agent === "claude" || (rawReview as Record<string, unknown>).agent === "codex")
-        && typeof (rawReview as Record<string, unknown>).model === "string"
-        && ((rawReview as Record<string, unknown>).model as string).trim().length > 0
-        ? {
-            agent: (rawReview as Record<string, unknown>).agent as "claude" | "codex",
-            model: ((rawReview as Record<string, unknown>).model as string).trim(),
-            effort: typeof (rawReview as Record<string, unknown>).effort === "string" && ((rawReview as Record<string, unknown>).effort as string).trim()
-              ? ((rawReview as Record<string, unknown>).effort as string).trim()
-              : null,
-          }
-        : null;
+    prefs.reviewModel = normalizeReviewModel(prefs.reviewModel);
     prefs.defaultExternalApp = typeof prefs.defaultExternalApp === "string" && prefs.defaultExternalApp.trim()
       ? prefs.defaultExternalApp.trim()
       : null;

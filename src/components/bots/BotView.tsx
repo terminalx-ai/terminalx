@@ -27,6 +27,7 @@ import { WindowControls } from "@/components/layout/WindowControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { SessionView } from "@/components/session/SessionView";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -449,7 +450,7 @@ function BotHeader({
             <span>{sourceMeta.label}</span>
           </Chip>
           {working && !bot.paused && (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-info" aria-label="Working" data-testid="bot-header-working" />
+            <WorkingIndicator label="Working" data-testid="bot-header-working" />
           )}
         </div>
 

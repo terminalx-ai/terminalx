@@ -45,7 +45,7 @@ export interface AgentModelMenuAgent {
 }
 
 export interface AgentModelMenuProps {
-  context: "new" | "running";
+  context: "new" | "running" | "settings";
   current: {
     provider: string;
     model: string | null;
@@ -101,9 +101,8 @@ function resolveAgentDisplayName(id: string, agents: readonly AgentModelMenuAgen
 }
 
 /**
- * Shared model picker menu for new sessions and running chats (P8 / P7 / P6).
- * Always renders the same sections in the same order:
- * Search · Favourites · Agent · (Account, new only) · Model · Effort · Fast.
+ * Shared model picker for new sessions, running chats and saved settings.
+ * Settings omits the favourites controls while editing a saved model.
  */
 export function AgentModelMenu({
   context,
@@ -153,7 +152,7 @@ export function AgentModelMenu({
   const currentProvider = current.provider.trim().toLowerCase();
   const currentAgentLabel = resolveAgentDisplayName(currentProvider, agents);
   const currentModelInfo = useMemo(
-    () => (current.model ? models.find((m) => m.id === current.model) ?? null : null),
+    () => (current.model != null ? models.find((m) => m.id === current.model) ?? null : null),
     [models, current.model],
   );
   const currentModelLabel =
@@ -246,7 +245,7 @@ export function AgentModelMenu({
       onAddCurrentFavourite();
       return;
     }
-    if (!currentProvider || !current.model) return;
+    if (!currentProvider || current.model == null) return;
     addFavourite({
       provider: currentProvider,
       model: current.model,
@@ -301,7 +300,7 @@ export function AgentModelMenu({
   const handlePickOtherAgent = useCallback(
     (agentId: string) => {
       const lower = agentId.trim().toLowerCase();
-      if (context === "new" || lower === currentProvider) {
+      if (context !== "running" || lower === currentProvider) {
         onPickAgent(agentId);
         return;
       }
@@ -321,9 +320,10 @@ export function AgentModelMenu({
   const canAddCurrent =
     !disabled &&
     !!currentProvider &&
-    !!current.model &&
+    current.model != null &&
     (favourites.length < FAVOURITES_MAX || isStarred(currentProvider, current.model));
 
+  const showFavourites = context !== "settings";
   const showSearch = models.length > 0 || allChoices.length > 0;
   const searching = query.trim().length > 0;
 
@@ -336,6 +336,31 @@ export function AgentModelMenu({
     [agents],
   );
 
+  const renderStar = (provider: string, model: string, label: string, effort?: string | null) => {
+    if (!showFavourites) return null;
+    const starred = isStarred(provider, model);
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        aria-pressed={starred}
+        aria-label={starred ? `Unstar ${label}` : `Star ${label}`}
+        data-testid={`favorite-toggle-${provider}-${model}`}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleFavourite({ provider, model, effort: effort ?? null, fast: false, label });
+        }}
+        className={cn(
+          "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+          starred ? "text-warning" : "text-faint hover:text-muted-foreground",
+        )}
+      >
+        <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
+      </button>
+    );
+  };
+
   const renderAgentItem = (agent: AgentModelMenuAgent) => {
     const lower = agent.id.trim().toLowerCase();
     const isCurrent = lower === currentProvider;
@@ -344,7 +369,11 @@ export function AgentModelMenu({
       <DropdownMenuItem
         key={agent.id}
         disabled={disabled || agent.disabled}
-        onSelect={() => handlePickOtherAgent(agent.id)}
+        onSelect={(event) => {
+          // Settings chooses a provider first, then saves a specific model.
+          if (context === "settings") event.preventDefault();
+          handlePickOtherAgent(agent.id);
+        }}
         data-testid={`model-picker-agent-${lower}`}
         className="flex items-center gap-2"
       >
@@ -395,14 +424,13 @@ export function AgentModelMenu({
                 </div>
                 {group.provider === currentProvider ? (
                   <DropdownMenuRadioGroup
-                    value={current.model ?? ""}
+                    value={current.model ?? undefined}
                     onValueChange={(id) => {
                       const chosen = group.items.find((item) => item.model === id);
                       if (chosen) handlePickSearchChoice(chosen);
                     }}
                   >
                     {group.items.map((choice) => {
-                      const starred = isStarred(choice.provider, choice.model);
                       const localModel = currentModelById.get(choice.model);
                       const note =
                         choice.model === requestedModel
@@ -425,37 +453,13 @@ export function AgentModelMenu({
                             <span className="min-w-0 truncate">{choice.label}</span>
                             {note ? <span className="ml-1.5 shrink-0 text-faint">{note}</span> : null}
                           </DropdownMenuRadioItem>
-                          <button
-                            type="button"
-                            disabled={disabled}
-                            aria-pressed={starred}
-                            aria-label={starred ? `Unstar ${choice.label}` : `Star ${choice.label}`}
-                            data-testid={`favorite-toggle-${choice.provider}-${choice.model}`}
-                            onClick={(event) => {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              toggleFavourite({
-                                provider: choice.provider,
-                                model: choice.model,
-                                effort: choice.defaultEffort ?? null,
-                                fast: false,
-                                label: choice.label,
-                              });
-                            }}
-                            className={cn(
-                              "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                              starred ? "text-warning" : "text-faint hover:text-muted-foreground",
-                            )}
-                          >
-                            <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
-                          </button>
+                          {renderStar(choice.provider, choice.model, choice.label, choice.defaultEffort)}
                         </div>
                       );
                     })}
                   </DropdownMenuRadioGroup>
                 ) : (
                   group.items.map((choice) => {
-                    const starred = isStarred(choice.provider, choice.model);
                     const opensNewTab = context === "running";
                     return (
                       <div
@@ -483,30 +487,7 @@ export function AgentModelMenu({
                             </span>
                           )}
                         </button>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          aria-pressed={starred}
-                          aria-label={starred ? `Unstar ${choice.label}` : `Star ${choice.label}`}
-                          data-testid={`favorite-toggle-${choice.provider}-${choice.model}`}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            toggleFavourite({
-                              provider: choice.provider,
-                              model: choice.model,
-                              effort: choice.defaultEffort ?? null,
-                              fast: false,
-                              label: choice.label,
-                            });
-                          }}
-                          className={cn(
-                            "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                            starred ? "text-warning" : "text-faint hover:text-muted-foreground",
-                          )}
-                        >
-                          <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
-                        </button>
+                        {renderStar(choice.provider, choice.model, choice.label, choice.defaultEffort)}
                       </div>
                     );
                   })
@@ -517,6 +498,7 @@ export function AgentModelMenu({
         )
       ) : (
         <>
+          {showFavourites && <>
           <div data-picker-section="favourites" data-testid="model-picker-favourites" className="px-1 py-1">
             <div className="flex items-center gap-1 px-1.5 pb-1">
               <span className="flex-1 text-2xs font-medium text-muted-foreground">Favourites</span>
@@ -652,8 +634,9 @@ export function AgentModelMenu({
             )}
           </div>
           <DropdownMenuSeparator />
+          </>}
 
-          <DropdownMenuSub>
+          <DropdownMenuSub key={context === "settings" ? currentProvider : undefined}>
             <DropdownMenuSubTrigger data-picker-section="agent" data-testid="model-picker-agent">
               <span className="flex-1">Agent</span>
               <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{currentAgentLabel}</span>
@@ -714,7 +697,7 @@ export function AgentModelMenu({
               </DropdownMenuSubContent>
             ) : (
               <DropdownMenuSubContent className="min-w-[14rem]">
-                <DropdownMenuRadioGroup value={current.model ?? ""} onValueChange={onPickModel}>
+                <DropdownMenuRadioGroup value={current.model ?? undefined} onValueChange={onPickModel}>
                   {modelGroups(models).map((group) => (
                     <Fragment key={group.title ?? "models"}>
                       {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
@@ -725,7 +708,6 @@ export function AgentModelMenu({
                             : m.id === current.model && reportedRuns
                               ? `latest · ${prettyModelId(reportedRuns)}`
                               : modelNote(m, models);
-                        const starred = isStarred(currentProvider, m.id);
                         const itemDisabled = disabled || (!!listedModelIds && !listedModelIds.has(m.id));
                         return (
                           <div key={m.id} className="flex items-center gap-0.5 pr-1">
@@ -737,30 +719,7 @@ export function AgentModelMenu({
                               <span className="min-w-0 truncate">{m.label}</span>
                               {note ? <span className="ml-1.5 shrink-0 text-faint">{note}</span> : null}
                             </DropdownMenuRadioItem>
-                            <button
-                              type="button"
-                              disabled={disabled}
-                              aria-pressed={starred}
-                              aria-label={starred ? `Unstar ${m.label}` : `Star ${m.label}`}
-                              data-testid={`favorite-toggle-${currentProvider}-${m.id}`}
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                toggleFavourite({
-                                  provider: currentProvider,
-                                  model: m.id,
-                                  effort: m.defaultEffort ?? null,
-                                  fast: false,
-                                  label: m.label,
-                                });
-                              }}
-                              className={cn(
-                                "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                                starred ? "text-warning" : "text-faint hover:text-muted-foreground",
-                              )}
-                            >
-                              <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
-                            </button>
+                            {renderStar(currentProvider, m.id, m.label, m.defaultEffort)}
                           </div>
                         );
                       })}

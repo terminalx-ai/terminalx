@@ -1,4 +1,4 @@
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { CheckCircle2, Circle, CircleX } from "@/icons";
 import { cn } from "@/lib/cn";
 import { isFocusToolName, isStepListToolName, type ToolCall, type WorkItem } from "@/lib/transcript";
@@ -174,8 +174,7 @@ export function extractTurnFocus(work: WorkItem[]): TurnFocusState | null {
 
 export function RunningDotsIcon({ active = true, className }: { active?: boolean; className?: string }) {
   return (
-    <StatusPinwheel
-      state="working"
+    <WorkingIndicator
       active={active}
       label="In progress"
       className={cn("size-4 text-faint", className)}

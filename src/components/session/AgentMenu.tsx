@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { ChevronDown, ShieldCheck, TriangleAlert } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
@@ -16,10 +16,8 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
-import type { ModelSwitchRequest } from "@/lib/favourites";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
 import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
-import { getPrefs, setPrefs } from "@/lib/prefs";
 import type { useSessionAgent } from "@/lib/useSessionAgent";
 import { AccountRadioItems } from "./SessionAgentControls";
 
@@ -82,27 +80,6 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
       currentModelLabel: modelText,
     });
   }, [allCatalogModels, harness?.id, harnesses, here, modelId, modelText, models, readiness]);
-  const handleSwitch = useCallback(
-    (req: ModelSwitchRequest) => {
-      const provider = req.provider.trim().toLowerCase();
-      const currentId = harness?.id?.trim().toLowerCase() ?? "";
-      if (provider && provider !== currentId) {
-        const cur = getPrefs();
-        const nextEffort = { ...cur.lastEffort };
-        if (req.effort) nextEffort[provider] = req.effort;
-        setPrefs({
-          lastModel: req.model ? { ...cur.lastModel, [provider]: req.model } : cur.lastModel,
-          lastEffort: nextEffort,
-        });
-        selectHarness(provider);
-        return;
-      }
-      if (req.model) selectModel(req.model);
-      if (req.effort !== null) selectEffort(req.effort);
-    },
-    [harness?.id, selectEffort, selectHarness, selectModel],
-  );
-
   const modeTone = bypass ? "text-warning" : mode === "plan" ? "text-info" : "text-muted-foreground";
   const modeHint = bypass ? "The agent runs commands and edits files without asking" : permission?.hint;
   const permissions = (
@@ -177,7 +154,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
           }}
           onPickModel={selectModel}
           onPickEffort={(v) => selectEffort(v ?? "")}
-          onSwitch={handleSwitch}
+          onSwitch={selection.selectChoice}
           onClose={() => menu.root.onOpenChange(false)}
         />
 

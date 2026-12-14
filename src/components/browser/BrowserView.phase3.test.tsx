@@ -42,29 +42,33 @@ const browserStoreState = vi.hoisted(() => ({
   >,
 }));
 
-vi.mock("@/lib/browser", () => ({
-  useBrowser: () => browserStoreState,
-  watchScreencast: (...args: unknown[]) => watchScreencast(...(args as [])),
-  subscribeFrames: () => () => {},
-  sendPageInput: (...args: unknown[]) => sendPageInput(...(args as [])),
-  navigateBrowserPage: (...args: unknown[]) => navigateBrowserPage(...(args as [])),
-  setScreencast: (...args: unknown[]) => setScreencast(...(args as [])),
-  clearBrowserConsole: (...args: unknown[]) => clearBrowserConsole(...(args as [])),
-  captureFullPageScreenshot: (...args: unknown[]) => captureFullPageScreenshot(...(args as [])),
-  clearBrowserSiteData: (...args: unknown[]) => clearBrowserSiteData(...(args as [])),
-  getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
-  copyBrowserSelection: (...args: unknown[]) => copyBrowserSelection(...(args as [])),
-  pasteBrowserText: (...args: unknown[]) => pasteBrowserText(...(args as [])),
-  lastFrame: () => mockLastFrame.value,
-  elementAtPagePoint: vi.fn(async () => "button.primary"),
-  elementInfoAtPagePoint: vi.fn(async () => ({
-    selector: "button.primary",
-    tag: "button",
-    text: "Submit",
-    html: "<button>Submit</button>",
-    rect: { x: 10, y: 20, width: 100, height: 32 },
-  })),
-}));
+vi.mock("@/lib/browser", async (importOriginal) => {
+  const { useBrowser, setPreviewSettings } = await importOriginal<typeof import("@/lib/browser")>();
+  return {
+    useBrowser: () => ({ ...useBrowser(), ...browserStoreState }),
+    setPreviewSettings,
+    watchScreencast: (...args: unknown[]) => watchScreencast(...(args as [])),
+    subscribeFrames: () => () => {},
+    sendPageInput: (...args: unknown[]) => sendPageInput(...(args as [])),
+    navigateBrowserPage: (...args: unknown[]) => navigateBrowserPage(...(args as [])),
+    setScreencast: (...args: unknown[]) => setScreencast(...(args as [])),
+    clearBrowserConsole: (...args: unknown[]) => clearBrowserConsole(...(args as [])),
+    captureFullPageScreenshot: (...args: unknown[]) => captureFullPageScreenshot(...(args as [])),
+    clearBrowserSiteData: (...args: unknown[]) => clearBrowserSiteData(...(args as [])),
+    getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
+    copyBrowserSelection: (...args: unknown[]) => copyBrowserSelection(...(args as [])),
+    pasteBrowserText: (...args: unknown[]) => pasteBrowserText(...(args as [])),
+    lastFrame: () => mockLastFrame.value,
+    elementAtPagePoint: vi.fn(async () => "button.primary"),
+    elementInfoAtPagePoint: vi.fn(async () => ({
+      selector: "button.primary",
+      tag: "button",
+      text: "Submit",
+      html: "<button>Submit</button>",
+      rect: { x: 10, y: 20, width: 100, height: 32 },
+    })),
+  };
+});
 
 vi.mock("@/lib/externalUrl", () => ({
   openExternalWebUrl: (...args: unknown[]) => openExternalWebUrl(...(args as [])),
@@ -87,6 +91,7 @@ vi.mock("@/lib/terminal", () => ({
 }));
 
 import { clearDrafts, getDraft, onDraftInjected } from "@/lib/drafts";
+import { setPreviewSettings } from "@/lib/browser";
 import { BrowserView } from "./BrowserView";
 
 const makePage = (url: string): BrowserPage => ({
@@ -103,6 +108,7 @@ const makePage = (url: string): BrowserPage => ({
 });
 
 beforeEach(() => {
+  setPreviewSettings("page-1", { format: "png", colorScheme: "auto", networkPreset: "online" });
   watchScreencast.mockClear();
   sendPageInput.mockClear();
   navigateBrowserPage.mockClear();

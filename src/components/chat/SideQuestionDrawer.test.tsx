@@ -7,7 +7,7 @@ import type { Turn } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
 import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { resetComposerDraftsForTest } from "@/lib/composerDrafts";
-import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
+import { setPrefs } from "@/lib/prefs";
 import { isMac } from "@/lib/shortcuts";
 import { createSideQuestionResponder } from "@/lib/sideQuestion";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
@@ -73,7 +73,7 @@ const tab: TabEntry = {
 beforeEach(() => {
   resetSideQuestionsForTest();
   resetComposerDraftsForTest(true);
-  resetModelLoadoutsForTest(true);
+  setPrefs({ favourites: [] });
   resetComposerHistory();
   dragDropListener.mockResolvedValue(vi.fn());
   invoke.mockReset();
@@ -84,7 +84,7 @@ afterEach(() => {
   cleanup();
   resetSideQuestionsForTest();
   resetComposerDraftsForTest(true);
-  resetModelLoadoutsForTest(true);
+  setPrefs({ favourites: [] });
 });
 
 describe("SideQuestionDrawer (PRO-611)", () => {
@@ -199,11 +199,11 @@ describe("SideQuestionDrawer (PRO-611)", () => {
 });
 
 describe("Composer PRO-611 end-to-end integration", () => {
-  it("integrates paste-as-chip, Cmd+S stashed drafts, TurnTrackPill, Alt+1..5 loadouts, and SideQuestionDrawer", async () => {
-    setModelLoadoutSlot(2, { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" });
+  it("integrates paste-as-chip, Cmd+S stashed drafts, TurnTrackPill, the shared favourites picker, and SideQuestionDrawer", async () => {
+    setPrefs({ favourites: [{ provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4", fast: false }] });
     const onSend = vi.fn();
     const onSendWithTrack = vi.fn();
-    const onApplyModelLoadout = vi.fn();
+    const onSwitchModel = vi.fn();
     const onAskSideQuestion = vi.fn(async () => "Use exponential backoff capped at 30s.");
 
     function IntegratedHarness({ busy = false }: { busy?: boolean }) {
@@ -223,7 +223,7 @@ describe("Composer PRO-611 end-to-end integration", () => {
           onSetEffort={vi.fn()}
           onSetMode={vi.fn()}
           pasteAsChip
-          onApplyModelLoadout={onApplyModelLoadout}
+          onSwitchModel={onSwitchModel}
           onAskSideQuestion={onAskSideQuestion}
         />
       );
@@ -253,18 +253,19 @@ describe("Composer PRO-611 end-to-end integration", () => {
     expect(box.value).toBe("Investigate logs");
     expect(screen.getByTestId("paste-chips-bar")).toBeTruthy();
 
-    // 3. Alt+2 applies 5-slot keyboard loadout Slot 2.
-    fireEvent.keyDown(box, { key: "2", code: "Digit2", altKey: true });
-    expect(onApplyModelLoadout).toHaveBeenCalledWith(
-      { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" },
-      2,
-    );
+    // 3. Pick a saved model. The global keyboard shortcuts live in TabView.
+    fireEvent.click(screen.getByTestId("model-picker"));
+    fireEvent.click(await screen.findByTestId("model-picker-favorite-codex-gpt-5.4"));
+    await waitFor(() => expect(screen.queryByTestId("model-picker-favourites")).toBeNull());
+    expect(onSwitchModel).toHaveBeenCalledWith({
+      provider: "codex", model: "gpt-5.4", effort: "high", fast: false, source: "favourite",
+    });
 
     // 4. Side Question drawer opens while main turn is busy, answers, and inserts into main draft.
     rerender(<IntegratedHarness busy />);
     fireEvent.click(screen.getByTestId("composer-options-menu"));
     expect(await screen.findByTestId("turn-track-pill")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("composer-option-side-question"));
+    fireEvent.click(await screen.findByTestId("composer-option-side-question"));
     const sqInput = screen.getByTestId("side-question-input");
     fireEvent.change(sqInput, { target: { value: "Backoff cap?" } });
     fireEvent.click(screen.getByTestId("side-question-submit"));
@@ -273,12 +274,12 @@ describe("Composer PRO-611 end-to-end integration", () => {
     );
     fireEvent.click(screen.getByText("Insert into draft"));
     expect(box.value).toContain("Use exponential backoff capped at 30s.");
+    await waitFor(() => expect(document.activeElement).toBe(box));
 
     // 5. Switch TurnTrackPill to Interrupt via the + menu and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
     fireEvent.click(screen.getByTestId("composer-options-menu"));
-    const interruptOption = await screen.findByTestId("turn-track-interrupt");
-    fireEvent.click(interruptOption);
-    await waitFor(() => expect(interruptOption.getAttribute("aria-checked")).toBe("true"));
+    fireEvent.click(await screen.findByTestId("turn-track-interrupt"));
+    expect(screen.getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Interrupt");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });

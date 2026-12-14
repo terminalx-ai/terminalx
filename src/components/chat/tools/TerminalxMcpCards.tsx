@@ -6,11 +6,11 @@ import {
   ExternalLink,
   FileDiff,
   Globe,
-  Loader2,
   MessageCircleQuestion,
   MessageSquare,
   Terminal,
 } from "@/icons";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { openBrowserTab } from "@/lib/browser";
 import { McpServerBadge } from "../mcp/mcpIcons";
@@ -121,7 +121,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
         ) : isDone ? (
           <Check className="size-3.5 shrink-0 text-add" aria-label="Completed" />
         ) : (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" aria-label="In progress" />
+          <WorkingIndicator className="text-accent" label="In progress" />
         )}
         <span className="min-w-0 truncate text-xs font-medium text-foreground" data-testid="progress-title">
           {title}

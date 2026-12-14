@@ -1040,3 +1040,212 @@ it("renders all 6 Science plugins with periodic-table logos, Antigravity tabs, U
     { projectPath: "/repo" },
   );
 }, 15_000);
+
+it("renders all 5 remaining Marketplace shelves with brand logos, See more expansion, official Spacefast SKILL.md modal, and UI Plugins", async () => {
+  list.mockResolvedValue([]);
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+
+  // All 5 remaining shelf headings render cleanly.
+  expect(screen.getByRole("heading", { name: "Productivity & Project Management", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Cloud Hosting & Deployment", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Developer Tools", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Business", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "More Plugins", level: 2 })).toBeTruthy();
+
+  // Productivity shelf shows 6 preview items + "See 5 more" -> reveals Linear, Notion, Trello.
+  expect(screen.getByRole("button", { name: "See 5 more" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "See 5 more" }));
+  expect(screen.getByText("Linear")).toBeTruthy();
+  expect(screen.getByText("Notion")).toBeTruthy();
+  expect(screen.getByText("Trello")).toBeTruthy();
+
+  // Cloud Hosting shelf shows 6 preview items + "See 1 more" -> reveals WordPress.
+  expect(screen.getByRole("button", { name: "See 1 more" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "See 1 more" }));
+  expect(screen.getByText("WordPress")).toBeTruthy();
+
+  // Brand logos render for newly added shelves (e.g. Any.do, Spacefast, Arize AX, Bigin, CAD and Simulation).
+  expect(document.querySelector('[data-plugin-logo="any-do"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="spacefast"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="arize-ax"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="bigin"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="cad-and-simulation"]')).toBeTruthy();
+
+  // Spacefast detail page exposes all 13 official commands and opens official SKILL.md modal on click.
+  fireEvent.click(screen.getByRole("button", { name: /^Spacefast/ }));
+  const sfDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(sfDetail).getByText("1.2.0")).toBeTruthy();
+  expect(within(sfDetail).getByText("Developer")).toBeTruthy();
+  fireEvent.click(within(sfDetail).getByRole("button", { name: /^\/build-website/ }));
+  const sfModal = screen.getByTestId("plugin-command-modal");
+  expect(within(sfModal).getByRole("heading", { name: "/build-website" })).toBeTruthy();
+  expect(within(sfModal).getByText(/Create and publish a new Spacefast website/)).toBeTruthy();
+  fireEvent.click(within(sfModal).getByRole("button", { name: "Close command details" }));
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+
+  // CAD and Simulation exposes Overview, Skills, MCP, and UI Plugins (3D CAD Viewer).
+  fireEvent.click(within(sfDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^CAD and Simulation/ }));
+  const cadDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(cadDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "UI Plugins",
+  ]);
+  expect(within(cadDetail).getByText("3D CAD Viewer")).toBeTruthy();
+  fireEvent.click(within(cadDetail).getByRole("button", { name: /^\/cad-parametric/ }));
+  const cadModal = screen.getByTestId("plugin-command-modal");
+  expect(within(cadModal).getByText("Parametric 3D CAD")).toBeTruthy();
+  fireEvent.click(within(cadModal).getByRole("button", { name: "Close command details" }));
+
+  // Parallel (MCP-only) shows only Overview + MCP tabs (no fake Skills tab) and full Overview README.
+  fireEvent.click(within(cadDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /See 27 more/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Parallel/ }));
+  const parallelDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(parallelDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "MCP",
+  ]);
+  expect(within(parallelDetail).getByText("Parallel for Antigravity")).toBeTruthy();
+  expect(within(parallelDetail).getByText("Install from a local checkout")).toBeTruthy();
+}, 15_000);
+
+it("installs no-auth Parallel MCP via mcp.save, derives enabled tools from configured row, and handles failed save cleanly", async () => {
+  list.mockResolvedValue([]);
+  mcpList.mockResolvedValue({ servers: [], callbackUrl: "http://127.0.0.1:4321/callback", problems: [] });
+
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: /See 27 more/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Parallel/ }));
+
+  const detailPage = screen.getByTestId("plugin-detail-page");
+
+  // Before Add on an empty MCP list: MCP tab does NOT claim tools are enabled.
+  fireEvent.click(within(detailPage).getByRole("tab", { name: "MCP" }));
+  const mcpTabBefore = within(detailPage).getByTestId("plugin-mcp-tab");
+  expect(within(mcpTabBefore).queryByText(/tools enabled/i)).toBeNull();
+  expect(within(mcpTabBefore).getByText("NOT CONFIGURED")).toBeTruthy();
+  expect(within(mcpTabBefore).getByRole("button", { name: "Configure MCP…" })).toBeTruthy();
+
+  // Case 1: Failed mcp.save must NOT mark Parallel added or claim tools are enabled.
+  mcpSave.mockRejectedValueOnce(new Error("mcp_servers_unavailable"));
+  fireEvent.click(within(detailPage).getByRole("button", { name: /^Add$/ }));
+
+  await waitFor(() => expect(mcpSave).toHaveBeenCalledWith(expect.objectContaining({
+    name: "parallel",
+    target: "https://mcp.parallel.ai/mcp",
+    auth: "none",
+  })));
+  await waitFor(() => expect(within(screen.getByTestId("plugin-detail-page")).getByRole("alert")).toBeTruthy());
+  const failedDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(failedDetail).queryByTestId("plugin-detail-status")).toBeNull();
+  expect(within(failedDetail).getByTestId("plugin-mcp-status").textContent).toBe("NOT CONFIGURED");
+  expect(within(failedDetail).getByRole("button", { name: "Configure MCP…" })).toBeTruthy();
+
+  fireEvent.click(within(failedDetail).getByRole("tab", { name: "MCP" }));
+  expect(within(within(failedDetail).getByTestId("plugin-mcp-tab")).queryByText(/tools enabled/i)).toBeNull();
+
+  // Case 2: Successful mcp.save installs the no-auth row, enables tools from the configured row, and exposes Edit MCP.
+  const savedParallel = {
+    key: "local/parallel",
+    name: "parallel",
+    target: "https://mcp.parallel.ai/mcp",
+    auth: "none" as const,
+    headerNames: [],
+    agents: { claudeCode: true, codex: true },
+    sharedBy: null,
+    off: false,
+    shadowed: false,
+    offer: null,
+    clash: false,
+    hasSecret: false,
+    clientId: null,
+  };
+  mcpSave.mockResolvedValueOnce({
+    servers: [savedParallel],
+    callbackUrl: "http://127.0.0.1:4321/callback",
+    problems: [],
+  });
+  fireEvent.click(within(failedDetail).getByRole("button", { name: /^Add$/ }));
+
+  await waitFor(() => expect(within(screen.getByTestId("plugin-detail-page")).getByTestId("plugin-detail-status").textContent).toContain("Added"));
+  const addedDetail = screen.getByTestId("plugin-detail-page");
+  const mcpTabAfter = within(addedDetail).getByTestId("plugin-mcp-tab");
+  expect(within(mcpTabAfter).getByRole("button", { name: /2 tools enabled/ })).toBeTruthy();
+  expect(within(mcpTabAfter).getByRole("button", { name: "Edit MCP…" })).toBeTruthy();
+
+  fireEvent.click(within(addedDetail).getByRole("tab", { name: "Accounts" }));
+  const mcpCard = within(addedDetail).getByTestId("plugin-mcp-card");
+  expect(within(mcpCard).getByTestId("plugin-mcp-status").textContent).toBe("CONNECTED");
+  expect(within(mcpCard).getByRole("button", { name: "Edit MCP…" })).toBeTruthy();
+}, 15_000);
+
+it("retains and matches Any.do saved MCP server (anydo) after closing and reopening Accounts", async () => {
+  list.mockResolvedValue([]);
+  mcpList.mockResolvedValue({ servers: [], callbackUrl: "http://127.0.0.1:4321/callback", problems: [] });
+
+  const savedAnydo = {
+    key: "local/anydo",
+    name: "anydo",
+    target: "https://mcp.any.do/mcp",
+    auth: "oauth" as const,
+    headerNames: [],
+    agents: { claudeCode: true, codex: true },
+    sharedBy: null,
+    off: false,
+    shadowed: false,
+    offer: null,
+    clash: false,
+    hasSecret: false,
+    clientId: null,
+  };
+  const signedAnydo = { ...savedAnydo, hasSecret: true };
+  mcpSave.mockResolvedValueOnce({
+    servers: [savedAnydo],
+    callbackUrl: "http://127.0.0.1:4321/callback",
+    problems: [],
+  });
+  mcpSignIn.mockResolvedValueOnce({
+    servers: [signedAnydo],
+    callbackUrl: "http://127.0.0.1:4321/callback",
+    problems: [],
+  });
+
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Any\.do/ }));
+
+  const firstDetail = screen.getByTestId("plugin-detail-page");
+  fireEvent.click(within(firstDetail).getByRole("button", { name: /^Add$/ }));
+
+  await waitFor(() => expect(mcpSave).toHaveBeenCalledWith(expect.objectContaining({
+    name: "anydo",
+    target: "https://mcp.any.do/mcp",
+    auth: "oauth",
+  })));
+  await waitFor(() => expect(within(screen.getByTestId("plugin-detail-page")).getByTestId("plugin-mcp-status").textContent).toBe("CONNECTED"));
+
+  // Close Any.do detail view, reopen Any.do, and inspect Accounts: must STILL match the saved `anydo` row (not NOT CONFIGURED or Add).
+  fireEvent.click(within(screen.getByTestId("plugin-detail-page")).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Any\.do/ }));
+
+  const reopenedDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(reopenedDetail).getByTestId("plugin-detail-status").textContent).toContain("Added");
+  expect(within(reopenedDetail).queryByRole("button", { name: /^Add$/ })).toBeNull();
+
+  fireEvent.click(within(reopenedDetail).getByRole("tab", { name: "Accounts" }));
+  const accountsCard = within(reopenedDetail).getByTestId("plugin-mcp-card");
+  expect(within(accountsCard).getByTestId("plugin-mcp-status").textContent).toBe("CONNECTED");
+  expect(within(accountsCard).queryByText("NOT CONFIGURED")).toBeNull();
+  expect(within(accountsCard).getByRole("button", { name: "Edit MCP…" })).toBeTruthy();
+}, 15_000);

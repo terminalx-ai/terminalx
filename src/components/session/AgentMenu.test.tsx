@@ -115,7 +115,7 @@ describe("the picker's rows (PRO-397)", () => {
     expect(within(menu).queryAllByRole("menuitemradio")).toEqual([]);
     expect(within(menu).queryByRole("menuitem", { name: /^Codex/ })).toBeNull();
 
-    fireEvent.keyDown(screen.getByTestId("agent-menu-effort"), { key: "ArrowRight" });
+    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: /^Effort/ }), { key: "ArrowRight" });
     await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
     const efforts = screen.getAllByRole("menu", { hidden: true }).at(-1)!;
     expect(within(efforts).getAllByRole("menuitemradio", { hidden: true }).map((item) => item.textContent)).toEqual(["Low", "High"]);
@@ -153,7 +153,7 @@ describe("the picker's rows (PRO-397)", () => {
     fireEvent.click(screen.getByTestId("agent-menu"));
     await screen.findByRole("menu");
 
-    fireEvent.keyDown(screen.getByTestId("agent-menu-agent"), { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
     await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
     const agentSub = screen.getAllByRole("menu", { hidden: true }).at(-1)!;
     expect(agentSub.className).toContain("overflow-y-auto");

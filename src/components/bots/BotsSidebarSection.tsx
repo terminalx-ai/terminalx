@@ -6,7 +6,6 @@ import {
   CircleAlert,
   Github,
   Home,
-  Loader2,
   LogoLinear,
   LogoSlack,
   MessageSquare,
@@ -27,6 +26,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { ListSection, RowContextMenu } from "@/components/layout/SessionSidebar";
@@ -410,7 +410,7 @@ function BotSessionStatusIcon({ status }: { status: SidebarStatusGroup }) {
     case "needs_attention":
       return <CircleAlert aria-label="Needs attention" className="size-3.5 shrink-0 text-warning" />;
     case "running":
-      return <Loader2 aria-label="Running" className="size-3.5 shrink-0 animate-spin text-info" />;
+      return <WorkingIndicator label="Running" className="text-info" />;
     case "unread":
       return (
         <span className="flex size-3.5 shrink-0 items-center justify-center">

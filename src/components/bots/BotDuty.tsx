@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { AppWindow, CalendarClock, ChevronLeft, Copy, Loader2, Pause, Pencil, Play, ShieldAlert, Sparkles, Trash2, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
@@ -106,7 +107,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
       <h2 className="mt-3 flex min-w-0 items-baseline gap-2 text-base font-semibold text-foreground">
         <span className="truncate" title={duty.name}>{duty.name}</span>
         {builtin && <Chip title="Every bot has it. Switch it off to stop it." data-testid="duty-builtin">Built in</Chip>}
-        {running && <Chip className="text-info" data-testid="duty-running"><Loader2 className="size-3 animate-spin" /> Running</Chip>}
+        {running && <Chip className="text-info" data-testid="duty-running"><WorkingIndicator decorative className="size-3 text-current" /> Running</Chip>}
         {quarantined && <Chip className="text-warning" data-testid="duty-quarantined"><ShieldAlert className="size-3" /> Shell quarantined</Chip>}
         <span className={cn("shrink-0 text-xs font-normal", !duty.enabled ? "text-faint" : bot.paused ? "text-muted-foreground" : "text-success")} data-testid="duty-status">· {status}</span>
       </h2>

@@ -56,6 +56,7 @@ import {
   navigateBrowserPage,
   pasteBrowserText,
   sendPageInput,
+  setPreviewSettings,
   setScreencast,
   subscribeFrames,
   useBrowser,
@@ -93,8 +94,6 @@ import {
   viewportEvent,
   wheelEvent,
   wheelPixels,
-  type ColorSchemeEmulation,
-  type NetworkThrottlePreset,
   type PageInputEvent,
   type ViewportPresetId,
   type ZoomMode,
@@ -159,8 +158,8 @@ function frameDataUrl(frame: { data: string; format?: ScreencastFormat }): strin
  * "Open in browser" hands the address to the default browser for what an
  * embedded page cannot do (extensions, the reader's own sign-ins).
  *
- * `compact` is the side panel's: the toolbar keeps to icons and the footer
- * keeps to the title.
+ * The toolbar adapts to the pane width. The side panel also uses `compact`
+ * to shorten the footer and simplify the overlays.
  */
 export function BrowserView({
   session,
@@ -216,9 +215,8 @@ export function BrowserView({
   const [customWidth, setCustomWidth] = useState("1280");
   const [customHeight, setCustomHeight] = useState("800");
   const [zoom, setZoom] = useState<ZoomMode>("fit");
-  const [streamFormat, setStreamFormat] = useState<ScreencastFormat>("png");
-  const [colorScheme, setColorScheme] = useState<ColorSchemeEmulation>("auto");
-  const [networkPreset, setNetworkPreset] = useState<NetworkThrottlePreset>("online");
+  const settings = browser.previewSettings[page.id];
+  const streamFormat = settings?.format ?? "png";
   const [viewportOpen, setViewportOpen] = useState(false);
   const [anchorViewportToOverflow, setAnchorViewportToOverflow] = useState(false);
 
@@ -290,8 +288,6 @@ export function BrowserView({
     held.current = null;
     lastPress.current = null;
     restarts.current = 0;
-    appliedColorSchemeRef.current = "auto";
-    appliedNetworkRef.current = "online";
 
     const cached = lastFrame(page.id);
     setHasFrame(Boolean(cached));
@@ -326,15 +322,12 @@ export function BrowserView({
   initialOptionsRef.current = buildScreencastOptions;
   useEffect(() => (live ? watchScreencast(page.id, initialOptionsRef.current()) : undefined), [live, page.id]);
 
-  // Reconfigure stream format (PNG / JPEG) while already live without dropping the watcher.
-  const prevFormatRef = useRef<ScreencastFormat>(streamFormat);
+  // A selection made during startup is still pending when the stream becomes live.
+  const streaming = live && cast?.state === "live";
   useEffect(() => {
-    if (prevFormatRef.current === streamFormat) return;
-    prevFormatRef.current = streamFormat;
-    if (live && cast?.state === "live") {
-      void setScreencast(page.id, true, buildScreencastOptions()).catch((e) => setError(errorMessage(e)));
-    }
-  }, [streamFormat, live, cast?.state, page.id, buildScreencastOptions]);
+    if (!streaming || (cast.format ?? "png") === streamFormat) return;
+    void setScreencast(page.id, true, buildScreencastOptions()).catch((e) => setError(errorMessage(e)));
+  }, [streaming, cast?.format, streamFormat, page.id, buildScreencastOptions]);
 
   // A stream that ends while the page is in view (the app restarted, the connection dropped) is started again, a few times.
   const restarts = useRef(0);
@@ -403,10 +396,9 @@ export function BrowserView({
     if (!img || !size.width) return null;
     return toPagePoint(clientX, clientY, img.getBoundingClientRect(), size, { clamp });
   };
-  const interactive = live && hasFrame && cast?.state === "live" && !annotating && !inspecting;
+  const interactive = streaming && hasFrame && !annotating && !inspecting;
 
   // The page is laid out at this view's size (or selected viewport preset): on resize, DPR change, preset change, and stream start.
-  const streaming = live && cast?.state === "live";
   useEffect(() => {
     const el = surfaceRef.current;
     if (!el || !streaming) return;
@@ -446,23 +438,17 @@ export function BrowserView({
     void sendPageInput(page.id, [focusEmulationEvent(focused)]).catch(() => undefined);
   }, [streaming, focused, page.id]);
 
-  // Apply prefers-color-scheme emulation when changed or when stream starts with non-default.
-  const appliedColorSchemeRef = useRef<ColorSchemeEmulation>("auto");
+  // Reapply explicit choices (including Auto and Online) when a view reuses a stream.
+  // Leave emulation alone on pages where the reader never set it.
   useEffect(() => {
-    if (!streaming) return;
-    if (colorScheme === "auto" && appliedColorSchemeRef.current === "auto") return;
-    appliedColorSchemeRef.current = colorScheme;
-    void sendPageInput(page.id, [colorSchemeEvent(colorScheme)]).catch((e) => setError(errorMessage(e)));
-  }, [streaming, colorScheme, page.id]);
+    if (!streaming || !settings?.colorScheme) return;
+    void sendPageInput(page.id, [colorSchemeEvent(settings.colorScheme)]).catch((e) => setError(errorMessage(e)));
+  }, [streaming, settings?.colorScheme, page.id]);
 
-  // Apply network throttling emulation when changed or when stream starts with non-default.
-  const appliedNetworkRef = useRef<NetworkThrottlePreset>("online");
   useEffect(() => {
-    if (!streaming) return;
-    if (networkPreset === "online" && appliedNetworkRef.current === "online") return;
-    appliedNetworkRef.current = networkPreset;
-    void sendPageInput(page.id, [networkThrottleEvent(networkPreset)]).catch((e) => setError(errorMessage(e)));
-  }, [streaming, networkPreset, page.id]);
+    if (!streaming || !settings?.networkPreset) return;
+    void sendPageInput(page.id, [networkThrottleEvent(settings.networkPreset)]).catch((e) => setError(errorMessage(e)));
+  }, [streaming, settings?.networkPreset, page.id]);
 
   /** The press the page holds (to release it however the gesture ends), and the last press, for counting clicks. */
   const held = useRef<{ point: { x: number; y: number }; button: number; count: number } | null>(null);
@@ -941,6 +927,8 @@ export function BrowserView({
     return { errorCount: errors, warningCount: warnings };
   }, [consoleEntries]);
   const consoleIssueCount = errorCount + warningCount;
+  const colorScheme = settings?.colorScheme ?? "auto";
+  const networkPreset = settings?.networkPreset ?? "online";
   const emulationActive = colorScheme !== "auto" || networkPreset !== "online";
   const viewportActive = viewportMode !== "fit" || zoom !== "fit" || emulationActive;
 
@@ -1264,7 +1252,7 @@ export function BrowserView({
                         type="button"
                         aria-pressed={streamFormat === fmt}
                         data-testid={`browser-format-${fmt}`}
-                        onClick={() => setStreamFormat(fmt)}
+                        onClick={() => setPreviewSettings(page.id, { format: fmt })}
                         className={cn(
                           "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           streamFormat === fmt
@@ -1293,7 +1281,7 @@ export function BrowserView({
                         type="button"
                         aria-pressed={colorScheme === opt.id}
                         data-testid={`browser-emulate-theme-${opt.id}`}
-                        onClick={() => setColorScheme(opt.id)}
+                        onClick={() => setPreviewSettings(page.id, { colorScheme: opt.id })}
                         className={cn(
                           "flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           colorScheme === opt.id
@@ -1325,7 +1313,7 @@ export function BrowserView({
                         type="button"
                         aria-pressed={networkPreset === opt.id}
                         data-testid={`browser-emulate-network-${opt.id}`}
-                        onClick={() => setNetworkPreset(opt.id)}
+                        onClick={() => setPreviewSettings(page.id, { networkPreset: opt.id })}
                         className={cn(
                           "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           networkPreset === opt.id
@@ -1354,12 +1342,12 @@ export function BrowserView({
             data-testid="browser-inspect-button"
             className={cn(
               "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
-              compact ? "px-2 @[640px]/browser-toolbar:px-2.5" : "px-2.5",
+              "px-2 @[640px]/browser-toolbar:px-2.5",
               inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
             )}
           >
             <Crosshair className="size-3.5" />
-            <span className={cn(compact && "hidden @[640px]/browser-toolbar:inline")}>Inspect</span>
+            <span className="hidden @[640px]/browser-toolbar:inline">Inspect</span>
           </Button>
         </WithTooltip>
 
@@ -1374,15 +1362,15 @@ export function BrowserView({
             data-testid="browser-notes-button"
             className={cn(
               "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
-              compact ? "px-2 @[640px]/browser-toolbar:px-2.5" : "px-2.5",
+              "px-2 @[640px]/browser-toolbar:px-2.5",
               annotating && "bg-selected text-foreground shadow-hairline",
             )}
           >
             <MessageSquarePlus className="size-3.5" />
-            <span className={cn(compact && "hidden @[640px]/browser-toolbar:inline")}>
+            <span className="hidden @[640px]/browser-toolbar:inline">
               Notes{notes.length > 0 ? ` ${notes.length}` : ""}
             </span>
-            {compact && notes.length > 0 && <span className="@[640px]/browser-toolbar:hidden tabular-nums">{notes.length}</span>}
+            {notes.length > 0 && <span className="@[640px]/browser-toolbar:hidden tabular-nums">{notes.length}</span>}
           </Button>
         </WithTooltip>
 
@@ -1398,12 +1386,12 @@ export function BrowserView({
               data-testid="browser-console-button"
               className={cn(
                 "h-7 shrink-0 gap-1 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
-                compact ? "px-2 @[640px]/browser-toolbar:px-2.5" : "px-2.5",
+                "px-2 @[640px]/browser-toolbar:px-2.5",
                 consoleOpen && "bg-selected text-foreground shadow-hairline",
               )}
             >
               <Terminal className="size-3.5" />
-              <span className={cn(compact && "hidden @[640px]/browser-toolbar:inline")}>Console</span>
+              <span className="hidden @[640px]/browser-toolbar:inline">Console</span>
               {consoleIssueCount > 0 && (
                 <span
                   data-testid="browser-console-badge"

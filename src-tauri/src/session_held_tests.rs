@@ -42,6 +42,33 @@ fn stop_delivers_one_held_follow_up_per_finished_turn_in_tray_order() {
 }
 
 #[test]
+fn structured_stdio_completion_releases_one_held_follow_up_in_order() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+
+    // Drive the structured completion callback with the fixture's local
+    // prompt sink so the real queue worker can deliver without a provider.
+    let rig = started();
+    enqueue(&rig, "first held");
+    enqueue(&rig, "second held");
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt(),
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: StructuredTurnStatus::Completed,
+            final_text: None,
+            usage: None,
+        },
+        &Mutex::new(String::new()),
+    );
+    prompt(&rig, "first held");
+    rig.wait("first held message consumed", || queue(&rig).items.len() == 1);
+    assert_eq!(queue(&rig).items[0].text, "second held");
+    assert!(!rig.typed().contains("second held"));
+}
+
+#[test]
 fn cli_queued_input_runs_before_held_follow_ups_without_pausing_the_app_queue() {
     let rig = started();
     // Enter under "now" types into the CLI; alternate Send holds in the app.

@@ -63,7 +63,7 @@ export function CloudProvider({ children }: PropsWithChildren) {
         accessToken: async () => {
           // The stored session is the current one, also after a refresh elsewhere.
           const outcome = await refreshStoredSession();
-          return outcome.status === "rejected" || outcome.session.user.userId !== userId ? null : outcome.session.accessToken;
+          return outcome.status === "rejected" || !outcome.session || outcome.session.user.userId !== userId ? null : outcome.session.accessToken;
         },
       });
       const create = () => new CloudCatalog({ api, secrets, storage, clientInstallationId, appVersion: APP_VERSION, log: (level, message, detail) => app.connection.note(level, message, detail) });

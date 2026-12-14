@@ -2171,6 +2171,8 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     expect(within(rowsById.get("atlas-ask")!).getByTestId("bot-session-source").textContent).toBe("GitHub · acme/app#42");
     expect(rowsById.get("atlas-slack")?.dataset.status).toBe("running");
     expect(rowsById.get("atlas-slack")?.dataset.source).toBe("slack");
+    expect(rowsById.get("atlas-slack")?.querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
+    expect(rowsById.get("atlas-slack")?.querySelector(".animate-spin")).toBeNull();
     expect(within(rowsById.get("atlas-slack")!).getByTestId("bot-session-source").textContent).toBe("Slack · #eng-ops");
     expect(rowsById.get("atlas-duty")?.dataset.status).toBe("unread");
     expect(rowsById.get("atlas-duty")?.dataset.source).toBe("duty");

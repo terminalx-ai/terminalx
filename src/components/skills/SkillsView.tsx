@@ -59,6 +59,7 @@ import {
   CONTEXT_TOKEN_BUDGET,
   DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
   FEATURED,
+  GOOGLE_WORKSPACE_PLUGIN_NAMES,
   SCIENCE_PLUGIN_NAMES,
   getPrimaryPluginCommand,
   resolvePluginDetail,
@@ -219,6 +220,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const [selectedPlugin, setSelectedPlugin] = useState<{ item: CatalogItem; tab: PluginDetailTab } | null>(null);
   const [mcpDialog, setMcpDialog] = useState<McpDialogRequest | null>(null);
   const [pendingMcpPlugin, setPendingMcpPlugin] = useState<string | null>(null);
+  const [savedMcpKeys, setSavedMcpKeys] = useState<Record<string, string>>({});
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<Record<string, McpStatus | "checking">>({});
@@ -496,14 +498,36 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   );
   const mcpServers = mcpListing?.servers ?? [];
 
-  const findMatchingMcpServerIn = (item: CatalogItem, servers: readonly McpServerRow[]): McpServerRow | undefined => {
-    if (item.mcp) {
-      const norm = (target: string) => target.trim().replace(/\/+$/, "").toLowerCase();
-      const byTarget = servers.find((row) => norm(row.target) === norm(item.mcp!.target));
+  const findMatchingMcpServerIn = (
+    item: CatalogItem,
+    servers: readonly McpServerRow[],
+    keyMap: Readonly<Record<string, string>> = savedMcpKeys,
+  ): McpServerRow | undefined => {
+    const rememberedKey = keyMap[item.name];
+    if (rememberedKey) {
+      const byKey = servers.find((row) => row.key === rememberedKey);
+      if (byKey) return byKey;
+    }
+
+    const normTarget = (target: string) => target.trim().replace(/\/+$/, "").toLowerCase();
+    const detail = resolvePluginDetail(item);
+    const candidateTargets = new Set<string>();
+    if (item.mcp?.target) candidateTargets.add(normTarget(item.mcp.target));
+    for (const spec of detail.mcpServers) {
+      if (spec.url) candidateTargets.add(normTarget(spec.url));
+    }
+    if (candidateTargets.size > 0) {
+      const byTarget = servers.find((row) => candidateTargets.has(normTarget(row.target)));
       if (byTarget) return byTarget;
     }
-    const key = item.name.toLocaleLowerCase();
-    return servers.find((server) => server.name.toLocaleLowerCase() === key);
+
+    const candidateNames = new Set<string>([item.name.toLocaleLowerCase()]);
+    if (item.slug) candidateNames.add(item.slug.toLocaleLowerCase());
+    if (item.mcp?.name) candidateNames.add(item.mcp.name.toLocaleLowerCase());
+    for (const spec of detail.mcpServers) {
+      if (spec.name) candidateNames.add(spec.name.toLocaleLowerCase());
+    }
+    return servers.find((server) => candidateNames.has(server.name.toLocaleLowerCase()));
   };
 
   const findMatchingMcpServer = (item: CatalogItem): McpServerRow | undefined =>
@@ -555,8 +579,8 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     }
   };
 
-  const installMcpPreset = async (item: CatalogItem, preset: RecommendedServer) => {
-    if (mcpBusy || typeof mcp?.save !== "function") return;
+  const installMcpPreset = async (item: CatalogItem, preset: RecommendedServer): Promise<boolean> => {
+    if (mcpBusy || typeof mcp?.save !== "function") return false;
     setMcpBusy(true);
     setMcpError(null);
     try {
@@ -572,15 +596,25 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       });
       if (next) setMcpListing(next);
       const saved = next ? findMatchingMcpServerIn(item, next.servers) : undefined;
-      if (saved && preset.auth === "oauth" && typeof mcp?.signIn === "function") {
+      if (!saved) {
+        setMcpError(`Could not install MCP server "${preset.name}". Use Configure MCP… to set it up manually.`);
+        setSelectedPlugin({ item, tab: "accounts" });
+        return false;
+      }
+      setSavedMcpKeys((prev) => ({ ...prev, [item.name]: saved.key }));
+      addMarketplacePlugin(item.name);
+      if (preset.auth === "oauth" && typeof mcp?.signIn === "function") {
         const signed = await mcp.signIn(saved.key);
         if (signed) setMcpListing(signed);
         checkMcpServer(saved.key);
-      } else if (saved && checkedOnOpen(saved)) {
+      } else if (checkedOnOpen(saved)) {
         checkMcpServer(saved.key);
       }
+      return true;
     } catch (reason) {
       setMcpError(friendlyMcpError(reason));
+      setSelectedPlugin({ item, tab: "accounts" });
+      return false;
     } finally {
       setMcpBusy(false);
     }
@@ -588,10 +622,11 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
   const isCatalogAdded = (item: CatalogItem): boolean => {
     if (marketplaceState.added.includes(item.name)) return true;
+    if (findMatchingMcpServer(item)) return true;
     if (item.mcp && recommendedAdded(item.mcp, mcpServers)) return true;
     const key = item.name.toLocaleLowerCase();
     const slug = (item.slug ?? item.name).toLocaleLowerCase();
-    return installedSkillNames.has(key) || installedSkillNames.has(slug) || mcpServers.some((server) => server.name.toLocaleLowerCase() === key);
+    return installedSkillNames.has(key) || installedSkillNames.has(slug);
   };
 
   const isCatalogDisabled = (item: CatalogItem): boolean => {
@@ -636,7 +671,6 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
         setMcpDialog({ kind: "add", recommended: item.mcp });
         return;
       }
-      addMarketplacePlugin(item.name);
       if (item.mcp.auth === "oauth") {
         setSelectedPlugin({ item, tab: "accounts" });
       }
@@ -745,6 +779,12 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
   const handleRemovePlugin = (item: CatalogItem) => {
     removeMarketplacePlugin(item.name);
+    setSavedMcpKeys((prev) => {
+      if (!(item.name in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.name];
+      return next;
+    });
     const mcpRow = findMatchingMcpServer(item);
     if (mcpRow && typeof mcp?.remove === "function") {
       void Promise.resolve(mcp.remove(mcpRow.key))
@@ -896,7 +936,11 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
             onSaved={(next, savedKey) => {
               setMcpListing(next);
               setMcpDialog(null);
+              setMcpError(null);
               if (pendingMcpPlugin) {
+                if (savedKey) {
+                  setSavedMcpKeys((prev) => ({ ...prev, [pendingMcpPlugin]: savedKey }));
+                }
                 addMarketplacePlugin(pendingMcpPlugin);
                 setPendingMcpPlugin(null);
               }
@@ -1358,7 +1402,11 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           onSaved={(next, savedKey) => {
             setMcpListing(next);
             setMcpDialog(null);
+            setMcpError(null);
             if (pendingMcpPlugin) {
+              if (savedKey) {
+                setSavedMcpKeys((prev) => ({ ...prev, [pendingMcpPlugin]: savedKey }));
+              }
               addMarketplacePlugin(pendingMcpPlugin);
               setPendingMcpPlugin(null);
             }
@@ -1593,7 +1641,7 @@ function PluginCard({
         className="flex min-w-0 flex-1 items-center gap-3.5 rounded-lg py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <span className={cn("flex size-10 shrink-0 items-center justify-center", disabled && "opacity-50")}>
-          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-8" />
+          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-9" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -1676,7 +1724,8 @@ function CatalogSection({
           onClick={onToggle}
           className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
-          {expanded ? "See less" : `See ${hidden} more`}
+          <span aria-hidden className="text-sm leading-none">{expanded ? "−" : "+"}</span>
+          <span>{expanded ? "See less" : `See ${hidden} more`}</span>
         </button>
       )}
     </section>
@@ -2499,8 +2548,9 @@ function PluginDetailPage({
     !!detail.auth ||
     item.name === "gemini-api" ||
     (added && (hasRemoteMcp || detail.apiKeys.length > 0)) ||
-    !!item.mcp ||
-    !!mcpRow;
+    !!mcpRow ||
+    (!!mcpError && (hasRemoteMcp || !!item.mcp)) ||
+    initialTab === "accounts";
   const hasSkillsTab = detail.commands.length > 0;
   const hasAgentsTab = detail.agents.length > 0;
   const hasRulesTab = detail.rules.length > 0;
@@ -2509,7 +2559,8 @@ function PluginDetailPage({
   const hasPermissionsTab =
     !!detail.auth || item.name === "gemini-api" || (added && (hasMcpTab || detail.apiKeys.length > 0));
   const showDeveloper =
-    (BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(item.name) || DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(item.name)) &&
+    !GOOGLE_WORKSPACE_PLUGIN_NAMES.has(item.name) &&
+    !SCIENCE_PLUGIN_NAMES.has(item.name) &&
     !!detail.developer;
   const skillPctNum = (detail.skillTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const rulePctNum = (detail.ruleTokens / CONTEXT_TOKEN_BUDGET) * 100;
@@ -2621,7 +2672,7 @@ function PluginDetailPage({
               className={cn(
                 "rounded-full px-3.5 py-1.5 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 subTab === tab
-                  ? "bg-selected/70 text-foreground shadow-[inset_0_0_0_1px_var(--ring)]"
+                  ? "bg-veil-raised text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -2651,21 +2702,21 @@ function PluginDetailPage({
                         <h3 className="text-base font-semibold text-foreground">{sec.heading}</h3>
                         {sec.variant === "warning" ? (
                           <div className="mt-2.5 rounded-lg border border-warning/35 bg-warning/10 px-4 py-3 text-sm leading-relaxed text-foreground/95">
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : sec.variant === "tip" ? (
                           <div className="mt-2.5 border-l-2 border-add pl-4 py-1 text-sm leading-relaxed text-foreground/90">
                             <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-add">TIP</p>
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : sec.variant === "note" ? (
                           <div className="mt-2.5 border-l-2 border-accent pl-4 py-1 text-sm leading-relaxed text-foreground/90">
                             <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-accent">NOTE</p>
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : (
                           <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         )}
                       </section>
@@ -3223,6 +3274,19 @@ function PluginDetailPage({
                   </p>
                 )}
               </div>
+            ) : item.mcp || mcpRow ? (
+              <PluginMcpCard
+                item={item}
+                mcpRow={mcpRow}
+                mcpStatus={mcpStatus}
+                busy={mcpBusy}
+                error={mcpError}
+                onAdd={onAdd}
+                onSignIn={onMcpSignIn}
+                onSignOut={onMcpSignOut}
+                onCheck={onMcpCheck}
+                onConfigureMcp={onConfigureMcp}
+              />
             ) : hasNoSignInMcp ? (
               <div className="flex flex-col gap-2.5">
                 {detail.mcpServers.map((server) => (
@@ -3250,19 +3314,6 @@ function PluginDetailPage({
                   </div>
                 ))}
               </div>
-            ) : item.mcp || mcpRow ? (
-              <PluginMcpCard
-                item={item}
-                mcpRow={mcpRow}
-                mcpStatus={mcpStatus}
-                busy={mcpBusy}
-                error={mcpError}
-                onAdd={onAdd}
-                onSignIn={onMcpSignIn}
-                onSignOut={onMcpSignOut}
-                onCheck={onMcpCheck}
-                onConfigureMcp={onConfigureMcp}
-              />
             ) : detail.mcpServers.length > 0 ? (
               <div className="flex flex-col gap-2.5">
                 {detail.mcpServers.map((server) => (
@@ -3431,7 +3482,10 @@ function PluginDetailPage({
                   ? "bg-warning"
                   : "bg-add";
               const toolCount = server.tools.length;
-              const showLiveTools = (added || !!mcpRow || item.name === "gemini-api") && toolCount > 0;
+              const isConfiguredMcpEnabled = !!mcpRow && !mcpRow.off && !disabled;
+              const showLiveTools = item.mcp
+                ? isConfiguredMcpEnabled && toolCount > 0
+                : (added || isConfiguredMcpEnabled || item.name === "gemini-api") && toolCount > 0;
               return (
                 <div key={server.name} className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2.5 text-sm">
@@ -3461,9 +3515,16 @@ function PluginDetailPage({
                         </button>
                       </>
                     ) : (
-                      <span className="min-w-0 truncate text-muted-foreground">{server.url}</span>
+                      <>
+                        <span className="min-w-0 truncate text-muted-foreground">{server.url}</span>
+                        {item.mcp && !mcpRow && (
+                          <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium uppercase tracking-wide text-faint">
+                            NOT CONFIGURED
+                          </span>
+                        )}
+                      </>
                     )}
-                    {mcpRow && (
+                    {mcpRow ? (
                       <div className="ml-auto flex items-center gap-1.5">
                         {!mcpRow.off && (
                           <button
@@ -3483,7 +3544,17 @@ function PluginDetailPage({
                           Edit MCP…
                         </button>
                       </div>
-                    )}
+                    ) : item.mcp ? (
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onConfigureMcp}
+                          className="inline-flex h-6 items-center rounded-full border border-hairline px-2.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                        >
+                          Configure MCP…
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
 
                   {isOpen && toolCount > 0 && (

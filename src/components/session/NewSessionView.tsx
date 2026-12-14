@@ -6,7 +6,7 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -54,7 +54,6 @@ import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
-import type { ModelSwitchRequest } from "@/lib/favourites";
 import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
@@ -84,7 +83,7 @@ import {
   type ParsedSwarmCommand,
 } from "@/lib/swarmCommand";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { openLocalProject, openProjectStart } from "@/lib/projectStart";
 import { keycaps, matchesShortcut, useKeymap, joinKeycaps } from "@/lib/shortcuts";
@@ -1625,26 +1624,6 @@ export function NewSessionView({
       currentModelLabel: menuSelection.model?.label ?? null,
     });
   }, [allCatalogModels, menuSelection.harness?.id, menuSelection.harnesses, menuSelection.here, menuSelection.model?.label, menuSelection.modelId, menuSelection.models, menuSelection.readiness]);
-  const handleNewSessionSwitch = useCallback(
-    (req: ModelSwitchRequest) => {
-      const provider = req.provider.trim().toLowerCase();
-      const currentId = menuSelection.harness?.id?.trim().toLowerCase() ?? "";
-      if (provider && provider !== currentId) {
-        const cur = getPrefs();
-        const nextEffort = { ...cur.lastEffort };
-        if (req.effort) nextEffort[provider] = req.effort;
-        setPrefs({
-          lastModel: req.model ? { ...cur.lastModel, [provider]: req.model } : cur.lastModel,
-          lastEffort: nextEffort,
-        });
-        menuSelection.selectHarness(provider);
-        return;
-      }
-      if (req.model) menuSelection.selectModel(req.model);
-      if (req.effort !== null) menuSelection.selectEffort(req.effort);
-    },
-    [menuSelection],
-  );
   const modelText = menuSelection.unavailableModel
     ? `Unavailable: ${menuSelection.unavailableModel}`
     : menuSelection.model
@@ -2268,7 +2247,10 @@ export function NewSessionView({
                       }}
                       onPickModel={menuSelection.selectModel}
                       onPickEffort={(v) => menuSelection.selectEffort(v ?? "")}
-                      onSwitch={handleNewSessionSwitch}
+                      onSwitch={(choice) => {
+                        setSetupPick(null);
+                        menuSelection.selectChoice(choice);
+                      }}
                       onClose={() => modelMenu.root.onOpenChange(false)}
                     />
                   </DropdownMenuContent>

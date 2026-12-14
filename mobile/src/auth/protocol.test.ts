@@ -38,12 +38,35 @@ describe("mobile OAuth PKCE", () => {
     expect(parseCallbackUrl("terminalx://auth/callback?code=a%2Fb&state=s")).toEqual({ code: "a/b", state: "s", error: null });
   });
 
-  it("distinguishes refresh revocation from a temporary service outage", async () => {
+  it("distinguishes refresh revocation from a temporary service outage or proxy 400/401/403", async () => {
     const session = { accessToken: "access", refreshToken: "refresh", expiresAt: 1, user: { userId: "user", email: "user@example.test" } };
-    const rejected = vi.fn(async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
+    const jsonResp = (status: number, body: unknown) =>
+      vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    const htmlForbidden = vi.fn(async () => new Response("<html>403 Forbidden</html>", { status: 403 })) as unknown as typeof fetch;
+    const bareUnauthorized = vi.fn(async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
     const unavailable = vi.fn(async () => new Response("no", { status: 503 })) as unknown as typeof fetch;
-    await expect(refreshSession(AUTH_CONFIG, session, rejected)).resolves.toEqual({ status: "rejected" });
+
+    await expect(refreshSession(AUTH_CONFIG, session, jsonResp(401, { error: "invalid_grant" }))).resolves.toEqual({ status: "rejected" });
+    await expect(refreshSession(AUTH_CONFIG, session, jsonResp(401, { error: "access_revoked" }))).resolves.toEqual({ status: "rejected" });
+    await expect(refreshSession(AUTH_CONFIG, session, jsonResp(403, { error: "SSO_REQUIRED" }))).resolves.toEqual({ status: "rejected" });
+    await expect(refreshSession(AUTH_CONFIG, session, htmlForbidden)).resolves.toEqual({ status: "unavailable", reason: "refresh_failed_403" });
+    await expect(refreshSession(AUTH_CONFIG, session, bareUnauthorized)).resolves.toEqual({ status: "unavailable", reason: "refresh_failed_401" });
+    await expect(refreshSession(AUTH_CONFIG, session, jsonResp(400, { error: "invalid_request" }))).resolves.toEqual({ status: "unavailable", reason: "refresh_failed_400" });
     await expect(refreshSession(AUTH_CONFIG, session, unavailable)).resolves.toEqual({ status: "unavailable", reason: "refresh_failed_503" });
+  });
+
+  it("tolerates null displayName when refreshing or loading stored sessions", async () => {
+    const session = { accessToken: "access", refreshToken: "refresh", expiresAt: 1, user: { userId: "user", email: "user@example.test" } };
+    const refreshed = vi.fn(async () => new Response(JSON.stringify({
+      accessToken: "access-2",
+      refreshToken: "refresh-2",
+      expiresAt: 2_000_000_000_000,
+      user: { userId: "user", email: "user@example.test", displayName: null },
+    }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    await expect(refreshSession(AUTH_CONFIG, session, refreshed)).resolves.toEqual({
+      status: "refreshed",
+      session: { accessToken: "access-2", refreshToken: "refresh-2", expiresAt: 2_000_000_000_000, user: { userId: "user", email: "user@example.test" } },
+    });
   });
 });
 
