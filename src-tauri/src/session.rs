@@ -6229,7 +6229,21 @@ impl SessionManager {
         let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
             && rt.pending.is_empty()
             && self.structured_chat.supports_steering(session_id, tab_id);
-        if prompt.mobile.is_some() && !can_steer_structured && (rt.turn_open || !rt.pending.is_empty()) {
+        // PTY-backed Codex and Claude Code CLIs (such as automations and legacy
+        // PTY tabs) accept mid-turn keystrokes directly in `send_to_cli`, which
+        // enforces the mobile permit at the writer lock and lets the CLI absorb
+        // follow-ups (including replies to `request_user_input_async` + `sleep`)
+        // without deadlocking behind `mobile::Queue`.
+        let can_steer_cli = tab.transport == index::AgentTransport::Pty
+            && receipt.is_none()
+            && pty_first(&tab.harness).is_some()
+            && matches!(&rt.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id))
+            && rt.pending.is_empty();
+        if prompt.mobile.is_some()
+            && !can_steer_structured
+            && !can_steer_cli
+            && (rt.turn_open || !rt.pending.is_empty())
+        {
             return Err(crate::local_runtime::mobile::Busy.into());
         }
         let maybe_codex_fallback = codex_stdio::selected(&tab)
@@ -10895,6 +10909,7 @@ impl SessionManager {
     fn cancel_shared_prompt(&self, rt: &mut TabRuntime, seq: u64) {
         let owns_pending = if let Engine::Cli(cli) = &mut rt.engine {
             cli.echoed.retain(|echo| echo.seq != seq);
+            cli.held.retain(|&held_seq| held_seq != seq);
             if cli.awaiting_delivery == Some(seq) { cli.awaiting_delivery = None; true } else { false }
         } else { false };
         if owns_pending {
