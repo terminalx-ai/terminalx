@@ -207,20 +207,22 @@ describe("the runtime the update comes with (#766)", () => {
   });
 
   it("waits for the runtime to confirm idle even when the window shows no active tabs", async () => {
-    const updates = await found();
+    await found();
     const prefs = await import("@/lib/prefs");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     runtime.work.mockRejectedValueOnce(new Error("reconnecting"));
+    vi.useFakeTimers();
     try {
       await act(async () => { prefs.setPrefs({ restartToUpdateWhenIdle: true }); });
       expect(runtime.work).toHaveBeenCalled();
       expect(updater.install).not.toHaveBeenCalled();
       runtime.work.mockResolvedValueOnce({ epoch: "owner", work: [turn], readAt: 1_000 });
-      await act(async () => { await updates.maybeInstallWhenIdle(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
       expect(updater.install).not.toHaveBeenCalled();
-      await act(async () => { await updates.maybeInstallWhenIdle(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
       expect(updater.relaunch).toHaveBeenCalledOnce();
     } finally {
+      vi.useRealTimers();
       warn.mockRestore();
     }
   });

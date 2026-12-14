@@ -109,6 +109,13 @@ fn structured_codex_finishes_across_relaunch_before_runtime_handover() {
     serve.control("send", json!({"target": tab, "text":"finish after relaunch"}));
     wait_until("structured Codex working", || world.project.join("native.pid").exists().then_some(()));
 
+    // A runtime predating the live check probes without the capability flag.
+    let legacy_probe = || {
+        let output = std::process::Command::new(&binary).arg("handover-formats").output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["formats"].clone()
+    };
+    assert_eq!(legacy_probe(), json!([]));
     let params = json!({"epoch": attached["epoch"], "binary": binary});
     let plan = serve.control("runtime.handover.plan", params.clone());
     // Even a stale plan made before this turn began must not cut it short.
@@ -123,6 +130,7 @@ fn structured_codex_finishes_across_relaunch_before_runtime_handover() {
     std::fs::remove_file(hold).unwrap();
     serve.wait_events(tab, "the original turn finishing", |events| count(events, "turn_completed") == 1);
 
+    assert_eq!(legacy_probe(), json!([1]));
     hand_over(&serve, &binary);
     let events = serve.events(tab);
     assert_eq!(count(&events, "user_message"), 1);

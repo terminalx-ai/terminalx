@@ -647,6 +647,7 @@ export function useUpdate(): {
 }
 
 let idleInstallPending = false;
+let idleRetry: number | undefined;
 
 /**
  * When "Restart to update when idle" is on (PRO-147 / PRO-304), install an
@@ -669,7 +670,14 @@ export async function maybeInstallWhenIdle(): Promise<boolean> {
     if (!admitted(generation) || state.kind !== "available" || state.update !== update) return false;
     if (!getPrefs().restartToUpdateWhenIdle || !isAppIdleForUpdate()) return false;
     // During reconnection the window can be empty while agents are working.
-    if (!reading || reading.work.length > 0) return false;
+    if (!reading || reading.work.length > 0) {
+      // Reconnection and background task completion may leave the visible tabs unchanged.
+      idleRetry ??= window.setTimeout(() => {
+        idleRetry = undefined;
+        void maybeInstallWhenIdle();
+      }, 30_000);
+      return false;
+    }
     emit({ kind: "installing", version: update.version, pct: 0 });
     await install(update, { epoch: reading.epoch, forced: false, quietSince: reading.readAt, stop: [] }, generation);
     return true;

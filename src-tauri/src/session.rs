@@ -2723,6 +2723,24 @@ impl SessionManager {
         use crate::structured_chat::provider::StructuredEvent;
         use crate::structured_chat::structured_event_to_payloads;
 
+        if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running } = event {
+            let mut rt = rt_arc.lock().unwrap();
+            let provisional = tool_use_id.as_ref().and_then(|id| rt.structured_bg_tasks.remove(id));
+            if *running {
+                let task = rt.structured_bg_tasks.entry(task_id.clone()).or_insert_with(|| {
+                    provisional.unwrap_or_else(|| crate::events::BackgroundTask {
+                        id: task_id.clone(),
+                        label: Some("Background task".into()),
+                        kind: Some("background".into()),
+                    })
+                });
+                task.id.clone_from(task_id);
+            } else {
+                rt.structured_bg_tasks.remove(task_id);
+            }
+            self.publish_structured_background_tasks(&mut rt);
+            return;
+        }
         let turn_is_open = rt_arc.lock().unwrap().turn_open;
         match event {
             StructuredEvent::TurnStarted { .. } | StructuredEvent::AssistantMessage { .. } => {
@@ -2853,6 +2871,8 @@ impl SessionManager {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
                 } else if let Some(rest) = output.split("Tool is running as a background task with task id: ").nth(1) {
                     if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+                        // Replace the provisional tool ID. Completion names only the task ID.
+                        rt.structured_bg_tasks.remove(call_id);
                         let label = rt.structured_tool_labels.get(call_id).cloned().or_else(|| Some("Background task".to_string()));
                         rt.structured_bg_tasks.insert(
                             tid.to_string(),
@@ -2966,7 +2986,10 @@ impl SessionManager {
                     let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
-                    rt.structured_active_subagents.clear();
+                    // Independent children can keep working after the parent responds.
+                    if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
+                        rt.structured_active_subagents.clear();
+                    }
                     rt.pending.clear();
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         let next = rt.queued.remove(0);
@@ -7442,6 +7465,7 @@ impl SessionManager {
             rt.turn_open = false;
             rt.open_tool_calls.clear();
             rt.pending.clear();
+            rt.structured_active_subagents.clear();
             rt.structured_bg_tasks.clear();
             rt.structured_tool_labels.clear();
             if !rt.last_background_tasks.is_empty() {

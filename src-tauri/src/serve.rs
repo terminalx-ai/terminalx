@@ -204,7 +204,7 @@ pub fn main() -> i32 {
     // to replace (#765).
     #[cfg(unix)]
     if args.first().map(String::as_str) == Some(crate::local_runtime::handover::FORMATS_COMMAND) {
-        println!("{}", crate::local_runtime::handover::formats());
+        println!("{}", crate::local_runtime::handover::probe_formats(&args));
         return 0;
     }
     // What a person runs on a headless server: service, pair, devices,

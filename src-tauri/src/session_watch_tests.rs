@@ -5046,6 +5046,73 @@ fn handover_protects_work_for_every_structured_provider() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
+    use crate::structured_chat::{
+        claude_stdio::ClaudeStreamParser,
+        provider::{ProviderKind, StructuredEvent, StructuredTurnStatus, SubagentState, ToolCallStatus},
+        TabStructuredState,
+    };
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let emit = |event: StructuredEvent| {
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    };
+    let start = |provider: ProviderKind| {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"), provider, provider_session_id: None,
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    };
+    let finish = || emit(StructuredEvent::TurnCompleted {
+        turn_id: None, status: StructuredTurnStatus::Completed, final_text: None, usage: None,
+    });
+    let child = |state| emit(StructuredEvent::SubagentUpdate {
+        child_id: "worker".into(), label: None, state, tokens: None, error: None,
+    });
+    start(ProviderKind::Antigravity);
+    child(SubagentState::Working);
+    finish();
+    assert_eq!(rig.manager.unadoptable()[0].kind, retire::WorkKind::Processes);
+    child(SubagentState::Completed);
+    assert!(rig.manager.unadoptable().is_empty());
+
+    let mut parser = ClaudeStreamParser::new("test");
+    let mut notify = |subtype: &str| {
+        let frame = json!({"type":"system", "subtype":subtype, "task_id":"task", "tool_use_id":"call"});
+        let parsed = parser.parse_value(&frame, 0);
+        assert_eq!(parsed.events.len(), 1);
+        for event in parsed.events { emit(event); }
+    };
+    for native in [false, true] {
+        start(ProviderKind::Claude);
+        emit(StructuredEvent::ToolUse {
+            call_id: "call".into(), name: "Bash".into(),
+            input: json!({"run_in_background":true}), status: ToolCallStatus::Running,
+        });
+        if native { notify("task_started"); }
+        emit(StructuredEvent::ToolResult {
+            call_id: "call".into(), is_error: false, exit_code: None,
+            output: "Tool is running as a background task with task id: task".into(),
+        });
+        finish();
+        assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+        assert_eq!(rig.manager.unadoptable()[0].kind, retire::WorkKind::Processes);
+        if native {
+            notify("task_notification");
+        } else {
+            emit(StructuredEvent::ToolResult {
+                call_id: "poll".into(), is_error: false, exit_code: None,
+                output: "Task: task\nStatus: DONE".into(),
+            });
+        }
+        assert!(rig.manager.unadoptable().is_empty());
+    }
+}
+
 #[test]
 fn structured_stdio_progress_refreshes_activity_and_clears_timeout_banner() {
     use crate::structured_chat::provider::{ProviderKind, StructuredEvent, ToolCallStatus};
