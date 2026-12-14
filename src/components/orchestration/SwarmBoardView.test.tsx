@@ -364,7 +364,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     // Click p3-orchestration row to reveal Switch Model + workspace metadata
     fireEvent.click(within(orchRow).getByRole("button"));
     expect(screen.getByTestId("swarm-worker-workspace-p3-orchestration").textContent).toContain(
-      "worktree",
+      "shared root",
     );
     fireEvent.click(screen.getByTestId("swarm-switch-model-btn-p3-orchestration"));
     fireEvent.change(screen.getByTestId("swarm-switch-model-input-p3-orchestration"), {

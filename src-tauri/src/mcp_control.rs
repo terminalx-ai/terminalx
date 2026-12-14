@@ -720,7 +720,7 @@ impl ControlService {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| ControlError::invalid("action is required (status, add, kill, or publish_overview)."))?;
+            .ok_or_else(|| ControlError::invalid("action is required (status, add, kill, publish_overview, title, or model)."))?;
 
         let host = self.manager.swarm_host();
         let mgr = host.manager();
@@ -912,8 +912,78 @@ impl ControlService {
                     }
                 }
             }
+            "title" => {
+                if member_name != "coordinator" {
+                    let msg = format!("Only @coordinator may rename the swarm (caller is @{member_name}).");
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                    return Err(ControlError::new("forbidden", msg, None::<String>));
+                }
+                let next_title = params
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some("manage_swarm(title): missing title"));
+                        ControlError::invalid("title is required for manage_swarm(action='title').")
+                    })?;
+                match mgr.set_title(&swarm_id, next_title) {
+                    Ok(plan) => {
+                        let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                        Ok(json!({
+                            "swarmId": swarm_id,
+                            "title": plan.title,
+                            "swarmUrl": url,
+                        }))
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        Err(ControlError::invalid(msg))
+                    }
+                }
+            }
+            "model" => {
+                let target_name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(crate::swarm_board::normalize_handle)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| member_name.clone());
+                if member_name != "coordinator" && target_name != member_name {
+                    let msg = format!("Only @coordinator may switch another member's model (caller is @{member_name}, target is @{target_name}).");
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                    return Err(ControlError::new("forbidden", msg, None::<String>));
+                }
+                let next_model = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if target_name == "coordinator" && next_model.is_none() {
+                    let msg = "model is required when switching @coordinator's model.";
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
+                    return Err(ControlError::invalid(msg));
+                }
+                match mgr.switch_model(&swarm_id, &target_name, next_model) {
+                    Ok(member) => {
+                        let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                        Ok(json!({
+                            "swarmId": swarm_id,
+                            "member": member,
+                            "swarmUrl": url,
+                        }))
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        Err(ControlError::invalid(msg))
+                    }
+                }
+            }
             other => {
-                let msg = format!("Unsupported manage_swarm action '{other}'. Use status, add, kill, or publish_overview.");
+                let msg = format!("Unsupported manage_swarm action '{other}'. Use status, add, kill, publish_overview, title, or model.");
                 let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
                 Err(ControlError::invalid(msg))
             }
@@ -1725,5 +1795,128 @@ mod swarm_mcp_tests {
             "expected worker prompt to mention target worktree {target_str}, got: {}",
             dispatched[0].2
         );
+    }
+
+    #[test]
+    fn mcp_manage_swarm_supports_title_and_model_actions_with_coordinator_gates() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-tm".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr, driver));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // Register coordinator and add a worker.
+        let _ = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "Initial Title",
+                    "caller": {"session": "sess-tm", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let added = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker-1",
+                    "brief": "Handle API",
+                    "caller": {"session": "sess-tm", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let worker_tab = added["member"]["tabId"].as_str().unwrap().to_string();
+
+        // Coordinator can rename the swarm via action='title'.
+        let renamed = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "title",
+                    "title": "Refined Swarm Title",
+                    "caller": {"session": "sess-tm", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(renamed["title"], "Refined Swarm Title");
+
+        // Worker cannot rename the swarm.
+        let forbidden_title = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "title",
+                    "title": "Hijacked",
+                    "caller": {"session": "sess-tm", "tab": worker_tab}
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(forbidden_title.code, "forbidden");
+
+        // Coordinator can switch a worker's model via action='model'.
+        let switched = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "model",
+                    "name": "worker-1",
+                    "model": "claude-opus-4-6",
+                    "caller": {"session": "sess-tm", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(switched["member"]["desiredModel"], "claude-opus-4-6");
+
+        // Worker can switch its own model (name omitted), but cannot switch coordinator's model.
+        let self_switch = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "model",
+                    "model": "claude-sonnet-4-6",
+                    "caller": {"session": "sess-tm", "tab": worker_tab}
+                }),
+            )
+            .unwrap();
+        assert_eq!(self_switch["member"]["desiredModel"], "claude-sonnet-4-6");
+
+        let forbidden_model = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "model",
+                    "name": "coordinator",
+                    "model": "other-model",
+                    "caller": {"session": "sess-tm", "tab": worker_tab}
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(forbidden_model.code, "forbidden");
     }
 }

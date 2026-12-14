@@ -531,6 +531,8 @@ export function useLiveSwarmBoard(
     localReadSeqRef.current = 0;
     let active = true;
     let unlisten: (() => void) | null = null;
+    let initialLoaded = false;
+    const bufferedEvents: SwarmBoardEvent[] = [];
 
     if (!swarmId) {
       setSnapshot(null);
@@ -539,10 +541,12 @@ export function useLiveSwarmBoard(
       return undefined;
     }
 
-    void loadSnapshot();
-
-    void subscribeSwarmBoardEvents((event) => {
+    const applyLiveEvent = (event: SwarmBoardEvent) => {
       if (!active || event.swarmId !== swarmId) return;
+      if (!initialLoaded) {
+        bufferedEvents.push(event);
+        return;
+      }
       setSnapshot((prev) => {
         if (!prev) return prev;
         const updated = applySwarmBoardEvent(prev, event);
@@ -551,25 +555,56 @@ export function useLiveSwarmBoard(
           lastReadSeq: Math.max(updated.lastReadSeq, localReadSeqRef.current),
         };
       });
-    })
-      .then((stop) => {
-        if (active) {
-          unlisten = stop;
-        } else {
+    };
+
+    const hydrate = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const stop = await subscribeSwarmBoardEvents(applyLiveEvent);
+        if (!active) {
           stop();
+          return;
         }
-      })
-      .catch((err) => {
+        unlisten = stop;
+      } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : String(err));
         }
-      });
+      }
+
+      if (!active) return;
+      try {
+        const fetched = await getSwarmSnapshot(swarmId);
+        if (!active) return;
+        let next = fetched;
+        for (const ev of bufferedEvents) {
+          next = applySwarmBoardEvent(next, ev);
+        }
+        bufferedEvents.length = 0;
+        initialLoaded = true;
+        const mergedReadSeq = Math.max(next.lastReadSeq, localReadSeqRef.current);
+        localReadSeqRef.current = mergedReadSeq;
+        setSnapshot({ ...next, lastReadSeq: mergedReadSeq });
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void hydrate();
 
     return () => {
       active = false;
+      bufferedEvents.length = 0;
       unlisten?.();
     };
-  }, [swarmId, loadSnapshot]);
+  }, [swarmId]);
 
   const sendMessage = useCallback(
     async (
