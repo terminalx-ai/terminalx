@@ -1729,6 +1729,51 @@ impl std::fmt::Debug for SwarmManager {
     }
 }
 
+/// Normalize a swarm root path for equality checks across symlinks, relative segments,
+/// and platform path separators. Falls back to lexical normalization when a synthetic
+/// path (e.g. in unit tests) does not exist on disk.
+pub(crate) fn canonical_or_lexical_root(raw: &str, base_cwd: Option<&str>) -> std::path::PathBuf {
+    let trimmed = raw.trim();
+    let candidate = std::path::PathBuf::from(trimmed);
+    let resolved = if candidate.is_relative() {
+        if let Some(base) = base_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            std::path::Path::new(base).join(&candidate)
+        } else {
+            candidate
+        }
+    } else {
+        candidate
+    };
+    if let Ok(canon) = crate::paths::canonicalize(&resolved) {
+        return canon;
+    }
+    let mut normalized = std::path::PathBuf::new();
+    for comp in resolved.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
+/// Compare two swarm root paths after resolving and canonicalizing them.
+pub(crate) fn swarm_roots_match(a: &str, b: &str, base_cwd: Option<&str>) -> bool {
+    let pa = canonical_or_lexical_root(a, base_cwd);
+    let pb = canonical_or_lexical_root(b, base_cwd);
+    #[cfg(windows)]
+    {
+        pa.to_string_lossy().eq_ignore_ascii_case(&pb.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        pa == pb
+    }
+}
+
 impl SwarmManager {
     /// Open the default `$TERMINALX_HOME/swarms` store, loading any persisted swarms.
     pub fn open_default() -> Result<Self> {
@@ -1988,6 +2033,8 @@ impl SwarmManager {
             bail!("session_id and tab_id are required to register a coordinator");
         }
 
+        let root_dir = root_dir.into();
+        let requested_root = root_dir.trim();
         if let Some((existing_swarm_id, member_name)) =
             self.lookup_member_by_tab(&session_id, &tab_id)
         {
@@ -2000,6 +2047,16 @@ impl SwarmManager {
             let inst = swarms
                 .get_mut(&existing_swarm_id)
                 .ok_or_else(|| anyhow!("swarm '{existing_swarm_id}' not found"))?;
+            if !requested_root.is_empty()
+                && requested_root != "."
+                && !inst.plan.root_dir.trim().is_empty()
+                && !swarm_roots_match(&inst.plan.root_dir, requested_root, None)
+            {
+                bail!(
+                    "tab ({session_id}/{tab_id}) is already bound to swarm '{existing_swarm_id}' at '{}', which conflicts with requested root_dir '{requested_root}'",
+                    inst.plan.root_dir
+                );
+            }
             if let Some(m) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
                 if let Some(coord) = inst.plan.members.iter_mut().find(|x| x.name == "coordinator")
                 {

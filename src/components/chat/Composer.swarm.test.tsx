@@ -313,4 +313,26 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(box.value).toBe("/swarm Run parallel checks");
   });
+
+  it("builds the coordinator prompt from snapshot.rootDir returned by swarm_create", async () => {
+    const snapshot = makeSnapshot("swarm-canonical-1", "Check canonical root");
+    snapshot.rootDir = "/canonical/checkout-a";
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") return snapshot;
+      return [];
+    });
+
+    const onSend = vi.fn();
+    render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, {
+      target: { value: "/swarm --dir /requested/checkout-b Check canonical root", selectionStart: 56 },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const [dispatchedPrompt] = onSend.mock.calls[0] as [string];
+    expect(dispatchedPrompt).toContain("Repository root: `/canonical/checkout-a`");
+    expect(dispatchedPrompt).not.toContain("Repository root: `/requested/checkout-b`");
+  });
 });

@@ -423,8 +423,9 @@ impl SessionManager {
             anyhow::ensure!(matches!(&rt.engine, Engine::CodexStdio(engine) if !engine.failed() && !engine.exited && !engine.blocked),
                 "Codex's connection ended. Stop the session before sending again; this message was not queued.");
             if rt.queued.len() >= 32 { return Err(QueueFull.into()); }
+            let tab_cwd = tab.effective_cwd(&entry.cwd).to_string();
             let event = self.publish_prompt(rt, Payload::UserMessage {
-                author: prompt.author, bot: prompt.bot, text: prompt.display, images, files: prompt.files, baseline: None, queued: true, cwd: Some(entry.cwd.clone()),
+                author: prompt.author, bot: prompt.bot, text: prompt.display, images, files: prompt.files, baseline: None, queued: true, cwd: Some(tab_cwd),
             }, prompt.request_id);
             let privacy = crate::data_privacy::remote_ticket();
             if privacy.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || prompt.collaboration.is_some() {
@@ -451,9 +452,10 @@ impl SessionManager {
         let actions = if engine.ready { engine.prompt(text, wire_images)? } else { engine.start(text, wire_images)? };
         // No user message or user turn for manual compaction (#524/#566).
         let events = if manual { Vec::new() } else {
-            let baseline = rt.baseline_for(&entry.cwd);
+            let tab_cwd = tab.effective_cwd(&entry.cwd);
+            let baseline = rt.baseline_for(tab_cwd);
             vec![self.publish_prompt(rt, Payload::UserMessage {
-                author: prompt.author, bot: prompt.bot, text: prompt.display, images, files: prompt.files, baseline, queued: true, cwd: Some(entry.cwd.clone()),
+                author: prompt.author, bot: prompt.bot, text: prompt.display, images, files: prompt.files, baseline, queued: true, cwd: Some(tab_cwd.to_string()),
             }, prompt.request_id)]
         };
         // Even a send just after completion is pending until Codex's RPC
@@ -600,7 +602,8 @@ impl SessionManager {
         // Held to the bot the session works for, as a terminal launch is (PRO-468).
         self.hold_to_bot(rt, entry)?;
         let mode = index::get(&rt.session_id)?.tab(&rt.tab_id).map(|held| held.permission_mode.clone()).unwrap_or_else(|| tab.permission_mode.clone());
-        let engine = Stdio::new(entry.cwd.clone(), tab.model.clone(), tab.effort.clone(), mode, tab.provider_session_id.clone());
+        let tab_cwd = tab.effective_cwd(&entry.cwd).to_string();
+        let engine = Stdio::new(tab_cwd.clone(), tab.model.clone(), tab.effort.clone(), mode, tab.provider_session_id.clone());
         let launch = engine.launch.clone();
         let (tx, rx) = std::sync::mpsc::sync_channel(32);
         rt.stdio_launch_permit = collaboration_v2::current();
@@ -609,7 +612,7 @@ impl SessionManager {
         rt.stdio_writer = Some(tx);
         let manager = self.clone();
         let runtime = Arc::downgrade(rt_arc);
-        let cwd = entry.cwd.clone();
+        let cwd = tab_cwd;
         let session = rt.session_id.clone();
         let tab = rt.tab_id.clone();
         let privacy = crate::data_privacy::remote_ticket();

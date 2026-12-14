@@ -1206,11 +1206,12 @@ export function Composer({
           notifySwarmLaunched(snapshot);
           onSwarmCreated?.(snapshot);
 
+          const effectiveRootDir = snapshot.rootDir || rootDir;
           const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
             swarmId: snapshot.swarmId,
             tabModel: coordinatorModel ?? null,
             title: snapshot.title,
-            rootDir,
+            rootDir: effectiveRootDir,
           });
           const images = attach.setAside();
           onDraftChange("");

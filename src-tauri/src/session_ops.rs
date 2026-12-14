@@ -1811,15 +1811,50 @@ pub const TAB_SWARM_WORKER: &str = "swarmWorker";
 /// runs in the background, and the reader opens its tab from the Swarm panel
 /// when they want to watch it. Only a session with no active tab to keep
 /// makes the worker's its active one.
+#[cfg(test)]
 pub(crate) fn add_swarm_worker_tab_entry(session_id: &str, tab: &NewTab, worker_name: &str) -> Result<TabEntry> {
+    add_swarm_worker_tab_entry_with_cwd(session_id, tab, worker_name, None)
+}
+
+pub(crate) fn add_swarm_worker_tab_entry_with_cwd(
+    session_id: &str,
+    tab: &NewTab,
+    worker_name: &str,
+    cwd: Option<&str>,
+) -> Result<TabEntry> {
     let name = worker_name.trim().trim_start_matches('@');
     if name.is_empty() {
         return Err("A swarm worker's tab needs the worker's name.".into());
     }
+    let resolved_cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let candidate = std::path::PathBuf::from(raw);
+            let candidate = if candidate.is_relative() {
+                let session = index::get(session_id)
+                    .map_err(|e| format!("Session '{session_id}' not found: {e}"))?;
+                std::path::Path::new(&session.cwd).join(candidate)
+            } else {
+                candidate
+            };
+            let canonical = crate::paths::canonicalize(&candidate)
+                .map_err(|e| format!("Worker directory '{raw}' could not be resolved: {e}"))?;
+            if !canonical.is_dir() {
+                return Err(format!(
+                    "Worker directory '{}' does not exist or is not a directory.",
+                    canonical.display()
+                ));
+            }
+            Some(canonical.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
     let mut t = new_tab_entry(tab);
     t.title = Some(format!("@{name}"));
     t.follow.title_pinned = true;
     t.unknown.insert(TAB_SWARM_WORKER.into(), serde_json::Value::String(name.to_string()));
+    if let Some(dir) = resolved_cwd {
+        t.set_cwd_override(Some(dir));
+    }
     insert_tab_entry(session_id, tab, None, t, false)
 }
 

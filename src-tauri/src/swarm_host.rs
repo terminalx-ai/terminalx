@@ -126,7 +126,7 @@ impl SwarmSessionDriver for crate::session::SessionManager {
             tab_id: tab.id.clone(),
             harness: tab.harness.clone(),
             model: tab.model.clone(),
-            cwd: entry.cwd.clone(),
+            cwd: tab.effective_cwd(&entry.cwd).to_string(),
             permission_mode: Some(tab.permission_mode.clone()),
             transport: tab.transport,
             title: (!entry.title.trim().is_empty()).then(|| entry.title.clone()),
@@ -143,10 +143,19 @@ impl SwarmSessionDriver for crate::session::SessionManager {
         };
         // Titled `@name`, marked as the worker's, and in the background: the
         // coordinator's tab stays the session's active one.
-        let added = self.add_swarm_worker_tab(&req.session_id, &new_tab, &req.worker_name)?;
-        if let Some(worktree) = req.worktree_path.as_deref().filter(|p| !p.trim().is_empty()) {
-            let _ = self.add_tab_directory(&req.session_id, &added.id, worktree);
-        }
+        // Set the worker's actual working directory before dispatch and fail if
+        // the requested directory cannot be resolved or applied.
+        let worktree = req
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let added = self.add_swarm_worker_tab_with_cwd(
+            &req.session_id,
+            &new_tab,
+            &req.worker_name,
+            worktree,
+        )?;
         if let Ok(session) = crate::store::index::get(&req.session_id) {
             self.sink().emit("session_updated", &session);
         }
@@ -251,18 +260,46 @@ impl SwarmHost {
             self.manager.lookup_member_by_tab(session_id, tab_id)
         {
             let snap = self.manager.get_swarm_snapshot(&swarm_id)?;
+            if let Some(raw) = root_dir.map(str::trim).filter(|s| !s.is_empty()) {
+                let base_cwd = self
+                    .driver
+                    .tab_meta(session_id, tab_id)
+                    .ok()
+                    .map(|m| m.cwd);
+                let resolved = crate::swarm_board::canonical_or_lexical_root(
+                    raw,
+                    base_cwd.as_deref(),
+                );
+                if !resolved.is_dir() {
+                    bail!(
+                        "target swarm root_dir '{}' does not exist or is not a directory",
+                        resolved.display()
+                    );
+                }
+                if !snap.root_dir.trim().is_empty()
+                    && !crate::swarm_board::swarm_roots_match(
+                        &snap.root_dir,
+                        &resolved.to_string_lossy(),
+                        base_cwd.as_deref(),
+                    )
+                {
+                    bail!(
+                        "tab ({session_id}/{tab_id}) is already bound to swarm '{swarm_id}' at '{}', which conflicts with requested root_dir '{}'",
+                        snap.root_dir,
+                        resolved.display()
+                    );
+                }
+            }
             return Ok((snap, member_name));
         }
 
         let meta = self.driver.tab_meta(session_id, tab_id)?;
         let resolved_root_dir = match root_dir.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => {
-                let candidate = std::path::PathBuf::from(raw);
-                let resolved = if candidate.is_relative() && !meta.cwd.trim().is_empty() {
-                    std::path::Path::new(&meta.cwd).join(candidate)
-                } else {
-                    candidate
-                };
+                let resolved = crate::swarm_board::canonical_or_lexical_root(
+                    raw,
+                    (!meta.cwd.trim().is_empty()).then_some(meta.cwd.as_str()),
+                );
                 if !resolved.is_dir() {
                     bail!(
                         "target swarm root_dir '{}' does not exist or is not a directory",
@@ -1527,5 +1564,169 @@ mod tests {
         assert_eq!(prompts.len(), 2);
         assert_eq!(prompts[1].1, "t-coord");
         assert_eq!(prompts[1].2, wake_prompt(msg.seq));
+    }
+
+    #[test]
+    fn worker_tab_uses_requested_worktree_as_effective_cwd_and_fails_on_invalid_dir() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout_a = tmp.path().join("checkout-a");
+        let checkout_b = tmp.path().join("checkout-b");
+        std::fs::create_dir_all(&checkout_a).unwrap();
+        std::fs::create_dir_all(&checkout_b).unwrap();
+
+        let canon_a = crate::paths::canonicalize(&checkout_a)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let canon_b = crate::paths::canonicalize(&checkout_b)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // Create a real session rooted in checkout A.
+        let session: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "sess-cwd-test",
+            "title": "Checkout A",
+            "projectPath": canon_a,
+            "cwd": canon_a,
+            "tabs": [{
+                "id": "t-coord",
+                "harness": "claude",
+                "title": "Coordinator",
+                "model": "claude-opus-4-6",
+                "permissionMode": "default",
+                "created": "2026-01-01T00:00:00Z",
+                "modified": "2026-01-01T00:00:00Z"
+            }],
+            "activeTab": "t-coord",
+            "created": "2026-01-01T00:00:00Z",
+            "modified": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        crate::store::index::save(&[session]).unwrap();
+
+        let new_tab = crate::session_ops::NewTab {
+            harness: "claude".into(),
+            transport: crate::store::index::AgentTransport::default(),
+            model: "claude-opus-4-6".into(),
+            effort: None,
+            permission_mode: Some("default".into()),
+        };
+
+        // Creating a worker targeting checkout B sets its effective cwd to B, not A.
+        let worker_tab = crate::session_ops::add_swarm_worker_tab_entry_with_cwd(
+            "sess-cwd-test",
+            &new_tab,
+            "worker-b",
+            Some(&checkout_b.to_string_lossy()),
+        )
+        .unwrap();
+        let stored = crate::store::index::get("sess-cwd-test").unwrap();
+        let persisted_worker = stored.tab(&worker_tab.id).unwrap();
+        let persisted_coord = stored.tab("t-coord").unwrap();
+        assert_eq!(persisted_coord.effective_cwd(&stored.cwd), canon_a);
+        assert_eq!(persisted_worker.effective_cwd(&stored.cwd), canon_b);
+        assert_ne!(
+            persisted_worker.effective_cwd(&stored.cwd),
+            persisted_coord.effective_cwd(&stored.cwd)
+        );
+
+        // Requesting an invalid/nonexistent worker directory fails instead of silently falling back to A.
+        let missing = tmp.path().join("does-not-exist");
+        let err = crate::session_ops::add_swarm_worker_tab_entry_with_cwd(
+            "sess-cwd-test",
+            &new_tab,
+            "worker-bad",
+            Some(&missing.to_string_lossy()),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("could not be resolved") || err.contains("does not exist"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn bound_coordinator_rejects_conflicting_root_dir_and_allows_matching_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout_a = tmp.path().join("checkout-a");
+        let checkout_b = tmp.path().join("checkout-b");
+        std::fs::create_dir_all(&checkout_a).unwrap();
+        std::fs::create_dir_all(&checkout_b).unwrap();
+
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s1".into(),
+                tab_id: "t-coord".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: checkout_a.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver);
+
+        // Bind tab to checkout A.
+        let (snap_a, member) = host
+            .ensure_coordinator_with_root(
+                "s1",
+                "t-coord",
+                Some("Swarm A"),
+                Some("Goal A"),
+                Some(&checkout_a.to_string_lossy()),
+            )
+            .unwrap();
+        assert_eq!(member, "coordinator");
+
+        // Re-entering with None or the same root A succeeds and returns the existing swarm.
+        let (same_none, _) = host
+            .ensure_coordinator_with_root("s1", "t-coord", None, None, None)
+            .unwrap();
+        assert_eq!(same_none.swarm_id, snap_a.swarm_id);
+
+        let (same_a, _) = host
+            .ensure_coordinator_with_root(
+                "s1",
+                "t-coord",
+                None,
+                None,
+                Some(&checkout_a.to_string_lossy()),
+            )
+            .unwrap();
+        assert_eq!(same_a.swarm_id, snap_a.swarm_id);
+
+        // Requesting a conflicting root B on the bound tab is rejected by both SwarmHost and SwarmManager.
+        let host_err = host
+            .ensure_coordinator_with_root(
+                "s1",
+                "t-coord",
+                Some("Swarm B"),
+                Some("Goal B"),
+                Some(&checkout_b.to_string_lossy()),
+            )
+            .unwrap_err();
+        assert!(
+            host_err.to_string().contains("conflicts with requested root_dir"),
+            "unexpected host error: {host_err}"
+        );
+
+        let mgr_err = mgr
+            .register_or_get_coordinator(
+                "s1",
+                "t-coord",
+                checkout_b.to_string_lossy().into_owned(),
+                "Swarm B",
+                "Goal B",
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            mgr_err.to_string().contains("conflicts with requested root_dir"),
+            "unexpected manager error: {mgr_err}"
+        );
     }
 }

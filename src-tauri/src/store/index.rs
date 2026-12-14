@@ -310,6 +310,34 @@ impl TabEntry {
         }
     }
 
+    /// Optional per-tab working directory override (e.g. a swarm worker running in
+    /// another checkout or worktree). Persisted in `unknown["cwd"]` so tab JSON stays additive.
+    pub fn cwd_override(&self) -> Option<&str> {
+        self.unknown
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Set or clear the tab's working directory override.
+    pub fn set_cwd_override(&mut self, cwd: Option<String>) {
+        match cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(dir) => {
+                self.unknown.insert("cwd".into(), serde_json::Value::String(dir));
+            }
+            None => {
+                self.unknown.remove("cwd");
+            }
+        }
+    }
+
+    /// Effective working directory for this tab: its own override if set,
+    /// otherwise the parent session's `cwd`.
+    pub fn effective_cwd<'a>(&'a self, session_cwd: &'a str) -> &'a str {
+        self.cwd_override().unwrap_or(session_cwd)
+    }
+
     /// Effective Claude Fast mode state as last confirmed by the CLI status line (PRO-216).
     pub fn fast_mode(&self) -> Option<bool> {
         self.unknown.get("fastMode").and_then(|v| v.as_bool())
