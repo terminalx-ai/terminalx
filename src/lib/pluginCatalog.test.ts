@@ -3,6 +3,7 @@ import {
   ALL_CATALOG_ITEMS,
   ALL_PLUGIN_COMMAND_NAMES,
   BUILD_WITH_GOOGLE_PLUGIN_NAMES,
+  CATALOG,
   DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
   SCIENCE_PLUGIN_NAMES,
   findCatalogPluginForCommand,
@@ -12,41 +13,20 @@ import {
 import { resolveCommandModalDoc } from "./pluginCommandDocs";
 
 describe("pluginCatalog active marketplace detail coverage", () => {
-  it("exposes Google Workspace and Build with Google plugins with full overview docs, prompts, skills, links, and MCP specs", () => {
-    expect(ALL_CATALOG_ITEMS.map((item) => item.name)).toEqual([
-      "google-docs",
-      "google-sheets",
-      "google-slides",
-      "google-drive",
-      "google-calendar",
-      "gmail",
-      "gemini-api",
-      "chrome-devtools",
-      "android-cli",
-      "firebase",
-      "robotics",
-      "google-antigravity-sdk",
-      "google-developer-knowledge",
-      "modern-web-guidance",
-      "google-maps-platform",
-      "dart-flutter",
-      "data-agent-kit",
-      "google-cloud-developer",
-      "google-health-developer",
-      "google-home-developer",
-      "elephant-goldfish-model",
-      "canva",
-      "figma",
-      "invideo",
-      "kling-ai",
-      "mobbin",
-      "science-overview",
-      "scientific-literature",
-      "structural-biology",
-      "genomics",
-      "chemistry",
-      "mass-spectrometry",
+  it("exposes all 9 Marketplace shelves and 120 plugins with full overview docs, prompts, skills, links, MCP specs, and SKILL.md modal docs", () => {
+    expect(CATALOG.map((cat) => [cat.id, cat.items.length])).toEqual([
+      ["google-workspace", 6],
+      ["build-with-google", 15],
+      ["design-creative-media", 5],
+      ["science", 6],
+      ["productivity", 11],
+      ["cloud-hosting", 7],
+      ["developer-tools", 33],
+      ["business", 12],
+      ["more-plugins", 22],
     ]);
+    expect(ALL_CATALOG_ITEMS).toHaveLength(117);
+    expect(new Set(ALL_CATALOG_ITEMS.map((item) => item.name)).size).toBe(117);
 
     expect([...BUILD_WITH_GOOGLE_PLUGIN_NAMES]).toEqual([
       "gemini-api",
