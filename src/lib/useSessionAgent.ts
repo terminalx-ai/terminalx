@@ -7,6 +7,7 @@ import { getPrefs, setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { tabAccount, type ModelInfo } from "@/lib/api";
 import { agentAccounts, resolveAccount, showsAccounts, switchesIn, takesAccounts, type AgentAccount, type AgentAccounts, type LaunchAccountChoice } from "@/lib/agentAccounts";
 import { useStatus } from "@/lib/status";
+import type { ModelSwitchRequest } from "@/lib/favourites";
 import { effectiveDefaultSlot } from "@/lib/modelDefaultsSync";
 import { useModelLoadoutSlots } from "@/lib/modelLoadouts";
 import type { HarnessInfo, TabEntry } from "@/types/session";
@@ -322,6 +323,24 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
       if (!harness || !accounts?.accounts.some((candidate) => candidate.id === id)) return;
       if (controlled) change({ account: id });
       else setPickedAccount((picked) => ({ ...picked, [harness.id]: id }));
+    },
+    // Search and favourites pick a whole launch at once, before the form
+    // has rendered the new provider's catalog. Keep the pin for future forms.
+    selectChoice: ({ provider, model, effort }: ModelSwitchRequest) => {
+      const id = provider.trim().toLowerCase();
+      if (!harnesses.some((h) => h.id === id)) return;
+      if (controlled) {
+        change({ harness: id, model, effort, ...(id !== harness?.id ? { account: undefined } : {}) });
+        return;
+      }
+      if (localDefaults && id !== harness?.id && ![...ready, ...unknown].some((h) => h.id === id)) return;
+      setPickedAgent(id);
+      setPickedModel((picked) => ({ ...picked, [id]: model }));
+      setPickedEffort((picked) => ({ ...picked, [id]: effort ?? "" }));
+      const lastEffort = { ...prefs.lastEffort };
+      if (effort) lastEffort[id] = effort;
+      else delete lastEffort[id];
+      setPrefs({ lastAgent: id, lastAgentChosen: true, lastModel: { ...prefs.lastModel, [id]: model }, lastEffort });
     },
     // Like New Session, only explicit choices are persisted, per provider.
     selectHarness: (id: string) => {

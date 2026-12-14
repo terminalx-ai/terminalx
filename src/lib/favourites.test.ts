@@ -60,6 +60,15 @@ describe("unified favourites store (P7)", () => {
     expect(getFavourites()).toHaveLength(1);
   });
 
+  it("updates the launch settings when the pinned model is starred again with a different effort", () => {
+    const model = { provider: "codex", model: "gpt-6-astra" };
+    addFavourite({ ...model, effort: "low" });
+    makeDefaultFavourite(0);
+    addFavourite({ ...model, effort: "high" });
+    expect(getPrefs().favouriteModelSlots[0]?.effort).toBe("high");
+    expect(getPrefs().favouriteSlots[0]?.effort).toBe("high");
+  });
+
   it("only promotes the next favourite when removing a pinned default", () => {
     addFavourite({ provider: "claude", model: "opus" });
     addFavourite({ provider: "codex", model: "gpt-6-astra" });

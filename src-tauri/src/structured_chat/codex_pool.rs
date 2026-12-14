@@ -949,6 +949,13 @@ impl CodexProtocol {
                 // Tracked on completion or status; no-op if zero.
             }
             "turn/completed" | "turn/aborted" => {
+                // A queued follow-up may already be streaming on this thread
+                // when a previous completion is replayed.
+                if let Some(id) = p["turn"]["id"].as_str().or_else(|| p["turnId"].as_str()) {
+                    if self.active_turn_id.as_deref() != Some(id) {
+                        return out;
+                    }
+                }
                 for (id, message) in &mut self.messages {
                     message.commit(id, &mut out);
                 }
@@ -1847,6 +1854,27 @@ mod tests {
         assert!(matches!(events.last(), Some(StructuredEvent::TurnCompleted {
             final_text: Some(text), ..
         }) if text == "All done."));
+    }
+
+    #[test]
+    fn codex_replayed_completion_does_not_finish_the_next_queued_turn() {
+        let mut proto = CodexProtocol::new(&identity_cfg("s", "t", "token", "1", "/tmp"));
+        let start = |id| json!({"method":"turn/started","params":{"turn":{"id":id}}});
+        let finish = |id| json!({"method":"turn/completed","params":{"turn":{"id":id}}});
+        let delta = |text| json!({"method":"item/agentMessage/delta","params":{"itemId":"m","delta":text}});
+        proto.parse_frame(&start("a"), 0);
+        proto.parse_frame(&finish("a"), 1);
+        proto.parse_frame(&start("b"), 2);
+        proto.parse_frame(&delta("Still "), 3);
+        assert!(proto.parse_frame(&finish("a"), 4).events.is_empty());
+        assert_eq!(proto.active_turn_id(), Some("b"));
+        proto.parse_frame(&delta("here"), 5);
+        let done = proto.parse_frame(&finish("b"), 6);
+        assert!(matches!(done.events.as_slice(), [
+            StructuredEvent::AssistantMessage { text, .. },
+            StructuredEvent::TurnCompleted { turn_id: Some(id), .. }
+        ] if text == "Still here" && id == "b"));
+        assert!(proto.parse_frame(&finish("b"), 7).events.is_empty());
     }
 
     #[test]

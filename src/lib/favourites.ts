@@ -130,6 +130,12 @@ export function isFavourite(provider: string, model: string): boolean {
   return findFavourite(provider, model) !== -1;
 }
 
+function isPinnedDefault(entry: FavouriteModel): boolean {
+  const prefs = getPrefs();
+  const pinned = prefs.favouriteModelSlots[0] ?? prefs.favouriteSlots[0];
+  return pinned?.agent === entry.provider && pinned.model === entry.model;
+}
+
 function syncNewChatDefault(first: FavouriteModel | undefined, next: FavouriteModel[]): void {
   const prefs = getPrefs();
   // Launch forms and the mobile loadout sync still read Slot 1 before the
@@ -162,7 +168,7 @@ function syncNewChatDefault(first: FavouriteModel | undefined, next: FavouriteMo
 /**
  * Append a favourite, or update effort/fast/label in place if provider+model already exists.
  * Returns its index, or -1 if the list is already at `FAVOURITES_MAX`.
- * Never alters the new-chat default on its own.
+ * Adding a star never pins it. Updating a pinned choice also updates launch settings.
  */
 export function addFavourite(
   entry: Omit<FavouriteModel, "fast" | "effort"> & Partial<Pick<FavouriteModel, "fast" | "effort">>,
@@ -179,7 +185,8 @@ export function addFavourite(
       ...(normalized.label ? { label: normalized.label } : {}),
       ...(normalized.mode !== undefined ? { mode: normalized.mode } : {}),
     };
-    setPrefs({ favourites: list, favouritesMigrated: true });
+    if (existing === 0 && isPinnedDefault(normalized)) syncNewChatDefault(list[0], list);
+    else setPrefs({ favourites: list, favouritesMigrated: true });
     return existing;
   }
   if (list.length >= FAVOURITES_MAX) return -1;
@@ -218,10 +225,8 @@ export function removeFavourite(index: number): void {
   const list = [...getFavourites()];
   if (index < 0 || index >= list.length) return;
   const [removed] = list.splice(index, 1);
-  const prefs = getPrefs();
-  const pinned = prefs.favouriteModelSlots[0] ?? prefs.favouriteSlots[0];
   // A star alone does not pin a launch default. Only replace a pinned choice.
-  if (index === 0 && pinned?.agent === removed.provider && pinned.model === removed.model) {
+  if (index === 0 && isPinnedDefault(removed)) {
     syncNewChatDefault(list[0], list);
     return;
   }

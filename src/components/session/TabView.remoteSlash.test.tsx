@@ -45,6 +45,7 @@ import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setPrefs } from "@/lib/prefs";
 import { setDraft } from "@/lib/drafts";
+import { refreshModels } from "@/lib/models";
 import { isMac } from "@/lib/shortcuts";
 import { setFavouriteSlot } from "@/lib/favouriteModels";
 import { resetSnippetsCache } from "@/lib/snippets";
@@ -153,6 +154,7 @@ beforeEach(() => {
   mocks.selectSessionTab.mockReset();
   setPrefs({
     richComposer: false,
+    favourites: [],
     promptSnippets: [{ id: "snip-1", name: "audit", keyword: "audit", text: "Audit security boundaries" }],
   });
   vi.stubGlobal("ResizeObserver", QuietResizeObserver);
@@ -270,6 +272,23 @@ describe("TabView unified remote slash commands and model loadouts", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(send).toHaveBeenCalledWith(tabId, "continue", []));
+  });
+
+  it("applies the effort shortcut for Pi's catalogued Default with an empty model id", async () => {
+    const session = makeSession("pi-default");
+    const tab = session.tabs[0];
+    Object.assign(tab, { harness: "pi", model: "", effort: "low" });
+    const { backend, setModel, setEffort } = makeRemoteBackend();
+    backend.caps.local = true;
+    mocks.invoke.mockImplementation(async (cmd: string) => cmd === "list_models"
+      ? [{ harness: "pi", id: "", label: "Default", isDefault: true, efforts: ["low", "high"], defaultEffort: null }]
+      : []);
+    await refreshModels();
+    setPrefs({ favourites: [{ provider: "pi", model: "", effort: "high", fast: false }] });
+    render(<TooltipProvider><TabView session={session} tab={tab} active backend={backend} /></TooltipProvider>);
+    fireEvent.keyDown(field(), { key: "1", code: "Digit1", ...(isMac ? { metaKey: true, ctrlKey: true } : { altKey: true }) });
+    await waitFor(() => expect(setEffort).toHaveBeenCalledWith(tab.id, "high"));
+    expect(setModel).not.toHaveBeenCalled();
   });
 
   it("applies favourite model slots over RPC on remote tabs and enables /fast when backend.setFastMode exists", async () => {

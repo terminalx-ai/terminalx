@@ -1120,13 +1120,13 @@ export function TabView({
       if (!provider) return;
       const currentProvider = tab.harness.trim().toLowerCase();
       if (provider === currentProvider) {
-        if (handLock.model || !req.model) return;
+        const targetModelInfo = models.find((m) => m.id === req.model);
+        if (handLock.model || (!req.model && !targetModelInfo?.isDefault)) return;
         rememberLocalLaunch(provider, { model: req.model, effort: req.effort ?? null });
         if (recovery) {
           await retryRef.current(req.model, "chat");
           return;
         }
-        const targetModelInfo = models.find((m) => m.id === req.model);
         const supportsEffort = targetModelInfo
           ? targetModelInfo.efforts.length > 0
           : models.some((m) => m.efforts.length > 0) || provider === "claude" || provider === "codex";
