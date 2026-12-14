@@ -319,6 +319,23 @@ fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// One of Windows' own programs (`cmd`, `clip`, `taskkill`, `powershell`),
+/// from `%SystemRoot%\System32` and its Windows PowerShell folder only. Never
+/// [`known_dirs`] or any folder a user or a package manager can write to,
+/// where a program of the same name would otherwise win.
+#[cfg(windows)]
+pub fn system_tool(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|root| root.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    system_tool_in(name, &root)
+}
+
+#[cfg(windows)]
+fn system_tool_in(name: &str, root: &std::path::Path) -> Option<PathBuf> {
+    let system32 = root.join("System32");
+    let powershell = system32.join("WindowsPowerShell").join("v1.0");
+    find_in(name, &[system32, powershell])
+}
+
 fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
     let cached = cache().lock().unwrap().get(name).cloned();
     let found = match cached {
@@ -428,7 +445,22 @@ pub fn login_path() -> String {
 
 #[cfg(windows)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
-    let mut found = which::which_in_all(name, Some(login_path()), std::env::current_dir().ok()?).ok()?;
+    resolve_in(name, std::ffi::OsStr::new(&login_path()))
+}
+
+/// [`resolve_uncached`] over `search`, a PATH. Never the current folder: a
+/// relative name with a folder in it (`bin\tool`) is not looked up, and an
+/// empty or relative PATH entry (`.`, `node_modules\.bin`) is dropped, since
+/// either is read against the app's current folder, which a workspace can
+/// put programs in.
+#[cfg(windows)]
+fn resolve_in(name: &str, search: &std::ffi::OsStr) -> Option<PathBuf> {
+    let named = std::path::Path::new(name);
+    if !named.is_absolute() && (name.contains(['/', '\\']) || named.has_root() || name.contains(':')) {
+        return None;
+    }
+    let dirs = std::env::join_paths(std::env::split_paths(search).filter(|dir| dir.is_absolute())).ok()?;
+    let mut found = which::which_in_all(name, Some(dirs), std::env::current_dir().ok()?).ok()?;
     if std::path::Path::new(name).extension().is_some() {
         return found.next();
     }
@@ -620,6 +652,57 @@ mod tests {
     fn find_on_windows_takes_system_programs_from_system32() {
         let cmd = find("cmd").expect("cmd.exe is in System32");
         assert!(cmd.is_absolute());
+        assert!(cmd.parent().is_some_and(|dir| dir.to_string_lossy().to_ascii_lowercase().ends_with("system32")), "{cmd:?}");
+    }
+
+    /// The PATH search never reads the current folder, through a
+    /// relative name or a relative PATH entry.
+    #[cfg(windows)]
+    #[test]
+    fn resolve_on_windows_never_searches_the_current_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("tool.exe"), b"").unwrap();
+        let search = |entries: &[&std::path::Path]| std::env::join_paths(entries).unwrap();
+        assert_eq!(resolve_in("tool", &search(&[&bin])), Some(bin.join("tool.exe")), "an absolute PATH entry is searched");
+        assert_eq!(resolve_in("tool", &search(&[std::path::Path::new("."), std::path::Path::new("bin")])), None, "relative entries are dropped");
+        assert_eq!(resolve_in(r"bin\tool.exe", &search(&[&bin])), None, "a relative name with a folder is not looked up");
+        assert_eq!(resolve_in(r".\tool.exe", &search(&[&bin])), None);
+        assert_eq!(resolve_in("C:tool.exe", &search(&[&bin])), None, "nor a drive-relative one");
+        // The same folder spelled relative to the current one: still never read.
+        let here = std::env::current_dir().unwrap();
+        let bin_real = crate::paths::canonicalize(&bin).unwrap();
+        if here.components().next() == bin_real.components().next() {
+            let mut relative = PathBuf::new();
+            for _ in here.components().skip(1) {
+                relative.push("..");
+            }
+            relative.extend(bin_real.components().skip(1));
+            assert!(relative.join("tool.exe").is_file(), "{relative:?} reaches the program from the current folder");
+            assert_eq!(resolve_in("tool", &search(&[&relative])), None, "a PATH entry relative to the current folder is dropped");
+            assert_eq!(resolve_in(relative.join("tool.exe").to_str().unwrap(), &search(&[&bin])), None, "a name relative to the current folder is not looked up");
+        }
+        let absolute = bin.join("tool.exe");
+        assert_eq!(resolve_in(absolute.to_str().unwrap(), &search(&[&bin])), Some(absolute.clone()), "an absolute program path still resolves");
+    }
+
+    /// Windows' own programs come from System32 only, never a folder a
+    /// user or a package manager can put a program of the same name in.
+    #[cfg(windows)]
+    #[test]
+    fn system_tools_come_only_from_system32() {
+        let root = tempfile::tempdir().unwrap();
+        let system32 = root.path().join("System32");
+        let powershell = system32.join("WindowsPowerShell").join("v1.0");
+        std::fs::create_dir_all(&powershell).unwrap();
+        std::fs::write(system32.join("cmd.exe"), b"").unwrap();
+        std::fs::write(powershell.join("powershell.exe"), b"").unwrap();
+        assert_eq!(system_tool_in("cmd", root.path()), Some(system32.join("cmd.exe")));
+        assert_eq!(system_tool_in("powershell", root.path()), Some(powershell.join("powershell.exe")));
+        assert_eq!(system_tool_in("taskkill", root.path()), None, "no other folder is searched");
+        assert_eq!(system_tool_in(r"..\cmd", root.path()), None);
+        let cmd = system_tool("cmd").expect("cmd.exe is in System32");
         assert!(cmd.parent().is_some_and(|dir| dir.to_string_lossy().to_ascii_lowercase().ends_with("system32")), "{cmd:?}");
     }
 

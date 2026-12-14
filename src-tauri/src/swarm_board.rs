@@ -373,6 +373,152 @@ pub struct MemberBoardRead {
     pub roster: Vec<SwarmMember>,
 }
 
+/// What a compact roster (`read_board`) includes beyond the default fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RosterView {
+    /// Include each member's assignment brief (large; off by default).
+    pub include_briefs: bool,
+    /// Include members that were killed (off by default).
+    pub include_killed: bool,
+}
+
+/// One compact roster row: enough to address and follow a member without its brief.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactRosterEntry {
+    pub name: String,
+    pub role: String,
+    pub state: SwarmMemberState,
+    pub phase: String,
+    pub last_post_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+}
+
+/// Build the compact roster `read_board` returns: live members only and no briefs unless asked.
+pub fn compact_roster(members: &[SwarmMember], view: RosterView) -> Vec<CompactRosterEntry> {
+    members
+        .iter()
+        .filter(|m| view.include_killed || m.is_live())
+        .map(|m| CompactRosterEntry {
+            name: m.name.clone(),
+            role: m.role.clone(),
+            state: m.state,
+            phase: m.phase.clone(),
+            last_post_seq: m.last_post_seq,
+            brief: if view.include_briefs { m.brief.clone() } else { None },
+        })
+        .collect()
+}
+
+/// Whether `member`'s latest own post on the board is a done report.
+pub fn member_last_post_is_done(member: &SwarmMember, messages: &[SwarmBoardMessage]) -> bool {
+    member.last_post_seq > 0
+        && messages
+            .iter()
+            .rev()
+            .find(|m| m.seq == member.last_post_seq)
+            .is_some_and(|m| m.is_done && m.sender == member.name)
+}
+
+/// Whether `member` holds a slot under the swarm member cap. Killed members never do, and
+/// neither does a worker that is parked after a done report: it has finished and is idle.
+pub fn holds_member_slot(member: &SwarmMember, messages: &[SwarmBoardMessage]) -> bool {
+    if !member.is_live() {
+        return false;
+    }
+    if member.name == "coordinator" {
+        return true;
+    }
+    let parked = member.wake_mode != SwarmWakeMode::Working;
+    let finished =
+        member.state == SwarmMemberState::Done || member_last_post_is_done(member, messages);
+    !(parked && finished)
+}
+
+/// The shape `publish_overview` accepts, quoted in its errors and tool description.
+pub const OVERVIEW_SCHEMA_HINT: &str = "{ version: 1, goal?: { title, line? }, tasks: [{ id, title, state?, owners?: [memberName], progress?: { done, total }, note? }], threads: [{ id, title, goal?, tasks: [taskId] }] } with task state one of queued|active|blocked|needs_you|review|done|failed";
+
+fn check_overview_keys(
+    path: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<()> {
+    for key in obj.keys() {
+        if allowed.contains(&key.as_str()) {
+            continue;
+        }
+        let hint = match key.as_str() {
+            "status" if allowed.contains(&"state") => " (did you mean 'state'?)",
+            "owner" | "assignee" | "assignees" if allowed.contains(&"owners") => {
+                " (did you mean 'owners', a list of member names?)"
+            }
+            "name" if allowed.contains(&"title") => " (did you mean 'title'?)",
+            _ => "",
+        };
+        bail!(
+            "Unknown field '{key}' in {path}{hint}. Allowed fields there: {}. Overview shape: {OVERVIEW_SCHEMA_HINT}",
+            allowed.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn overview_object<'a>(
+    path: &str,
+    value: &'a serde_json::Value,
+) -> Result<&'a serde_json::Map<String, serde_json::Value>> {
+    value
+        .as_object()
+        .ok_or_else(|| anyhow!("{path} must be an object. Overview shape: {OVERVIEW_SCHEMA_HINT}"))
+}
+
+fn overview_array<'a>(path: &str, value: &'a serde_json::Value) -> Result<&'a [serde_json::Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| anyhow!("{path} must be a list. Overview shape: {OVERVIEW_SCHEMA_HINT}"))
+}
+
+/// Parse a raw `publish_overview` payload, rejecting unknown fields with an error that names
+/// the field and the allowed shape. A missing `version` means version 1.
+pub fn parse_overview_input(raw: serde_json::Value) -> Result<SwarmOverviewInput> {
+    let mut raw = raw;
+    let obj = overview_object("overview", &raw)?;
+    check_overview_keys("overview", obj, &["version", "goal", "tasks", "threads"])?;
+    if let Some(goal) = obj.get("goal").filter(|g| !g.is_null()) {
+        check_overview_keys("overview.goal", overview_object("overview.goal", goal)?, &["title", "line"])?;
+    }
+    if let Some(tasks) = obj.get("tasks").filter(|t| !t.is_null()) {
+        for (i, task) in overview_array("overview.tasks", tasks)?.iter().enumerate() {
+            let path = format!("overview.tasks[{i}]");
+            let task = overview_object(&path, task)?;
+            check_overview_keys(
+                &path,
+                task,
+                &["id", "title", "state", "owners", "progress", "note"],
+            )?;
+            if let Some(progress) = task.get("progress").filter(|p| !p.is_null()) {
+                let ppath = format!("{path}.progress");
+                check_overview_keys(&ppath, overview_object(&ppath, progress)?, &["done", "total"])?;
+            }
+        }
+    }
+    if let Some(threads) = obj.get("threads").filter(|t| !t.is_null()) {
+        for (i, thread) in overview_array("overview.threads", threads)?.iter().enumerate() {
+            let path = format!("overview.threads[{i}]");
+            check_overview_keys(&path, overview_object(&path, thread)?, &["id", "title", "goal", "tasks"])?;
+        }
+    }
+    if let Some(map) = raw.as_object_mut() {
+        map.entry("version")
+            .or_insert_with(|| serde_json::Value::from(SWARM_OVERVIEW_VERSION));
+    }
+    serde_json::from_value(raw).map_err(|err| {
+        anyhow!("Invalid overview: {err}. Overview shape: {OVERVIEW_SCHEMA_HINT}")
+    })
+}
+
 /// Structured overview goal block published by `@coordinator`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1290,6 +1436,55 @@ impl SwarmInstance {
         crate::store::write_json(&self.checkpoint_path(), &checkpoint)
     }
 
+    /// After `owner` reports done, move the open overview tasks it owns to `review`, so the board
+    /// does not go stale until the coordinator republishes. A task shared with other owners moves
+    /// only once every owner has reported done (or was killed). Tasks waiting on the person
+    /// (`needs_you`) and settled ones (`review`, `done`, `failed`) are left alone. Returns the
+    /// updated overview when anything changed; a later coordinator publish still overrides it.
+    fn advance_owned_tasks_to_review(
+        &mut self,
+        owner: &str,
+        now: &str,
+    ) -> Option<PublishedSwarmOverview> {
+        if owner == "coordinator" {
+            return None;
+        }
+        let finished = |name: &str| {
+            name == owner
+                || self
+                    .plan
+                    .members
+                    .iter()
+                    .find(|m| m.name == name)
+                    .is_none_or(|m| !m.is_live() || member_last_post_is_done(m, &self.messages))
+        };
+        let movable: Vec<usize> = self
+            .overview
+            .as_ref()?
+            .overview
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.owners.iter().any(|o| o == owner)
+                    && matches!(t.state.as_deref(), None | Some("queued" | "active" | "blocked"))
+                    && t.owners.iter().all(|o| finished(o))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if movable.is_empty() {
+            return None;
+        }
+        let current = self.overview.as_mut()?;
+        for i in movable {
+            current.overview.tasks[i].state = Some("review".to_string());
+        }
+        current.revision += 1;
+        current.source = "host".to_string();
+        current.updated_at = now.to_string();
+        Some(current.clone())
+    }
+
     fn persist_overview(&self) -> Result<()> {
         if let Some(ref overview) = self.overview {
             crate::store::ensure_dir(self.dir.clone())?;
@@ -1755,6 +1950,36 @@ impl SwarmManager {
         owned_slice: Option<String>,
         thread_id: Option<String>,
     ) -> Result<SwarmMember> {
+        self.add_worker_in_workspace(
+            swarm_id,
+            name,
+            role,
+            model,
+            workspace_mode,
+            brief,
+            machine_target,
+            owned_slice,
+            thread_id,
+            &WorkerWorkspaceRequest::default(),
+        )
+    }
+
+    /// [`Self::add_worker_with_options`] working in an explicit workspace (`cwd`, a worktree of
+    /// the same repository) and, for `branch` mode, branching from `base_ref`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_worker_in_workspace(
+        &self,
+        swarm_id: &str,
+        name: impl Into<String>,
+        role: impl Into<String>,
+        model: impl Into<String>,
+        workspace_mode: SwarmWorkspaceMode,
+        brief: impl Into<String>,
+        machine_target: Option<SwarmMachineTarget>,
+        owned_slice: Option<String>,
+        thread_id: Option<String>,
+        workspace: &WorkerWorkspaceRequest,
+    ) -> Result<SwarmMember> {
         let handle = validate_handle(&name.into())?;
         let role_raw = role.into();
         let role = if role_raw.trim().is_empty() {
@@ -1810,6 +2035,7 @@ impl SwarmManager {
             &root_dir,
             &worktrees_dir,
             workspace_mode,
+            workspace,
         )?;
 
         let effective_thread = thread_id
@@ -2127,7 +2353,7 @@ impl SwarmManager {
             .filter(|c| !c.is_empty() && c != "*");
         let now = Utc::now().to_rfc3339();
 
-        let (message, tx) = {
+        let (message, tx, advanced) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -2189,11 +2415,21 @@ impl SwarmManager {
                     .or_insert(next_seq);
             }
 
+            // A done report moves the author's open overview tasks to review.
+            let advanced = if message.is_done {
+                inst.advance_owned_tasks_to_review(&sender, &now)
+            } else {
+                None
+            };
+
             inst.plan.updated_at = now;
             inst.persist_board_atomic()?;
             inst.persist_state_files()?;
+            if advanced.is_some() {
+                inst.persist_overview()?;
+            }
 
-            (message, inst.tx.clone())
+            (message, inst.tx.clone(), advanced)
         };
 
         self.emit_event(
@@ -2203,6 +2439,15 @@ impl SwarmManager {
                 message: message.clone(),
             },
         );
+        if let Some(overview) = advanced {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::OverviewPublished {
+                    swarm_id: swarm_id.to_string(),
+                    overview,
+                },
+            );
+        }
 
         Ok(message)
     }
@@ -2332,6 +2577,34 @@ impl SwarmManager {
         Ok(new_seq)
     }
 
+    /// Read a delivered wake that `name` has not read yet, so it can park. Returns `None` when
+    /// nothing delivered is unread; otherwise the messages visible to it since its read cursor
+    /// (the cursor then covers the board head).
+    pub fn catch_up_before_park(
+        &self,
+        swarm_id: &str,
+        name: &str,
+    ) -> Result<Option<MemberBoardRead>> {
+        let handle = normalize_handle(name);
+        let since = {
+            let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let member = inst
+                .plan
+                .members
+                .iter()
+                .find(|m| m.name == handle)
+                .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+            if member.last_read_seq >= member.last_nudged_seq {
+                return Ok(None);
+            }
+            member.last_read_seq
+        };
+        self.read_for_member(swarm_id, &handle, since, None).map(Some)
+    }
+
     /// Park a member in `Mentions` or `Anything` wake mode after `since`.
     ///
     /// Invariants:
@@ -2355,7 +2628,7 @@ impl SwarmManager {
         }
         let now = Utc::now().to_rfc3339();
 
-        let (updated, tx) = {
+        let (updated, tx, advanced) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -2402,11 +2675,21 @@ impl SwarmManager {
             inst.pending.remove(&handle);
             inst.rescan_pending_for_member(&handle);
             inst.refresh_host_busy_flag();
+            // Parking after a done report settles the member's open overview tasks too.
+            let advanced =
+                if member_last_post_is_done(&inst.plan.members[member_idx], &inst.messages) {
+                    inst.advance_owned_tasks_to_review(&handle, &now)
+                } else {
+                    None
+                };
             inst.plan.updated_at = now;
             let updated = inst.plan.members[member_idx].clone();
             inst.persist_state_files()?;
             inst.persist_host_stats()?;
-            (updated, inst.tx.clone())
+            if advanced.is_some() {
+                inst.persist_overview()?;
+            }
+            (updated, inst.tx.clone(), advanced)
         };
 
         self.emit_event(
@@ -2417,18 +2700,52 @@ impl SwarmManager {
                 state: updated.state,
             },
         );
+        if let Some(overview) = advanced {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::OverviewPublished {
+                    swarm_id: swarm_id.to_string(),
+                    overview,
+                },
+            );
+        }
 
         Ok(updated)
     }
 
+    /// [`Self::take_wake_if`] under the swarm member cap.
+    pub fn take_wake_within<F>(&self, swarm_id: &str, max_members: usize, available_fn: F) -> Option<SwarmWake>
+    where
+        F: FnMut(&SwarmMember) -> bool,
+    {
+        self.take_wake_capped(swarm_id, Some(max_members), available_fn)
+    }
+
     /// Deterministically lease one coalesced wake for an idle, non-leased member in sorted
     /// member-name order, assigning a monotonic `lease: u64`.
-    pub fn take_wake_if<F>(&self, swarm_id: &str, mut available_fn: F) -> Option<SwarmWake>
+    pub fn take_wake_if<F>(&self, swarm_id: &str, available_fn: F) -> Option<SwarmWake>
+    where
+        F: FnMut(&SwarmMember) -> bool,
+    {
+        self.take_wake_capped(swarm_id, None, available_fn)
+    }
+
+    /// [`Self::take_wake_if`]; with `max_members`, a wake for a member that holds no slot (a
+    /// worker parked after its done report) waits while the slots are full, since waking it
+    /// runs it again.
+    fn take_wake_capped<F>(&self, swarm_id: &str, max_members: Option<usize>, mut available_fn: F) -> Option<SwarmWake>
     where
         F: FnMut(&SwarmMember) -> bool,
     {
         let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
         let inst = swarms.get_mut(swarm_id)?;
+        // Slots in use, a wake already leased to a finished worker included.
+        let held = inst
+            .plan
+            .members
+            .iter()
+            .filter(|m| holds_member_slot(m, &inst.messages) || (m.is_live() && inst.leased.contains_key(&m.name)))
+            .count();
 
         // Collect dead/stale entries to prune and locate the first available member in sorted order.
         let mut stale_keys = Vec::new();
@@ -2447,6 +2764,9 @@ impl SwarmManager {
                 continue;
             }
             if inst.leased.contains_key(member_name) {
+                continue;
+            }
+            if max_members.is_some_and(|max| held >= max) && !holds_member_slot(member, &inst.messages) {
                 continue;
             }
             if available_fn(member) {
@@ -3258,7 +3578,8 @@ impl SwarmManager {
         Ok(member)
     }
 
-    /// Permanently mark a worker `killed` and remove any isolated worktree created for it.
+    /// Permanently mark a worker `killed` and remove the isolated worktree (and swarm branch)
+    /// created for it when it holds no uncommitted changes or commits of its own.
     pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
         let handle = normalize_handle(name);
         if handle == "coordinator" {
@@ -3290,12 +3611,17 @@ impl SwarmManager {
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
 
-        if matches!(
-            member.workspace_mode,
-            SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch
-        ) {
-            if let Some(path) = member.worktree_path.as_deref() {
-                cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
+        // Only the worktree made for this worker: a `share` worker works in a folder that is
+        // not its own (the swarm's root, or another worker's worktree).
+        let own_workspace = worktrees_dir.join(&handle);
+        if matches!(member.workspace_mode, SwarmWorkspaceMode::Branch) {
+            if let Some(path) = member.worktree_path.as_deref().filter(|path| Path::new(path) == own_workspace) {
+                cleanup_worker_workspace(
+                    &root_dir,
+                    &worktrees_dir,
+                    Path::new(path),
+                    &swarm_branch_name(swarm_id, &handle),
+                );
             }
         }
 
@@ -3448,13 +3774,86 @@ fn is_git_repo(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    git_in_dir(dir)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false)
+}
+
+/// Where a new worker works: an optional existing workspace (`cwd`) and, for `branch` mode,
+/// the commit its new branch starts from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerWorkspaceRequest {
+    /// An existing worktree of the swarm's repository to work in (default: the swarm's root).
+    pub cwd: Option<String>,
+    /// `branch` mode only: the ref the worker's branch starts from (default `origin/main`).
+    pub base_ref: Option<String>,
+}
+
+/// Branch name created for a `branch`-mode worker.
+fn swarm_branch_name(swarm_id: &str, handle: &str) -> String {
+    let short_id = &swarm_id[swarm_id.len().saturating_sub(8)..];
+    format!("swarm/{short_id}/{handle}")
+}
+
+/// Git as the rest of the app runs it (its resolved program and environment),
+/// in `dir`, with no console window.
+fn git_in_dir(dir: &Path) -> Command {
+    let mut command = crate::git::git();
+    crate::process_safety::configure_child(&mut command);
+    command.arg("-C").arg(dir);
+    command
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = git_in_dir(dir).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    let raw = git_output(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    crate::paths::canonicalize(raw).ok()
+}
+
+/// Check that `cwd` is a worktree of the same git repository as `root_dir`.
+fn validate_worker_cwd(root_dir: &str, cwd: &str) -> Result<String> {
+    let path = Path::new(cwd);
+    if !path.is_dir() {
+        bail!("cwd '{cwd}' is not an existing folder");
+    }
+    let canonical = crate::paths::canonicalize(path)
+        .with_context(|| format!("cwd '{cwd}' cannot be resolved"))?;
+    if root_dir.trim().is_empty() || !is_git_repo(Path::new(root_dir)) {
+        bail!("cwd needs the swarm's workspace to be a git repository; '{root_dir}' is not one");
+    }
+    let Some(cwd_common) = git_common_dir(&canonical) else {
+        bail!("cwd '{cwd}' is not a git worktree");
+    };
+    let root_common = git_common_dir(Path::new(root_dir));
+    if root_common.as_deref() != Some(cwd_common.as_path()) {
+        bail!("cwd '{cwd}' is a worktree of a different repository than the swarm's '{root_dir}'");
+    }
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+/// The commit a `branch`-mode worker starts from: the requested ref, else `origin/main`,
+/// else `origin/HEAD`, else `HEAD` for a repository without that remote.
+fn resolve_branch_base(repo: &Path, requested: Option<&str>) -> Result<String> {
+    let verify = |r: &str| {
+        git_output(repo, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")])
+            .filter(|sha| !sha.is_empty())
+    };
+    if let Some(wanted) = requested.map(str::trim).filter(|r| !r.is_empty()) {
+        return verify(wanted)
+            .ok_or_else(|| anyhow!("base '{wanted}' is not a commit in '{}'", repo.display()));
+    }
+    ["origin/main", "origin/HEAD", "HEAD"]
+        .into_iter()
+        .find_map(verify)
+        .ok_or_else(|| anyhow!("'{}' has no commit to branch from", repo.display()))
 }
 
 fn prepare_worker_workspace(
@@ -3463,49 +3862,63 @@ fn prepare_worker_workspace(
     root_dir: &str,
     worktrees_dir: &Path,
     mode: SwarmWorkspaceMode,
+    request: &WorkerWorkspaceRequest,
 ) -> Result<Option<String>> {
+    let workspace = match request.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cwd) => validate_worker_cwd(root_dir, cwd)?,
+        None => root_dir.to_string(),
+    };
     match mode {
-        SwarmWorkspaceMode::Inherit => Ok(if root_dir.is_empty() {
+        // `share` works in the given workspace itself: no worktree, no branch.
+        SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => Ok(if workspace.is_empty() {
             None
         } else {
-            Some(root_dir.to_string())
+            Some(workspace)
         }),
-        SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
-            if root_dir.is_empty() {
+        SwarmWorkspaceMode::Branch => {
+            if workspace.is_empty() {
                 return Ok(None);
             }
-            let repo = Path::new(root_dir);
+            let repo = Path::new(&workspace);
             let target = worktrees_dir.join(handle);
             crate::store::ensure_dir(worktrees_dir.to_path_buf())?;
 
-            if is_git_repo(repo) {
-                if target.exists() {
-                    let _ = Command::new("git")
-                        .arg("-C")
-                        .arg(repo)
-                        .args(["worktree", "remove", "--force"])
-                        .arg(&target)
-                        .output();
-                    let _ = fs::remove_dir_all(&target);
+            // An explicit base must exist; without one, a repository with no commit yet falls
+            // back to a plain folder below.
+            let base = if is_git_repo(repo) {
+                match resolve_branch_base(repo, request.base_ref.as_deref()) {
+                    Ok(base) => Some(base),
+                    Err(err) if request.base_ref.as_deref().is_some_and(|r| !r.trim().is_empty()) => {
+                        return Err(err)
+                    }
+                    Err(_) => None,
                 }
-                let short_id = &swarm_id[swarm_id.len().saturating_sub(8)..];
-                let branch = format!("swarm/{short_id}/{handle}");
-                let branch_attempt = Command::new("git")
-                    .arg("-C")
-                    .arg(repo)
+            } else {
+                None
+            };
+            // A folder left at this name (an earlier worker's, kept because it held work) is
+            // never removed or reused: what happens to it is the person's choice.
+            if target.exists() {
+                bail!(
+                    "'{}' already exists: an earlier worker named '@{handle}' may have left work there. Pick another name, or remove that folder once nothing in it is needed.",
+                    target.display()
+                );
+            }
+            if let Some(base) = base {
+                let branch = swarm_branch_name(swarm_id, handle);
+                // `-b` refuses an existing branch, so a branch made here is always the swarm's own.
+                let branch_attempt = git_in_dir(repo)
                     .args(["worktree", "add", "-b", &branch])
                     .arg(&target)
-                    .arg("HEAD")
+                    .arg(&base)
                     .output();
 
                 let created = match branch_attempt {
                     Ok(out) if out.status.success() => true,
-                    _ => Command::new("git")
-                        .arg("-C")
-                        .arg(repo)
+                    _ => git_in_dir(repo)
                         .args(["worktree", "add", "--detach"])
                         .arg(&target)
-                        .arg("HEAD")
+                        .arg(&base)
                         .output()
                         .map(|out| out.status.success())
                         .unwrap_or(false),
@@ -3523,24 +3936,57 @@ fn prepare_worker_workspace(
     }
 }
 
-fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path) {
-    // Safety guard: never remove anything outside this swarm's own worktrees directory.
+/// Remove a killed worker's worktree, and the swarm branch made for it, only when it holds no
+/// work: no uncommitted changes, no ignored files (`.env.local`, say) and no commits that no
+/// other branch or remote has. A worktree with work is left in place, and so is one whose
+/// checks cannot run (git missing, a `safe.directory` refusal, a broken `.git`): a folder git
+/// cannot check is removed only when it is empty. Never touches anything outside the swarm's
+/// worktrees directory or any branch other than the one the swarm created for this worker.
+fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path, swarm_branch: &str) {
     if !target.starts_with(worktrees_dir) {
         return;
     }
-    if !root_dir.is_empty() {
-        let repo = Path::new(root_dir);
-        if is_git_repo(repo) {
-            let _ = Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["worktree", "remove", "--force"])
-                .arg(target)
-                .output();
+    let repo = Path::new(root_dir);
+    let checkable = !root_dir.is_empty()
+        && is_git_repo(repo)
+        && is_git_repo(target)
+        && git_common_dir(target).is_some_and(|common| git_common_dir(repo).as_ref() == Some(&common));
+    if !checkable {
+        // `remove_dir` refuses a folder with anything in it.
+        if fs::remove_dir(target).is_err() && target.exists() {
+            log::info!("keeping swarm workspace {} (its contents could not be checked)", target.display());
         }
+        return;
     }
-    if target.exists() {
-        let _ = fs::remove_dir_all(target);
+    {
+        let dirty = git_output(target, &["status", "--porcelain", "--ignored"]).is_none_or(|s| !s.is_empty());
+        if dirty {
+            log::info!("keeping swarm worktree {} (uncommitted changes)", target.display());
+            return;
+        }
+        let branch = git_output(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .filter(|b| !b.is_empty());
+        let own_commits = match branch.as_deref() {
+            Some(b) => git_output(
+                target,
+                &["rev-list", "--count", &format!("refs/heads/{b}"), "--not", &format!("--exclude={b}"), "--branches", "--remotes"],
+            ),
+            None => git_output(target, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]),
+        };
+        if own_commits.as_deref() != Some("0") {
+            log::info!("keeping swarm worktree {} (commits of its own)", target.display());
+            return;
+        }
+        let removed = git_in_dir(repo)
+            .args(["worktree", "remove", "--force"])
+            .arg(target)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !removed {
+            log::info!("keeping swarm worktree {} (git could not remove it)", target.display());
+        } else if branch.as_deref() == Some(swarm_branch) {
+            let _ = git_in_dir(repo).args(["branch", "-D", swarm_branch]).output();
+        }
     }
 }
 
@@ -5141,7 +5587,7 @@ mod tests {
         let repo_dir = tmp.path().join("repo");
         fs::create_dir_all(&repo_dir).unwrap();
 
-        // Initialize a real temporary git repo so Share mode exercises git worktree add/remove.
+        // Initialize a real temporary git repo so Branch mode exercises git worktree add/remove.
         let git_ok = Command::new("git")
             .arg("-C")
             .arg(&repo_dir)
@@ -5188,7 +5634,7 @@ mod tests {
                 "worker-a",
                 "Implementer",
                 "gpt-5.4",
-                SwarmWorkspaceMode::Share,
+                SwarmWorkspaceMode::Branch,
                 "Build isolated feature",
                 None,
             )
@@ -5212,7 +5658,7 @@ mod tests {
         assert_eq!(killed.phase, "KILLED");
         assert!(
             !wt_path.exists(),
-            "killing a Share worker should clean up its isolated worktree"
+            "killing a Branch worker with no work of its own should clean up its isolated worktree"
         );
 
         // Coordinator cannot be killed
@@ -5376,5 +5822,511 @@ mod tests {
             !src.to_ascii_lowercase().contains(&forbidden_b),
             "swarm_board.rs must not hardcode {forbidden_b}"
         );
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A git repo with two commits; `origin/main` points at the first, `HEAD` at the second.
+    /// Returns `(repo, first_commit, second_commit)`, or `None` without git.
+    fn repo_with_stale_head(tmp: &Path) -> Option<(PathBuf, String, String)> {
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let ok = Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status().is_ok_and(|s| s.success());
+        if !ok {
+            return None;
+        }
+        git_in(&repo, &["config", "user.email", "test@terminalx.dev"]);
+        git_in(&repo, &["config", "user.name", "TerminalX Test"]);
+        git_in(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("README.md"), "one\n").unwrap();
+        git_in(&repo, &["add", "README.md"]);
+        git_in(&repo, &["commit", "-q", "-m", "one"]);
+        let first = git_in(&repo, &["rev-parse", "HEAD"]);
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", &first]);
+        fs::write(repo.join("README.md"), "two\n").unwrap();
+        git_in(&repo, &["commit", "-q", "-am", "two"]);
+        let second = git_in(&repo, &["rev-parse", "HEAD"]);
+        Some((repo, first, second))
+    }
+
+    fn overview_task(id: &str, owners: &[&str], state: &str) -> SwarmOverviewTask {
+        SwarmOverviewTask {
+            id: id.into(),
+            title: format!("Task {id}"),
+            owners: owners.iter().map(|o| o.to_string()).collect(),
+            state: Some(state.into()),
+            progress: None,
+            note: None,
+        }
+    }
+
+    fn task_state(overview: &PublishedSwarmOverview, id: &str) -> String {
+        overview
+            .overview
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.state.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn compact_roster_drops_briefs_and_killed_members_unless_asked() {
+        let mut live = test_member("alpha", SwarmWakeMode::Working, 0);
+        live.brief = Some("a very long brief".into());
+        live.last_post_seq = 7;
+        let mut killed = test_member("beta", SwarmWakeMode::Working, 0);
+        killed.brief = Some("another brief".into());
+        killed.mark_killed();
+        let members = vec![live, killed];
+
+        let compact = compact_roster(&members, RosterView::default());
+        assert_eq!(compact.len(), 1);
+        assert_eq!(compact[0].name, "alpha");
+        assert_eq!(compact[0].last_post_seq, 7);
+        assert_eq!(compact[0].brief, None);
+        let json = serde_json::to_value(&compact[0]).unwrap();
+        let keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys.len(), 5, "{keys:?}");
+        for key in ["name", "role", "state", "phase", "lastPostSeq"] {
+            assert!(keys.contains(&key), "{key} missing from {keys:?}");
+        }
+
+        let full = compact_roster(
+            &members,
+            RosterView {
+                include_briefs: true,
+                include_killed: true,
+            },
+        );
+        assert_eq!(full.len(), 2);
+        assert_eq!(full[0].brief.as_deref(), Some("a very long brief"));
+        assert_eq!(full[1].state, SwarmMemberState::Killed);
+    }
+
+    #[test]
+    fn parse_overview_input_names_unknown_fields_and_the_allowed_shape() {
+        let ok = parse_overview_input(serde_json::json!({
+            "goal": {"title": "Ship"},
+            "tasks": [{"id": "t1", "title": "One", "state": "active", "owners": ["a"], "progress": {"done": 1, "total": 2}}],
+            "threads": [{"id": "th", "title": "Main", "tasks": ["t1"]}]
+        }))
+        .unwrap();
+        assert_eq!(ok.version, 1, "a missing version means 1");
+        assert_eq!(ok.tasks[0].state.as_deref(), Some("active"));
+
+        let cases = [
+            (serde_json::json!({"version": 1, "title": "x"}), "Unknown field 'title' in overview."),
+            (
+                serde_json::json!({"version": 1, "tasks": [{"id": "t", "title": "T", "status": "done"}]}),
+                "Unknown field 'status' in overview.tasks[0] (did you mean 'state'?)",
+            ),
+            (
+                serde_json::json!({"version": 1, "tasks": [{"id": "t", "title": "T", "owner": "a"}]}),
+                "Unknown field 'owner' in overview.tasks[0] (did you mean 'owners'",
+            ),
+            (
+                serde_json::json!({"version": 1, "tasks": [{"id": "t", "title": "T", "progress": {"done": 1, "of": 2}}]}),
+                "Unknown field 'of' in overview.tasks[0].progress.",
+            ),
+            (
+                serde_json::json!({"version": 1, "threads": [{"id": "th", "title": "Main", "taskIds": []}]}),
+                "Unknown field 'taskIds' in overview.threads[0].",
+            ),
+            (serde_json::json!({"version": 1, "goal": {"title": "G", "detail": "x"}}), "Unknown field 'detail' in overview.goal."),
+            (serde_json::json!({"version": 1, "tasks": {"id": "t"}}), "overview.tasks must be a list."),
+        ];
+        for (raw, expected) in cases {
+            let err = format!("{:#}", parse_overview_input(raw).unwrap_err());
+            assert!(err.contains(expected), "{err}");
+            assert!(err.contains("Overview shape: {"), "the shape is quoted: {err}");
+            assert!(!err.contains("expected one of `"), "not raw serde text: {err}");
+        }
+        let wrong_type = format!(
+            "{:#}",
+            parse_overview_input(serde_json::json!({"version": 1, "tasks": [{"id": 1, "title": "T"}]})).unwrap_err()
+        );
+        assert!(wrong_type.starts_with("Invalid overview:"), "{wrong_type}");
+        assert!(wrong_type.contains("Overview shape: {"), "{wrong_type}");
+    }
+
+    #[test]
+    fn done_report_moves_owned_open_tasks_to_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Stale Board", "Keep the board current", "").unwrap();
+        for name in ["alpha", "beta"] {
+            mgr.add_worker(&swarm.swarm_id, name, "Worker", "m", SwarmWorkspaceMode::Inherit, "Work", None)
+                .unwrap();
+        }
+        let first = mgr
+            .publish_overview(
+                &swarm.swarm_id,
+                SwarmOverviewInput {
+                    version: 1,
+                    goal: None,
+                    tasks: vec![
+                        overview_task("solo", &["alpha"], "active"),
+                        overview_task("pair", &["alpha", "beta"], "active"),
+                        overview_task("ask", &["alpha"], "needs_you"),
+                        overview_task("other", &["beta"], "queued"),
+                        overview_task("failed", &["alpha"], "failed"),
+                    ],
+                    threads: vec![],
+                },
+            )
+            .unwrap();
+
+        // A plain post changes nothing.
+        mgr.post_message(&swarm.swarm_id, "alpha", "progress update").unwrap();
+        assert_eq!(mgr.get_overview(&swarm.swarm_id).unwrap().unwrap().revision, first.revision);
+
+        mgr.post_message(&swarm.swarm_id, "alpha", "[done] solo finished").unwrap();
+        let after_alpha = mgr.get_overview(&swarm.swarm_id).unwrap().unwrap();
+        assert_eq!(after_alpha.revision, first.revision + 1);
+        assert_eq!(after_alpha.source, "host");
+        assert_ne!(after_alpha.updated_at, "");
+        assert_eq!(task_state(&after_alpha, "solo"), "review");
+        assert_eq!(task_state(&after_alpha, "pair"), "active", "beta has not reported done");
+        assert_eq!(task_state(&after_alpha, "ask"), "needs_you", "a question for the person stays");
+        assert_eq!(task_state(&after_alpha, "other"), "queued");
+        assert_eq!(task_state(&after_alpha, "failed"), "failed");
+
+        mgr.post_message(&swarm.swarm_id, "beta", "[done] pair and other done").unwrap();
+        let after_beta = mgr.get_overview(&swarm.swarm_id).unwrap().unwrap();
+        assert_eq!(task_state(&after_beta, "pair"), "review");
+        assert_eq!(task_state(&after_beta, "other"), "review");
+
+        // Persisted, and the coordinator can still override.
+        let reloaded = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        assert_eq!(task_state(&reloaded.get_overview(&swarm.swarm_id).unwrap().unwrap(), "solo"), "review");
+        let mut override_input = after_beta.overview.clone();
+        override_input.tasks[0].state = Some("done".into());
+        let overridden = mgr.publish_overview(&swarm.swarm_id, override_input).unwrap();
+        assert_eq!(task_state(&overridden, "solo"), "done");
+        assert_eq!(overridden.source, "coordinator");
+    }
+
+    #[test]
+    fn parking_after_a_done_report_moves_tasks_published_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Late Overview", "Goal", "").unwrap();
+        mgr.add_worker(&swarm.swarm_id, "alpha", "Worker", "m", SwarmWorkspaceMode::Inherit, "Work", None)
+            .unwrap();
+        let done = mgr.post_message(&swarm.swarm_id, "alpha", "[done] shipped").unwrap();
+        mgr.publish_overview(
+            &swarm.swarm_id,
+            SwarmOverviewInput {
+                version: 1,
+                goal: None,
+                tasks: vec![overview_task("t1", &["alpha"], "active")],
+                threads: vec![],
+            },
+        )
+        .unwrap();
+        mgr.park(&swarm.swarm_id, "alpha", done.seq, SwarmWakeMode::Mentions).unwrap();
+        let overview = mgr.get_overview(&swarm.swarm_id).unwrap().unwrap();
+        assert_eq!(task_state(&overview, "t1"), "review");
+    }
+
+    #[test]
+    fn holds_member_slot_skips_only_workers_parked_after_done() {
+        let done_msg = SwarmBoardMessage {
+            is_done: true,
+            ..test_msg(5, "alpha", "[done] finished")
+        };
+        let messages = vec![test_msg(4, "alpha", "working on it"), done_msg];
+
+        let mut parked_done = test_member("alpha", SwarmWakeMode::Mentions, 5);
+        parked_done.last_post_seq = 5;
+        assert!(!holds_member_slot(&parked_done, &messages));
+
+        let mut running_done = parked_done.clone();
+        running_done.wake_mode = SwarmWakeMode::Working;
+        assert!(holds_member_slot(&running_done, &messages), "still running its turn");
+
+        let mut parked_open = parked_done.clone();
+        parked_open.last_post_seq = 4;
+        assert!(holds_member_slot(&parked_open, &messages), "parked mid-task");
+
+        let mut coordinator = parked_done.clone();
+        coordinator.name = "coordinator".into();
+        assert!(holds_member_slot(&coordinator, &messages));
+
+        let mut killed = parked_open;
+        killed.mark_killed();
+        assert!(!holds_member_slot(&killed, &messages));
+    }
+
+    #[test]
+    fn share_mode_works_in_the_given_workspace_without_a_worktree_or_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Share", "Goal", repo.to_string_lossy()).unwrap();
+        let added = mgr
+            .add_worker(&swarm.swarm_id, "sharer", "Worker", "m", SwarmWorkspaceMode::Share, "Work", None)
+            .unwrap();
+        assert_eq!(added.worktree_path.as_deref(), Some(repo.to_string_lossy().as_ref()));
+        assert_eq!(git_in(&repo, &["branch", "--list", "swarm/*"]), "", "no swarm branch");
+        assert_eq!(git_in(&repo, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
+
+        // Killing it leaves the shared workspace alone.
+        mgr.kill_worker(&swarm.swarm_id, "sharer").unwrap();
+        assert!(repo.join("README.md").exists());
+    }
+
+    #[test]
+    fn branch_mode_starts_from_origin_main_or_the_chosen_base_not_the_tab_head() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, first, second)) = repo_with_stale_head(tmp.path()) else { return };
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Branch", "Goal", repo.to_string_lossy()).unwrap();
+
+        let default_base = mgr
+            .add_worker(&swarm.swarm_id, "fresh", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let wt = PathBuf::from(default_base.worktree_path.unwrap());
+        assert_eq!(git_in(&wt, &["rev-parse", "HEAD"]), first, "branches from origin/main");
+
+        let chosen = mgr
+            .add_worker_in_workspace(
+                &swarm.swarm_id,
+                "chosen",
+                "Worker",
+                "m",
+                SwarmWorkspaceMode::Branch,
+                "Work",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest { cwd: None, base_ref: Some("HEAD".into()) },
+            )
+            .unwrap();
+        let wt2 = PathBuf::from(chosen.worktree_path.unwrap());
+        assert_eq!(git_in(&wt2, &["rev-parse", "HEAD"]), second);
+
+        let bad = mgr.add_worker_in_workspace(
+            &swarm.swarm_id,
+            "bad",
+            "Worker",
+            "m",
+            SwarmWorkspaceMode::Branch,
+            "Work",
+            None,
+            None,
+            None,
+            &WorkerWorkspaceRequest { cwd: None, base_ref: Some("no-such-ref".into()) },
+        );
+        assert!(format!("{:#}", bad.unwrap_err()).contains("base 'no-such-ref' is not a commit"));
+    }
+
+    #[test]
+    fn killing_a_branch_worker_removes_only_an_empty_worktree_and_its_own_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        git_in(&repo, &["branch", "user/keep-me"]);
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Cleanup", "Goal", repo.to_string_lossy()).unwrap();
+        let short = &swarm.swarm_id[swarm.swarm_id.len() - 8..];
+
+        let idle = mgr
+            .add_worker(&swarm.swarm_id, "idle", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let idle_wt = PathBuf::from(idle.worktree_path.unwrap());
+        let busy = mgr
+            .add_worker(&swarm.swarm_id, "busy", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let busy_wt = PathBuf::from(busy.worktree_path.unwrap());
+        fs::write(busy_wt.join("work.txt"), "work\n").unwrap();
+        git_in(&busy_wt, &["add", "work.txt"]);
+        git_in(&busy_wt, &["commit", "-q", "-m", "work"]);
+        let dirty = mgr
+            .add_worker(&swarm.swarm_id, "dirty", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let dirty_wt = PathBuf::from(dirty.worktree_path.unwrap());
+        fs::write(dirty_wt.join("draft.txt"), "draft\n").unwrap();
+
+        for name in ["idle", "busy", "dirty"] {
+            mgr.kill_worker(&swarm.swarm_id, name).unwrap();
+        }
+        let branches = git_in(&repo, &["branch", "--list"]);
+        assert!(!idle_wt.exists(), "an empty worktree is removed");
+        assert!(!branches.contains(&format!("swarm/{short}/idle")), "{branches}");
+        assert!(busy_wt.join("work.txt").exists(), "a worktree with commits stays");
+        assert!(branches.contains(&format!("swarm/{short}/busy")), "{branches}");
+        assert!(dirty_wt.join("draft.txt").exists(), "uncommitted work stays");
+        assert!(branches.contains(&format!("swarm/{short}/dirty")), "{branches}");
+        assert!(branches.contains("user/keep-me"), "{branches}");
+    }
+
+    #[test]
+    fn add_worker_cwd_must_be_a_worktree_of_the_same_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, first, _)) = repo_with_stale_head(tmp.path()) else { return };
+        let sibling = tmp.path().join("sibling");
+        git_in(&repo, &["worktree", "add", "-q", "--detach", &sibling.to_string_lossy(), &first]);
+        let other_root = tmp.path().join("other");
+        fs::create_dir_all(&other_root).unwrap();
+        let Some((other_repo, _, _)) = repo_with_stale_head(&other_root) else { return };
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Cwd", "Goal", repo.to_string_lossy()).unwrap();
+        let add = |name: &str, cwd: &Path| {
+            mgr.add_worker_in_workspace(
+                &swarm.swarm_id,
+                name,
+                "Worker",
+                "m",
+                SwarmWorkspaceMode::Share,
+                "Work",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest { cwd: Some(cwd.to_string_lossy().into_owned()), base_ref: None },
+            )
+        };
+
+        let ok = add("sib", &sibling).unwrap();
+        let expected = crate::paths::canonicalize(&sibling).unwrap();
+        assert_eq!(ok.worktree_path.as_deref(), Some(expected.to_string_lossy().as_ref()));
+
+        let foreign = format!("{:#}", add("foreign", &other_repo).unwrap_err());
+        assert!(foreign.contains("different repository"), "{foreign}");
+        let missing = format!("{:#}", add("missing", &tmp.path().join("nope")).unwrap_err());
+        assert!(missing.contains("is not an existing folder"), "{missing}");
+        let plain = tmp.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        // A folder that is not inside any repository (the temp dir is not a repo).
+        let plain_err = format!("{:#}", add("plain", &plain).unwrap_err());
+        assert!(plain_err.contains("not a git worktree") || plain_err.contains("different repository"), "{plain_err}");
+    }
+
+    #[test]
+    fn reusing_a_killed_branch_workers_name_never_removes_the_work_it_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Reuse", "Goal", repo.to_string_lossy()).unwrap();
+        let first = mgr
+            .add_worker(&swarm.swarm_id, "w", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let wt = PathBuf::from(first.worktree_path.unwrap());
+        fs::write(wt.join("draft.txt"), "draft\n").unwrap();
+        mgr.kill_worker(&swarm.swarm_id, "w").unwrap();
+        assert!(wt.join("draft.txt").exists(), "the kill keeps uncommitted work");
+
+        let again = mgr.add_worker(&swarm.swarm_id, "w", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None);
+        let err = format!("{:#}", again.unwrap_err());
+        assert!(err.contains("already exists"), "{err}");
+        assert!(wt.join("draft.txt").exists(), "a new worker with the same name never removes it");
+    }
+
+    #[test]
+    fn cleanup_keeps_a_workspace_whose_checks_could_not_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let worktrees = tmp.path().join("worktrees");
+        // A worktree whose `.git` no longer points anywhere: git cannot check it.
+        let broken = worktrees.join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(".git"), "gitdir: does-not-exist\n").unwrap();
+        fs::write(broken.join("work.txt"), "work\n").unwrap();
+        // The plain folder a worker of a non-git workspace gets, holding work.
+        let plain = worktrees.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("notes.txt"), "notes\n").unwrap();
+        // The same, empty.
+        let empty = worktrees.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+
+        let root = tmp.path().join("not-a-repo");
+        fs::create_dir_all(&root).unwrap();
+        for target in [&broken, &plain, &empty] {
+            cleanup_worker_workspace(&root.to_string_lossy(), &worktrees, target, "swarm/x/w");
+        }
+        assert!(broken.join("work.txt").exists(), "a worktree git cannot check is kept");
+        assert!(plain.join("notes.txt").exists(), "a plain folder with files is kept");
+        assert!(!empty.exists(), "an empty plain folder is removed");
+    }
+
+    #[test]
+    fn killing_a_share_worker_never_removes_another_workers_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Share other", "Goal", repo.to_string_lossy()).unwrap();
+        let owner = mgr
+            .add_worker(&swarm.swarm_id, "owner", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let owner_wt = PathBuf::from(owner.worktree_path.unwrap());
+        mgr.add_worker_in_workspace(
+            &swarm.swarm_id,
+            "guest",
+            "Worker",
+            "m",
+            SwarmWorkspaceMode::Share,
+            "Work",
+            None,
+            None,
+            None,
+            &WorkerWorkspaceRequest { cwd: Some(owner_wt.to_string_lossy().into_owned()), base_ref: None },
+        )
+        .unwrap();
+        mgr.kill_worker(&swarm.swarm_id, "guest").unwrap();
+        assert!(owner_wt.join("README.md").exists(), "the owner's worktree stays");
+    }
+
+    #[test]
+    fn killing_a_branch_worker_keeps_a_worktree_with_ignored_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        fs::write(repo.join(".gitignore"), ".env.local\n").unwrap();
+        git_in(&repo, &["add", ".gitignore"]);
+        git_in(&repo, &["commit", "-q", "-m", "ignore"]);
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Ignored", "Goal", repo.to_string_lossy()).unwrap();
+        let added = mgr
+            .add_worker_in_workspace(
+                &swarm.swarm_id,
+                "env",
+                "Worker",
+                "m",
+                SwarmWorkspaceMode::Branch,
+                "Work",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest { cwd: None, base_ref: Some("HEAD".into()) },
+            )
+            .unwrap();
+        let wt = PathBuf::from(added.worktree_path.unwrap());
+        fs::write(wt.join(".env.local"), "SECRET=1\n").unwrap();
+        mgr.kill_worker(&swarm.swarm_id, "env").unwrap();
+        assert!(wt.join(".env.local").exists(), "an ignored file is work too");
+    }
+
+    #[test]
+    fn waking_a_done_parked_worker_respects_the_member_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Cap", "Goal", "").unwrap();
+        for name in ["alpha", "beta"] {
+            mgr.add_worker(&swarm.swarm_id, name, "Worker", "m", SwarmWorkspaceMode::Inherit, "Work", None)
+                .unwrap();
+        }
+        let done = mgr.post_message(&swarm.swarm_id, "alpha", "[done] shipped").unwrap();
+        mgr.park(&swarm.swarm_id, "alpha", done.seq, SwarmWakeMode::Mentions).unwrap();
+        mgr.post_message(&swarm.swarm_id, "coordinator", "@alpha one more thing").unwrap();
+        // Coordinator and beta hold the two slots; alpha finished and holds none.
+        assert!(
+            mgr.take_wake_within(&swarm.swarm_id, 2, |_| true).is_none(),
+            "a wake that would run a third member waits"
+        );
+        let wake = mgr.take_wake_within(&swarm.swarm_id, 3, |_| true).expect("room for it");
+        assert_eq!(wake.member, "alpha");
     }
 }

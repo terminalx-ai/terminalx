@@ -638,7 +638,7 @@ pub fn terminate(pid: u32) {
 fn taskkill(pid: u32) {
     use std::os::windows::process::CommandExt;
     // System32's taskkill, never one from PATH or the current folder.
-    let Some(taskkill) = crate::binpath::find("taskkill") else { return };
+    let Some(taskkill) = crate::binpath::system_tool("taskkill") else { return };
     let _ = Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW).output();
 }

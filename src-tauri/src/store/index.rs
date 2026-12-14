@@ -473,6 +473,11 @@ pub struct ArchiveMark {
     /// retention) still may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_archived: bool,
+    /// Archived by a person (or an automation) and not brought back by a
+    /// person since: an agent that brings it back and archives it again
+    /// leaves it set aside on purpose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_by_person: bool,
     /// When it last came back from the archive. Its idle time counts from
     /// here as well as from its last message, so a session brought back is
     /// not archived again at the next sweep.

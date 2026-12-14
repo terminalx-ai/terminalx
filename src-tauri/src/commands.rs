@@ -3144,7 +3144,7 @@ pub fn copy_text(text: String) -> CmdResult<()> {
     // System32's clip.exe, not whatever PATH or the current folder has, and no console window.
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut clip = std::process::Command::new(crate::binpath::find("clip").ok_or("The clipboard could not be written: clip.exe is missing from System32.")?);
+        let mut clip = std::process::Command::new(crate::binpath::system_tool("clip").ok_or("The clipboard could not be written: clip.exe is missing from System32.")?);
         crate::process_safety::configure_child(&mut clip);
         clip
     };
