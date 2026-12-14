@@ -1,5 +1,14 @@
 import { useSyncExternalStore } from "react";
-import { getPrefs, setPrefs, subscribePrefs, type FavouriteSlot } from "@/lib/prefs";
+import { subscribePrefs } from "@/lib/prefs";
+import {
+  addFavourite,
+  getFavourites,
+  makeDefaultFavourite,
+  moveFavourite,
+  removeFavourite,
+  updateFavourite,
+  type FavouriteModel,
+} from "@/lib/favourites";
 
 export const FAVOURITE_SLOT_COUNT = 5;
 
@@ -68,110 +77,84 @@ export function normalizeFavouriteSlots(raw: unknown): (FavouriteModelSlot | nul
   return out;
 }
 
+let slotsSource: readonly FavouriteModel[] | null = null;
+let slotsView: (FavouriteModelSlot | null)[] = emptyFavouriteSlots();
+
+/** @deprecated Read-only view of the first 5 favourites; use `getFavourites` from `@/lib/favourites`. */
 function readSlots(): (FavouriteModelSlot | null)[] {
-  return getPrefs().favouriteModelSlots;
+  const list = getFavourites();
+  if (list !== slotsSource) {
+    slotsSource = list;
+    slotsView = Array.from({ length: FAVOURITE_SLOT_COUNT }, (_, idx) => {
+      const entry = list[idx];
+      return entry && isFavouriteAgent(entry.provider)
+        ? {
+            agent: entry.provider,
+            model: entry.model,
+            effort: entry.effort,
+            fast: entry.provider === "claude" && entry.fast,
+          }
+        : null;
+    });
+  }
+  return slotsView;
 }
 
+/** @deprecated Use `getFavourites` from `@/lib/favourites`. */
 export function getFavouriteSlots(): (FavouriteModelSlot | null)[] {
   return readSlots();
 }
 
+/** @deprecated Use `useFavourites` from `@/lib/favourites`. */
 export function useFavouriteSlots(): (FavouriteModelSlot | null)[] {
   return useSyncExternalStore(subscribePrefs, readSlots, readSlots);
 }
 
-/** Keep Slot 1 mirrored to new-chat defaults when Slot 1 is set or changed. */
-function syncDefaultFromSlotOne(slots: (FavouriteModelSlot | null)[], sharedSlots?: (FavouriteSlot | null)[]) {
-  const first = slots[0];
-  const sharedPatch = sharedSlots !== undefined ? { favouriteSlots: sharedSlots } : {};
-  if (!first) {
-    setPrefs({ favouriteModelSlots: slots, ...sharedPatch });
-    return;
-  }
-  const prefs = getPrefs();
-  const nextEffort = { ...prefs.lastEffort };
-  if (first.effort) nextEffort[first.agent] = first.effort;
-  else delete nextEffort[first.agent];
-  setPrefs({
-    favouriteModelSlots: slots,
-    ...sharedPatch,
-    lastAgent: first.agent,
-    lastAgentChosen: true,
-    lastModel: { ...prefs.lastModel, [first.agent]: first.model },
-    lastEffort: nextEffort,
-  });
-}
-
-function mirrorSharedSlotAt(index: number, slot: FavouriteModelSlot | null): (FavouriteSlot | null)[] | undefined {
-  const current = getPrefs().favouriteSlots;
-  if (!current.length) return undefined;
-  const next = Array.from({ length: FAVOURITE_SLOT_COUNT }, (_, idx) => current[idx] ?? null);
-  next[index] = slot
-    ? { agent: slot.agent, model: slot.model, effort: slot.effort ?? null, mode: null, fast: slot.agent === "claude" && slot.fast === true }
-    : null;
-  return next;
-}
-
+/** @deprecated Use `addFavourite`, `updateFavourite`, or `removeFavourite` from `@/lib/favourites`. */
 export function setFavouriteSlot(index: number, slot: FavouriteModelSlot | null): void {
   if (index < 0 || index >= FAVOURITE_SLOT_COUNT) return;
-  const next = [...readSlots()];
-  const normalized = slot
-    ? {
-        agent: slot.agent,
-        model: slot.model,
-        effort: slot.effort ?? null,
-        fast: slot.agent === "claude" && slot.fast === true,
-      }
-    : null;
-  next[index] = normalized;
-  const sharedNext = mirrorSharedSlotAt(index, normalized);
-  if (index === 0) syncDefaultFromSlotOne(next, sharedNext);
-  else setPrefs({ favouriteModelSlots: next, ...(sharedNext !== undefined ? { favouriteSlots: sharedNext } : {}) });
+  if (!slot) {
+    removeFavourite(index);
+    return;
+  }
+  const entry = {
+    provider: slot.agent,
+    model: slot.model,
+    effort: slot.effort ?? null,
+    fast: slot.agent === "claude" && slot.fast === true,
+  };
+  if (index < getFavourites().length) {
+    updateFavourite(index, entry);
+    return;
+  }
+  const added = addFavourite(entry);
+  if (added === 0 && index === 0) makeDefaultFavourite(0);
 }
 
+/** @deprecated Use `removeFavourite` from `@/lib/favourites`. */
 export function clearFavouriteSlot(index: number): void {
   setFavouriteSlot(index, null);
 }
 
-/** Save into the first empty slot; returns the filled index, or -1 when all 5 slots are taken. */
+/** @deprecated Use `addFavourite` from `@/lib/favourites`. */
 export function addFavouriteSlot(slot: FavouriteModelSlot): number {
-  const slots = readSlots();
-  const emptyIndex = slots.findIndex((s) => s === null);
-  if (emptyIndex === -1) return -1;
-  setFavouriteSlot(emptyIndex, slot);
-  return emptyIndex;
+  return addFavourite({
+    provider: slot.agent,
+    model: slot.model,
+    effort: slot.effort ?? null,
+    fast: slot.agent === "claude" && slot.fast === true,
+  });
 }
 
-/** Move the slot at `fromIndex` to `toIndex`, shifting intermediate slots cleanly. */
+/** @deprecated Use `moveFavourite` from `@/lib/favourites`. */
 export function reorderFavouriteSlots(fromIndex: number, toIndex: number): void {
-  if (
-    fromIndex === toIndex ||
-    fromIndex < 0 ||
-    toIndex < 0 ||
-    fromIndex >= FAVOURITE_SLOT_COUNT ||
-    toIndex >= FAVOURITE_SLOT_COUNT
-  ) {
-    return;
-  }
-  const next = [...readSlots()];
-  const [moved] = next.splice(fromIndex, 1);
-  next.splice(toIndex, 0, moved);
-  const currentShared = getPrefs().favouriteSlots;
-  let sharedNext: (FavouriteSlot | null)[] | undefined;
-  if (currentShared.length) {
-    sharedNext = Array.from({ length: FAVOURITE_SLOT_COUNT }, (_, idx) => currentShared[idx] ?? null);
-    const [movedShared] = sharedNext.splice(fromIndex, 1);
-    sharedNext.splice(toIndex, 0, movedShared);
-  }
-  if (fromIndex === 0 || toIndex === 0) syncDefaultFromSlotOne(next, sharedNext);
-  else setPrefs({ favouriteModelSlots: next, ...(sharedNext !== undefined ? { favouriteSlots: sharedNext } : {}) });
+  moveFavourite(fromIndex, toIndex);
 }
 
-/** Promote `index` to Slot 1 (the default for new chats). */
+/** @deprecated Use `makeDefaultFavourite` from `@/lib/favourites`. */
 export function makeDefaultFavouriteSlot(index: number): void {
-  if (index <= 0 || index >= FAVOURITE_SLOT_COUNT) return;
-  if (!readSlots()[index]) return;
-  reorderFavouriteSlots(index, 0);
+  if (index <= 0 || index >= getFavourites().length) return;
+  makeDefaultFavourite(index);
 }
 
 export function defaultFavouriteSlot(): FavouriteModelSlot | null {
