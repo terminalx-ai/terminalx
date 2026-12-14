@@ -39,6 +39,8 @@ import { refreshHarnesses, upsertSession, useSessionStore } from "@/lib/sessions
 import { refreshModels } from "@/lib/models";
 import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
 import { getPrefs, setPrefs } from "@/lib/prefs";
+import { addFavourite } from "@/lib/favourites";
+import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
 class QuietResizeObserver {
@@ -74,6 +76,7 @@ function Harness() {
 }
 
 beforeEach(async () => {
+  setPrefs({ favourites: [], favouritesMigrated: true });
   resetModelLoadoutsForTest(true);
   const id = `loadout-${Math.random().toString(36).slice(2)}`;
   session = {
@@ -221,29 +224,32 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     });
   });
 
-  it("exposes aggregated available cross-provider models & Favorites in the main Model picker (Option A) and launches cross-provider selection", async () => {
+  it("exposes aggregated available cross-provider models via search & unified Favourites and replaces an empty tab in place (P7/P8/P6)", async () => {
+    setPrefs({ favourites: [], favouritesMigrated: true });
     render(<Harness />);
 
     const modelTrigger = await screen.findByTestId("model-picker");
     mouseClick(modelTrigger);
 
-    // Expand the collapsible "All providers" section inside the main Model picker.
-    const allProvidersToggle = await screen.findByTestId("model-picker-all-providers-toggle");
-    fireEvent.click(allProvidersToggle);
+    // No All providers expander; search surfaces available providers (claude, codex, opencode) and hides unavailable gemini.
+    expect(screen.queryByTestId("model-picker-all-providers-toggle")).toBeNull();
+    const searchInput = await screen.findByTestId("model-picker-search");
+    fireEvent.change(searchInput, { target: { value: "gpt" } });
+    expect(await screen.findByTestId("unified-model-codex-gpt-5.4")).toBeTruthy();
 
-    // Available providers (claude, codex, opencode) appear; unavailable gemini is filtered out.
-    expect(await screen.findByTestId("unified-model-claude-claude-opus-5-5")).toBeTruthy();
-    expect(screen.getByTestId("unified-model-codex-gpt-5.4")).toBeTruthy();
-    expect(screen.getByTestId("unified-model-opencode-deepseek-r1")).toBeTruthy();
-    expect(screen.queryByTestId("unified-model-gemini-gemini-2.5-pro")).toBeNull();
-
-    // Star Codex GPT-5.4 -> surfaces in the main Model picker Favorites section.
+    // Star Codex GPT-5.4 -> surfaces in unified Favourites section once search clears.
     fireEvent.click(screen.getByTestId("favorite-toggle-codex-gpt-5.4"));
-    expect(await screen.findByTestId("model-picker-favorites")).toBeTruthy();
+    fireEvent.change(searchInput, { target: { value: "" } });
+    expect(await screen.findByTestId("model-picker-favourites")).toBeTruthy();
     expect(screen.getByTestId("model-picker-favorite-codex-gpt-5.4")).toBeTruthy();
 
-    // Selecting a cross-provider model opens a tab for that provider/model with normalized permissionMode.
-    fireEvent.click(screen.getByTestId("unified-model-opencode-deepseek-r1"));
+    // Unavailable gemini does not appear in search.
+    fireEvent.change(searchInput, { target: { value: "gemini" } });
+    expect(screen.queryByTestId("unified-model-gemini-gemini-2.5-pro")).toBeNull();
+
+    // Selecting a cross-provider model in an empty tab opens the new tab and replaces the empty one in place.
+    fireEvent.change(searchInput, { target: { value: "deepseek" } });
+    fireEvent.click(await screen.findByTestId("unified-model-opencode-deepseek-r1"));
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
         sessionId: session.id,
@@ -253,6 +259,12 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
           effort: null,
           permissionMode: "manual",
         },
+      });
+    });
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("remove_tab", {
+        sessionId: session.id,
+        tabId: session.tabs[0].id,
       });
     });
   });
@@ -493,5 +505,79 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(getPrefs().lastModel.claude).toBe("claude-sonnet-4-6");
     expect(getPrefs().lastModel.codex).toBeUndefined();
     expect(getPrefs().lastEffort.claude).toBeUndefined();
+  });
+
+  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off with preselected model/effort (P6)", async () => {
+    closeAgentHandoff();
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+
+    const baseInvoke = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "load_tab_events") {
+        return [
+          {
+            id: "ev-1",
+            seq: 1,
+            ts: "2026-12-01T10:00:00.000Z",
+            sessionId: session.id,
+            tabId: session.tabs[0].id,
+            harness: "claude",
+            payload: { type: "user_message", text: "Hello there", queued: false },
+          },
+        ];
+      }
+      return baseInvoke ? baseInvoke(cmd, args) : null;
+    });
+
+    function DialogProbe() {
+      const dialogs = useDialogs();
+      return (
+        <output data-testid="handoff-probe">
+          {dialogs.agentHandoff ? `${dialogs.agentHandoff.harness}|${dialogs.agentHandoff.model ?? ""}|${dialogs.agentHandoff.effort ?? ""}` : "none"}
+        </output>
+      );
+    }
+
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+        <DialogProbe />
+      </TooltipProvider>,
+    );
+
+    // Wait for history to load so transcript.turns.length > 0.
+    await screen.findByText("Hello there");
+
+    // Press Alt+2 (Codex GPT-5.4): must show choice dialog, NOT silently call add_tab.
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    const dialog = await screen.findByTestId("cross-agent-switch-dialog");
+    expect(dialog.textContent).toContain("Switch to Codex · GPT-5.4?");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
+
+    // Clicking "Continue this chat..." opens agent handoff with model + effort preselected.
+    fireEvent.click(screen.getByTestId("cross-agent-continue"));
+    await waitFor(() => {
+      expect(screen.getByTestId("handoff-probe").textContent).toBe("codex|gpt-5.4|high");
+    });
+    closeAgentHandoff();
+
+    // Pressing Alt+2 again and choosing "New empty Codex tab" calls add_tab without removing the current tab.
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    await screen.findByTestId("cross-agent-switch-dialog");
+    fireEvent.click(screen.getByTestId("cross-agent-new-tab"));
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
+        sessionId: session.id,
+        tab: {
+          harness: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+          permissionMode: "manual",
+        },
+      });
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
   });
 });
