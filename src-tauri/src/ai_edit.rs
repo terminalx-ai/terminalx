@@ -171,7 +171,19 @@ fn is_cli_flag(word: &str) -> bool {
 }
 
 fn is_file_path(word: &str) -> bool {
-    if word.contains("://") || word.starts_with('/') {
+    if word.contains("://") {
+        return false;
+    }
+    // Unix absolute path: require at least 2 non-empty segments (e.g. /etc/hosts, /var/log/app.log)
+    // so single-segment slash commands like /review are not treated as file paths.
+    if let Some(after_slash) = word.strip_prefix('/') {
+        let segments: Vec<&str> = after_slash.split('/').collect();
+        if segments.len() >= 2
+            && segments.iter().all(|s| !s.is_empty())
+            && after_slash.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@'))
+        {
+            return true;
+        }
         return false;
     }
     // Windows drive path, e.g. C:\Users\sample\a.txt or C:/repo/a.rs
@@ -223,16 +235,29 @@ fn is_code_identifier(word: &str) -> bool {
             return true;
         }
     }
-    // Dotted identifier like `tab.harness` or `prefs.aiEditor`
+    // Dotted identifier like `tab.harness` or `prefs.aiEditor`.
+    // Require segments of length >= 2 (excludes abbreviations like `e.g`, `i.e`, `U.S`) and
+    // skip 2-part `Word.Titlecase` pairs that look like missing-space sentence typos (`Hello.World`, `done.Next`).
     if word.contains('.') {
         let parts: Vec<&str> = word.split('.').collect();
-        if parts.len() >= 2
+        let valid_parts = parts.len() >= 2
             && parts.iter().all(|p| {
-                p.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                p.len() >= 2
+                    && p.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                     && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            })
-        {
-            return true;
+            });
+        if valid_parts {
+            let is_plain_title = |s: &str| {
+                let mut chars = s.chars();
+                chars.next().is_some_and(|c| c.is_ascii_uppercase()) && chars.all(|c| c.is_ascii_lowercase())
+            };
+            let is_plain_word = |s: &str| {
+                !s.contains('_') && s.chars().skip(1).all(|c| c.is_ascii_lowercase())
+            };
+            let sentence_join_typo = parts.len() == 2 && is_plain_word(parts[0]) && is_plain_title(parts[1]);
+            if !sentence_join_typo {
+                return true;
+            }
         }
     }
     // Single identifier: snake_case, SCREAMING_SNAKE_CASE, camelCase, or PascalCase with internal capital
@@ -576,11 +601,13 @@ mod tests {
 
     #[test]
     fn paths_flags_code_identifiers_and_fenced_blocks_must_survive() {
-        let text = "Check src/app.ts, ./scripts/run.mjs, C:\\Users\\sample\\note.txt with --dry-run and --model=haiku for usePromptTextProps, ComposerAiEditor, ai_edit_cancel, MAX_INPUT_CHARS, tab.harness, std::io::Error, and/or yes/no.\n```rust\nlet x = 1;\n```";
+        let text = "Check src/app.ts, ./scripts/run.mjs, /var/log/app.log, /etc/hosts, C:\\Users\\sample\\note.txt with --dry-run and --model=haiku for usePromptTextProps, ComposerAiEditor, ai_edit_cancel, MAX_INPUT_CHARS, tab.harness, prefs.aiEditor, std::io::Error, e.g. i.e. U.S. Hello.World done.Next and/or yes/no.\n```rust\nlet x = 1;\n```";
         let tokens = protected(text);
         for expected in [
             "src/app.ts",
             "./scripts/run.mjs",
+            "/var/log/app.log",
+            "/etc/hosts",
             "C:\\Users\\sample\\note.txt",
             "--dry-run",
             "--model=haiku",
@@ -589,13 +616,15 @@ mod tests {
             "ai_edit_cancel",
             "MAX_INPUT_CHARS",
             "tab.harness",
+            "prefs.aiEditor",
             "std::io::Error",
             "rust\nlet x = 1;",
         ] {
             assert!(tokens.contains(&expected.to_string()), "missing {expected} in {tokens:?}");
         }
-        assert!(!tokens.contains(&"and/or".to_string()), "prose slash should not be protected");
-        assert!(!tokens.contains(&"yes/no".to_string()), "prose slash should not be protected");
+        for prose in ["and/or", "yes/no", "e.g", "i.e", "U.S", "Hello.World", "done.Next"] {
+            assert!(!tokens.contains(&prose.to_string()), "prose/typo {prose} should not be protected: {tokens:?}");
+        }
         assert_eq!(first_lost("pass --dry-run to src/app.ts", "pass —dry-run to src/app.ts").as_deref(), Some("--dry-run"));
         assert_eq!(first_lost("update usePromptTextProps", "update usePromptProps").as_deref(), Some("usePromptTextProps"));
     }

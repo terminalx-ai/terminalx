@@ -40,7 +40,7 @@ export function resolveEnglishVariant(pref: EnglishVariantPref, locale?: string)
   if (pref === "en-US" || pref === "en-GB") return pref;
   const tag = (locale ?? (typeof navigator !== "undefined" ? navigator.language : "") ?? "").trim();
   const parts = tag.split(/[-_]/);
-  const region = parts[1]?.toUpperCase();
+  const region = parts.slice(1).find((p) => /^[a-zA-Z]{2}$/.test(p))?.toUpperCase();
   if (parts[0]?.toLowerCase() === "en" && region && UK_REGIONS.has(region)) return "en-GB";
   return "en-US";
 }
