@@ -515,7 +515,7 @@ describe("composer pickers", () => {
     expect(top.textContent).not.toContain("prompt cache");
     expect(screen.queryByRole("note")).toBeNull();
     const agents = await openRow(/^Agent/);
-    expect(within(agents).getByRole("menuitemradio", { name: /Codex/, hidden: true })).toBeTruthy();
+    expect(within(agents).getByTestId("model-picker-agent-codex")).toBeTruthy();
     expect(within(agents).queryByTestId("composer-agent-handoff")).toBeNull();
     expect(within(agents).queryByRole("menuitem", { name: /Hand off/, hidden: true })).toBeNull();
     expect(run).not.toHaveBeenCalled();
