@@ -691,8 +691,8 @@ export class CloudWorkspaceSession {
   }
 
   /** The agents this workspace can start, as the start sheet offers them (`runtime.agents`). */
-  async startAgents(): Promise<StartAgent[]> {
-    return startAgents(await this.client.runtimeAgentsReport());
+  async startAgents(options?: { refresh?: boolean }): Promise<StartAgent[]> {
+    return startAgents(await this.client.runtimeAgentsReport(options));
   }
 
   /**

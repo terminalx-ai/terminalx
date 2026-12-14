@@ -460,7 +460,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(mocks.app.api.summaries).toHaveBeenCalledWith({ includeArchived: true });
     expect(byTestId("filter-archived")?.textContent).toContain("Archived");
     expect(byTestId("filter-archived")?.textContent).toContain("1");
-    expect(byTestId("manual-status-badge-s-active")?.textContent).toBe("In review");
+    expect(byTestId("live-status-filter-idle")?.textContent).toContain("Idle");
 
     // Switch to Archived filter and restore the archived row.
     await clickTestId("filter-archived");
@@ -480,61 +480,63 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     await clickTestId("filter-all");
   });
 
-  it("filters sessions using the manual workflow status chip bar", async () => {
-    const inProgress = makeSession("s-prog", { title: "Build Picker", manualStatus: "in_progress" });
-    const inReview = makeSession("s-rev", { title: "Review RPC", manualStatus: "in_review" });
-    const done = makeSession("s-done", { title: "Ship Wave 1", manualStatus: "done" });
-    setupAppMock({ sessions: [inProgress, inReview, done] });
+  it("filters and groups sessions using live runtime status chips and By status toggle", async () => {
+    const running = makeSession("s-run", {
+      title: "Build Picker",
+      tabs: [{ id: "t-run", harness: "claude", status: "in_progress" }],
+    });
+    const unread = makeSession("s-unread", {
+      title: "Review RPC",
+      tabs: [{ id: "t-unread", harness: "claude", status: "completed", markedUnread: true }],
+    });
+    const idle = makeSession("s-idle", {
+      title: "Ship Wave 1",
+      tabs: [{ id: "t-idle", harness: "claude", status: "idle" }],
+    });
+    setupAppMock({ sessions: [running, unread, idle] });
 
     await render(<SessionsScreen />);
-    expect(byTestId("session-row-s-prog")).not.toBeNull();
-    expect(byTestId("session-row-s-rev")).not.toBeNull();
-    expect(byTestId("session-row-s-done")).not.toBeNull();
+    expect(byTestId("session-row-s-run")).not.toBeNull();
+    expect(byTestId("session-row-s-unread")).not.toBeNull();
+    expect(byTestId("session-row-s-idle")).not.toBeNull();
 
-    await clickTestId("manual-status-filter-in_review");
-    expect(byTestId("session-row-s-rev")).not.toBeNull();
-    expect(byTestId("session-row-s-prog")).toBeNull();
-    expect(byTestId("session-row-s-done")).toBeNull();
+    await clickTestId("live-status-filter-unread");
+    expect(byTestId("session-row-s-unread")).not.toBeNull();
+    expect(byTestId("session-row-s-run")).toBeNull();
+    expect(byTestId("session-row-s-idle")).toBeNull();
 
-    await clickTestId("manual-status-filter-all");
-    expect(byTestId("session-row-s-prog")).not.toBeNull();
-    expect(byTestId("session-row-s-done")).not.toBeNull();
+    await clickTestId("filter-all");
+    expect(byTestId("session-row-s-run")).not.toBeNull();
+    expect(byTestId("session-row-s-idle")).not.toBeNull();
+
+    await clickTestId("sessions-group-by-status");
+    expect(byTestId("status-group-header-running")).not.toBeNull();
+    expect(byTestId("status-group-header-unread")).not.toBeNull();
+    expect(byTestId("status-group-header-idle")).not.toBeNull();
+    await clickTestId("sessions-group-by-project");
   });
 
-  it("opens long-press action sheet for Drivers and handles Rename, Set Status, Pin, and Archive with Undo", async () => {
-    const row = makeSession("s-1", { title: "Stripe Webhooks", pinned: false, manualStatus: "in_progress" });
+  it("opens long-press action sheet for Drivers and handles Rename, Pin, and Archive with Undo", async () => {
+    const row = makeSession("s-1", { title: "Stripe Webhooks", pinned: false });
     setupAppMock({ sessions: [row] });
 
     await render(<SessionsScreen />);
     await longPressTestId("session-row-s-1");
     expect(byTestId("session-lifecycle-sheet")).not.toBeNull();
 
-    // 1. Quick inline workflow status chip -> in_review
-    await clickTestId("quick-status-in_review");
-    expect(mocks.app.api.setSessionStatus).toHaveBeenCalledWith("s-1", "in_review");
-    expect(byTestId("session-lifecycle-sheet")).toBeNull();
-
-    // 2. Dedicated Set Status sheet -> Done
-    await longPressTestId("session-row-s-1");
-    await clickTestId("action-set-status");
-    expect(byTestId("manual-status-sheet")).not.toBeNull();
-    await clickTestId("status-option-done");
-    expect(mocks.app.api.setSessionStatus).toHaveBeenLastCalledWith("s-1", "done");
-
-    // 3. Rename sheet
-    await longPressTestId("session-row-s-1");
+    // 1. Rename sheet
     await clickTestId("action-rename");
     expect(byTestId("rename-session-sheet")).not.toBeNull();
     await typeInput("Session name", "Stripe Webhook Retries");
     await clickLabel("Save");
     expect(mocks.app.api.renameSession).toHaveBeenCalledWith("s-1", "Stripe Webhook Retries");
 
-    // 4. Pin action
+    // 2. Pin action
     await longPressTestId("session-row-s-1");
     await clickTestId("action-pin");
     expect(mocks.app.api.setPinned).toHaveBeenCalledWith("s-1", true);
 
-    // 5. Archive + Undo toast
+    // 3. Archive + Undo toast
     await longPressTestId("session-row-s-1");
     await clickTestId("action-archive");
     expect(mocks.app.api.setSessionArchived).toHaveBeenCalledWith("s-1", true);
@@ -606,8 +608,8 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     setupAppMock({ sessions: [active, active2], archivedSessions: [archived], sessionLifecycle: true, canDrive: false });
 
     await render(<SessionsScreen />);
-    // Viewer sees read-only manual status badge & Archived filter tab
-    expect(byTestId("manual-status-badge-s-v1")?.textContent).toBe("In review");
+    // Viewer sees live status filter & Archived filter tab without write controls
+    expect(byTestId("live-status-filter-idle")).not.toBeNull();
     expect(byTestId("filter-archived")).not.toBeNull();
     // Viewer sees NO merged cleanup banner
     expect(byTestId("merged-cleanup-banner")).toBeNull();
@@ -620,12 +622,11 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(byTestId("restore-session-s-v3")).toBeNull();
     await clickTestId("filter-all");
 
-    // Older host without sessionLifecycle hides Archived filter, manual status bar, badges, and banner
+    // Older host without sessionLifecycle hides Archived filter and banner, while keeping live status chips
     setupAppMock({ sessions: [active, active2], sessionLifecycle: false, canDrive: true });
     await render(<SessionsScreen key="older-host" />);
     expect(byTestId("filter-archived")).toBeNull();
-    expect(byTestId("manual-status-filter-in_review")).toBeNull();
-    expect(byTestId("manual-status-badge-s-v1")).toBeNull();
+    expect(byTestId("live-status-filter-idle")).not.toBeNull();
     expect(byTestId("merged-cleanup-banner")).toBeNull();
   });
 

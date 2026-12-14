@@ -1,5 +1,9 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
+  Circle,
+  CircleAlert,
+  CircleDot,
+  CircleX,
   Clock,
   GitPullRequest,
   Hash,
@@ -10,6 +14,7 @@ import {
 } from "lucide-react-native";
 import { ago, type Bot } from "@mobile/data/bots";
 import { BotAvatar, botStatusColor, type BotStatusKind } from "@mobile/ui/bots";
+import { StatusPinwheel } from "@mobile/ui/StatusPinwheel";
 import { useTheme } from "@mobile/ui/theme";
 import type { BotSessionOrigin, BotSessionRowItem, BotSessionState } from "./bot-sessions";
 
@@ -131,12 +136,20 @@ export function BotSessionRow({
 
       <View
         testID={`session-status-dot-${session.status}`}
-        style={[
-          styles.statusDot,
-          { backgroundColor: statusColor },
-          session.status === "idle" && styles.idleDot,
-        ]}
-      />
+        style={styles.statusIconWrap}
+      >
+        {session.status === "running" ? (
+          <StatusPinwheel state="working" size={14} color={statusColor} />
+        ) : session.status === "needsYou" ? (
+          <CircleAlert size={14} color={statusColor} strokeWidth={2} />
+        ) : session.status === "failed" ? (
+          <CircleX size={14} color={statusColor} strokeWidth={2} />
+        ) : session.status === "unread" ? (
+          <CircleDot size={14} color={statusColor} strokeWidth={2} />
+        ) : (
+          <Circle size={14} color={statusColor} strokeWidth={2} />
+        )}
+      </View>
 
       <View style={styles.body}>
         <View style={styles.topLine}>
@@ -216,6 +229,13 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: StyleSheet.hairlineWidth,
+  },
+  statusIconWrap: {
+    width: 16,
+    height: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 2,
   },
   statusDot: {
     width: 8,

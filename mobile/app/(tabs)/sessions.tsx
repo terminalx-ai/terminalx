@@ -2,23 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Archive, ArrowRightLeft, ChevronDown, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
-import type { ManualStatus } from "@terminalx/portable/manualStatus";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
-  filterCounts,
   isCloudRow,
-  LIST_FILTERS,
   listSections,
-  MANUAL_STATUS_FILTERS,
-  manualStatusCounts,
+  LIVE_STATUS_FILTERS,
+  liveStatusCounts,
+  liveStatusFromSectionKey,
   PINNED_SECTION,
-  SESSION_LIST_FILTERS,
   sessionFilterCounts,
   withPinnedCloud,
   type ChatRow,
   type CloudPinRow,
-  type ManualStatusFilter,
+  type LiveStatusFilter,
+  type LiveStatusGroup,
   type SessionListFilter,
 } from "@mobile/data/session-list";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
@@ -52,7 +50,7 @@ import { SessionListRow } from "@mobile/ui/SessionListRow";
 import { CloudWorkspaceRow } from "@mobile/ui/CloudWorkspaceRow";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { GuardedDeleteModal } from "@mobile/ui/lifecycle/GuardedDeleteModal";
-import { ManualStatusIcon, ManualStatusSheet, manualStatusColor } from "@mobile/ui/lifecycle/ManualStatusSheet";
+import { liveStatusColor, LiveStatusGroupIcon } from "@mobile/ui/RowStatusMark";
 import { MERGED_CLEANUP_THRESHOLD, MergedCleanupBanner, mergedCleanupCandidates } from "@mobile/ui/lifecycle/MergedCleanupBanner";
 import { RenameSessionSheet } from "@mobile/ui/lifecycle/RenameSessionSheet";
 import { SessionLifecycleSheet } from "@mobile/ui/lifecycle/SessionLifecycleSheet";
@@ -63,10 +61,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLargeText, withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 
-/** The filter last chosen, for as long as the app runs. */
-const chosen: { filter: SessionListFilter; manualStatus: ManualStatusFilter } = { filter: "all", manualStatus: "all" };
+type SessionsGroupBy = "project" | "status";
+
+/** The filter & grouping last chosen, for as long as the app runs. */
+const chosen: { filter: SessionListFilter; liveStatus: LiveStatusFilter; groupBy: SessionsGroupBy } = {
+  filter: "all",
+  liveStatus: "all",
+  groupBy: "project",
+};
 const rememberFilter = (filter: SessionListFilter) => { chosen.filter = filter; };
-const rememberManualStatus = (manualStatus: ManualStatusFilter) => { chosen.manualStatus = manualStatus; };
+const rememberLiveStatus = (liveStatus: LiveStatusFilter) => { chosen.liveStatus = liveStatus; };
+const rememberGroupBy = (groupBy: SessionsGroupBy) => { chosen.groupBy = groupBy; };
 
 const EMPTY_POOL_SNAPSHOT: HostPoolSnapshot = {
   foregroundHostId: null,
@@ -104,8 +109,10 @@ function SessionsScreen() {
   const router = useRouter();
   const [filter, setFilterState] = useState<SessionListFilter>(() => chosen.filter);
   const setFilter = (next: SessionListFilter) => { rememberFilter(next); setFilterState(next); };
-  const [manualStatusFilter, setManualStatusFilterState] = useState<ManualStatusFilter>(() => chosen.manualStatus);
-  const setManualStatusFilter = (next: ManualStatusFilter) => { rememberManualStatus(next); setManualStatusFilterState(next); };
+  const [liveStatusFilter, setLiveStatusFilterState] = useState<LiveStatusFilter>(() => chosen.liveStatus);
+  const setLiveStatusFilter = (next: LiveStatusFilter) => { rememberLiveStatus(next); setLiveStatusFilterState(next); };
+  const [groupBy, setGroupByState] = useState<SessionsGroupBy>(() => chosen.groupBy);
+  const setGroupBy = (next: SessionsGroupBy) => { rememberGroupBy(next); setGroupByState(next); };
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const insets = useSafeAreaInsets();
@@ -146,8 +153,6 @@ function SessionsScreen() {
   const [sheetRow, setSheetRow] = useState<ChatRow | null>(null);
   const [renameRow, setRenameRow] = useState<ChatRow | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
-  const [statusRow, setStatusRow] = useState<ChatRow | null>(null);
-  const [statusError, setStatusError] = useState<string | null>(null);
   const [deleteFlow, setDeleteFlow] = useState<DeleteFlowState | null>(null);
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
@@ -301,28 +306,25 @@ function SessionsScreen() {
 
   // Degrade gracefully when host does not advertise `sessionLifecycle: 1`.
   const activeFilter: SessionListFilter = lifecycle.supported ? filter : filter === "archived" ? "all" : filter;
-  const activeManualStatus: ManualStatusFilter = lifecycle.supported ? manualStatusFilter : "all";
+  const activeLiveStatus: LiveStatusFilter = activeFilter === "archived" ? "all" : liveStatusFilter;
 
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
   const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query]);
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
-  const baseCounts = useMemo(() => filterCounts(rows), [rows]);
-  const statusCounts = useMemo(
-    () => manualStatusCounts(rows, { includeArchived: activeFilter === "archived" }),
+  const liveCounts = useMemo(
+    () => liveStatusCounts(rows, { includeArchived: activeFilter === "archived" }),
     [activeFilter, rows],
   );
-  const sections = useMemo(
-    () =>
-      withPinnedCloud(
-        listSections(rows, activeFilter, querying, { manualStatus: activeManualStatus }),
-        cloudRows,
-        activeFilter,
-        querying,
-      ),
-    [activeFilter, activeManualStatus, cloudRows, querying, rows],
-  );
+  const sections = useMemo(() => {
+    const base = listSections(rows, activeFilter, querying, {
+      liveStatus: activeLiveStatus,
+      groupBy: groupBy === "status" ? "status" : "project",
+    });
+    if (groupBy === "status" || activeLiveStatus !== "all") return base;
+    return withPinnedCloud(base, cloudRows, activeFilter, querying);
+  }, [activeFilter, activeLiveStatus, cloudRows, groupBy, querying, rows]);
   const mergedCandidates = useMemo(() => mergedCleanupCandidates(rows), [rows]);
 
   // Re-open banner if a fresh set of merged candidates appears after host switch.
@@ -487,7 +489,6 @@ function SessionsScreen() {
     closeSearch();
     setSheetRow(null);
     setRenameRow(null);
-    setStatusRow(null);
     setDeleteFlow(null);
     dismissUndoToast();
     if (!machine.active) void app.connectHost(machine.host);
@@ -499,7 +500,6 @@ function SessionsScreen() {
     closeSearch();
     setSheetRow(null);
     setRenameRow(null);
-    setStatusRow(null);
     setDeleteFlow(null);
     dismissUndoToast();
     setDashboardMode("all");
@@ -514,26 +514,6 @@ function SessionsScreen() {
   };
 
   // --- PRO-629 Lifecycle Handlers (Driver + sessionLifecycle only) ---
-  const handleQuickStatus = async (row: ChatRow, nextStatus: ManualStatus) => {
-    const result = await lifecycle.setStatus(row.session.id, nextStatus);
-    if (!result.done) {
-      Alert.alert("Couldn't update status", result.message);
-      return;
-    }
-    setSheetRow(null);
-  };
-
-  const handleSaveStatus = async (nextStatus: ManualStatus | null) => {
-    if (!statusRow) return;
-    setStatusError(null);
-    const result = await lifecycle.setStatus(statusRow.session.id, nextStatus);
-    if (!result.done) {
-      setStatusError(result.message);
-      return;
-    }
-    setStatusRow(null);
-  };
-
   const handleSaveRename = async (nextTitle: string) => {
     if (!renameRow) return;
     setRenameError(null);
@@ -647,7 +627,6 @@ function SessionsScreen() {
     if (lifecycle.canMutate) {
       const list: RowAction[] = [
         { name: "rename", label: "Rename", run: () => { setRenameError(null); setRenameRow(row); } },
-        { name: "set-status", label: "Set Status", run: () => { setStatusError(null); setStatusRow(row); } },
         ...pins.sessionActions(row),
         {
           name: row.archived ? "restore" : "archive",
@@ -670,21 +649,22 @@ function SessionsScreen() {
       ? <EmptyState title="No matches" detail="No session's title, branch, project or tabs have those words." />
       : activeFilter === "archived"
         ? <EmptyState title="No archived sessions" detail="Sessions you archive appear here and can be restored anytime." />
-        : activeManualStatus !== "all" && rows.length
-          ? <EmptyState title="No sessions with this status" detail="Change the workflow status filter or set a session's status from its menu." />
-          : activeFilter === "needs" && rows.length
-            ? <EmptyState title="Nothing waits for you" detail="Sessions waiting for your answer or approval will appear here." />
-            : activeFilter === "working" && rows.length
-              ? <EmptyState title="Nothing is working" detail="Sessions whose agent is working will appear here." />
-              : connected
-                ? <EmptyState title="No sessions" detail={`Sessions running on ${words.this} will appear here.`} />
-                : <EmptyState title="No saved sessions" detail={`${words.This}'s sessions appear here once the phone connects.`} />;
+        : activeLiveStatus === "needs_attention" && rows.length
+          ? <EmptyState title="Nothing needs attention" detail="Sessions waiting for your answer, approval, or setup recovery appear here." />
+          : activeLiveStatus === "running" && rows.length
+            ? <EmptyState title="Nothing is running" detail="Sessions whose agent is currently working appear here." />
+            : activeLiveStatus === "unread" && rows.length
+              ? <EmptyState title="Nothing unread" detail="Finished turns you haven't opened yet appear here." />
+              : activeLiveStatus === "idle" && rows.length
+                ? <EmptyState title="No idle sessions" detail="Idle sessions without active turns or unread replies appear here." />
+                : connected
+                  ? <EmptyState title="No sessions" detail={`Sessions running on ${words.this} will appear here.`} />
+                  : <EmptyState title="No saved sessions" detail={`${words.This}'s sessions appear here once the phone connects.`} />;
 
-  const waiting = activeFilter === "needs" && counts.needs
-    ? <Text style={[styles.footnote, { color: palette.muted }]}>{counts.needs === 1 ? "1 session is waiting for you." : `${counts.needs} sessions are waiting for you.`}</Text>
+  const waiting = activeLiveStatus === "needs_attention" && liveCounts.needs_attention
+    ? <Text style={[styles.footnote, { color: palette.muted }]}>{liveCounts.needs_attention === 1 ? "1 session needs your attention." : `${liveCounts.needs_attention} sessions need your attention.`}</Text>
     : undefined;
 
-  const filterItems = lifecycle.supported ? SESSION_LIST_FILTERS : LIST_FILTERS;
   const showMergedBanner =
     lifecycle.canMutate &&
     activeFilter !== "archived" &&
@@ -814,80 +794,139 @@ function SessionsScreen() {
             />
           </View>
         ) : null}
-        {/* Single-host filter chips (hidden in Unified mode, where UnifiedDashboardView shows By Status vs By Machine / Project). */}
+        {/* Single-host live runtime status chips + By project / By status grouping toggle (desktop parity). */}
         {!isUnified ? (
           <>
-            <View accessibilityRole="tablist" style={styles.filters}>
-              {filterItems.map((item) => {
-                const on = activeFilter === item.id;
-                const count = lifecycle.supported ? counts[item.id] : baseCounts[item.id as keyof typeof baseCounts];
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.statusFilters}
+              accessibilityRole="tablist"
+              accessibilityLabel="Live status filter"
+            >
+              {LIVE_STATUS_FILTERS.map((item) => {
+                const statusId: LiveStatusGroup | null = item.id === "all" ? null : item.id;
+                const on = activeFilter !== "archived" && activeLiveStatus === item.id;
+                const count = statusId !== null ? liveCounts[statusId] : counts.all;
+                const tone = statusId !== null ? liveStatusColor(statusId, palette) : palette.ink;
                 return (
                   <Pressable
                     key={item.id}
-                    testID={`filter-${item.id}`}
+                    testID={item.id === "all" ? "filter-all" : `live-status-filter-${item.id}`}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: on }}
                     accessibilityLabel={`${item.label}, ${count}`}
                     hitSlop={{ top: 5, bottom: 5 }}
                     onPress={() => {
-                      setFilter(item.id);
-                      if (item.id === "archived") void refreshArchived();
+                      setFilter("all");
+                      setLiveStatusFilter(item.id);
                     }}
-                    style={[styles.filter, { backgroundColor: on ? palette.ink : palette.raised }]}
+                    style={[
+                      styles.statusChip,
+                      on
+                        ? {
+                            backgroundColor:
+                              statusId !== null
+                                ? (paletteTint(tone, "28") ?? palette.selected)
+                                : palette.ink,
+                          }
+                        : { backgroundColor: palette.raised },
+                    ]}
                   >
-                    <View style={styles.filterInner}>
-                      {item.id === "archived" ? <Archive size={13} color={on ? palette.page : palette.muted} strokeWidth={2} /> : null}
-                      <Text style={[styles.filterText, { color: on ? palette.page : palette.ink }]}>
-                        {item.label}
-                        <Text style={styles.filterCount}>{`  ${count}`}</Text>
-                      </Text>
-                    </View>
+                    {statusId !== null ? (
+                      <LiveStatusGroupIcon
+                        status={statusId}
+                        palette={palette}
+                        size={13}
+                        color={tone}
+                        active={statusId === "running" && count > 0}
+                      />
+                    ) : null}
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        { color: on ? (statusId !== null ? tone : palette.page) : palette.ink },
+                      ]}
+                    >
+                      {item.label}
+                      <Text style={styles.filterCount}>{` ${count}`}</Text>
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              {lifecycle.supported ? (
+                <Pressable
+                  testID="filter-archived"
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: activeFilter === "archived" }}
+                  accessibilityLabel={`Archived, ${counts.archived}`}
+                  hitSlop={{ top: 5, bottom: 5 }}
+                  onPress={() => {
+                    setFilter("archived");
+                    void refreshArchived();
+                  }}
+                  style={[
+                    styles.statusChip,
+                    activeFilter === "archived"
+                      ? { backgroundColor: palette.ink }
+                      : { backgroundColor: palette.raised },
+                  ]}
+                >
+                  <Archive
+                    size={13}
+                    color={activeFilter === "archived" ? palette.page : palette.muted}
+                    strokeWidth={2}
+                  />
+                  <Text
+                    style={[
+                      styles.statusChipText,
+                      { color: activeFilter === "archived" ? palette.page : palette.ink },
+                    ]}
+                  >
+                    Archived
+                    <Text style={styles.filterCount}>{` ${counts.archived}`}</Text>
+                  </Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
+            <View
+              testID="sessions-group-toggle"
+              accessibilityRole="tablist"
+              accessibilityLabel="Group sessions"
+              style={[styles.groupToggle, { backgroundColor: palette.raised }]}
+            >
+              {(
+                [
+                  { id: "project", label: "By project", testID: "sessions-group-by-project" },
+                  { id: "status", label: "By status", testID: "sessions-group-by-status" },
+                ] as const
+              ).map((option) => {
+                const selected = groupBy === option.id;
+                return (
+                  <Pressable
+                    key={option.id}
+                    testID={option.testID}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={option.label}
+                    onPress={() => setGroupBy(option.id)}
+                    style={[
+                      styles.groupSegment,
+                      selected ? { backgroundColor: palette.card } : null,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.groupSegmentText,
+                        { color: selected ? palette.ink : palette.muted },
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
                   </Pressable>
                 );
               })}
             </View>
-            {/* Optional Manual Workflow Status filter chip bar (PRO-629). */}
-            {lifecycle.supported ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.statusFilters}
-                accessibilityRole="tablist"
-                accessibilityLabel="Workflow status filter"
-              >
-                {MANUAL_STATUS_FILTERS.map((item) => {
-                  const on = activeManualStatus === item.id;
-                  const statusId: ManualStatus | null = item.id === "all" ? null : item.id;
-                  const count = statusId !== null ? statusCounts[statusId] : null;
-                  const tone = statusId !== null ? manualStatusColor(statusId, palette) : palette.ink;
-                  return (
-                    <Pressable
-                      key={item.id}
-                      testID={`manual-status-filter-${item.id}`}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected: on }}
-                      accessibilityLabel={count !== null ? `${item.label}, ${count}` : item.label}
-                      onPress={() => setManualStatusFilter(item.id)}
-                      style={[
-                        styles.statusChip,
-                        on
-                          ? {
-                              backgroundColor: statusId !== null ? (paletteTint(tone, "24") ?? palette.selected) : palette.selected,
-                              borderColor: statusId !== null ? (paletteTint(tone, "57") ?? palette.border) : palette.border,
-                            }
-                          : { backgroundColor: palette.raised, borderColor: palette.border },
-                      ]}
-                    >
-                      {statusId !== null ? <ManualStatusIcon status={statusId} size={12} color={tone} /> : null}
-                      <Text style={[styles.statusChipText, { color: on && statusId !== null ? tone : palette.ink }]}>
-                        {item.label}
-                        {count !== null && count > 0 ? <Text style={styles.filterCount}>{` ${count}`}</Text> : null}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : null}
           </>
         ) : null}
       </View>
@@ -966,19 +1005,44 @@ function SessionsScreen() {
           scrollIndicatorInsets={{ top: headerHeight, bottom: bar }}
           refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={headerHeight} />}
           ListHeaderComponent={listHeader}
-          renderSectionHeader={({ section }) =>
-            section.key === PINNED_SECTION
+          renderSectionHeader={({ section }) => {
+            const liveGroup = liveStatusFromSectionKey(section.key);
+            if (liveGroup) {
+              const tone = liveStatusColor(liveGroup, palette);
+              return (
+                <View
+                  testID={`status-group-header-${liveGroup}`}
+                  accessibilityRole="header"
+                  accessibilityLabel={`${section.title} ${section.data.length}`}
+                  style={styles.sectionLine}
+                >
+                  <LiveStatusGroupIcon
+                    status={liveGroup}
+                    palette={palette}
+                    size={14}
+                    color={tone}
+                    active={liveGroup === "running"}
+                  />
+                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: liveGroup === "idle" ? palette.muted : tone }]}>
+                    {section.title}
+                  </Text>
+                  <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.data.length}</Text>
+                </View>
+              );
+            }
+            if (section.key === PINNED_SECTION) {
               // Pinned, with a pin as the Mac's sidebar draws it (02.04).
-              ? (
+              return (
                 <View accessibilityRole="header" accessibilityLabel="Pinned" style={styles.sectionLine}>
                   <Pin size={12} color={palette.muted} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.muted }]}>{section.title}</Text>
                 </View>
-              )
-              : section.title
-                ? <Text accessibilityRole="header" numberOfLines={1} style={[styles.section, { color: palette.muted }]}>{section.title}</Text>
-                : null
-          }
+              );
+            }
+            return section.title
+              ? <Text accessibilityRole="header" numberOfLines={1} style={[styles.section, { color: palette.muted }]}>{section.title}</Text>
+              : null;
+          }}
           renderSectionFooter={() => <View style={styles.sectionGap} />}
           renderItem={({ item, index, section }) =>
             isCloudRow(item)
@@ -1002,7 +1066,6 @@ function SessionsScreen() {
                   last={index === section.data.length - 1}
                   inPinned={section.key === PINNED_SECTION}
                   actions={rowActionsFor(item)}
-                  showManualStatus={lifecycle.supported}
                   onLongPressSheet={lifecycle.canMutate ? () => setSheetRow(item) : undefined}
                   onRestore={lifecycle.canMutate && item.archived ? () => { void handleArchiveToggle(item, false); } : undefined}
                   onOpen={(tabId) => open(item, tabId)}
@@ -1056,12 +1119,6 @@ function SessionsScreen() {
         canPin={pins.supported}
         busy={lifecycle.busy}
         hostLabel={hostName}
-        onQuickStatus={(row, status) => { void handleQuickStatus(row, status); }}
-        onOpenStatusPicker={(row) => {
-          setSheetRow(null);
-          setStatusError(null);
-          setStatusRow(row);
-        }}
         onRename={(row) => {
           setSheetRow(null);
           setRenameError(null);
@@ -1080,17 +1137,6 @@ function SessionsScreen() {
         error={renameError}
         onSave={(nextTitle) => { void handleSaveRename(nextTitle); }}
         onClose={() => { setRenameRow(null); setRenameError(null); }}
-      />
-
-      <ManualStatusSheet
-        visible={statusRow !== null}
-        sessionTitle={statusRow?.title ?? ""}
-        currentStatus={statusRow?.manualStatus ?? null}
-        busy={lifecycle.busy}
-        error={statusError}
-        hostLabel={hostName}
-        onSelect={(status) => { void handleSaveStatus(status); }}
-        onClose={() => { setStatusRow(null); setStatusError(null); }}
       />
 
       <GuardedDeleteModal
@@ -1157,21 +1203,37 @@ const styles = StyleSheet.create({
   filterCount: { opacity: 0.6 },
   statusFilters: { flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 1 },
   statusChip: {
-    minHeight: 30,
-    borderRadius: 9,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 32,
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
-  statusChipText: { fontSize: 12.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  statusChipText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  groupToggle: {
+    flexDirection: "row",
+    alignSelf: "flex-start",
+    borderRadius: 10,
+    padding: 2,
+    gap: 2,
+  },
+  groupSegment: {
+    minHeight: 28,
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  groupSegmentText: { fontSize: 12.5, fontWeight: "600" },
   retry: { minHeight: 34, paddingHorizontal: 14 },
   // A section's name over its card, as 22.04: small capitals, quiet.
   section: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, textTransform: "uppercase", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
   sectionLine: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
   sectionText: { marginTop: 0, marginBottom: 0, marginHorizontal: 0, flexShrink: 1 },
+  sectionCount: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   // A cloud row sits in the card its section's other rows do.
   cloudRow: { marginHorizontal: 16 },
   sectionGap: { height: 10 },

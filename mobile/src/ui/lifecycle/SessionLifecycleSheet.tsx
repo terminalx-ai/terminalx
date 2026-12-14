@@ -1,10 +1,8 @@
-import { Archive, ArchiveRestore, Check, ChevronRight, Pencil, Pin, PinOff, Tag, Trash2, X } from "lucide-react-native";
+import { Archive, ArchiveRestore, ChevronRight, Pencil, Pin, PinOff, Trash2, X } from "lucide-react-native";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { MANUAL_STATUSES, MANUAL_STATUS_LABELS, type ManualStatus } from "@terminalx/portable/manualStatus";
 import type { ChatRow } from "@mobile/data/session-list";
 import { useTheme } from "../theme";
-import { manualStatusColor, ManualStatusIcon } from "./ManualStatusSheet";
 import { paletteTint } from "./tint";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -14,8 +12,6 @@ export interface SessionLifecycleSheetProps {
   canPin: boolean;
   busy?: boolean;
   hostLabel?: string;
-  onQuickStatus(row: ChatRow, status: ManualStatus): void;
-  onOpenStatusPicker(row: ChatRow): void;
   onRename(row: ChatRow): void;
   onTogglePin(row: ChatRow): void;
   onToggleArchive(row: ChatRow): void;
@@ -31,9 +27,6 @@ export function SessionLifecycleSheet({
   row,
   canPin,
   busy = false,
-  hostLabel = "Mac",
-  onQuickStatus,
-  onOpenStatusPicker,
   onRename,
   onTogglePin,
   onToggleArchive,
@@ -103,52 +96,6 @@ export function SessionLifecycleSheet({
           </View>
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-            {/* Inline Manual Workflow Status Picker (29.01) */}
-            <View style={[styles.statusCard, { backgroundColor: palette.raised, borderColor: palette.border }]}>
-              <View style={styles.statusHeader}>
-                <Text style={[styles.statusHeading, { color: palette.muted }]}>WORKFLOW STATUS</Text>
-                <Text style={[styles.statusSync, { color: palette.faint }]}>Synced with {hostLabel}</Text>
-              </View>
-              <View style={styles.statusChips}>
-                {MANUAL_STATUSES.map((status) => {
-                  const selected = row.manualStatus === status;
-                  const tone = manualStatusColor(status, palette);
-                  const label = MANUAL_STATUS_LABELS[status];
-                  return (
-                    <Pressable
-                      key={status}
-                      testID={`quick-status-${status}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Set status ${label}`}
-                      accessibilityState={{ selected, disabled: busy }}
-                      disabled={busy}
-                      onPress={() => onQuickStatus(row, status)}
-                      style={[
-                        styles.statusChip,
-                        selected
-                          ? {
-                              backgroundColor: paletteTint(tone, "24") ?? palette.selected,
-                              borderColor: paletteTint(tone, "57") ?? palette.border,
-                            }
-                          : { backgroundColor: palette.card, borderColor: palette.border },
-                      ]}
-                    >
-                      <ManualStatusIcon status={status} size={14} color={tone} />
-                      <Text
-                        style={[
-                          styles.statusChipText,
-                          { color: selected ? tone : status === "backlog" || status === "canceled" ? palette.muted : palette.ink },
-                        ]}
-                      >
-                        {label}
-                      </Text>
-                      {selected ? <Check size={13} color={tone} /> : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
             {/* Primary Lifecycle Actions */}
             <View style={[styles.actionCard, { backgroundColor: palette.raised, borderColor: palette.border }]}>
               <Pressable
@@ -161,26 +108,6 @@ export function SessionLifecycleSheet({
               >
                 <Pencil size={18} color={palette.ink} />
                 <Text style={[styles.actionLabel, { color: palette.ink }]}>Rename</Text>
-                <ChevronRight size={16} color={palette.faint} />
-              </Pressable>
-
-              <Pressable
-                testID="action-set-status"
-                accessibilityRole="button"
-                accessibilityLabel="Set Status"
-                disabled={busy}
-                onPress={() => onOpenStatusPicker(row)}
-                style={({ pressed }) => [
-                  styles.actionRow,
-                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
-                  pressed && { backgroundColor: palette.selected },
-                ]}
-              >
-                <Tag size={18} color={palette.ink} />
-                <Text style={[styles.actionLabel, { color: palette.ink }]}>Set Status</Text>
-                <Text style={[styles.actionDetail, { color: palette.muted }]}>
-                  {row.manualStatus ? MANUAL_STATUS_LABELS[row.manualStatus] : "None"}
-                </Text>
                 <ChevronRight size={16} color={palette.faint} />
               </Pressable>
 

@@ -338,6 +338,8 @@ export interface SessionSummary {
      * from older Macs; `title` stands then.
      */
     generatedTitle?: string | null;
+    /** Present when this tab was opened for a live Swarm worker (`@worker-1`, …). */
+    swarmWorker?: string | null;
     harness: string;
     status: SessionStatus;
     markedUnread?: boolean;

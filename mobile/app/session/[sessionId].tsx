@@ -1795,8 +1795,19 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         />
       ) : null}
       {attachments.length ? <View style={styles.attachments}>{attachments.map((attachment) => <View key={attachment.id} style={styles.attachment}>{attachment.mediaType.startsWith("image/") ? <Image source={{ uri: attachment.uri }} accessibilityLabel={attachment.name} style={styles.attachmentImage} /> : <View accessibilityLabel={attachment.name} style={[styles.attachmentImage, styles.fileAttachment, { backgroundColor: palette.raised }]}><FileText size={22} color={palette.muted} /><Text numberOfLines={1} style={[styles.fileAttachmentName, { color: palette.muted }]}>{attachment.name}</Text></View>}<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${attachment.name}`} hitSlop={11} onPress={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))} style={styles.removeAttachment}><X size={13} color="#fff" /></Pressable></View>)}</View> : null}
-      {attachmentError ? <Text style={[styles.attachmentError, { color: palette.danger }]}>{attachmentError}</Text> : null}
-      {dictation.error ? <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, { color: palette.danger }]}>{dictation.error}</Text> : null}
+      {attachmentError ? (
+        <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.danger }]}>
+          <Text style={[styles.attachmentError, styles.flex, { color: palette.danger }]}>{attachmentError}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss attachment error" hitSlop={10} onPress={() => setAttachmentError(null)}>
+            <X size={14} color={palette.muted} />
+          </Pressable>
+        </View>
+      ) : null}
+      {dictation.error ? (
+        <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.danger }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, styles.flex, { color: palette.danger }]}>{dictation.error}</Text>
+        </View>
+      ) : null}
       {/* Pinned collapsible tasks checklist above the composer, mirroring desktop's running steps panel. */}
       {activeSteps ? (
         <ComposerStepsPanel turnKey={activeSteps.turnKey} steps={activeSteps.steps} active={activeSteps.active} />
@@ -1832,8 +1843,20 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         />
       ) : null}
       {/* A held message is still to go, so the line says so until it does (#983); nothing else about a send is kept. */}
-      {available && held && !sendFailure ? <View style={styles.feedbackLine}><Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.muted }]}>Sends when connected.</Text></View> : null}
-      {sendFailure ? <View style={styles.feedbackLine}><Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.danger }]}>{sendFailure.message}</Text>{sendFailure.resend ? <Button label="Resend" kind="secondary" disabled={sendDisabled} onPress={() => void send()} style={styles.resend} /> : null}</View> : null}
+      {available && held && !sendFailure ? (
+        <View style={[styles.feedbackCard, styles.feedbackLine, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.muted }]}>Sends when connected.</Text>
+        </View>
+      ) : null}
+      {sendFailure ? (
+        <View style={[styles.feedbackCard, styles.feedbackLine, { backgroundColor: palette.card, borderColor: palette.danger }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.danger }]}>{sendFailure.message}</Text>
+          {sendFailure.resend ? <Button label="Resend" kind="secondary" disabled={sendDisabled} onPress={() => void send()} style={styles.resend} /> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss send error" hitSlop={10} onPress={() => setSendFailure(null)}>
+            <X size={14} color={palette.muted} />
+          </Pressable>
+        </View>
+      ) : null}
       {/* As 22.01 and 22.03 draw it: the message on top, and beneath it what to send it with. */}
       <Glass style={styles.inputGlass}>
         {!sendToAgent ? <View style={styles.noteBanner}><StickyNote size={14} color={palette.warning} /><Text style={[styles.noteBannerText, { color: palette.muted }]}>Worktree note · not sent to the agent</Text><Pressable accessibilityRole="button" accessibilityLabel="Send to agent" hitSlop={14} onPress={() => { setSendToAgent(true); setSendFailure(null); }}><X size={15} color={palette.muted} /></Pressable></View> : null}
@@ -2396,8 +2419,9 @@ const styles = StyleSheet.create({
   // 6 pt above and below the 32 pt row, and 8 pt at each end, given back by the margins: the strip's frame is 44 pt tall, nothing moves.
   chipStrip: { marginVertical: -6, marginHorizontal: -8 },
   chips: { alignItems: "center", gap: 12, minHeight: 44, paddingLeft: 8, paddingRight: 24 },
-  sendFeedback: { flex: 1, fontSize: 13, lineHeight: 18, paddingHorizontal: 6 },
+  sendFeedback: { flex: 1, fontSize: 13, lineHeight: 18 },
   feedbackLine: { flexDirection: "row", alignItems: "center", gap: 9 },
+  feedbackCard: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   resend: { minHeight: 44, paddingHorizontal: 12 },
   notice: { padding: 15, gap: 8 },
   noticeTitle: { fontSize: 15, fontWeight: "700" },
@@ -2413,7 +2437,7 @@ const styles = StyleSheet.create({
   fileAttachment: { alignItems: "center", justifyContent: "center", padding: 5, gap: 2 },
   fileAttachmentName: { width: 48, fontSize: 8, textAlign: "center" },
   removeAttachment: { position: "absolute", right: -4, top: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: "#252525dd", alignItems: "center", justifyContent: "center" },
-  attachmentError: { fontSize: 13, lineHeight: 18, paddingHorizontal: 6 },
+  attachmentError: { fontSize: 13, lineHeight: 18 },
   disabled: { opacity: 0.4 },
   composeInput: { minHeight: 22, maxHeight: 150, padding: 0, fontSize: 16, lineHeight: 21 },
   voiceToggleBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },

@@ -35,6 +35,7 @@ export interface BotSessionRowItem {
 export interface BotSessionStatusGroups {
   needsAttention: BotSessionRowItem[];
   running: BotSessionRowItem[];
+  unread: BotSessionRowItem[];
   idle: BotSessionRowItem[];
 }
 
@@ -250,12 +251,13 @@ export function shouldAutoExpandBot(
   );
 }
 
-/** Groups sessions across all bots into the 3 live status buckets for `By status` mode. */
+/** Groups sessions across all bots into desktop's 4 live status buckets for `By status` mode. */
 export function groupBotSessionsByStatus(
   sessions: readonly BotSessionRowItem[],
 ): BotSessionStatusGroups {
   const needsAttention: BotSessionRowItem[] = [];
   const running: BotSessionRowItem[] = [];
+  const unread: BotSessionRowItem[] = [];
   const idle: BotSessionRowItem[] = [];
 
   for (const session of sessions) {
@@ -263,12 +265,14 @@ export function groupBotSessionsByStatus(
       needsAttention.push(session);
     } else if (session.status === "running") {
       running.push(session);
+    } else if (session.status === "unread") {
+      unread.push(session);
     } else {
       idle.push(session);
     }
   }
 
-  return { needsAttention, running, idle };
+  return { needsAttention, running, unread, idle };
 }
 
 /**

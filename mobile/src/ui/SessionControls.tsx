@@ -131,7 +131,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
   const [gate] = useState(oneAtATime);
   /** `tone`: an error, news, or a resume that may still be under way on the Mac. `reconnect`: offer to connect again. */
   const [feedback, setFeedback] = useState<{ tone: "error" | "success" | "pending"; text: string; reconnect?: boolean } | null>(null);
-  const [picker, setPicker] = useState<{ title: string; choices: Choice[]; header?: ReactNode } | null>(null);
+  const [pickerKind, setPickerKind] = useState<"model" | "retry-model" | "effort" | "mode" | null>(null);
   const [continuing, setContinuing] = useState(false);
 
   const refreshInFlight = useRef<Promise<void> | null>(null);
@@ -279,7 +279,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
 
   const applyLoadoutSlot = (slot: ModelLoadoutSlot) => {
     if (!canMutateExtras) return;
-    setPicker(null);
+    setPickerKind(null);
     void act(async () => {
       const res = await extras.applyLoadout(sessionId, tabId, slot, { currentHarness: tab.harness });
       return res.done ? null : res.message;
@@ -327,7 +327,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
               accessibilityLabel="Claude Fast Mode"
               accessibilityState={{ checked: fastEnabled, disabled: locked || !canMutateExtras || extras.busy }}
               disabled={locked || !canMutateExtras || extras.busy}
-              onPress={() => { setPicker(null); toggleFastMode(); }}
+              onPress={() => { setPickerKind(null); toggleFastMode(); }}
               style={[
                 styles.fastToggle,
                 {
@@ -393,10 +393,21 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
     );
   };
 
+  const picker: { title: string; choices: Choice[]; header?: ReactNode } | null =
+    pickerKind === "model"
+      ? { title: "Model", header: buildModelSheetHeader(), choices: modelChoices((model) => void act(async () => done(await app.api.setModel(sessionId, tabId, model.id)))) }
+      : pickerKind === "retry-model"
+        ? { title: "Retry on another model", choices: modelChoices((model) => resume(() => retrySafely(app.api, sessionId, tabId, model.id), null)) }
+        : pickerKind === "effort"
+          ? { title: "Effort", choices: view.efforts.map((effort) => ({ key: effort.id, label: effort.label, current: effort.id === tab.effort, pending: effort.pending, onSelect: () => void act(async () => done(await app.api.setEffort(sessionId, tabId, effort.id))) })) }
+          : pickerKind === "mode"
+            ? { title: "Permission mode", choices: view.modes.map((mode) => ({ key: mode.id, label: mode.label, hint: mode.hint, current: mode.current, pending: mode.pending, onSelect: () => chooseMode(mode.id) })) }
+            : null;
+
   const settings = {
-    model: { label: view.modelName, disabled: locked, open: () => { freshModels(); if (composerExtras) void extras.refreshLoadouts(); setPicker({ title: "Model", header: buildModelSheetHeader(), choices: modelChoices((model) => void act(async () => done(await app.api.setModel(sessionId, tabId, model.id)))) }); } },
-    effort: view.efforts.length ? { label: view.effortName ?? "Effort", disabled: locked, open: () => setPicker({ title: "Effort", choices: view.efforts.map((effort) => ({ key: effort.id, label: effort.label, current: effort.id === tab.effort, pending: effort.pending, onSelect: () => void act(async () => done(await app.api.setEffort(sessionId, tabId, effort.id))) })) }) } : null,
-    mode: { label: view.modeName, bypass: (tab.requestedPermissionMode ?? tab.permissionMode) === BYPASS_MODE, disabled: locked, open: () => setPicker({ title: "Permission mode", choices: view.modes.map((mode) => ({ key: mode.id, label: mode.label, hint: mode.hint, current: mode.current, pending: mode.pending, onSelect: () => chooseMode(mode.id) })) }) },
+    model: { label: view.modelName, disabled: locked, open: () => { freshModels(); if (composerExtras) void extras.refreshLoadouts(); setPickerKind("model"); } },
+    effort: view.efforts.length ? { label: view.effortName ?? "Effort", disabled: locked, open: () => setPickerKind("effort") } : null,
+    mode: { label: view.modeName, bypass: (tab.requestedPermissionMode ?? tab.permissionMode) === BYPASS_MODE, disabled: locked, open: () => setPickerKind("mode") },
     fastMode: fastModeSetting,
   };
   const chips = <>
@@ -412,7 +423,11 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
     <Chip label={settings.mode.label} disabled={locked} onPress={settings.mode.open} />
   </>;
   const panel = <>
-    {view.note ? <Text accessibilityLiveRegion="polite" style={[styles.note, { color: palette.muted }]}>{view.note}</Text> : null}
+    {view.note ? (
+      <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <Text accessibilityLiveRegion="polite" style={[styles.note, { color: palette.muted }]}>{view.note}</Text>
+      </View>
+    ) : null}
     {kind ? <Card style={[styles.recovery, { borderColor: palette.warning }]}>
       <Text style={[styles.title, { color: palette.ink }]}>{offer.title}</Text>
       <Text style={[styles.message, { color: palette.muted }]}>{offer.message}</Text>
@@ -420,16 +435,16 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
         {offer.resend ? <Button label="Resend last prompt" disabled={resumeLocked} onPress={() => resume(() => resendLast(app.api, sessionId, tabId), null)} /> : null}
         {offer.retry ? <Button label={offer.retry} kind={kind === "signed_out" ? "secondary" : "primary"} disabled={resumeLocked} onPress={() => resume(() => retrySafely(app.api, sessionId, tabId), null)} /> : null}
         {offer.sendContinue ? <Button label="Continue here" kind="secondary" disabled={resumeLocked} onPress={() => resume(() => continueHere(app.api, tabId), null)} /> : null}
-        {offer.chooseModel ? <Button label="Choose another model" kind="secondary" disabled={resumeLocked} onPress={() => { freshModels(); setPicker({ title: "Retry on another model", choices: modelChoices((model) => resume(() => retrySafely(app.api, sessionId, tabId, model.id), null)) }); }} /> : null}
+        {offer.chooseModel ? <Button label="Choose another model" kind="secondary" disabled={resumeLocked} onPress={() => { freshModels(); setPickerKind("retry-model"); }} /> : null}
         <Button label="Stop session" kind="secondary" disabled={locked} onPress={stop} />
         {offer.continueInNewSession ? <Button label="Continue in new session" kind="secondary" disabled={resumeLocked} onPress={() => setContinuing(true)} /> : null}
       </View>
     </Card> : null}
-    {feedback ? <View style={styles.feedback}>
+    {feedback ? <View style={[styles.feedbackCard, styles.feedback, { backgroundColor: palette.card, borderColor: feedback.tone === "error" ? palette.danger : palette.border }]}>
       <Text accessibilityLiveRegion="polite" style={[styles.note, styles.flex, { color: feedback.tone === "error" ? palette.danger : feedback.tone === "pending" ? palette.muted : palette.success }]}>{feedback.text}</Text>
       {feedback.reconnect && !connected ? <Button label="Reconnect" kind="secondary" size="small" onPress={() => app.retryConnection()} /> : null}
     </View> : null}
-    <ChoiceSheet picker={picker} onClose={() => setPicker(null)} />
+    <ChoiceSheet picker={picker} onClose={() => setPickerKind(null)} />
     {continuing ? <ContinueSheet tab={tab} models={models} onClose={() => setContinuing(false)} onStart={(settings, mode) => {
       setContinuing(false);
       resume(() => continueInNewTab(app.api, sessionId, tabId, settings, mode), "Continued in a new conversation.", async (next) => {
@@ -522,6 +537,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
   flex: { flex: 1 },
   feedback: { flexDirection: "row", alignItems: "center", gap: 8 },
+  feedbackCard: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   chip: { minHeight: 32, justifyContent: "center", borderRadius: 14, paddingHorizontal: 9, paddingVertical: 6, maxWidth: 180 },
   sheetChip: { minHeight: 44, justifyContent: "center", borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8, maxWidth: 220 },
   outlined: { borderWidth: StyleSheet.hairlineWidth },

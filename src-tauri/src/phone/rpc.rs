@@ -2094,6 +2094,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 "id": tab.id,
                 "title": tab.title,
                 "generatedTitle": generated.get(&tab.id),
+                "swarmWorker": tab.unknown.get("swarmWorker").and_then(Value::as_str),
                 "harness": tab.harness,
                 "status": tab.status,
                 "markedUnread": tab.marked_unread,
@@ -4377,14 +4378,89 @@ fn session_media_preview(connection: &MobileConnection, params: &MediaPreviewPar
     read_session_media_preview(&params.session_id, &params.path, limit)
 }
 
+fn allowed_agent_media_roots() -> Vec<std::path::PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let candidates = [
+        home.join(".gemini").join("antigravity-cli").join("brain"),
+        home.join(".gemini").join("antigravity").join("brain"),
+        home.join(".gemini").join("antigravity").join("scratch"),
+        home.join(".claude"),
+        home.join(".codex"),
+    ];
+    let mut roots = Vec::new();
+    for candidate in candidates {
+        if let Ok(canon) = crate::paths::canonicalize(&candidate) {
+            let canon_buf = canon.to_path_buf();
+            if canon_buf != candidate {
+                roots.push(canon_buf);
+            }
+        }
+        if candidate.exists() {
+            roots.push(candidate);
+        }
+    }
+    roots
+}
+
+fn is_forbidden_external_media_path(canonical: &Path) -> bool {
+    if let Ok(store_root) = store::root() {
+        if let Ok(canon_store) = crate::paths::canonicalize(&store_root) {
+            if canonical.starts_with(&canon_store) {
+                return true;
+            }
+        }
+        if canonical.starts_with(&store_root) {
+            return true;
+        }
+    }
+    for prefix in ["/etc", "/private/etc", "/var/db", "/System"] {
+        if canonical.starts_with(prefix) {
+            return true;
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let home_canon = crate::paths::canonicalize(&home)
+            .map(|p| p.to_path_buf())
+            .unwrap_or(home);
+        for sensitive in [".ssh", ".aws", ".gnupg", ".kube", ".config/gh", "Library/Keychains"] {
+            if canonical.starts_with(home_canon.join(sensitive)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn session_transcript_mentions_path(session: &index::SessionEntry, raw: &str, canonical: &Path) -> bool {
+    let canon_str = canonical.to_string_lossy();
+    let needle_raw = raw.trim();
+    for tab in &session.tabs {
+        let Ok(log_path) = store::log_path(&session.id, &tab.id) else {
+            continue;
+        };
+        let Ok(contents) = std::fs::read_to_string(&log_path) else {
+            continue;
+        };
+        if (!needle_raw.is_empty() && contents.contains(needle_raw))
+            || (!canon_str.is_empty() && contents.contains(canon_str.as_ref()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usize) -> Result<Value> {
     use crate::remote::protocol::RpcError;
     use std::io::Read;
 
-    let path = Path::new(raw_path.trim());
+    let trimmed = raw_path.trim();
+    let path = Path::new(trimmed);
     let forbidden = || anyhow::Error::new(PhoneRpcError(RpcError::new(
         "path_forbidden",
-        "Only media inside this session’s workspace or attachments can be previewed.",
+        "Only media inside this session’s workspace, attachments, or agent artifacts can be previewed.",
     )));
     let session = index::get(session_id)
         .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
@@ -4397,26 +4473,49 @@ fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usiz
     let (root, relative) = if let Ok(relative) = path.strip_prefix(&attachment_root)
         .or_else(|_| path.strip_prefix(&attachments))
     {
-        (attachment_root, relative)
-    } else {
-        let root = map_rpc(canonical_session_root(&session))?;
-        let relative = if path.is_absolute() {
-            path.strip_prefix(&root).or_else(|_| path.strip_prefix(&session.cwd)).map_err(|_| forbidden())?
+        (attachment_root, relative.to_path_buf())
+    } else if path.is_absolute() {
+        let ws_root = map_rpc(canonical_session_root(&session))?;
+        if let Ok(rel) = path.strip_prefix(&ws_root).or_else(|_| path.strip_prefix(&session.cwd)) {
+            (ws_root, rel.to_path_buf())
+        } else if let Some((artifact_root, rel)) = allowed_agent_media_roots().into_iter().find_map(|root| {
+            let rel = path.strip_prefix(&root).ok()?;
+            let canon_root = crate::paths::canonicalize(&root).ok()?;
+            Some((canon_root, rel.to_path_buf()))
+        }) {
+            (artifact_root, rel)
         } else {
-            path
-        };
-        (root, relative)
+            // Allow an absolute media file outside the workspace only when the session's
+            // own transcript explicitly references it and it is outside sensitive/store paths.
+            let canonical_target = crate::paths::canonicalize(path).map_err(|_| forbidden())?;
+            if is_forbidden_external_media_path(&canonical_target)
+                || !session_transcript_mentions_path(&session, trimmed, &canonical_target)
+            {
+                return Err(forbidden());
+            }
+            let Some(file_name) = canonical_target.file_name().map(std::path::PathBuf::from) else {
+                return Err(forbidden());
+            };
+            let Some(parent) = canonical_target.parent() else {
+                return Err(forbidden());
+            };
+            let parent_root = crate::paths::canonicalize(parent).map_err(|_| forbidden())?;
+            (parent_root, file_name)
+        }
+    } else {
+        let ws_root = map_rpc(canonical_session_root(&session))?;
+        (ws_root, path.to_path_buf())
     };
     if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
         return Err(forbidden());
     }
-    let media_type = crate::media_types::media_type(relative)
+    let media_type = crate::media_types::media_type(&relative)
         .filter(|mt| (mt.mime.starts_with("image/") && mt.mime != "image/svg+xml")
             || matches!(mt.mime.as_str(), "video/mp4" | "video/quicktime" | "video/webm"))
         .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::invalid(
             "Preview a raster image, MP4, M4V, MOV or WebM video.",
         ))))?;
-    let canonical = crate::paths::canonicalize(root.join(relative)).map_err(|_| {
+    let canonical = crate::paths::canonicalize(root.join(&relative)).map_err(|_| {
         anyhow::Error::new(PhoneRpcError(RpcError::not_found("Media file not found.")))
     })?;
     if !canonical.starts_with(&root) {
@@ -4425,7 +4524,7 @@ fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usiz
     let file = crate::workspace_file::open(&root, &canonical).map_err(|_| {
         anyhow::Error::new(PhoneRpcError(RpcError::new(
             "path_forbidden",
-            "Media file cannot be opened safely within the session worktree.",
+            "Media file cannot be opened safely within the allowed media root.",
         )))
     })?;
     let meta = file.metadata()?;
@@ -7320,6 +7419,17 @@ mod tests {
             let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": bad })).unwrap_err();
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden", "bad={bad}");
         }
+        // External media explicitly referenced in this session's transcript is allowed.
+        let ext_video = outside.join("demo-outside.mp4");
+        std::fs::write(&ext_video, b"mp4ok").unwrap();
+        let log_path = store::log_path("s-media", "t-media").unwrap();
+        if let Some(parent) = log_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&log_path, format!("{{\"path\":\"{}\"}}\n", ext_video.display())).unwrap();
+        let ext_ok = read_session_media_preview("s-media", ext_video.to_str().unwrap(), 4096).unwrap();
+        assert_eq!(ext_ok["mediaType"], "video/mp4");
+        assert_eq!(ext_ok["sizeBytes"], 5);
         #[cfg(unix)]
         {
             let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": "out/leak.png" })).unwrap_err();

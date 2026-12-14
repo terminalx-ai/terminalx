@@ -719,6 +719,19 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
       params: { runId: "run-14", sessionId: "sess-main", hostId: "mac-1" },
     });
   });
+
+  it("shows calm Swarm · Idle when no workers are working or blocked (only standing-by coordinator)", async () => {
+    const idleSwarm = makeSwarm([makeMember("coordinator", "waiting")]);
+    setupAppMock({ supported: true, swarm: idleSwarm, runs: [] });
+    await render(<SessionScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="session-swarm-pill"]')).not.toBeNull();
+    });
+
+    expect(container.textContent).toContain("Swarm · Idle");
+    expect(container.textContent).not.toContain("Swarm · 1 live");
+  });
 });
 
 describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {

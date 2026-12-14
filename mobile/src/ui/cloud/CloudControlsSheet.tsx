@@ -49,7 +49,7 @@ export function CloudControlsSheet({
     setLoading(true);
     setError(null);
     void session
-      .startAgents()
+      .startAgents({ refresh: true })
       .then((list) => {
         if (active) setAgents(list);
       })
