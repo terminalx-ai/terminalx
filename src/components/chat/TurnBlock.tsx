@@ -3,7 +3,7 @@ import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopovers";
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -81,6 +81,7 @@ export interface EditMessageRequest {
 
 interface TurnProps {
   turn: Turn;
+  liveSteps?: ReturnType<typeof extractTurnSteps>;
   sessionId: string;
   tabId?: string;
   checkpointTabId?: string;
@@ -150,6 +151,7 @@ interface TurnProps {
 function TurnBody({
   agent,
   turn,
+  liveSteps,
   sessionId,
   tabId,
   checkpointTabId,
@@ -317,7 +319,20 @@ function TurnBody({
       });
   }, [onEditMessage, promptSeq, turnIndex, turn.prompt?.images, turn.prompt?.files]);
   const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
-  const turnSteps = useMemo(() => extractTurnSteps(work), [work]);
+  const turnSteps = useMemo(() => liveSteps === undefined ? extractTurnSteps(work) : liveSteps, [liveSteps, work]);
+  // Keep the panel below the reader's last follow-up as it moves from the
+  // queue at the bottom of the turn into the activity timeline.
+  const latestSteering = useMemo(() => {
+    if (!turn.live || !turnSteps) return;
+    for (let i = liveQueued.length - 1; i >= 0; i--) {
+      const item = liveQueued[i];
+      if (item.kind === "queued" && !item.bot && !item.replaced && !item.withdrawn) return item;
+    }
+    for (let i = work.length - 1; i >= 0; i--) {
+      const item = work[i];
+      if (item.kind === "message" && !item.bot && !item.replaced && !item.withdrawn) return item;
+    }
+  }, [work, liveQueued, turn.live, turnSteps]);
   const turnFocus = useMemo(() => extractTurnFocus(work), [work]);
   // Collapse superseded TodoWrite calls in the same turn so the checklist updates in place (PRO-227).
   const todoState = useMemo(() => {
@@ -335,7 +350,7 @@ function TurnBody({
     }
     return { count: progressKeys.length, latestKey: progressKeys.at(-1) ?? null };
   }, [work]);
-  const isVisibleWorkItem = (w: WorkItem): boolean => {
+  const isVisibleWorkItem = useCallback((w: WorkItem): boolean => {
     if (w.kind === "tool" && turnSteps?.allKeys.has(w.key)) {
       return false;
     }
@@ -349,7 +364,7 @@ function TurnBody({
       return false;
     }
     return true;
-  };
+  }, [turnSteps, turnFocus, todoState.latestKey, progressState.latestKey]);
   const hasVisibleRunningTool = useMemo(
     () =>
       work.some((w) => {
@@ -375,7 +390,7 @@ function TurnBody({
     const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
       ? { ...w, text: stripSycophanticOpener(w.text) }
       : w;
-    return (
+    const row = (
       <WorkRow
         key={w.key}
         item={item}
@@ -393,6 +408,9 @@ function TurnBody({
         paused={turn.live && !isActivelyProgressing}
       />
     );
+    return w === latestSteering
+      ? <div key={w.key}>{row}{runningStepsNode}</div>
+      : row;
   };
   const row = (w: WorkItem) => renderWorkItem(w, false);
 
@@ -423,15 +441,29 @@ function TurnBody({
     );
   })() : null;
 
-  const renderTimelineSteps = (items: WorkItem[], trailingStreamTool?: ReactNode) => {
+  const shellRows = useRef(new WeakMap<ToolCall, WorkItem>());
+  const timelineItems = turn.live ? liveInnerSteps : foldedSteps;
+  const timelineSegments = useMemo(() => {
+    if (!expanded || (!liveFoldable && !foldable)) return [];
     // The timeline already groups consecutive activity. Unpack transcript
-    // shell groups here so each command is one disclosure below that heading.
-    const visible = items.filter(isVisibleWorkItem).flatMap<WorkItem>((item) =>
+    // shell groups once per work update, keeping unchanged calls' row props
+    // stable even when a neighbouring call is replaced by a committed event.
+    const visible = timelineItems.filter(isVisibleWorkItem).flatMap<WorkItem>((item) =>
       item.kind === "tool_group" && item.calls.every(isShell)
-        ? item.calls.map((call) => ({ kind: "tool" as const, key: call.callId || `seq-${call.seq}`, call }))
+        ? item.calls.map((call) => {
+            let row = shellRows.current.get(call);
+            if (!row) {
+              row = { kind: "tool", key: call.callId || `seq-${call.seq}`, call };
+              shellRows.current.set(call, row);
+            }
+            return row;
+          })
         : [item],
     );
-    const segments = segmentTimelineWork(visible);
+    return segmentTimelineWork(visible);
+  }, [timelineItems, isVisibleWorkItem, expanded, liveFoldable, foldable]);
+  const renderTimelineSteps = (trailingStreamTool?: ReactNode) => {
+    const segments = timelineSegments;
     const lastSeg = segments[segments.length - 1];
     const attachStreamToLastGroup = Boolean(trailingStreamTool && lastSeg?.kind === "activity_group");
     return (
@@ -571,7 +603,7 @@ function TurnBody({
           {isLiveActivelyWorking && <span role="status" className="sr-only" data-testid="working-live-status">Working</span>}
           {leadingOutside.map(row)}
           {openSwarmLinkNode}
-          {runningStepsNode}
+          {!latestSteering && runningStepsNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -611,7 +643,7 @@ function TurnBody({
                 liveCount={isActivelyProgressing ? turn.toolCount : undefined}
               >
                 {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
-                {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
+                {renderTimelineSteps(streamingToolNode)}
                 {streamingThinkingNodes}
               </ActivityList>
               {liveTrailing.map(row)}
@@ -664,7 +696,7 @@ function TurnBody({
                 ) : runningStepsNode}
                 {foldedSteps.length > 0 ? (
                   <div className="space-y-1.5">
-                    {renderTimelineSteps(foldedSteps)}
+                    {renderTimelineSteps()}
                   </div>
                 ) : !runningStepsNode ? (
                   <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
@@ -679,7 +711,7 @@ function TurnBody({
       ) : (
         <>
           {openSwarmLinkNode}
-          {runningStepsNode}
+          {!latestSteering && runningStepsNode}
           <div className="mb-3.5 space-y-1">
             {orderContiguousActivityRuns(turn.live ? work.filter((w) => w.kind !== "queued") : work).map(row)}
           </div>

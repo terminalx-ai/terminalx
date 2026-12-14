@@ -21,6 +21,11 @@ const confirm = () => screen.getByRole("button", { name: `Delete ${organization.
 afterEach(cleanup);
 
 describe("OrganizationDelete", () => {
+  it("protects personal organizations even when the caller omits a restriction", () => {
+    render(<OrganizationDelete organization={{ ...organization, isPersonal: true }} contextRevision="r1" remove={vi.fn()} onDeleted={vi.fn()} />);
+    expect(screen.getByText("Personal organizations cannot be deleted.")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
   it.each(["admin", "member", "unknown"])("offers no deletion to %s", (role) => {
     const remove = vi.fn();
     render(<OrganizationDelete organization={{ ...organization, role }} contextRevision="r1" remove={remove} onDeleted={vi.fn()} />);

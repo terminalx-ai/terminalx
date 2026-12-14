@@ -817,6 +817,7 @@ fn file_path() -> Result<PathBuf> {
 thread_local! {
     /// How often this thread read the index, for tests of what must not (PRO-468).
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct CachedIndex {
@@ -899,6 +900,8 @@ fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
     let IndexFile { sessions, closed_tabs, .. } = file;
     closed_tabs.retain(|closed| sessions.iter().any(|session| session.id == closed.session_id));
     super::write_json(path, &*file)?;
+    #[cfg(test)]
+    TEST_WRITES.with(|writes| writes.set(writes.get() + 1));
     let post_stamp = super::file_stamp(path).ok().flatten();
     {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1274,13 +1277,51 @@ pub fn set_parked(session_id: &str, tab_id: &str, parked: bool) -> Result<()> {
 }
 
 /// Read state is not conversation activity: preserve its dashboard position.
-pub fn set_tab_unread(session_id: &str, tab_id: &str, unread: bool) -> Result<()> {
-    update(|sessions| {
-        let session = sessions.iter_mut().find(|s| s.id == session_id).ok_or_else(|| anyhow!("session {session_id} not found"))?;
-        let tab = session.tab_mut(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
-        tab.marked_unread = unread;
-        if !unread && tab.status == TabStatus::Completed { tab.status = TabStatus::Idle; }
-        Ok(())
+#[cfg(test)]
+fn set_tab_unread(session_id: &str, tab_id: &str, unread: bool) -> Result<()> {
+    set_tabs_unread(&[UnreadTab { session_id: session_id.into(), tab_id: tab_id.into() }], unread).map(|_| ())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadTab {
+    pub session_id: String,
+    pub tab_id: String,
+}
+
+/// Validate and save the entire read operation under one index transaction.
+/// Unchanged rows cause neither a write nor a notification; errors save nothing.
+pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEntry>> {
+    if tabs.is_empty() { return Ok(Vec::new()); }
+    let mut requested: std::collections::HashMap<&str, std::collections::HashSet<&str>> = std::collections::HashMap::new();
+    for tab in tabs {
+        requested.entry(&tab.session_id).or_default().insert(&tab.tab_id);
+    }
+    with_locked_path(|path| {
+        let mut file = load_file_uncached_at(path)?;
+        let mut changed = Vec::new();
+        for session in &mut file.sessions {
+            let Some(mut tab_ids) = requested.remove(session.id.as_str()) else { continue };
+            let mut dirty = false;
+            for tab in &mut session.tabs {
+                if !tab_ids.remove(tab.id.as_str()) { continue; }
+                if tab.marked_unread != unread || (!unread && tab.status == TabStatus::Completed) {
+                    tab.marked_unread = unread;
+                    if !unread && tab.status == TabStatus::Completed { tab.status = TabStatus::Idle; }
+                    dirty = true;
+                }
+            }
+            if let Some(missing) = tab_ids.into_iter().next() { return Err(anyhow!("tab {missing} not found")); }
+            if dirty { changed.push(session.clone()); }
+        }
+        if let Some(missing) = requested.keys().next() { return Err(anyhow!("session {missing} not found")); }
+        if !changed.is_empty() {
+            // Project before saving so a projection failure cannot report an
+            // error after the transaction has already committed.
+            super::message_activity::project(&mut changed)?;
+            save_file_at(path, &mut file)?;
+        }
+        Ok(changed)
     })
 }
 
@@ -2130,6 +2171,57 @@ mod tests {
         assert!(!get("s").unwrap().tabs.iter().any(|tab| tab.marked_unread));
     }
 
+
+    #[test]
+    fn unread_batch_persists_once_and_skips_unchanged_rows() {
+        let _home = crate::store::temp_home();
+        let mut first = entry("first");
+        let mut done = tab("done");
+        done.status = TabStatus::Completed;
+        let mut working = tab("working");
+        working.status = TabStatus::InProgress;
+        working.marked_unread = true;
+        first.tabs = vec![done, working];
+        let mut second = entry("second");
+        let mut waiting = tab("waiting");
+        waiting.status = TabStatus::Waiting;
+        waiting.marked_unread = true;
+        second.tabs = vec![waiting];
+        let mut unchanged = entry("unchanged");
+        unchanged.tabs = vec![tab("read")];
+        save(&[first.clone(), second.clone(), unchanged.clone()]).unwrap();
+        let target = |session: &str, tab: &str| UnreadTab { session_id: session.into(), tab_id: tab.into() };
+        let targets = vec![target("second", "waiting"), target("first", "done"), target("first", "working"), target("first", "done"), target("unchanged", "read")];
+        let reads = TEST_READS.with(|count| count.get());
+        let writes = TEST_WRITES.with(|count| count.get());
+        let changed = set_tabs_unread(&targets, false).unwrap();
+        assert_eq!(TEST_READS.with(|count| count.get()), reads + 1);
+        assert_eq!(TEST_WRITES.with(|count| count.get()), writes + 1);
+        assert_eq!(changed.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["first", "second"]);
+        let stored: IndexFile = serde_json::from_str(&std::fs::read_to_string(file_path().unwrap()).unwrap()).unwrap();
+        assert_eq!(stored.sessions[0].tabs[0].status, TabStatus::Idle);
+        assert_eq!(stored.sessions[0].tabs[1].status, TabStatus::InProgress);
+        assert_eq!(stored.sessions[1].tabs[0].status, TabStatus::Waiting);
+        for (saved, original) in stored.sessions.iter().zip([&first, &second, &unchanged]) {
+            assert_eq!(saved.modified, original.modified);
+            for (saved, original) in saved.tabs.iter().zip(&original.tabs) {
+                assert_eq!(saved.modified, original.modified);
+                assert!(!saved.marked_unread);
+            }
+        }
+        assert_eq!(serde_json::to_value(&stored.sessions[2]).unwrap(), serde_json::to_value(&unchanged).unwrap());
+        assert!(set_tabs_unread(&targets, false).unwrap().is_empty());
+        assert!(set_tabs_unread(&[], true).unwrap().is_empty());
+        assert_eq!(TEST_WRITES.with(|count| count.get()), writes + 1);
+        // A bad target must not persist earlier changes from the same batch.
+        assert!(set_tabs_unread(&[target("first", "working"), target("second", "missing")], true).is_err());
+        assert!(set_tabs_unread(&[target("first", "working"), target("missing", "tab")], true).is_err());
+        assert_eq!(TEST_WRITES.with(|count| count.get()), writes + 1);
+        assert!(!get("first").unwrap().tabs[1].marked_unread);
+        set_tab_unread("first", "working", true).unwrap();
+        assert!(get("first").unwrap().tabs[1].marked_unread);
+        assert_eq!(TEST_WRITES.with(|count| count.get()), writes + 2);
+    }
 
     #[test]
     fn store_index_batch_1() {

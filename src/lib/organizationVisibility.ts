@@ -3,11 +3,11 @@ import { useEffect, useMemo } from "react";
 import { confirmInApp } from "@/lib/confirm";
 import { getAccount, useAccount } from "@/lib/account";
 import type { AccountStatus, OrganizationSummary } from "@/lib/api";
-import { cloudOrganizations, defaultOrgId, getCloudCatalog, liveCloudOrgIds, type CloudCatalogState } from "@/lib/cloudCatalog";
+import { defaultOrgId, getCloudCatalog, liveCloudOrgIds, type CloudCatalogState } from "@/lib/cloudCatalog";
 import { getPrefs, setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { runningWorkspaces, workspaceUsage } from "@/lib/runningLimit";
 import { useSessionStore } from "@/lib/sessions";
-import { organizationSwitchingEnabled, useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
+import { organizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { parseCloudWorkspaceKey } from "@/types/target";
 
 type VisibilityPrefs = Pick<Prefs, "hiddenOrganizations" | "organizationDisplay" | "selectedOrganization">;
@@ -39,41 +39,35 @@ export function switchOrganization(id: string): boolean {
 }
 
 /** The sole visibility rule. All organizations remain in the catalog for attention and explicit lookup. */
-export function organizationVisibility(status: AccountStatus, prefs: VisibilityPrefs, selectedKey: string | null = null, switchingEnabled = organizationSwitchingEnabled()) {
+export function organizationVisibility(status: AccountStatus, prefs: VisibilityPrefs, selectedKey: string | null = null) {
   const defaultOrg = defaultOrgId(status);
-  const all = orderedOrganizations(cloudOrganizations(status), defaultOrg);
-  const choices = switchingEnabled && status.state === "signed-in" && !privacyEnabled()
-    ? orderedOrganizations(status.organizations ?? [], defaultOrg) : all;
+  const all = orderedOrganizations(status.state === "signed-in" && !privacyEnabled() ? status.organizations ?? [] : [], defaultOrg);
+  const choices = all;
   const one = prefs.organizationDisplay === "one";
-  const localChoice = switchingEnabled && prefs.selectedOrganization === ONLY_THIS_MAC;
+  const localChoice = prefs.selectedOrganization === ONLY_THIS_MAC;
+  const fallback = status.lastError || !status.organizations ? prefs.selectedOrganization : choices[0]?.id ?? null;
   const selectedOrganization = localChoice ? ONLY_THIS_MAC
-    : choices.find((org) => org.id === prefs.selectedOrganization)?.id ?? choices[0]?.id ?? null;
+    : choices.find((org) => org.id === prefs.selectedOrganization)?.id ?? fallback;
   const hiddenIds = new Set(prefs.hiddenOrganizations);
   const normallyVisible = all.filter((org) => prefs.organizationDisplay === "one" ? org.id === selectedOrganization : !hiddenIds.has(org.id));
   const visibleIds = new Set(normallyVisible.map((org) => org.id));
   const selectedOrg = selectedKey ? parseCloudWorkspaceKey(selectedKey)?.orgId : null;
-  // With the switcher, One mode changes the sidebar while the open session stays in view.
-  const temporaryOrganization = !(switchingEnabled && one) && selectedOrg && !visibleIds.has(selectedOrg) && all.some((org) => org.id === selectedOrg) ? selectedOrg : null;
+  // One mode is an explicit sidebar choice; opening another session does not override it.
+  const temporaryOrganization = !one && selectedOrg && !visibleIds.has(selectedOrg) && all.some((org) => org.id === selectedOrg) ? selectedOrg : null;
   const orgs = all.filter((org) => visibleIds.has(org.id) || org.id === temporaryOrganization);
-  const selectedMembership = one
-    ? choices.find((org) => org.id === selectedOrganization && org.cloud?.enabled !== true) : undefined;
-  if (selectedMembership) orgs.push(selectedMembership);
   return { all, orgs, choices, hidden: all.filter((org) => !visibleIds.has(org.id)), visibleIds: new Set(orgs.map((org) => org.id)), defaultOrg, selectedOrganization, temporaryOrganization, live: new Set(liveCloudOrgIds(status)) };
 }
 
 /** Prune only an authoritative signed-in membership list, never a sign-out or a failed account load. */
-export function reconcileOrganizationPrefs(status: AccountStatus, switchingEnabled = organizationSwitchingEnabled()) {
-  if (privacyEnabled() || status.state !== "signed-in" || !status.organizations) return;
+export function reconcileOrganizationPrefs(status: AccountStatus) {
+  if (privacyEnabled() || status.state !== "signed-in" || !status.organizations || status.lastError) return;
   const prefs = getPrefs();
   const ids = new Set(status.organizations.map((org) => org.id));
   const hiddenOrganizations = prefs.hiddenOrganizations.filter((id) => ids.has(id));
-  const selectedOrganization = organizationVisibility(status, prefs, null, switchingEnabled).selectedOrganization;
+  const selectedOrganization = organizationVisibility(status, prefs).selectedOrganization;
   const patch: Partial<Prefs> = {};
   if (hiddenOrganizations.length !== prefs.hiddenOrganizations.length) patch.hiddenOrganizations = hiddenOrganizations;
-  // Preserve switcher-only selections while capabilities are still loading.
-  const switcherSelection = prefs.selectedOrganization === ONLY_THIS_MAC
-    || (!switchingEnabled && status.organizations.some((org) => org.id === prefs.selectedOrganization && org.cloud?.enabled !== true));
-  if (!switcherSelection && ((prefs.selectedOrganization && !ids.has(prefs.selectedOrganization))
+  if (prefs.selectedOrganization !== ONLY_THIS_MAC && ((prefs.selectedOrganization && !ids.has(prefs.selectedOrganization))
     || (prefs.organizationDisplay === "one" && prefs.selectedOrganization !== selectedOrganization))) {
     patch.selectedOrganization = selectedOrganization;
   }
@@ -82,12 +76,11 @@ export function reconcileOrganizationPrefs(status: AccountStatus, switchingEnabl
 
 export function useOrganizationVisibility() {
   const privacy = useDataPrivacy();
-  const switchingEnabled = useOrganizationSwitchingEnabled();
   const { status } = useAccount();
   const prefs = usePrefs();
   const { selectedSessionId } = useSessionStore();
-  useEffect(() => reconcileOrganizationPrefs(status, switchingEnabled), [status, prefs.hiddenOrganizations, prefs.organizationDisplay, prefs.selectedOrganization, switchingEnabled]);
-  return useMemo(() => organizationVisibility(status, prefs, selectedSessionId, switchingEnabled), [status, prefs.hiddenOrganizations, prefs.organizationDisplay, prefs.selectedOrganization, selectedSessionId, privacy.enabled, switchingEnabled]);
+  useEffect(() => reconcileOrganizationPrefs(status), [status, prefs.hiddenOrganizations, prefs.organizationDisplay, prefs.selectedOrganization, privacy.enabled]);
+  return useMemo(() => organizationVisibility(status, prefs, selectedSessionId), [status, prefs.hiddenOrganizations, prefs.organizationDisplay, prefs.selectedOrganization, selectedSessionId, privacy.enabled]);
 }
 
 /** Count running machines even when the member's workspace list is incomplete. Reading never connects. */
@@ -97,7 +90,8 @@ export function organizationRunningCount(orgId: string, catalog: CloudCatalogSta
 
 /** Both Settings and the section menus use the same confirmation and update the latest preferences. */
 export async function setOrganizationHidden(orgId: string, hidden: boolean): Promise<boolean> {
-  const org = cloudOrganizations(getAccount().status).find((entry) => entry.id === orgId);
+  const before = getAccount().status;
+  const org = organizationVisibility(before, getPrefs()).all.find((entry) => entry.id === orgId);
   if (!org || getPrefs().organizationDisplay === "one") return false;
   const running = hidden ? organizationRunningCount(orgId) : 0;
   if (running > 0) {
@@ -108,7 +102,8 @@ export async function setOrganizationHidden(orgId: string, hidden: boolean): Pro
     });
     if (!confirmed) return false;
   }
-  if (getPrefs().organizationDisplay === "one" || !cloudOrganizations(getAccount().status).some((entry) => entry.id === orgId)) return false;
+  if (getAccount().status.context?.account !== before.context?.account || getAccount().status.identity?.email !== before.identity?.email ||
+      getPrefs().organizationDisplay === "one" || !organizationVisibility(getAccount().status, getPrefs()).all.some((entry) => entry.id === orgId)) return false;
   const ids = new Set(getPrefs().hiddenOrganizations);
   if (hidden) ids.add(orgId);
   else ids.delete(orgId);

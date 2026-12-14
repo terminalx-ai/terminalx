@@ -29,13 +29,16 @@ export interface GuardedDeleteModalProps {
   onConfirm(options: { confirmDirty: boolean }): void;
   onRetryPreflight(): void;
   onClose(): void;
+  /** Bulk review can leave this session selected and continue with the next one. */
+  onSkip?(): void;
 }
 
 /**
  * Guarded Delete Confirmation Modal matching approved Superdesign 29.02.
  * Surfaces `sessions.deletePreflight` safety warnings (unpushed commits,
  * open PR badge, uncommitted/dirty files) and requires an explicit dirty
- * confirmation toggle before deleting a dirty or unpushed worktree.
+ * confirmation toggle before deleting a session with dirty or unpushed work.
+ * Deletion keeps the session's workspace and files.
  */
 export function GuardedDeleteModal({
   visible,
@@ -51,6 +54,7 @@ export function GuardedDeleteModal({
   onConfirm,
   onRetryPreflight,
   onClose,
+  onSkip,
 }: GuardedDeleteModalProps) {
   const { palette } = useTheme();
   const [confirmDirty, setConfirmDirty] = useState(false);
@@ -64,11 +68,7 @@ export function GuardedDeleteModal({
   const safety = preflight ? deleteSafetySummary(preflight) : null;
   const needsDirtyConfirm = preflight ? requiresDirtyDeleteConfirmation(preflight) : false;
   const deleteDisabled = loadingPreflight || !preflight || deleting || (needsDirtyConfirm && !confirmDirty);
-  const deleteLabel = deleting
-    ? "Deleting…"
-    : preflight?.isWorktree
-      ? "Delete session & worktree"
-      : "Delete session";
+  const deleteLabel = deleting ? "Deleting…" : "Delete session";
 
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
@@ -106,6 +106,7 @@ export function GuardedDeleteModal({
                 <Text numberOfLines={2} style={[styles.sessionName, { color: palette.ink }]}>
                   {sessionTitle}
                 </Text>
+                <Text style={[styles.meta, { color: palette.muted }]}>Deletes this conversation. Its workspace and files are kept.</Text>
                 {branch ? (
                   <Text numberOfLines={1} style={[styles.branch, { color: palette.muted }]}>
                     {branch}
@@ -203,7 +204,7 @@ export function GuardedDeleteModal({
                           {preflight.dirtyFiles} uncommitted {preflight.dirtyFiles === 1 ? "file" : "files"}
                         </Text>
                         <Text style={[styles.rowDetail, { color: palette.muted }]}>
-                          Modified or untracked changes in this worktree will be permanently lost.
+                    This worktree has changes that have not been committed. The workspace and its files will be kept.
                         </Text>
                       </View>
                     </View>
@@ -232,15 +233,15 @@ export function GuardedDeleteModal({
               >
                 <View style={styles.confirmCopy}>
                   <Text style={[styles.confirmTitle, { color: palette.ink }]}>
-                    Confirm permanent worktree deletion
+                    Confirm session deletion despite worktree warnings
                   </Text>
                   <Text style={[styles.confirmDetail, { color: palette.muted }]}>
-                    Uncommitted files and unpushed commits on {hostName || "this computer"} cannot be recovered.
+                    This removes the conversation from {hostName || "this computer"}. Its workspace, files and commits are kept.
                   </Text>
                 </View>
                 <Switch
                   testID="confirm-dirty-switch"
-                  accessibilityLabel="Confirm permanent worktree deletion"
+                  accessibilityLabel="Confirm session deletion despite worktree warnings"
                   value={confirmDirty}
                   onValueChange={setConfirmDirty}
                   disabled={deleting}
@@ -275,6 +276,7 @@ export function GuardedDeleteModal({
                 <Trash2 size={17} color="#ffffff" />
                 <Text style={styles.deleteButtonText}>{deleteLabel}</Text>
               </Pressable>
+              {onSkip ? <Button label="Skip this session" kind="secondary" disabled={deleting || loadingPreflight} onPress={onSkip} /> : null}
               <Button label="Cancel" kind="secondary" disabled={deleting} onPress={onClose} />
             </View>
           </ScrollView>

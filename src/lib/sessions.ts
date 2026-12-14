@@ -344,8 +344,9 @@ export async function refreshSessions() {
   const incoming = await api.listSessions();
   pruneReviewTabs(incoming);
   const before = state.sessions;
+  const beforeById = new Map(before.map((session) => [session.id, session]));
   const sessions = incoming.map((session) => {
-    const old = before.find((candidate) => candidate.id === session.id);
+    const old = beforeById.get(session.id);
     return keepActiveOffSwarmWorkers(keepMessageTime(session, old), old);
   });
   set({ sessions });
@@ -354,7 +355,9 @@ export async function refreshSessions() {
   const gone = before.filter((session) => !kept.has(session.id)).map((session) => session.id);
   const closed = before.flatMap((session) => {
     const now = kept.get(session.id);
-    return now ? session.tabs.filter((tab) => !now.tabs.some((other) => other.id === tab.id)).map((tab) => tab.id) : [];
+    if (!now) return [];
+    const tabIds = new Set(now.tabs.map((tab) => tab.id));
+    return session.tabs.filter((tab) => !tabIds.has(tab.id)).map((tab) => tab.id);
   });
   if (gone.length || closed.length) {
     queueMicrotask(() => {
@@ -1071,14 +1074,26 @@ export async function renameSession(id: string, title: string) {
 
 /** Mark every tab represented by a row read, or leave a reminder on its active tab. */
 export async function setSessionUnread(ids: string[], unread: boolean) {
-  for (const id of ids) {
-    const session = state.sessions.find((entry) => entry.id === id);
-    if (!session) continue;
+  const selected = new Set(ids);
+  const targets: { sessionId: string; tabId: string }[] = [];
+  for (const session of state.sessions) {
+    if (!selected.has(session.id)) continue;
     const tabs = unread ? [session.tabs.find((tab) => tab.id === session.activeTab) ?? session.tabs[0]].filter((tab): tab is TabEntry => !!tab) : session.tabs;
-    for (const tab of tabs) await agent.setUnread(id, tab.id, unread);
+    for (const tab of tabs) {
+      if (!!tab.markedUnread !== unread || (!unread && tab.status === "completed")) {
+        targets.push({ sessionId: session.id, tabId: tab.id });
+      }
+    }
   }
-  // The runtime also broadcasts to every window; reread for callers without a live subscription.
-  await refreshSessions();
+  if (!targets.length) return;
+  const changed = new Map((await agent.setUnreadMany(targets, unread)).map((session) => [session.id, session]));
+  if (!changed.size) return;
+  // Update once even without a live subscription, preserving newer message times
+  // and the reader's active tab just as a normal refresh would.
+  set({ sessions: state.sessions.map((old) => {
+    const next = changed.get(old.id);
+    return next ? keepActiveOffSwarmWorkers(keepMessageTime(next, old), old) : old;
+  }) });
 }
 
 /**

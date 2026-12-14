@@ -1,4 +1,5 @@
-import type { ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
+import { isFocusToolName, isStepListToolName, stepsForLiveTurn, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
+export { isFocusToolName, isStepListToolName };
 
 export type RunningStepStatus = "done" | "in_progress" | "pending" | "skipped" | "failed";
 
@@ -54,24 +55,6 @@ export function summarizeTurnSteps(steps: readonly RunningStepItem[]): TurnSteps
   };
 }
 
-const STEP_TOOL_NAMES = new Set(["update_steps", "TodoWrite", "update_plan", "plan"]);
-const FOCUS_TOOL_NAMES = new Set(["update_focus"]);
-
-function normalizeToolName(name: string): string {
-  const trimmed = name.trim();
-  const idx = trimmed.lastIndexOf("__");
-  const base = idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
-  return base.replace(/^Run\s+/i, "");
-}
-
-export function isStepListToolName(name: string): boolean {
-  return STEP_TOOL_NAMES.has(normalizeToolName(name));
-}
-
-export function isFocusToolName(name: string): boolean {
-  return FOCUS_TOOL_NAMES.has(normalizeToolName(name));
-}
-
 function normalizeStepStatus(raw: unknown): RunningStepStatus {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (s === "done" || s === "completed" || s === "complete") return "done";
@@ -123,7 +106,7 @@ export function extractStepsFromToolCall(call: ToolCall): RunningStepItem[] | nu
   return items.length > 0 ? items : null;
 }
 
-// Claude creates tasks individually. Only join updates to a confirmed ID in this turn.
+// Claude creates tasks individually. Only join updates to a confirmed ID in this run.
 function applyClaudeTask(tasks: Map<string, RunningStepItem>, call: ToolCall): boolean {
   if (call.name !== "TaskCreate" && call.name !== "TaskUpdate") return false;
   if (!call.result || call.result.isError || call.abandoned || !call.input || typeof call.input !== "object") return false;
@@ -219,12 +202,8 @@ export function extractTurnFocus(work: readonly WorkItem[]): TurnFocusState | nu
  * the mobile chat composer.
  */
 export function latestTurnSteps(turns: readonly Turn[]): { turnKey: string; steps: RunningStepItem[]; active: boolean } | null {
-  for (let i = turns.length - 1; i >= 0; i -= 1) {
-    const turn = turns[i]!;
-    const extracted = extractTurnSteps(turn.work);
-    if (extracted && extracted.items.length > 0) {
-      return { turnKey: turn.key, steps: extracted.items, active: Boolean(turn.live) };
-    }
-  }
-  return null;
+  const turn = turns.at(-1);
+  if (!turn) return null;
+  const extracted = turn.live ? stepsForLiveTurn(turns, extractTurnSteps) : extractTurnSteps(turn.work);
+  return extracted ? { turnKey: turn.key, steps: extracted.items, active: turn.live } : null;
 }

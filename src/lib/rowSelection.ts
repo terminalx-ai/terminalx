@@ -2,15 +2,18 @@ import { useSyncExternalStore } from "react";
 
 /**
  * The sidebar's picked rows, for its bulk bar (#718): Archive, Unarchive or Delete several conversations at once.
- * Picking is apart from the open session, which a click still opens. One store for both sidebar layouts, so switching
- * layout keeps what was picked.
+ * Picking is apart from the open session. Explicit Select mode also works with no rows picked; leaving a sidebar
+ * clears its selection and invalidates pending bulk confirmations.
  *
  * A row may stand for several sessions (a branch drawn as tabs is one row for all of them); a row is picked or not as
  * a whole. Shift-click picks every row drawn between the last one picked and this one, in the order they are drawn,
  * which is read from the list itself (`ROW_ATTRIBUTE`), so a range is always what the reader sees.
  */
 let picked: readonly string[] = [];
+let pickedIds = new Set<string>();
 let anchor: readonly string[] | null = null;
+let explicit = false;
+let action: object | null = null;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
@@ -18,6 +21,7 @@ const __subscribe_listeners = (listener: () => void) => { listeners.add(listener
 export const ROW_ATTRIBUTE = "data-row-sessions";
 
 function set(next: readonly string[]) {
+  if (next !== picked) pickedIds = new Set(next);
   picked = next;
   for (const listener of listeners) listener();
 }
@@ -34,6 +38,50 @@ export function getPickedSessions(): readonly string[] {
   return picked;
 }
 
+export const hasPickedSession = (id: string) => pickedIds.has(id);
+
+export function usePickingSessions(): boolean {
+  return useSyncExternalStore(__subscribe_listeners, isPickingSessions, () => false);
+}
+
+export const isPickingSessions = () => explicit || picked.length > 0;
+
+export function usePickingBusy(): boolean {
+  return useSyncExternalStore(__subscribe_listeners, () => action !== null, () => false);
+}
+
+export function startPicking() {
+  explicit = true;
+  set(picked);
+}
+
+export function selectPicked(ids: readonly string[]) {
+  if (action) return;
+  explicit = true;
+  anchor = null;
+  set([...new Set(ids)]);
+}
+
+export function removePicked(ids: readonly string[]) {
+  const removed = new Set(ids);
+  set(picked.filter((id) => !removed.has(id)));
+}
+
+/** Clearing or leaving selection invalidates pending confirmations and queued work. */
+export function beginPickedAction(): object {
+  action = {};
+  set(picked);
+  return action;
+}
+
+export const isPickedActionCurrent = (token: object) => action === token;
+
+export function endPickedAction(token: object) {
+  if (action !== token) return;
+  action = null;
+  set(picked);
+}
+
 /** Whether every session of a row is picked. */
 export function isPicked(ids: readonly string[], among: readonly string[] = picked): boolean {
   return ids.length > 0 && ids.every((id) => among.includes(id));
@@ -41,12 +89,14 @@ export function isPicked(ids: readonly string[], among: readonly string[] = pick
 
 /** Pick a row, or let it go when it is picked. */
 export function togglePicked(ids: readonly string[]) {
+  if (action) return;
   anchor = ids;
   set(isPicked(ids) ? picked.filter((id) => !ids.includes(id)) : [...picked, ...ids.filter((id) => !picked.includes(id))]);
 }
 
 /** Pick every row drawn in `list` from the last one picked to `ids`, both included. */
 export function pickRange(list: ParentNode, ids: readonly string[]) {
+  if (action) return;
   const rows = [...list.querySelectorAll<HTMLElement>(`[${ROW_ATTRIBUTE}]`)].map((row) => (row.getAttribute(ROW_ATTRIBUTE) ?? "").split(" ").filter(Boolean));
   const at = (row: readonly string[]) => rows.findIndex((drawn) => drawn.length === row.length && drawn.every((id) => row.includes(id)));
   const from = anchor ? at(anchor) : -1;
@@ -59,13 +109,16 @@ export function pickRange(list: ParentNode, ids: readonly string[]) {
 
 export function clearPicked() {
   anchor = null;
-  if (picked.length) set([]);
+  const changed = picked.length > 0 || explicit || action !== null;
+  explicit = false;
+  action = null;
+  if (changed) set([]);
 }
 
 /**
- * Let go of picked sessions that are gone: deleted from a row's menu, by the CLI, by retention or in another window.
+ * Let go of picked sessions that are gone or hidden from the current view: deleted, filtered or folded away.
  * Otherwise one gone would keep the list picking, every plain click picking a row instead of opening it, while no bar
- * shows anything picked. `existing`: every session there is.
+ * shows anything picked. `existing`: the sessions still eligible in the current view.
  */
 export function keepPicked(existing: readonly string[]) {
   const there = new Set(existing);
@@ -85,7 +138,7 @@ export function pickOnClick(event: { metaKey: boolean; ctrlKey: boolean; shiftKe
     pickRange(list, ids);
     return true;
   }
-  if (event.metaKey || event.ctrlKey || picked.length > 0) {
+  if (event.metaKey || event.ctrlKey || explicit || picked.length > 0) {
     togglePicked(ids);
     return true;
   }

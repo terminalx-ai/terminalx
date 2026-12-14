@@ -35,6 +35,7 @@ export default function OrganizationScreen() {
   const pages = useSetupPages();
   const catalog = useCloudCatalog();
   const snapshot = useCatalogSnapshot(catalog);
+  useFocusEffect(useCallback(() => { void catalog?.refresh?.(); return catalog?.watch?.(); }, [catalog]));
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const organization = snapshot.organizations.find((entry) => entry.organization.orgId === orgId)?.organization ?? null;
@@ -86,12 +87,12 @@ export default function OrganizationScreen() {
       ) : null}
 
       {/* The list is the server's answer from this run, not one kept from before: a role read earlier decides nothing. */}
-      {snapshot.saved ? null : snapshot.deletesOrganizations ? <OrganizationDelete organization={organization}
+      {snapshot.saved || snapshot.error ? null : snapshot.deletesOrganizations ? <OrganizationDelete organization={organization}
         remove={(name) => catalog.deleteOrganization(organization.orgId, name)}
         onDeleted={() => router.back()} />
         // A server that takes deletion from desktop tokens only (terminalx-saas#279): say where it can be done.
         : organizationDeletionOffered(organization) ? <Text style={[styles.note, { color: palette.muted }]}>To delete this organization, use the TerminalX desktop app or the web console. Your account service does not take deletion from the phone yet.</Text> : null}
-    </ScrollView></KeyboardAvoidingView> : <EmptyState title="Organization unavailable" detail={catalog ? "It is no longer on this account. Go back to see your organizations." : "Sign in to see your organizations."} />}
+    </ScrollView></KeyboardAvoidingView> : <EmptyState title={snapshot.loading ? "Loading organization…" : "Organization unavailable"} detail={snapshot.error ? "Could not refresh organizations. Go back to Account and retry." : catalog ? "It is no longer on this account. Go back to see your organizations." : "Sign in to see your organizations."} />}
   </>;
 }
 

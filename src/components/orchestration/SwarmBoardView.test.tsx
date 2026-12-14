@@ -93,6 +93,27 @@ afterEach(() => {
 });
 
 describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
+  it("serializes only the latest snapshot when the Raw inspector is visible", () => {
+    const serialize = vi.fn((revision: number) => ({ revision }));
+    const view = (revision: number) => (
+      <SwarmBoardView
+        state={{ ...mockBoardState, lastReadSeq: revision }}
+        rawPayload={{ toJSON: () => serialize(revision) }}
+      />
+    );
+    const { rerender } = render(view(1));
+    rerender(view(2));
+    expect(serialize).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("swarm-tab-raw"));
+    expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"revision": 2');
+    rerender(view(3));
+    expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"revision": 3');
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    serialize.mockClear();
+    rerender(view(4));
+    expect(serialize).not.toHaveBeenCalled();
+  });
+
   it("defaults to Overview tab with clean 2-line header, GOAL, Running, Threads, and The team cards", () => {
     const onSelectWorker = vi.fn();
     render(<SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} />);

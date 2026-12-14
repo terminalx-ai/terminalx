@@ -82,7 +82,7 @@ vi.mock("@mobile/ui/glass", () => ({
   LargeTitle: ({ title }: any) => <h1>{title}</h1>,
 }));
 vi.mock("@mobile/ui/primitives", () => ({
-  Button: ({ label, onPress, disabled }: any) => <button disabled={disabled} onClick={onPress}>{label}</button>,
+  Button: ({ label, onPress, disabled, accessibilityLabel, testID }: any) => <button data-testid={testID} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{label}</button>,
   Card: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
   Screen: ({ children }: any) => <div>{children}</div>,
   SectionTitle: ({ children }: any) => <h2>{children}</h2>,
@@ -110,12 +110,14 @@ vi.mock("react-native", () => {
     Image: ({ source, accessibilityLabel }: any) => <img src={source?.uri} alt={accessibilityLabel ?? ""} />,
     Modal: ({ visible, children }: any) => (visible ? <div data-modal="true">{children}</div> : null),
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
-    Pressable: ({ children, onPress, onLongPress, disabled, accessibilityLabel, accessibilityState, testID }: any) => (
+    Pressable: ({ children, onPress, onLongPress, disabled, accessibilityLabel, accessibilityRole, accessibilityState, testID }: any) => (
       <button
         type="button"
         data-testid={testID}
         disabled={disabled}
         aria-label={accessibilityLabel}
+        role={accessibilityRole}
+        aria-checked={accessibilityState?.checked}
         aria-pressed={accessibilityState?.selected}
         aria-expanded={accessibilityState?.expanded}
         onClick={(event) => {
@@ -451,6 +453,164 @@ afterEach(async () => {
 });
 
 describe("PRO-629 Sessions Tab lifecycle UI", () => {
+  it("offers explicit selection, checkbox rows and bulk archive without opening sessions", async () => {
+    setupAppMock({ sessions: [makeSession("bulk-1"), makeSession("bulk-2")] });
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    expect((byTestId("bulk-archive-sessions") as HTMLButtonElement).disabled).toBe(true);
+    await clickTestId("session-row-bulk-1");
+    expect(byTestId("session-row-bulk-1")?.getAttribute("role")).toBe("checkbox");
+    expect(byTestId("session-row-bulk-1")?.getAttribute("aria-checked")).toBe("true");
+    expect(byTestId("selected-session-count")?.textContent).toBe("1 selected");
+    await clickTestId("session-row-bulk-1");
+    expect(byTestId("selected-session-count")?.textContent).toBe("0 selected");
+    await clickLabel("Select all shown");
+    expect(mocks.push).not.toHaveBeenCalled();
+    await clickTestId("bulk-archive-sessions");
+    expect(mocks.app.api.setSessionArchived.mock.calls).toEqual([["bulk-1", true], ["bulk-2", true]]);
+    expect(byTestId("bulk-session-result")?.textContent).toContain("Archived 2 sessions");
+    expect(byTestId("selected-session-count")?.textContent).toBe("0 selected");
+    expect(mocks.app.refreshSessions).toHaveBeenCalled();
+    await clickLabel("Done selecting sessions");
+    expect(byTestId("select-sessions")).not.toBeNull();
+  });
+
+  it("bulk restores archived sessions and leaves failures selected for retry", async () => {
+    setupAppMock({ archivedSessions: [makeSession("restore-1", { archived: true }), makeSession("restore-2", { archived: true })] });
+    mocks.app.api.setSessionArchived.mockResolvedValueOnce({ done: false, message: "Host refused" });
+    await render(<SessionsScreen />);
+    await clickTestId("filter-archived");
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-restore-sessions");
+    expect(mocks.app.api.setSessionArchived.mock.calls).toEqual([["restore-1", false], ["restore-2", false]]);
+    expect(byTestId("bulk-session-result")?.textContent).toContain("Restored 1 session. 1 failed.");
+    expect(byTestId("bulk-session-result")?.textContent).toContain("Host refused");
+    expect(byTestId("selected-session-count")?.textContent).toBe("1 selected");
+    await clickTestId("bulk-restore-sessions");
+    expect(mocks.app.api.setSessionArchived).toHaveBeenLastCalledWith("restore-1", false);
+    expect(byTestId("selected-session-count")?.textContent).toBe("0 selected");
+    await clickTestId("filter-all");
+    expect(byTestId("select-sessions")).not.toBeNull();
+    expect(byTestId("bulk-restore-sessions")).toBeNull();
+  });
+
+  it("reviews each selected delete with its own preflight and dirty confirmation", async () => {
+    setupAppMock({ sessions: [makeSession("delete-1"), makeSession("delete-2")] });
+    mocks.app.api.deleteSessionPreflight.mockImplementation(async (sessionId: string) => ({
+      ok: true, preflight: { sessionId, isWorktree: true, dirtyFiles: 1, unpushedCommits: 0, openPrUrl: null },
+    }));
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-delete-sessions");
+    expect(mocks.app.api.deleteSessionPreflight.mock.calls).toEqual([["delete-1"]]);
+    expect(mocks.app.api.deleteSession).not.toHaveBeenCalled();
+    expect((byTestId("confirm-delete-button") as HTMLButtonElement).disabled).toBe(true);
+    expect(byTestId("guarded-delete-modal")?.textContent).toContain("workspace, files and commits are kept");
+    await clickTestId("confirm-dirty-switch");
+    await clickTestId("confirm-delete-button");
+    expect(mocks.app.api.deleteSession).toHaveBeenCalledExactlyOnceWith("delete-1", { confirmDirty: true });
+    expect(mocks.app.api.deleteSessionPreflight.mock.calls).toEqual([["delete-1"], ["delete-2"]]);
+    expect((byTestId("confirm-delete-button") as HTMLButtonElement).disabled).toBe(true);
+    expect((byTestId("confirm-dirty-switch") as HTMLInputElement).checked).toBe(false);
+    await clickTestId("confirm-dirty-switch");
+    await clickTestId("confirm-delete-button");
+    expect(mocks.app.api.deleteSession).toHaveBeenLastCalledWith("delete-2", { confirmDirty: true });
+    expect(byTestId("guarded-delete-modal")).toBeNull();
+    expect(byTestId("bulk-session-result")?.textContent).toContain("Deleted 2 sessions");
+    expect(byTestId("selected-session-count")?.textContent).toBe("0 selected");
+  });
+
+  it("cancels bulk delete without deleting or preflighting remaining sessions", async () => {
+    setupAppMock({ sessions: [makeSession("cancel-1"), makeSession("cancel-2")] });
+    mocks.app.api.deleteSessionPreflight.mockImplementation(async (sessionId: string) => ({
+      ok: true, preflight: { sessionId, isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null },
+    }));
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-delete-sessions");
+    await clickLabel("Cancel");
+    expect(byTestId("guarded-delete-modal")).toBeNull();
+    expect(mocks.app.api.deleteSession).not.toHaveBeenCalled();
+    expect(mocks.app.api.deleteSessionPreflight).toHaveBeenCalledTimes(1);
+    expect(byTestId("selected-session-count")?.textContent).toBe("2 selected");
+  });
+
+  it("handles refused preflights and partial delete failures without automatic confirmation", async () => {
+    setupAppMock({ sessions: [makeSession("failure-1"), makeSession("failure-2"), makeSession("failure-3")] });
+    mocks.app.api.deleteSessionPreflight.mockImplementation(async (sessionId: string) => sessionId === "failure-1"
+      ? { ok: false, message: "Safety unavailable" }
+      : { ok: true, preflight: { sessionId, isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null } });
+    mocks.app.api.deleteSession.mockResolvedValueOnce({ done: false, message: "Session busy" });
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-delete-sessions");
+    expect((byTestId("confirm-delete-button") as HTMLButtonElement).disabled).toBe(true);
+    expect(byTestId("delete-preflight-error")?.textContent).toContain("Safety unavailable");
+    await clickLabel("Skip this session");
+    await clickTestId("confirm-delete-button");
+    expect(byTestId("guarded-delete-modal")?.textContent).toContain("Session busy");
+    await clickLabel("Skip this session");
+    expect(mocks.app.api.deleteSession).toHaveBeenCalledTimes(1);
+    await clickTestId("confirm-delete-button");
+    expect(mocks.app.api.deleteSession).toHaveBeenLastCalledWith("failure-3", { confirmDirty: false });
+    expect(byTestId("bulk-session-result")?.textContent).toContain("Deleted 1 session. Skipped 2.");
+    expect(byTestId("selected-session-count")?.textContent).toBe("2 selected");
+  });
+
+  it("clears selection and stops an in-flight batch when the active host changes", async () => {
+    setupAppMock({ sessions: [makeSession("same-id"), makeSession("second")] });
+    const oldApi = mocks.app.api;
+    let finish!: (result: unknown) => void;
+    oldApi.setSessionArchived.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-archive-sessions");
+    expect(oldApi.setSessionArchived).toHaveBeenCalledTimes(1);
+    setupAppMock({ sessions: [makeSession("same-id")] });
+    mocks.app.activeHost = { ...mocks.app.activeHost, id: "different-host" };
+    await render(<SessionsScreen />);
+    expect(byTestId("bulk-archive-sessions")).toBeNull();
+    await act(async () => { finish({ done: true, sessionId: "same-id", archived: true }); });
+    expect(oldApi.setSessionArchived).toHaveBeenCalledTimes(1);
+    expect(mocks.app.api.setSessionArchived).not.toHaveBeenCalled();
+    expect(byTestId("bulk-session-result")).toBeNull();
+  });
+
+  it("ignores a late safety check after cancellation and rejects a mismatched session check", async () => {
+    setupAppMock({ sessions: [makeSession("late")] });
+    let finish!: (result: unknown) => void;
+    mocks.app.api.deleteSessionPreflight.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-delete-sessions");
+    expect(byTestId("delete-preflight-loading")).not.toBeNull();
+    await clickLabel("Cancel");
+    await act(async () => { finish({ ok: true, preflight: { sessionId: "late", isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null } }); });
+    expect(byTestId("guarded-delete-modal")).toBeNull();
+    expect(mocks.app.api.deleteSession).not.toHaveBeenCalled();
+    mocks.app.api.deleteSessionPreflight.mockResolvedValueOnce({ ok: true, preflight: { sessionId: "wrong-session", isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null } });
+    await clickTestId("bulk-delete-sessions");
+    expect(byTestId("delete-preflight-error")?.textContent).toContain("another session");
+    expect((byTestId("confirm-delete-button") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("reports a refresh failure after applying bulk changes without retrying the mutation", async () => {
+    setupAppMock({ sessions: [makeSession("refresh-failure")] });
+    mocks.app.refreshSessions.mockRejectedValue(new Error("Offline"));
+    await render(<SessionsScreen />);
+    await clickTestId("select-sessions");
+    await clickLabel("Select all shown");
+    await clickTestId("bulk-archive-sessions");
+    expect(byTestId("bulk-session-result")?.textContent).toContain("Archived 1 session. Could not refresh");
+    expect(mocks.app.api.setSessionArchived).toHaveBeenCalledTimes(1);
+  });
+
   it("loads archived sessions, displays Archived filter & Restore button, and supports undo toast", async () => {
     const active = makeSession("s-active", { title: "Mobile Parity Phase 1", manualStatus: "in_review" });
     const archived = makeSession("s-arch", { title: "Legacy Relay Cleanup", archived: true, manualStatus: "done" });
@@ -613,6 +773,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(byTestId("filter-archived")).not.toBeNull();
     // Viewer sees NO merged cleanup banner
     expect(byTestId("merged-cleanup-banner")).toBeNull();
+    expect(byTestId("select-sessions")).toBeNull();
     // Long press does NOT open lifecycle write sheet
     await longPressTestId("session-row-s-v1");
     expect(byTestId("session-lifecycle-sheet")).toBeNull();
@@ -626,6 +787,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     setupAppMock({ sessions: [active, active2], sessionLifecycle: false, canDrive: true });
     await render(<SessionsScreen key="older-host" />);
     expect(byTestId("filter-archived")).toBeNull();
+    expect(byTestId("select-sessions")).toBeNull();
     expect(byTestId("live-status-filter-idle")).not.toBeNull();
     expect(byTestId("merged-cleanup-banner")).toBeNull();
   });

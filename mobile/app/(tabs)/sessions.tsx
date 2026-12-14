@@ -20,6 +20,7 @@ import {
   type SessionListFilter,
 } from "@mobile/data/session-list";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
+import { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { pinnedCloudRows } from "@mobile/cloud/pins";
 import { useApp, type DashboardMode } from "@mobile/state/AppProvider";
@@ -47,6 +48,7 @@ import { requestPairing } from "@mobile/state/pairing-request";
 import type { PairedMachine } from "@mobile/state/machines";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { SessionListRow } from "@mobile/ui/SessionListRow";
+import { SessionBulkActions } from "@mobile/ui/SessionBulkActions";
 import { CloudWorkspaceRow } from "@mobile/ui/CloudWorkspaceRow";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { GuardedDeleteModal } from "@mobile/ui/lifecycle/GuardedDeleteModal";
@@ -188,7 +190,7 @@ function SessionsScreen() {
   }, [app.refreshSessions, refreshArchived]);
 
   const lifecycle = useSessionLifecycle(lifecycleApi, {
-    onChanged: () => { void refreshAll(); },
+    onChanged: () => { void refreshAll().catch(() => undefined); },
   });
 
   // Probe PRO-636 Issues Pipeline & PRO-637 Multi-Machine Transfer capabilities safely.
@@ -326,6 +328,13 @@ function SessionsScreen() {
     return withPinnedCloud(base, cloudRows, activeFilter, querying);
   }, [activeFilter, activeLiveStatus, cloudRows, groupBy, querying, rows]);
   const mergedCandidates = useMemo(() => mergedCleanupCandidates(rows), [rows]);
+  const selectableRows = useMemo(() => sections.flatMap((section) => section.data.filter((row): row is ChatRow => !isCloudRow(row))), [sections]);
+  const bulkEnabled = connected && !isUnified && lifecycle.canMutate && !lifecycle.checking;
+  const selection = useSessionLifecycleSelection({
+    api: lifecycleApi, hostId: activeHostId,
+    viewKey: JSON.stringify([dashboardMode, activeFilter, activeLiveStatus, groupBy, query]),
+    enabled: bulkEnabled, rows: selectableRows, lifecycle, refresh: refreshAll,
+  });
 
   // Re-open banner if a fresh set of merged candidates appears after host switch.
   useEffect(() => {
@@ -776,6 +785,11 @@ function SessionsScreen() {
           {newSessionInBar() ? null : <GlassIconButton label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} />}
           {!isUnified && host ? <GlassIconButton label="Machine options" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
         </View>
+        {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} />
+          : isUnified && menu.machines.paired.length > 0 ? (
+            <Button testID="bulk-choose-machine" label="Choose a computer to select sessions" size="small"
+              kind="secondary" onPress={() => setSwitching(true)} />
+          ) : null}
         {searching ? (
           <View style={[styles.search, { backgroundColor: palette.raised, borderColor: palette.border }]}>
             <Search size={16} color={palette.muted} />
@@ -947,7 +961,7 @@ function SessionsScreen() {
     />
   ) : null;
 
-  const listHeader = showMergedBanner ? (
+  const listHeader = showMergedBanner && !selection.selecting ? (
     <MergedCleanupBanner
       count={mergedCandidates.length}
       busy={archivingMerged}
@@ -1065,6 +1079,9 @@ function SessionsScreen() {
                   first={index === 0}
                   last={index === section.data.length - 1}
                   inPinned={section.key === PINNED_SECTION}
+                  selected={selection.selecting ? selection.isSelected(item.session.id) : undefined}
+                  selectionDisabled={selection.busy}
+                  onToggleSelection={() => selection.toggle(item.session.id)}
                   actions={rowActionsFor(item)}
                   onLongPressSheet={lifecycle.canMutate ? () => setSheetRow(item) : undefined}
                   onRestore={lifecycle.canMutate && item.archived ? () => { void handleArchiveToggle(item, false); } : undefined}

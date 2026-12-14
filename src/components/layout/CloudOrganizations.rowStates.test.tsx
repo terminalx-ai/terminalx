@@ -151,6 +151,18 @@ afterEach(async () => {
 const online = (activeTurns: number, pendingApprovals = 0) => ({ runtimeActivity: { online: true, reportedAt: Date.now(), activeTurns, pendingApprovals } });
 
 describe("row states from the server's list", () => {
+  it("shows noncloud memberships without workspaces or Phase 2 readiness and keeps settings reachable", () => {
+    mocks.status.organizations = [{ id: "no-cloud", name: "Community", role: "member" }];
+    mount();
+    expect(screen.getByTestId("cloud-org-list").getAttribute("data-org")).toBe("no-cloud");
+    expect(screen.getByTestId("organization-no-cloud").textContent).toBe("Cloud off");
+    expect(screen.getByTestId("organization-no-cloud").title).toContain("not enabled");
+    expect(screen.getByRole("button", { name: "Settings for Community" })).toBeTruthy();
+    expect(screen.queryByTestId("cloud-add-project")).toBeNull();
+    expect(screen.queryByTestId("cloud-org-loading")).toBeNull();
+    expectNoAttachOrResume();
+  });
+
   it("a session of a workspace this desktop is not attached to shows Working while the list says a turn runs, as the Dashboard does", async () => {
     await load([item("second", { repositories: [acmeApi], ...online(1) })], { second: { sessions: [session("s1", "Echo hello")], capabilities: ["session/1", "session/2"] } });
     mount();

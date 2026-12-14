@@ -4,7 +4,8 @@
 //! feature) and headless `terminalx-serve` (`--no-default-features --workspace`):
 //! - Persistent + in-memory shared message board under `$TERMINALX_HOME/swarms/<swarm-id>/`
 //!   with crash-safe atomic writes (`temp + sync_all + rename`) for `plan.json`,
-//!   `checkpoint.json`, `members.json`, `board.jsonl`, `overview.json`, and `host.json`.
+//!   `checkpoint.json`, `members.json`, `overview.json`, and `host.json`, and a
+//!   synced append-only `board.jsonl` log.
 //! - AntiMatter V2 parity member cursor & model state (`desired_model` / `applied_model`,
 //!   `wake_mode`, `wait_since`, `last_read_seq`, `last_nudged_seq`, `last_park_blocked_seq`,
 //!   `desired_state` / `phase`, channel subscriptions, and session/tab bindings).
@@ -18,7 +19,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -469,6 +470,10 @@ pub struct SwarmCheckpoint {
     pub swarm_id: String,
     #[serde(default)]
     pub roster: Vec<SwarmMember>,
+    /// Last log record reflected in the cursors and wake queue. Original v1
+    /// checkpoints carried the entire prefix in `messages` instead.
+    #[serde(default)]
+    pub board_head: u64,
     #[serde(default)]
     pub messages: Vec<SwarmBoardMessage>,
     #[serde(default)]
@@ -493,6 +498,8 @@ pub struct SwarmCheckpoint {
 pub struct RestoredState {
     pub swarm_id: String,
     pub roster: Vec<SwarmMember>,
+    #[serde(default)]
+    pub board_head: u64,
     pub messages: Vec<SwarmBoardMessage>,
     pub pending: BTreeMap<String, u64>,
     pub next_lease: u64,
@@ -987,6 +994,7 @@ pub fn restore_checkpoint(bytes: &[u8]) -> Result<(RestoredState, Vec<SwarmWake>
     let restored = RestoredState {
         swarm_id: checkpoint.swarm_id,
         roster: checkpoint.roster,
+        board_head: checkpoint.board_head.max(messages.last().map_or(0, |m| m.seq)),
         messages,
         pending,
         next_lease,
@@ -1007,6 +1015,8 @@ pub fn restore_checkpoint(bytes: &[u8]) -> Result<(RestoredState, Vec<SwarmWake>
 pub struct SwarmInstance {
     pub plan: SwarmPlan,
     pub messages: Vec<SwarmBoardMessage>,
+    /// Reject an append from a stale runtime rather than duplicating a sequence.
+    board_bytes: u64,
     pub dir: PathBuf,
     pub overview: Option<PublishedSwarmOverview>,
     pub host_stats: SwarmHostStats,
@@ -1053,6 +1063,7 @@ impl SwarmInstance {
         Self {
             plan,
             messages,
+            board_bytes: 0,
             dir,
             overview: None,
             host_stats: SwarmHostStats::default(),
@@ -1108,6 +1119,10 @@ impl SwarmInstance {
         self.messages.last().map_or(0, |m| m.seq)
     }
 
+    fn messages_after(&self, since: u64) -> &[SwarmBoardMessage] {
+        &self.messages[self.messages.partition_point(|m| m.seq <= since)..]
+    }
+
     /// Build the explicit member -> subscribed channels map for checkpoints.
     pub fn subscriptions_map(&self) -> BTreeMap<String, Vec<String>> {
         let mut map = BTreeMap::new();
@@ -1119,8 +1134,12 @@ impl SwarmInstance {
         map
     }
 
-    /// Build a serializable version-1 [`SwarmCheckpoint`].
+    /// Build a self-contained checkpoint for callers without the board log.
     pub fn build_checkpoint(&self) -> SwarmCheckpoint {
+        self.checkpoint(self.messages.clone())
+    }
+
+    fn checkpoint(&self, messages: Vec<SwarmBoardMessage>) -> SwarmCheckpoint {
         let mut active: Vec<String> = self.active_channels.iter().cloned().collect();
         active.sort();
         let mut archived: Vec<String> = self.archived_channels.iter().cloned().collect();
@@ -1129,7 +1148,8 @@ impl SwarmInstance {
             version: SWARM_CHECKPOINT_VERSION,
             swarm_id: self.plan.swarm_id.clone(),
             roster: self.plan.members.clone(),
-            messages: self.messages.clone(),
+            board_head: self.head_seq(),
+            messages,
             pending: self.pending.clone(),
             leased: self.leased.clone(),
             next_lease: self.next_lease,
@@ -1259,11 +1279,11 @@ impl SwarmInstance {
             return;
         }
         let max_match = self
-            .messages
+            .messages_after(member.wait_since)
             .iter()
-            .filter(|msg| concerned_by(member, msg, &self.active_channels))
-            .map(|msg| msg.seq)
-            .max();
+            .rev()
+            .find(|msg| concerned_by(member, msg, &self.active_channels))
+            .map(|msg| msg.seq);
         match max_match {
             Some(through) => {
                 self.pending.insert(handle.to_string(), through);
@@ -1286,7 +1306,8 @@ impl SwarmInstance {
 
     fn persist_checkpoint(&self) -> Result<()> {
         crate::store::ensure_dir(self.dir.clone())?;
-        let checkpoint = self.build_checkpoint();
+        // The synced JSONL prefix is already durable, even on cursor-only writes.
+        let checkpoint = self.checkpoint(Vec::new());
         crate::store::write_json(&self.checkpoint_path(), &checkpoint)
     }
 
@@ -1303,7 +1324,8 @@ impl SwarmInstance {
         crate::store::write_json(&self.host_path(), &self.host_stats)
     }
 
-    fn persist_board_atomic(&self) -> Result<()> {
+    // Only for creation and recovery of legacy or interrupted logs.
+    fn persist_board_atomic(&mut self) -> Result<()> {
         crate::store::ensure_dir(self.dir.clone())?;
         let mut buf = Vec::new();
         for message in &self.messages {
@@ -1311,7 +1333,65 @@ impl SwarmInstance {
             buf.extend_from_slice(line.as_bytes());
             buf.push(b'\n');
         }
-        crate::store::write_atomic(&self.board_path(), &buf)
+        crate::store::write_atomic(&self.board_path(), &buf)?;
+        self.board_bytes = buf.len() as u64;
+        Ok(())
+    }
+
+    fn append_message(&mut self, message: &SwarmBoardMessage) -> Result<()> {
+        let path = self.board_path();
+        let mut line = serde_json::to_vec(message)?;
+        line.push(b'\n');
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            let file = fs::OpenOptions::new().write(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                bail!("invalid swarm board file {}", path.display());
+            }
+            file
+        };
+        #[cfg(windows)]
+        let mut file = crate::win::fs::open_plain(&path, true, true)?;
+        if file.seek(SeekFrom::End(0))? != self.board_bytes {
+            bail!("swarm board changed on disk, reload before posting");
+        }
+        if let Err(error) = file.write_all(&line).and_then(|()| file.sync_all()) {
+            // A short write must never merge with the next JSONL record.
+            file.set_len(self.board_bytes)?;
+            file.sync_all()?;
+            return Err(error.into());
+        }
+        self.board_bytes += line.len() as u64;
+        Ok(())
+    }
+
+    /// Apply either a new post or a durable record beyond the last checkpoint.
+    fn apply_message(&mut self, message: SwarmBoardMessage) {
+        if let Some(ch) = &message.channel {
+            if !self.archived_channels.contains(ch) {
+                self.active_channels.insert(ch.clone());
+            }
+        }
+        let seq = message.seq;
+        for member in &mut self.plan.members {
+            if member.name == message.sender {
+                member.last_post_seq = seq;
+                member.last_read_seq = member.last_read_seq.max(seq);
+                member.wait_since = member.wait_since.max(seq);
+                member.last_active_at = Some(message.created_at.clone());
+                if self.pending.get(&member.name).is_some_and(|&through| through <= member.wait_since) {
+                    self.pending.remove(&member.name);
+                }
+            } else if concerned_by(member, &message, &self.active_channels) {
+                let through = self.pending.entry(member.name.clone()).or_default();
+                *through = (*through).max(seq);
+            }
+        }
+        self.plan.updated_at.clone_from(&message.created_at);
+        self.messages.push(message);
     }
 
     fn persist_state_files(&self) -> Result<()> {
@@ -1558,8 +1638,8 @@ impl SwarmManager {
         if !instance.coordinator_model().is_empty() {
             instance.host_stats.model = Some(instance.coordinator_model());
         }
-        instance.persist_state_files()?;
         instance.persist_board_atomic()?;
+        instance.persist_state_files()?;
         instance.persist_host_stats()?;
 
         let snapshot = instance.snapshot();
@@ -2138,12 +2218,6 @@ impl SwarmManager {
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
 
-            if let Some(ref ch) = channel {
-                if !inst.archived_channels.contains(ch) {
-                    inst.active_channels.insert(ch.clone());
-                }
-            }
-
             let message = SwarmBoardMessage {
                 seq: next_seq,
                 sender: sender.clone(),
@@ -2158,40 +2232,11 @@ impl SwarmManager {
                 is_control: options.is_control,
             };
 
-            inst.messages.push(message.clone());
-
-            // Author fast-forward: members never wake on their own posts.
-            if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == sender) {
-                member.last_post_seq = next_seq;
-                member.last_read_seq = member.last_read_seq.max(next_seq);
-                member.wait_since = member.wait_since.max(next_seq);
-                member.last_active_at = Some(now.clone());
-                if let Some(&through) = inst.pending.get(&sender) {
-                    if through <= member.wait_since {
-                        inst.pending.remove(&sender);
-                    }
-                }
-            }
-
-            // Enqueue coalesced wakes for every concerned parked member.
-            let active_channels = inst.active_channels.clone();
-            let concerned_names: Vec<String> = inst
-                .plan
-                .members
-                .iter()
-                .filter(|m| concerned_by(m, &message, &active_channels))
-                .map(|m| m.name.clone())
-                .collect();
-            for name in concerned_names {
-                inst.pending
-                    .entry(name)
-                    .and_modify(|through| *through = (*through).max(next_seq))
-                    .or_insert(next_seq);
-            }
-
-            inst.plan.updated_at = now;
-            inst.persist_board_atomic()?;
-            inst.persist_state_files()?;
+            crate::store::transaction::run(&inst.dir.join("board.lock"), Duration::from_secs(2), || {
+                inst.append_message(&message)?;
+                inst.apply_message(message.clone());
+                inst.persist_state_files()
+            })?;
 
             (message, inst.tx.clone())
         };
@@ -2233,7 +2278,7 @@ impl SwarmManager {
         }
 
         let after = since.unwrap_or(0);
-        let iter = inst.messages.iter().filter(|m| m.seq > after).cloned();
+        let iter = inst.messages_after(after).iter().cloned();
         let messages = match limit {
             Some(max) => iter.take(max).collect(),
             None => iter.collect(),
@@ -2267,11 +2312,9 @@ impl SwarmManager {
             .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
 
         let visible_iter = inst
-            .messages
+            .messages_after(since)
             .iter()
-            .filter(|m| {
-                m.seq > since && member_sees_message(&inst.plan.members[member_idx], m, &active_channels)
-            })
+            .filter(|m| member_sees_message(&inst.plan.members[member_idx], m, &active_channels))
             .cloned();
         let messages: Vec<SwarmBoardMessage> = match limit {
             Some(max) => visible_iter.take(max).collect(),
@@ -3064,17 +3107,12 @@ impl SwarmManager {
                 .get(swarm_id)
                 .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
             let rx = inst.subscribe();
-            let unread: Vec<SwarmBoardMessage> = inst
-                .messages
-                .iter()
-                .filter(|m| m.seq > since)
-                .cloned()
-                .collect();
+            let unread = inst.messages_after(since);
             if unread
                 .iter()
                 .any(|m| message_matches_waiter(m, &member, mentions_only))
             {
-                return Ok(unread);
+                return Ok(unread.to_vec());
             }
             rx
         };
@@ -3332,56 +3370,62 @@ impl SwarmManager {
 // Disk Replay & Git Worktree Helpers
 // ---------------------------------------------------------------------------
 
-fn load_board_jsonl(board_path: &Path) -> Result<Vec<SwarmBoardMessage>> {
+/// A killed writer can leave half a record, including half a UTF-8 code point.
+/// Never allow the next append to run into that tail.
+fn load_board_jsonl(path: &Path) -> Result<(Vec<SwarmBoardMessage>, bool)> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
+        Err(e) => return Err(e.into()),
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
     let mut messages = Vec::new();
-    if board_path.exists() {
-        let file = fs::File::open(board_path)
-            .with_context(|| format!("open {}", board_path.display()))?;
-        let reader = BufReader::new(file);
-        for (idx, line) in reader.lines().enumerate() {
-            let line = line?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<SwarmBoardMessage>(trimmed) {
+    let mut repair = false;
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        repair = !line.ends_with(b"\n");
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice::<SwarmBoardMessage>(&line) {
                 Ok(msg) => messages.push(msg),
-                Err(error) => {
-                    log::warn!(
-                        "ignoring malformed JSONL line {} in {}: {error}",
-                        idx + 1,
-                        board_path.display()
-                    );
-                }
+                Err(error) => log::warn!("ignoring invalid board record in {}: {error}", path.display()),
             }
         }
+        line.clear();
     }
     messages.sort_by_key(|m| m.seq);
-    Ok(messages)
+    Ok((messages, repair))
 }
 
 fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
+    crate::store::transaction::run(&dir.join("board.lock"), Duration::from_secs(2), || {
+        load_swarm_locked(dir)
+    })
+}
+
+fn load_swarm_locked(dir: &Path) -> Result<SwarmInstance> {
     let plan_path = dir.join("plan.json");
     let mut plan: SwarmPlan = crate::store::read_json(&plan_path)?
         .ok_or_else(|| anyhow!("missing or empty {}", plan_path.display()))?;
 
     let checkpoint_path = dir.join("checkpoint.json");
+    let board_path = dir.join("board.jsonl");
+    let (mut messages, mut repair) = load_board_jsonl(&board_path)?;
     let mut instance = if checkpoint_path.exists() {
         let bytes = fs::read(&checkpoint_path)
             .with_context(|| format!("read {}", checkpoint_path.display()))?;
         let (restored, uncertain) = restore_checkpoint(&bytes)?;
         plan.members = restored.roster;
-        let mut messages = restored.messages;
-        // Reconcile any messages present in board.jsonl with higher seq than checkpoint.
-        let disk_messages = load_board_jsonl(&dir.join("board.jsonl"))?;
-        if disk_messages.last().map_or(0, |m| m.seq) > messages.last().map_or(0, |m| m.seq) {
-            let max_cp = messages.last().map_or(0, |m| m.seq);
-            for msg in disk_messages {
-                if msg.seq > max_cp {
-                    messages.push(msg);
-                }
-            }
-            messages.sort_by_key(|m| m.seq);
+        let head = restored.board_head;
+        let split = messages.partition_point(|m| m.seq <= head);
+        let tail = messages.split_off(split);
+        // A legacy checkpoint may be the only copy of a missing log prefix.
+        // Restore that prefix durably before the first compact checkpoint.
+        if !restored.messages.is_empty() && restored.messages != messages {
+            messages = restored.messages;
+            repair = true;
+        }
+        if messages.last().map_or(0, |m| m.seq) != head {
+            bail!("board history missing through sequence {head} in {}", dir.display());
         }
         let mut inst = SwarmInstance::new(plan, messages, dir.to_path_buf());
         inst.pending = restored.pending;
@@ -3389,6 +3433,11 @@ fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
         inst.active_channels = restored.active_channels;
         inst.archived_channels = restored.archived_channels;
         inst.uncertain_deliveries = uncertain;
+        // Replay only posts durable before a crash but absent from the checkpoint.
+        // Replaying older records could re-enqueue already delivered wakes.
+        for msg in tail {
+            inst.apply_message(msg);
+        }
         inst
     } else {
         // Legacy directory fallback: members.json (if present) or plan.members + board.jsonl.
@@ -3399,7 +3448,6 @@ fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
         for member in &mut plan.members {
             member.normalize_after_load();
         }
-        let messages = load_board_jsonl(&dir.join("board.jsonl"))?;
         let mut inst = SwarmInstance::new(plan, messages, dir.to_path_buf());
         for m in &inst.plan.members {
             if let Some(ref chs) = m.channels {
@@ -3422,6 +3470,11 @@ fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
         inst
     };
 
+    if repair {
+        instance.persist_board_atomic()?;
+    } else {
+        instance.board_bytes = fs::metadata(&board_path)?.len();
+    }
     if let Some(overview) = crate::store::read_json::<PublishedSwarmOverview>(&dir.join("overview.json"))? {
         instance.overview = Some(overview);
     }
@@ -5021,6 +5074,73 @@ mod tests {
             .unwrap();
         assert_eq!(killed.state, SwarmMemberState::Killed);
         assert!(!killed.is_live());
+    }
+
+    #[test]
+    fn posts_append_once_and_cursor_writes_keep_checkpoints_small() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("append", "test", "").unwrap().swarm_id;
+        let dir = tmp.path().join(&id);
+        let path = dir.join("board.jsonl");
+        let held = fs::File::open(&path).unwrap();
+        let text = "a".repeat(16 * 1024);
+        for _ in 0..8 {
+            mgr.post_message(&id, "bob", &text).unwrap();
+        }
+        let size = held.metadata().unwrap().len();
+        assert!(size > 8 * 16 * 1024, "the original log should grow in place");
+        let read = mgr.read_for_member(&id, "coordinator", 7, None).unwrap();
+        assert_eq!(read.messages.len(), 1);
+        assert_eq!(read.messages[0].seq, 8);
+        assert_eq!(fs::metadata(&path).unwrap().len(), size);
+        let bytes = fs::read(dir.join("checkpoint.json")).unwrap();
+        assert!(bytes.len() < text.len());
+        let cp: SwarmCheckpoint = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(cp.board_head, 8);
+        assert!(cp.messages.is_empty());
+        let loaded = load_swarm_from_dir(&dir).unwrap();
+        assert_eq!(loaded.messages.len(), 8);
+        assert_eq!(loaded.plan.members[0].last_read_seq, 8);
+    }
+
+    #[test]
+    fn replay_recovers_synced_post_and_discards_incomplete_utf8_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("crash", "test", "").unwrap().swarm_id;
+        let dir = tmp.path().join(&id);
+        mgr.park(&id, "coordinator", 0, SwarmWakeMode::Mentions).unwrap();
+        let cp = fs::read(dir.join("checkpoint.json")).unwrap();
+        let post = mgr.post_message(&id, "alice", "@coordinator hello").unwrap();
+        fs::write(dir.join("checkpoint.json"), cp).unwrap();
+        fs::OpenOptions::new().append(true).open(dir.join("board.jsonl")).unwrap()
+            .write_all(b"{\"text\":\"\xf0\x9f").unwrap();
+        let recovered = SwarmManager::with_root(tmp.path().into()).unwrap();
+        assert_eq!(recovered.take_wake_if(&id, |_| true).unwrap().through, 1);
+        let next = recovered.post_message(&id, "alice", "next").unwrap();
+        let loaded = load_swarm_from_dir(&dir).unwrap();
+        assert_eq!(loaded.messages, vec![post, next]);
+        assert_eq!(loaded.uncertain_deliveries.len(), 1);
+        assert!(loaded.pending.is_empty());
+        assert!(mgr.post_message(&id, "alice", "stale writer").is_err());
+        assert_eq!(mgr.read_board(&id, None, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_checkpoint_only_history_survives_compact_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("legacy", "test", "").unwrap().swarm_id;
+        let dir = tmp.path().join(&id);
+        let first = mgr.post_message(&id, "coordinator", "first").unwrap();
+        let mut old = serde_json::to_value(load_swarm_from_dir(&dir).unwrap().build_checkpoint()).unwrap();
+        old.as_object_mut().unwrap().remove("boardHead");
+        crate::store::write_json(&dir.join("checkpoint.json"), &old).unwrap();
+        fs::remove_file(dir.join("board.jsonl")).unwrap();
+        let reopened = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let second = reopened.post_message(&id, "coordinator", "second").unwrap();
+        assert_eq!(load_swarm_from_dir(&dir).unwrap().messages, vec![first, second]);
     }
 
     #[test]

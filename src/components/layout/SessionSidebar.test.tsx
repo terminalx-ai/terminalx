@@ -554,6 +554,21 @@ describe("the conversation list", () => {
     expect(within(web).queryByRole("button", { name: "View all" })).toBeNull();
   });
 
+  it("lets the reader select individual tabbed sessions on the same branch", async () => {
+    prefs.setPrefs({ branchSessions: "tabs", tabStrip: true });
+    const now = new Date().toISOString();
+    await boot([session("m1", "/repos/web", now), session("m2", "/repos/web", now), session("m3", "/repos/web", now)]);
+    mount();
+    const web = screen.getByRole("group", { name: "web" });
+    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+    fireEvent.click(within(web).getByRole("checkbox", { name: "Select Talk m2" }));
+    fireEvent.click(within(web).getByRole("checkbox", { name: "Select Talk m3" }));
+    expect([...selection.getPickedSessions()].sort()).toEqual(["m2", "m3"]);
+    fireEvent.click(within(screen.getByTestId("sidebar-bulk-bar")).getByRole("button", { name: "Done" }));
+    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
+  });
+
   it("keeps a branch to one row, for whichever of its sessions is open, when its sessions are tabs in the tab bar", async () => {
     prefs.setPrefs({ branchSessions: "tabs" });
     const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
@@ -1129,7 +1144,7 @@ describe("the archive (#718)", () => {
     expect(row("a").getAttribute("aria-pressed")).toBe("true");
     expect(row("b").getAttribute("aria-pressed")).toBe("false");
     const bar = screen.getByRole("toolbar", { name: "2 conversations selected" });
-    expect(within(bar).getByRole("button", { name: /Unarchive/ }).hasAttribute("disabled")).toBe(true);
+    expect(within(bar).getByRole("button", { name: /Restore/ }).hasAttribute("disabled")).toBe(true);
 
     await act(async () => { fireEvent.click(within(bar).getByRole("button", { name: /^Archive/ })); });
     expect(archiveCalls()).toEqual([{ sessionIds: ["a", "c"], archived: true }]);
@@ -1143,7 +1158,7 @@ describe("the archive (#718)", () => {
     act(() => { fireEvent.click(row("c"), { shiftKey: true }); });
     const archivedBar = screen.getByRole("toolbar", { name: "2 conversations selected" });
     expect(within(archivedBar).getByRole("button", { name: /^Archive/ }).hasAttribute("disabled")).toBe(true);
-    await act(async () => { fireEvent.click(within(archivedBar).getByRole("button", { name: /Unarchive/ })); });
+    await act(async () => { fireEvent.click(within(archivedBar).getByRole("button", { name: /Restore/ })); });
     expect(archiveCalls().at(-1)).toEqual({ sessionIds: ["a", "c"], archived: false });
 
     // Unarchiving the last archived sessions automatically returns to the active view.
@@ -1401,10 +1416,10 @@ describe("row extras and unread reminders (PRO-179)", () => {
     row.tabs[0].status = "waiting";
     const base = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === "set_tab_unread") {
-        const { sessionId, tabId, unread } = args as { sessionId: string; tabId: string; unread: boolean };
-        sessions = sessions.map((entry) => entry.id !== sessionId ? entry : { ...entry, tabs: entry.tabs.map((tab) => tab.id !== tabId ? tab : { ...tab, markedUnread: unread }) });
-        return;
+      if (command === "set_tabs_unread") {
+        const { tabs, unread } = args as { tabs: { sessionId: string; tabId: string }[]; unread: boolean };
+        sessions = sessions.map((entry) => ({ ...entry, tabs: entry.tabs.map((tab) => tabs.some((target) => target.sessionId === entry.id && target.tabId === tab.id) ? { ...tab, markedUnread: unread } : tab) }));
+        return sessions.filter((entry) => tabs.some((target) => target.sessionId === entry.id));
       }
       return base(command, args);
     });
@@ -1414,10 +1429,10 @@ describe("row extras and unread reminders (PRO-179)", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Menu for Talk reminder" }), { key: "ArrowDown" });
     const menu = await screen.findByRole("menu");
     fireEvent.keyDown(menu, { key: "r", metaKey: true });
-    expect(mocks.invoke.mock.calls.some(([command]) => command === "set_tab_unread")).toBe(false);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "set_tabs_unread")).toBe(false);
     fireEvent.keyDown(menu, { key: "r" });
     await screen.findByRole("menuitem", { name: "Mark Read" });
-    expect(mocks.invoke).toHaveBeenCalledWith("set_tab_unread", { sessionId: "reminder", tabId: "reminder-tab", unread: true });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_tabs_unread", { tabs: [{ sessionId: "reminder", tabId: "reminder-tab" }], unread: true });
     expect(store.getSessionStore().sessions[0].tabs[0]).toMatchObject({ markedUnread: true, status: "waiting" });
     fireEvent.keyDown(menu, { key: "r" });
     await screen.findByRole("menuitem", { name: "Mark Unread" });
@@ -1963,13 +1978,11 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     const unreadState = new Map<string, boolean>([["u1", true], ["u2", true]]);
     const base = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === "set_tab_unread") {
-        const { sessionId, unread } = args as { sessionId: string; tabId: string; unread: boolean };
-        unreadState.set(sessionId, unread);
-        sessions = sessions.map((entry) =>
-          entry.id !== sessionId ? entry : { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, markedUnread: unread })) },
-        );
-        return;
+      if (command === "set_tabs_unread") {
+        const { tabs, unread } = args as { tabs: { sessionId: string; tabId: string }[]; unread: boolean };
+        for (const { sessionId } of tabs) unreadState.set(sessionId, unread);
+        sessions = sessions.map((entry) => ({ ...entry, tabs: entry.tabs.map((tab) => tabs.some((target) => target.sessionId === entry.id && target.tabId === tab.id) ? { ...tab, markedUnread: unread } : tab) }));
+        return sessions.filter((entry) => tabs.some((target) => target.sessionId === entry.id));
       }
       return base(command, args);
     });
@@ -1991,6 +2004,7 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     expect(toast.textContent).toContain("Marked 2 conversations as read");
     expect(unreadState.get("u1")).toBe(false);
     expect(unreadState.get("u2")).toBe(false);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_tabs_unread")).toEqual([["set_tabs_unread", { tabs: [{ sessionId: "u1", tabId: "u1-tab" }, { sessionId: "u2", tabId: "u2-tab" }], unread: false }]]);
 
     await act(async () => {
       fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
@@ -1998,6 +2012,7 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     await waitFor(() => expect(screen.queryByTestId("mark-all-read-toast")).toBeNull());
     expect(unreadState.get("u1")).toBe(true);
     expect(unreadState.get("u2")).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_tabs_unread")).toHaveLength(2);
   });
 
   it("shows worktree subtitles, PR decorations, per-project Show N More, and Meta quick-jump badges", async () => {
@@ -2224,4 +2239,168 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     expect(passesSidebarViewFilters(botChat, filterPrefs, null)).toBe(true);
     expect(passesSidebarViewFilters(botStarted, filterPrefs, null)).toBe(true);
   });
+});
+
+// Exercise the shipped rail, shared row checkboxes and confirmations in each desktop layout.
+describe.each(["simple", "list", "status"] as const)("explicit bulk session selection in %s", (sidebarLayout) => {
+  beforeEach(async () => {
+    selection.clearPicked();
+    store.setShowArchived(false);
+    prefs.setPrefs({ sidebarLayout, sidebarSections: {}, sidebarProject: null, sidebarEnvironment: "local", sidebarLastActivity: "any", sidebarShowAutomations: true, sidebarShowPlugins: true, sidebarGroupBy: sidebarLayout === "simple" ? "project" : sidebarLayout === "status" ? "status" : "none" });
+    (await import("@/lib/sidebarFilter")).setSidebarFilter("all");
+    const dialog = await import("@/lib/confirm");
+    vi.mocked(dialog.confirmInApp).mockReset().mockResolvedValue(true);
+    vi.mocked(dialog.chooseInApp).mockReset();
+  });
+  const now = () => new Date().toISOString();
+  const start = () => fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  const bar = () => screen.getByTestId("sidebar-bulk-bar");
+  const all = () => fireEvent.click(within(bar()).getByRole("button", { name: "Select all shown" }));
+  const deletes = () => mocks.invoke.mock.calls.filter(([command]) => command === "delete_session").map(([, args]) => (args as { sessionId: string }).sessionId);
+
+  it("offers checkboxes without modifier keys, archives selected rows, then selects and restores archived rows", async () => {
+    await boot([session("a", chatsPath, now()), session("b", chatsPath, now()), session("old", chatsPath, now(), { archived: true })]);
+    mount();
+    start();
+    expect(bar().textContent).toContain("0 conversations selected");
+    expect(within(bar()).getByRole("button", { name: /^Archive$/ }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Talk a" }));
+    expect(store.getSessions().selectedSessionId).toBeNull();
+    expect((screen.getByRole("checkbox", { name: "Select Talk a" }) as HTMLInputElement).checked).toBe(true);
+    all();
+    expect(selection.getPickedSessions().slice().sort()).toEqual(["a", "b"]);
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: "Archive" })));
+    expect(mocks.invoke).toHaveBeenCalledWith("set_sessions_archived", { sessionIds: ["a", "b"], archived: true });
+    expect(screen.queryByTestId("sidebar-bulk-bar")).toBeNull();
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    start();
+    all();
+    expect(selection.getPickedSessions().slice().sort()).toEqual(["a", "b", "old"]);
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: "Restore" })));
+    expect(mocks.invoke).toHaveBeenCalledWith("set_sessions_archived", { sessionIds: ["a", "b", "old"], archived: false });
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    expect(screen.getByRole("button", { name: "Select sessions" })).toBeTruthy();
+  });
+
+  it("drops hidden active and archived-search choices before any bulk action", async () => {
+    await boot([session("live", chatsPath, now()), session("old-a", chatsPath, now(), { archived: true }), session("old-b", chatsPath, now(), { archived: true })]);
+    mount();
+    start();
+    all();
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    await waitFor(() => expect(selection.getPickedSessions()).toEqual([]));
+    all();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter archived sessions" }), { target: { value: "old-a" } });
+    await waitFor(() => expect(selection.getPickedSessions()).toEqual(["old-a"]));
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: /Delete/ })));
+    expect(deletes()).toEqual(["old-a"]);
+  });
+
+  it("retains failed deletions for retry and never offers workspace deletion even with one selected", async () => {
+    await boot([session("a", chatsPath, now()), session("b", "/repos/web", now(), { branch: "feature", worktreeName: "feature", cwd: "/repos/web/.raccoon/worktrees/feature" })]);
+    let fails = true;
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "delete_session" && (args as { sessionId: string }).sessionId === "b" && fails) throw new Error("runtime busy");
+      return base(command, args);
+    });
+    mount();
+    start();
+    all();
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: /Delete/ })));
+    expect(deletes()).toEqual(["a", "b"]);
+    expect(selection.getPickedSessions()).toEqual(["b"]);
+    expect(within(bar()).getByRole("alert").textContent).toContain("1 deleted. 1 failed");
+    expect(within(bar()).getByRole("alert").textContent).toContain("runtime busy");
+    fails = false;
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: /Delete/ })));
+    expect(deletes()).toEqual(["a", "b", "b"]);
+    const dialog = await import("@/lib/confirm");
+    expect(dialog.chooseInApp).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.some(([command]) => /remove_workspace|sole_workspace/.test(command))).toBe(false);
+    expect(screen.queryByTestId("sidebar-bulk-bar")).toBeNull();
+  });
+
+  it("keeps the selection on archive failure and on single-item delete cancellation", async () => {
+    await boot([session("a", chatsPath, now())]);
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "set_sessions_archived") throw new Error("index locked");
+      return base(command, args);
+    });
+    const dialog = await import("@/lib/confirm");
+    vi.mocked(dialog.confirmInApp).mockResolvedValue(false);
+    mount();
+    start();
+    all();
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: "Archive" })));
+    expect(selection.getPickedSessions()).toEqual(["a"]);
+    expect(within(bar()).getByRole("alert").textContent).toContain("index locked");
+    await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: /Delete/ })));
+    expect(selection.getPickedSessions()).toEqual(["a"]);
+    expect(deletes()).toEqual([]);
+    fireEvent.click(within(bar()).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("checkbox", { name: "Select Talk a" })).toBeNull();
+  });
+
+  it("invalidates a pending confirmation when selection is cancelled or the rail unmounts", async () => {
+    await boot([session("a", chatsPath, now()), session("b", chatsPath, now())]);
+    const dialog = await import("@/lib/confirm");
+    let answer!: (yes: boolean) => void;
+    vi.mocked(dialog.confirmInApp).mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    const view = mount();
+    start();
+    all();
+    fireEvent.click(within(bar()).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    fireEvent.click(within(bar()).getByRole("button", { name: "Cancel remaining" }));
+    await act(async () => answer(true));
+    expect(deletes()).toEqual([]);
+    start();
+    all();
+    answer = undefined as unknown as typeof answer;
+    fireEvent.click(within(bar()).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    view.unmount();
+    await act(async () => answer(true));
+    expect(deletes()).toEqual([]);
+    expect(selection.getPickedSessions()).toEqual([]);
+  });
+});
+
+it("prunes selections when their project collapses, and can leave empty Select mode with Escape", async () => {
+  store.setShowArchived(false);
+  prefs.setPrefs({ sidebarLayout: "simple", sidebarGroupBy: "project", sidebarEnvironment: "local", sidebarSections: {}, sidebarProject: null });
+  await boot([session("visible", "/repos/web", new Date().toISOString(), { branch: "main" })]);
+  mount();
+  fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Talk visible" }));
+  fireEvent.click(screen.getByRole("button", { name: "Collapse web" }));
+  await waitFor(() => expect(selection.getPickedSessions()).toEqual([]));
+  expect(screen.getByRole("toolbar", { name: "0 conversations selected" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("button", { name: "web" }), { key: "Escape" });
+  expect(screen.queryByTestId("sidebar-bulk-bar")).toBeNull();
+});
+
+it("names quick-chat scratch files in the real bulk flow and cancels stale archived selections", async () => {
+  store.setShowArchived(false);
+  prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none", sidebarEnvironment: "local", sidebarSections: {}, sidebarProject: null });
+  await boot([session("q", "/scratch/q", new Date().toISOString(), { kind: "quick", archived: true }), session("old", chatsPath, new Date().toISOString(), { archived: true })]);
+  const base = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (command: string, args?: unknown) => command === "quick_chat_scratch" ? { path: "/scratch/q", files: 4, more: false, inUse: true } : base(command, args));
+  const dialog = await import("@/lib/confirm");
+  let answer!: (yes: boolean) => void;
+  vi.mocked(dialog.confirmInApp).mockReset().mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+  mount();
+  fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+  fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Select all shown" }));
+  fireEvent.click(within(screen.getByTestId("sidebar-bulk-bar")).getByRole("button", { name: /Delete/ }));
+  await waitFor(() => expect(answer).toBeTypeOf("function"));
+  expect(vi.mocked(dialog.confirmInApp).mock.calls[0][0]).toMatchObject({ action: "Delete 2 and files", body: expect.stringContaining("holds 4 files") });
+  expect(vi.mocked(dialog.confirmInApp).mock.calls[0][0].body).toContain("/scratch/q");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter archived sessions" }), { target: { value: "Talk old" } });
+  await waitFor(() => expect(selection.getPickedSessions()).toEqual(["old"]));
+  await act(async () => answer(true));
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "delete_session")).toBe(false);
 });

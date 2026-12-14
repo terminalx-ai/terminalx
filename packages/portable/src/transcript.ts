@@ -98,6 +98,68 @@ export interface Turn {
   live: boolean;
 }
 
+const STEP_TOOL_NAMES = new Set(["update_steps", "TodoWrite", "update_plan", "plan"]);
+const FOCUS_TOOL_NAMES = new Set(["update_focus"]);
+
+function normalizeToolName(name: string): string {
+  const trimmed = name.trim();
+  const idx = trimmed.lastIndexOf("__");
+  const base = idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
+  return base.replace(/^Run\s+/i, "");
+}
+
+export function isStepListToolName(name: string): boolean {
+  return STEP_TOOL_NAMES.has(normalizeToolName(name));
+}
+
+export function isFocusToolName(name: string): boolean {
+  return FOCUS_TOOL_NAMES.has(normalizeToolName(name));
+}
+
+// Transcript snapshots reuse immutable turns. Keep only the relevant events
+// for interrupted turns so streaming a follow-up never recopies long tool logs.
+const priorStepEvents = new WeakMap<Turn, WorkItem[]>();
+
+function checklistEvents(turn: Turn): WorkItem[] {
+  const cached = priorStepEvents.get(turn);
+  if (cached) return cached;
+  const relevant = (call: ToolCall) => call.name === "TaskCreate" || call.name === "TaskUpdate" || isStepListToolName(call.name);
+  const events = turn.work.filter(item => item.kind === "tool" ? relevant(item.call)
+    : item.kind === "tool_group" && item.calls.some(relevant));
+  priorStepEvents.set(turn, events);
+  return events;
+}
+
+/**
+ * A follow-up can interrupt an agent before it publishes its next checklist.
+ * Reuse only the unfinished plan from this run. Each new snapshot supersedes
+ * the old one, while incremental TaskUpdate calls still need the TaskCreate IDs.
+ * Keep the history and tool counts of both turns untouched.
+ */
+export function stepsForLiveTurn<T extends { items: readonly { status: string }[] }>(
+  turns: readonly Turn[],
+  extract: (work: WorkItem[]) => T | null,
+): T | null {
+  const current = turns.at(-1);
+  if (!current?.live) return null;
+  if (!current.prompt || current.prompt.bot || current.prompt.replaced || current.prompt.withdrawn) return extract(current.work);
+  const earlier: WorkItem[][] = [];
+  for (let i = turns.length - 2; i >= 0; i--) {
+    const previous = turns[i];
+    if (previous.completed && previous.completed.status !== "aborted") break;
+    if (previous.agent !== current.agent || previous.prompt?.bot) break;
+    const events = checklistEvents(previous);
+    if (events.length) earlier.push(events);
+    if (!previous.prompt) break;
+  }
+  if (!earlier.length) return extract(current.work);
+  const work = earlier.reverse().flat();
+  const previous = extract(work);
+  if (!previous?.items.some((step) => step.status === "in_progress" || step.status === "pending")) return extract(current.work);
+  const updates = checklistEvents(current);
+  return updates.length ? extract(work.concat(updates)) : previous;
+}
+
 export interface PendingAsk {
   requestId: string;
   toolUseId: string;
