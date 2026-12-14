@@ -515,7 +515,7 @@ describe("composer pickers", () => {
     expect(top.textContent).not.toContain("prompt cache");
     expect(screen.queryByRole("note")).toBeNull();
     const agents = await openRow(/^Agent/);
-    expect(within(agents).getByRole("menuitemradio", { name: /Codex/, hidden: true })).toBeTruthy();
+    expect(within(agents).getByTestId("model-picker-agent-codex")).toBeTruthy();
     expect(within(agents).queryByTestId("composer-agent-handoff")).toBeNull();
     expect(within(agents).queryByRole("menuitem", { name: /Hand off/, hidden: true })).toBeNull();
     expect(run).not.toHaveBeenCalled();
@@ -1266,6 +1266,26 @@ describe("composer history (PRO-85)", () => {
     await waitFor(() => expect(box.value).toBe("Fix the prompt"));
     fireEvent.click(within(screen.getByTestId("ai-editor-applied")).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(box.value).toBe("fix teh prompt"));
+  });
+
+  it("restores the original draft on Ctrl+Z after AI Editor Apply and edits only the active selection", async () => {
+    const aiEditor = { run: vi.fn(async () => "the prompt"), cancel: vi.fn() };
+    function EditorComposer() {
+      const [draft, setDraft] = useState("please fix teh prompt now");
+      return <Composer tab={tab} aiEditor={aiEditor} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<EditorComposer />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    box.focus();
+    box.setSelectionRange(11, 21);
+    fireEvent.select(box);
+    act(() => sendShortcut("composer.aiEditor", box));
+    fireEvent.click(await screen.findByTestId("ai-editor-run"));
+    expect(aiEditor.run).toHaveBeenCalledWith({ kind: "fix" }, "teh prompt", expect.any(String));
+    fireEvent.click(await screen.findByTestId("ai-editor-apply"));
+    await waitFor(() => expect(box.value).toBe("please fix the prompt now"));
+    fireEvent.keyDown(box, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(box.value).toBe("please fix teh prompt now"));
   });
 
   it("searches the chat's earlier messages from its shortcut and puts the picked one in the draft", async () => {

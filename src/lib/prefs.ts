@@ -10,6 +10,7 @@ import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
 import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import { migrateFavourites, normalizeFavourites, type FavouriteModel } from "@/lib/favourites";
 import type { ReviewModelChoice } from "@/lib/onDemandReview";
 import {
   clampTerminalScrollbackMb,
@@ -193,6 +194,10 @@ export interface Prefs {
   richComposer: boolean;
   /** The composer's AI Editor button. A draft leaves only when the reader asks. */
   aiEditor: boolean;
+  /** Verified writing model used by the AI Editor. */
+  aiEditorModel: "claude:haiku" | "claude:sonnet";
+  /** Spelling variant the AI Editor uses; "system" follows the OS locale. */
+  englishVariant: "system" | "en-US" | "en-GB";
   /**
    * On a Mac, Option in a terminal is Meta, for the shell's Option-B and
    * Option-F. Off, Option types what the keyboard layout puts on it, such as
@@ -206,8 +211,12 @@ export interface Prefs {
   lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
-  /** Five favourite model slots (PRO-219): agent, model, effort and Claude Fast mode. */
+  /** @deprecated Read once into `favourites`; kept untouched so earlier versions still find it. */
   favouriteModelSlots: (FavouriteModelSlot | null)[];
+  /** Unified Favourites list (`@/lib/favourites`): first 5 carry shortcuts, index 0 is the new-chat default when chosen. */
+  favourites: FavouriteModel[];
+  /** True once the earlier saved-model stores have been migrated into `favourites`. */
+  favouritesMigrated: boolean;
   /** Model used by on-demand Review and second-opinion actions (PRO-242); null follows the default model. */
   reviewModel: ReviewModelChoice | null;
   /** Default external editor/IDE/terminal id for Open in (PRO-247). */
@@ -393,6 +402,8 @@ const DEFAULTS: Prefs = {
   longPasteAsAttachment: true,
   richComposer: false,
   aiEditor: true,
+  aiEditorModel: "claude:haiku",
+  englishVariant: "system",
   optionAsMeta: true,
   followUps: "now",
   lastProject: null,
@@ -401,6 +412,8 @@ const DEFAULTS: Prefs = {
   lastModel: {},
   lastEffort: {},
   favouriteModelSlots: emptyFavouriteSlots(),
+  favourites: [],
+  favouritesMigrated: false,
   reviewModel: null,
   defaultExternalApp: null,
   recentExternalApps: [],
@@ -571,6 +584,8 @@ function load(legacyOnly = false): Prefs {
     prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
     prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
+    prefs.aiEditorModel = prefs.aiEditorModel === "claude:sonnet" ? "claude:sonnet" : "claude:haiku";
+    prefs.englishVariant = prefs.englishVariant === "en-US" || prefs.englishVariant === "en-GB" ? prefs.englishVariant : "system";
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
@@ -620,6 +635,13 @@ function load(legacyOnly = false): Prefs {
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
     prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
+    if (parsed.favouritesMigrated === true) {
+      prefs.favourites = normalizeFavourites(prefs.favourites);
+      prefs.favouritesMigrated = true;
+    } else {
+      prefs.favourites = migrateFavourites(parsed);
+      prefs.favouritesMigrated = true;
+    }
     prefs.lastAgentChosen = typeof parsed.lastAgentChosen === "boolean"
       ? parsed.lastAgentChosen
       : prefs.lastAgent !== DEFAULTS.lastAgent;

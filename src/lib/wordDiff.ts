@@ -4,6 +4,11 @@ export interface WordDiffPart {
   text: string;
 }
 
+/** One unchanged run or one reviewable change hunk (removal + addition grouped together). */
+export type DiffSegment =
+  | { kind: "same"; text: string }
+  | { kind: "change"; id: number; removed: string; added: string };
+
 /** Past this many changed words on a side, the middle is shown as one replacement. */
 const MAX_COMPARED_TOKENS = 2000;
 
@@ -77,4 +82,39 @@ export function changeCount(parts: WordDiffPart[]): number {
     inChange = change;
   }
   return count;
+}
+
+/** Group word-diff parts into reviewable hunks with stable sequential ids. */
+export function diffHunks(parts: WordDiffPart[]): DiffSegment[] {
+  const segments: DiffSegment[] = [];
+  let nextId = 0;
+  for (const part of parts) {
+    if (part.kind === "same") {
+      segments.push({ kind: "same", text: part.text });
+      continue;
+    }
+    const last = segments[segments.length - 1];
+    if (last?.kind === "change") {
+      if (part.kind === "remove") last.removed += part.text;
+      else last.added += part.text;
+    } else {
+      segments.push({
+        kind: "change",
+        id: nextId++,
+        removed: part.kind === "remove" ? part.text : "",
+        added: part.kind === "add" ? part.text : "",
+      });
+    }
+  }
+  return segments;
+}
+
+/** Reconstruct the resulting text given which change hunk ids are accepted. */
+export function applyDiffDecisions(segments: readonly DiffSegment[], accepted: ReadonlySet<number>): string {
+  let out = "";
+  for (const seg of segments) {
+    if (seg.kind === "same") out += seg.text;
+    else out += accepted.has(seg.id) ? seg.added : seg.removed;
+  }
+  return out;
 }

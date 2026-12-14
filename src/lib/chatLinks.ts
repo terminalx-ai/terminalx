@@ -6,6 +6,7 @@ import { validateExternalWebUrl } from "@/lib/externalUrl";
 import { showPanelFile, showPanelTab } from "@/lib/panelTab";
 import { fileManager } from "@/lib/platform";
 import { getPrefs } from "@/lib/prefs";
+import { getSessionStore } from "@/lib/sessions";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { setActiveSwarmId } from "@/lib/swarmCommand";
 
@@ -288,7 +289,7 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
     if (isBlockedExternalPath(info.path)) throw new Error(BLOCKED_EXTERNAL_PATH_MESSAGE);
     await fs.openPath(info.path);
   } else if (canOpenInternally(info)) {
-    openFile(context.sessionId, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined, context.cwd);
+    openChatFile(context, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined);
   } else {
     if (isBlockedExternalPath(info.path)) throw new Error(BLOCKED_EXTERNAL_PATH_MESSAGE);
     await fs.openPath(info.path);
@@ -304,8 +305,10 @@ export async function openChatLinkInBrowser(destination: ChatLinkDestination, co
   }
   // A local session's page opens in the side panel, so the chat stays in view. The panel opens as soon as the page
   // exists; making it the browser's front page follows on its own and never holds the panel back.
+  const shownSession = getSessionStore().selectedSessionId;
   const pageId = await openBrowserPage(context.cwd, destination.href, { showInPanel: true });
-  showPanelTab("browser");
+  // Another session chosen meanwhile has its own panel: the page stays open without taking it over.
+  if (getSessionStore().selectedSessionId === shownSession) showPanelTab("browser");
   void focusBrowserPage(pageId).catch(() => {
     // The page is open either way; only the browser's front page stays as it was.
   });

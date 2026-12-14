@@ -374,6 +374,75 @@ pub struct MemberBoardRead {
     pub roster: Vec<SwarmMember>,
 }
 
+/// Compact roster entry returned by MCP `read_board` by default (S5) to avoid
+/// repeating full assignment briefs and internal bookkeeping on every read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactSwarmMember {
+    pub name: String,
+    pub role: String,
+    pub state: SwarmMemberState,
+    pub wake_mode: SwarmWakeMode,
+    pub model: String,
+    pub owned_slice: String,
+    pub workspace_mode: SwarmWorkspaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    pub last_read_seq: u64,
+    pub last_post_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+}
+
+impl CompactSwarmMember {
+    pub fn from_member(member: &SwarmMember, include_brief: bool) -> Self {
+        Self {
+            name: member.name.clone(),
+            role: member.role.clone(),
+            state: member.state,
+            wake_mode: member.wake_mode,
+            model: member.effective_model().to_string(),
+            owned_slice: member.owned_slice.clone(),
+            workspace_mode: member.workspace_mode,
+            worktree_path: member.worktree_path.clone(),
+            last_read_seq: member.last_read_seq,
+            last_post_seq: member.last_post_seq,
+            last_active_at: member.last_active_at.clone(),
+            active_thread_id: member.active_thread_id.clone(),
+            channels: member.channels.clone(),
+            brief: if include_brief { member.brief.clone() } else { None },
+        }
+    }
+}
+
+/// Build a compact roster for MCP `read_board`, omitting killed members and
+/// full assignment briefs unless explicitly requested. Returns `(entries, killed_count)`.
+pub fn compact_roster(
+    members: &[SwarmMember],
+    include_briefs: bool,
+    include_killed: bool,
+) -> (Vec<CompactSwarmMember>, usize) {
+    let mut killed_count = 0usize;
+    let mut entries = Vec::with_capacity(members.len());
+    for member in members {
+        let is_killed = !member.is_live();
+        if is_killed {
+            killed_count += 1;
+            if !include_killed {
+                continue;
+            }
+        }
+        entries.push(CompactSwarmMember::from_member(member, include_briefs));
+    }
+    (entries, killed_count)
+}
+
 /// Structured overview goal block published by `@coordinator`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -430,6 +499,244 @@ pub struct SwarmOverviewInput {
     pub tasks: Vec<SwarmOverviewTask>,
     #[serde(default)]
     pub threads: Vec<SwarmOverviewThread>,
+}
+
+/// Parse and validate a raw JSON `overview` payload from MCP `publish_overview` (S7)
+/// with clear, actionable error messages instead of opaque serde failures or silently
+/// dropped unknown fields.
+pub fn parse_overview_input(raw: serde_json::Value) -> Result<SwarmOverviewInput> {
+    let Some(obj) = raw.as_object() else {
+        bail!("Invalid overview: expected a JSON object {{ \"version\": 1, \"goal\"?: {{ \"title\": \"...\" }}, \"tasks\"?: [...], \"threads\"?: [...] }}.");
+    };
+
+    const TOP_ALLOWED: &[&str] = &["version", "goal", "tasks", "threads"];
+    for key in obj.keys() {
+        if !TOP_ALLOWED.contains(&key.as_str()) {
+            bail!(
+                "Invalid overview: unknown field '{key}'. Allowed fields: {}.",
+                TOP_ALLOWED.join(", ")
+            );
+        }
+    }
+
+    let version_u64 = match obj.get("version") {
+        Some(v) => v.as_u64().ok_or_else(|| {
+            anyhow!("Invalid overview.version: expected integer {SWARM_OVERVIEW_VERSION}.")
+        })?,
+        None => bail!("Invalid overview: 'version' is required and must be integer {SWARM_OVERVIEW_VERSION}."),
+    };
+    if version_u64 != SWARM_OVERVIEW_VERSION as u64 {
+        bail!(
+            "Invalid overview.version: unsupported version {version_u64}, expected {SWARM_OVERVIEW_VERSION}."
+        );
+    }
+
+    let goal = match obj.get("goal") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(_)) => {
+            bail!("Invalid overview.goal: expected an object {{ \"title\": \"...\", \"line\"?: \"...\" }}, got a string.");
+        }
+        Some(serde_json::Value::Object(gobj)) => {
+            const GOAL_ALLOWED: &[&str] = &["title", "line"];
+            for key in gobj.keys() {
+                if !GOAL_ALLOWED.contains(&key.as_str()) {
+                    bail!(
+                        "Invalid overview.goal: unknown field '{key}'. Allowed fields: {}.",
+                        GOAL_ALLOWED.join(", ")
+                    );
+                }
+            }
+            let title = gobj
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow!("Invalid overview.goal.title: required non-empty string."))?
+                .to_string();
+            let line = match gobj.get("line") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or_else(|| anyhow!("Invalid overview.goal.line: expected string."))?
+                        .to_string(),
+                ),
+            };
+            Some(SwarmOverviewGoal { title, line })
+        }
+        Some(_) => {
+            bail!("Invalid overview.goal: expected an object {{ \"title\": \"...\", \"line\"?: \"...\" }}.");
+        }
+    };
+
+    let mut tasks = Vec::new();
+    match obj.get("tasks") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(arr)) => {
+            const TASK_ALLOWED: &[&str] = &["id", "title", "owners", "state", "progress", "note"];
+            for (idx, item) in arr.iter().enumerate() {
+                let Some(tobj) = item.as_object() else {
+                    bail!("Invalid overview.tasks[{idx}]: expected an object {{ id, title, owners?, state?, progress?, note? }}.");
+                };
+                if tobj.contains_key("owner") {
+                    bail!("Invalid overview.tasks[{idx}]: use 'owners' (array of member handles) instead of 'owner'.");
+                }
+                for key in tobj.keys() {
+                    if !TASK_ALLOWED.contains(&key.as_str()) {
+                        bail!(
+                            "Invalid overview.tasks[{idx}]: unknown field '{key}'. Allowed fields: {}.",
+                            TASK_ALLOWED.join(", ")
+                        );
+                    }
+                }
+                let id = tobj
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow!("Invalid overview.tasks[{idx}].id: required string."))?
+                    .to_string();
+                let title = tobj
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow!("Invalid overview.tasks[{idx}].title: required string."))?
+                    .to_string();
+                let owners = match tobj.get("owners") {
+                    None | Some(serde_json::Value::Null) => Vec::new(),
+                    Some(serde_json::Value::Array(oarr)) => {
+                        let mut out = Vec::with_capacity(oarr.len());
+                        for (oi, ov) in oarr.iter().enumerate() {
+                            let s = ov.as_str().ok_or_else(|| {
+                                anyhow!("Invalid overview.tasks[{idx}].owners[{oi}]: expected member handle string.")
+                            })?;
+                            out.push(s.to_string());
+                        }
+                        out
+                    }
+                    Some(_) => {
+                        bail!("Invalid overview.tasks[{idx}].owners: expected an array of member handles, e.g. [\"worker-1\"].");
+                    }
+                };
+                let state = match tobj.get("state") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => {
+                        let s = v.as_str().ok_or_else(|| {
+                            anyhow!(
+                                "Invalid overview.tasks[{idx}].state: expected one of: {}.",
+                                VALID_OVERVIEW_TASK_STATES.join(", ")
+                            )
+                        })?;
+                        Some(s.to_string())
+                    }
+                };
+                let progress = match tobj.get("progress") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::Object(pobj)) => {
+                        const PROG_ALLOWED: &[&str] = &["done", "total"];
+                        for key in pobj.keys() {
+                            if !PROG_ALLOWED.contains(&key.as_str()) {
+                                bail!(
+                                    "Invalid overview.tasks[{idx}].progress: unknown field '{key}'. Allowed fields: {}.",
+                                    PROG_ALLOWED.join(", ")
+                                );
+                            }
+                        }
+                        let done = pobj.get("done").and_then(serde_json::Value::as_u64).ok_or_else(|| {
+                            anyhow!("Invalid overview.tasks[{idx}].progress.done: required non-negative integer.")
+                        })?;
+                        let total = pobj.get("total").and_then(serde_json::Value::as_u64).ok_or_else(|| {
+                            anyhow!("Invalid overview.tasks[{idx}].progress.total: required non-negative integer.")
+                        })?;
+                        Some(SwarmOverviewProgress { done, total })
+                    }
+                    Some(_) => {
+                        bail!("Invalid overview.tasks[{idx}].progress: expected an object {{ \"done\": integer, \"total\": integer }}.");
+                    }
+                };
+                let note = match tobj.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .ok_or_else(|| anyhow!("Invalid overview.tasks[{idx}].note: expected string."))?
+                            .to_string(),
+                    ),
+                };
+                tasks.push(SwarmOverviewTask {
+                    id,
+                    title,
+                    owners,
+                    state,
+                    progress,
+                    note,
+                });
+            }
+        }
+        Some(_) => bail!("Invalid overview.tasks: expected an array of task objects."),
+    }
+
+    let mut threads = Vec::new();
+    match obj.get("threads") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(arr)) => {
+            const THREAD_ALLOWED: &[&str] = &["id", "title", "goal", "tasks"];
+            for (idx, item) in arr.iter().enumerate() {
+                let Some(thobj) = item.as_object() else {
+                    bail!("Invalid overview.threads[{idx}]: expected an object {{ id, title, goal?, tasks? }}.");
+                };
+                for key in thobj.keys() {
+                    if !THREAD_ALLOWED.contains(&key.as_str()) {
+                        bail!(
+                            "Invalid overview.threads[{idx}]: unknown field '{key}'. Allowed fields: {}.",
+                            THREAD_ALLOWED.join(", ")
+                        );
+                    }
+                }
+                let id = thobj
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow!("Invalid overview.threads[{idx}].id: required string."))?
+                    .to_string();
+                let title = thobj
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow!("Invalid overview.threads[{idx}].title: required string."))?
+                    .to_string();
+                let goal = match thobj.get("goal") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .ok_or_else(|| anyhow!("Invalid overview.threads[{idx}].goal: expected string."))?
+                            .to_string(),
+                    ),
+                };
+                let thread_tasks = match thobj.get("tasks") {
+                    None | Some(serde_json::Value::Null) => Vec::new(),
+                    Some(serde_json::Value::Array(tarr)) => {
+                        let mut out = Vec::with_capacity(tarr.len());
+                        for (ti, tv) in tarr.iter().enumerate() {
+                            let s = tv.as_str().ok_or_else(|| {
+                                anyhow!("Invalid overview.threads[{idx}].tasks[{ti}]: expected task id string.")
+                            })?;
+                            out.push(s.to_string());
+                        }
+                        out
+                    }
+                    Some(_) => {
+                        bail!("Invalid overview.threads[{idx}].tasks: expected an array of task id strings.");
+                    }
+                };
+                threads.push(SwarmOverviewThread {
+                    id,
+                    title,
+                    goal,
+                    tasks: thread_tasks,
+                });
+            }
+        }
+        Some(_) => bail!("Invalid overview.threads: expected an array of thread objects."),
+    }
+
+    Ok(SwarmOverviewInput {
+        version: SWARM_OVERVIEW_VERSION,
+        goal,
+        tasks,
+        threads,
+    })
 }
 
 /// Host-stamped overview persisted atomically in `overview.json`.
@@ -1422,6 +1729,51 @@ impl std::fmt::Debug for SwarmManager {
     }
 }
 
+/// Normalize a swarm root path for equality checks across symlinks, relative segments,
+/// and platform path separators. Falls back to lexical normalization when a synthetic
+/// path (e.g. in unit tests) does not exist on disk.
+pub(crate) fn canonical_or_lexical_root(raw: &str, base_cwd: Option<&str>) -> std::path::PathBuf {
+    let trimmed = raw.trim();
+    let candidate = std::path::PathBuf::from(trimmed);
+    let resolved = if candidate.is_relative() {
+        if let Some(base) = base_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            std::path::Path::new(base).join(&candidate)
+        } else {
+            candidate
+        }
+    } else {
+        candidate
+    };
+    if let Ok(canon) = crate::paths::canonicalize(&resolved) {
+        return canon;
+    }
+    let mut normalized = std::path::PathBuf::new();
+    for comp in resolved.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
+/// Compare two swarm root paths after resolving and canonicalizing them.
+pub(crate) fn swarm_roots_match(a: &str, b: &str, base_cwd: Option<&str>) -> bool {
+    let pa = canonical_or_lexical_root(a, base_cwd);
+    let pb = canonical_or_lexical_root(b, base_cwd);
+    #[cfg(windows)]
+    {
+        pa.to_string_lossy().eq_ignore_ascii_case(&pb.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        pa == pb
+    }
+}
+
 impl SwarmManager {
     /// Open the default `$TERMINALX_HOME/swarms` store, loading any persisted swarms.
     pub fn open_default() -> Result<Self> {
@@ -1681,6 +2033,8 @@ impl SwarmManager {
             bail!("session_id and tab_id are required to register a coordinator");
         }
 
+        let root_dir = root_dir.into();
+        let requested_root = root_dir.trim();
         if let Some((existing_swarm_id, member_name)) =
             self.lookup_member_by_tab(&session_id, &tab_id)
         {
@@ -1693,6 +2047,16 @@ impl SwarmManager {
             let inst = swarms
                 .get_mut(&existing_swarm_id)
                 .ok_or_else(|| anyhow!("swarm '{existing_swarm_id}' not found"))?;
+            if !requested_root.is_empty()
+                && requested_root != "."
+                && !inst.plan.root_dir.trim().is_empty()
+                && !swarm_roots_match(&inst.plan.root_dir, requested_root, None)
+            {
+                bail!(
+                    "tab ({session_id}/{tab_id}) is already bound to swarm '{existing_swarm_id}' at '{}', which conflicts with requested root_dir '{requested_root}'",
+                    inst.plan.root_dir
+                );
+            }
             if let Some(m) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
                 if let Some(coord) = inst.plan.members.iter_mut().find(|x| x.name == "coordinator")
                 {
@@ -2207,7 +2571,7 @@ impl SwarmManager {
             .filter(|c| !c.is_empty() && c != "*");
         let now = Utc::now().to_rfc3339();
 
-        let (message, tx) = {
+        let (message, tx, updated_overview) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -2232,13 +2596,41 @@ impl SwarmManager {
                 is_control: options.is_control,
             };
 
+            let mut updated_overview = None;
             crate::store::transaction::run(&inst.dir.join("board.lock"), Duration::from_secs(2), || {
                 inst.append_message(&message)?;
                 inst.apply_message(message.clone());
-                inst.persist_state_files()
+                // S1: When a worker reports [done], move its open active overview tasks to review
+                // (preserving needs_you tasks that still await user input), persist overview.json,
+                // and emit OverviewPublished so the live UI updates immediately.
+                if is_done && sender != "coordinator" {
+                    if let Some(ref mut published) = inst.overview {
+                        let mut changed = false;
+                        for task in &mut published.overview.tasks {
+                            let owned_by_sender = task
+                                .owners
+                                .iter()
+                                .any(|o| normalize_handle(o) == sender);
+                            if owned_by_sender && task.state.as_deref() == Some("active") {
+                                task.state = Some("review".to_string());
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            published.revision = published.revision.saturating_add(1);
+                            published.updated_at = now.clone();
+                            updated_overview = Some(published.clone());
+                        }
+                    }
+                }
+                inst.persist_state_files()?;
+                if updated_overview.is_some() {
+                    inst.persist_overview()?;
+                }
+                Ok(())
             })?;
 
-            (message, inst.tx.clone())
+            (message, inst.tx.clone(), updated_overview)
         };
 
         self.emit_event(
@@ -2248,6 +2640,16 @@ impl SwarmManager {
                 message: message.clone(),
             },
         );
+
+        if let Some(overview) = updated_overview {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::OverviewPublished {
+                    swarm_id: swarm_id.to_string(),
+                    overview,
+                },
+            );
+        }
 
         Ok(message)
     }
@@ -3328,13 +3730,10 @@ impl SwarmManager {
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
 
-        if matches!(
-            member.workspace_mode,
-            SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch
-        ) {
-            if let Some(path) = member.worktree_path.as_deref() {
-                cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
-            }
+        // Clean up any isolated worktree under worktrees_dir regardless of workspace_mode
+        // so legacy Share-mode worktrees from older builds are also removed safely.
+        if let Some(path) = member.worktree_path.as_deref() {
+            cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
         }
 
         self.emit_event(
@@ -3518,12 +3917,12 @@ fn prepare_worker_workspace(
     mode: SwarmWorkspaceMode,
 ) -> Result<Option<String>> {
     match mode {
-        SwarmWorkspaceMode::Inherit => Ok(if root_dir.is_empty() {
+        SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => Ok(if root_dir.is_empty() {
             None
         } else {
             Some(root_dir.to_string())
         }),
-        SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
+        SwarmWorkspaceMode::Branch => {
             if root_dir.is_empty() {
                 return Ok(None);
             }
@@ -5308,7 +5707,7 @@ mod tests {
                 "worker-a",
                 "Implementer",
                 "gpt-5.4",
-                SwarmWorkspaceMode::Share,
+                SwarmWorkspaceMode::Branch,
                 "Build isolated feature",
                 None,
             )
@@ -5481,6 +5880,111 @@ mod tests {
 
         let decoded: SwarmBoardEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn done_report_auto_moves_owner_active_and_needs_you_tasks_to_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(dir.path().join("swarms")).unwrap();
+        let swarm = mgr
+            .create_swarm("Sync Swarm", "Keep overview live", dir.path().to_string_lossy())
+            .unwrap();
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "alpha",
+            "Worker",
+            "gpt-5.4",
+            SwarmWorkspaceMode::Inherit,
+            "Build feature",
+            None,
+        )
+        .unwrap();
+        mgr.publish_overview(
+            &swarm.swarm_id,
+            SwarmOverviewInput {
+                version: 1,
+                goal: Some(SwarmOverviewGoal {
+                    title: "Sync Swarm".into(),
+                    line: None,
+                }),
+                tasks: vec![
+                    SwarmOverviewTask {
+                        id: "t1".into(),
+                        title: "Active work".into(),
+                        owners: vec!["alpha".into()],
+                        state: Some("active".into()),
+                        progress: None,
+                        note: None,
+                    },
+                    SwarmOverviewTask {
+                        id: "t2".into(),
+                        title: "Pending approval".into(),
+                        owners: vec!["alpha".into()],
+                        state: Some("needs_you".into()),
+                        progress: None,
+                        note: None,
+                    },
+                ],
+                threads: vec![],
+            },
+        )
+        .unwrap();
+
+        let mut rx = mgr.subscribe_all();
+        mgr.post_message(&swarm.swarm_id, "alpha", "@coordinator [done] finished active task")
+            .unwrap();
+
+        let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        let ov = snap.overview.expect("overview present");
+        assert_eq!(ov.revision, 2);
+        assert_eq!(ov.overview.tasks[0].state.as_deref(), Some("review"));
+        assert_eq!(
+            ov.overview.tasks[1].state.as_deref(),
+            Some("needs_you"),
+            "needs_you tasks must stay open until the user answers"
+        );
+        // Verify OverviewPublished was emitted and persisted to overview.json
+        let mut saw_overview_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, SwarmBoardEvent::OverviewPublished { .. }) {
+                saw_overview_event = true;
+            }
+        }
+        assert!(saw_overview_event, "expected OverviewPublished event on auto-move");
+        let ov_path = dir
+            .path()
+            .join("swarms")
+            .join(&swarm.swarm_id)
+            .join("overview.json");
+        let saved_ov = fs::read_to_string(&ov_path).expect("overview.json persisted");
+        assert!(saved_ov.contains("\"review\""));
+    }
+
+    #[test]
+    fn share_workspace_mode_reuses_root_without_creating_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        let mgr = SwarmManager::with_root(dir.path().join("state")).unwrap();
+        let swarm = mgr
+            .create_swarm("Share Mode", "No extra worktree", repo_dir.to_string_lossy())
+            .unwrap();
+        let worker = mgr
+            .add_worker(
+                &swarm.swarm_id,
+                "shared-w",
+                "Worker",
+                "gpt-5.4",
+                SwarmWorkspaceMode::Share,
+                "Read and edit in shared dir",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            worker.worktree_path.as_deref(),
+            Some(repo_dir.to_string_lossy().as_ref())
+        );
+        assert!(!dir.path().join("state").join("worktrees").exists());
     }
 
     #[test]

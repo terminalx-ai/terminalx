@@ -117,7 +117,7 @@ const STEP_GUIDANCE: &str = "For work with multiple meaningful steps, use your n
 /// workspace prompts were already too long without the bot's note.
 pub(crate) fn cli_prompt(entry: &index::SessionEntry, tab: &TabEntry, workspace: Option<&str>, computer: Option<&str>) -> Result<crate::cloud_config::AppendedPrompt> {
     let repo_prompt = crate::store::projects::repository_general_prompt(Path::new(&entry.project_path));
-    let sparse = crate::sparse_checkout::agent_note(Path::new(&entry.cwd));
+    let sparse = crate::sparse_checkout::agent_note(Path::new(tab.effective_cwd(&entry.cwd)));
     let bot = crate::bots::chat::launch_note(entry, tab);
     let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref(), bot.as_deref()]);
     if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref()]).fits() {
@@ -2585,9 +2585,10 @@ impl SessionManager {
             }
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
         if provider == ProviderKind::Claude {
-            if let Err(err) = crate::harness::claude::trust::prepare(&entry.cwd) {
-                log::warn!("prepare the Claude Code config for {}: {err:#}", entry.cwd);
+            if let Err(err) = crate::harness::claude::trust::prepare(tab_cwd) {
+                log::warn!("prepare the Claude Code config for {}: {err:#}", tab_cwd);
             }
         }
         let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
@@ -2595,7 +2596,7 @@ impl SessionManager {
             &provider,
             &session_id,
             &tab_id,
-            &entry.cwd,
+            tab_cwd,
             &permission_mode,
         );
         // Attach cloud workspace grants / saved API keys / org routes (`cloud_grants`,
@@ -2605,7 +2606,7 @@ impl SessionManager {
         let asked = crate::session_ops::tab_account(tab);
         let grant = crate::agent_keys::launch_grant_on(
             provider.as_str(),
-            Path::new(&entry.cwd),
+            Path::new(tab_cwd),
             crate::agent_keys::Choice {
                 account: asked,
                 project: crate::session_ops::project_key(entry),
@@ -2627,7 +2628,7 @@ impl SessionManager {
             }
         }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
-            match crate::harness::codex::home::prepare_native(&entry.cwd, grant.codex_auth.clone())
+            match crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
             {
                 Ok(codex_home) => {
                     env.insert(
@@ -2691,7 +2692,7 @@ impl SessionManager {
             session_id,
             tab_id,
             provider: provider.clone(),
-            cwd: PathBuf::from(&entry.cwd),
+            cwd: PathBuf::from(tab_cwd),
             binary: resolved_binary,
             model: effective_model,
             effort: tab.effort.clone(),
@@ -3284,7 +3285,7 @@ impl SessionManager {
                     files: prompt.files.clone(),
                     baseline: None,
                     queued: true,
-                    cwd: Some(entry.cwd.clone()),
+                    cwd: Some(tab.effective_cwd(&entry.cwd).to_string()),
                 },
                 prompt.request_id,
             );
@@ -3333,7 +3334,7 @@ impl SessionManager {
                 files: prompt.files.clone(),
                 baseline: None,
                 queued: false,
-                cwd: Some(entry.cwd.clone()),
+                cwd: Some(tab.effective_cwd(&entry.cwd).to_string()),
             },
             prompt.request_id,
         );
@@ -6336,7 +6337,7 @@ impl SessionManager {
                     files: prompt.files.clone(),
                     baseline: None,
                     queued: true,
-                    cwd: Some(entry.cwd.clone()),
+                    cwd: Some(tab.effective_cwd(&entry.cwd).to_string()),
                 },
                 prompt.request_id,
             );
@@ -6351,23 +6352,24 @@ impl SessionManager {
             return Ok(SendOutcome { queued: true, events: vec![ev], in_input: false });
         }
 
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
         if rt.child.is_none() {
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
-                HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, &entry.cwd)?,
-                HarnessId::OpenCode => self.start_opencode(&mut rt, &rt_arc, &entry, &tab, &entry.cwd)?,
+                HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, tab_cwd)?,
+                HarnessId::OpenCode => self.start_opencode(&mut rt, &rt_arc, &entry, &tab, tab_cwd)?,
                 HarnessId::Other(name) => bail!("The {name} agent is not wired up yet."),
             }
         }
 
-        let baseline = rt.baseline_for(&entry.cwd);
+        let baseline = rt.baseline_for(tab_cwd);
         let mut message = Payload::UserMessage { author: prompt.author.clone(), bot: prompt.bot.clone(),
             text: prompt.display,
             images: refs,
             files: prompt.files.clone(),
             baseline,
             queued: false,
-            cwd: Some(entry.cwd.clone()),
+            cwd: Some(tab_cwd.to_string()),
         };
         let (mut rt, observed) = self.observe_checkpoint_with_guard(&rt_arc, rt, &mut message, None);
         let events = vec![self.publish_event_with_checkpoint(
@@ -8437,7 +8439,20 @@ impl SessionManager {
     /// new tab, marked as the worker's (`session_ops::TAB_SWARM_WORKER`), and
     /// added without taking the session's active tab from the reader.
     pub fn add_swarm_worker_tab(&self, session_id: &str, tab: &crate::session_ops::NewTab, worker_name: &str) -> Result<index::TabEntry> {
-        self.admit_new_tab(session_id, tab, || crate::session_ops::add_swarm_worker_tab_entry(session_id, tab, worker_name))
+        self.add_swarm_worker_tab_with_cwd(session_id, tab, worker_name, None)
+    }
+
+    /// Add a swarm worker tab with an optional working directory override.
+    pub fn add_swarm_worker_tab_with_cwd(
+        &self,
+        session_id: &str,
+        tab: &crate::session_ops::NewTab,
+        worker_name: &str,
+        cwd: Option<&str>,
+    ) -> Result<index::TabEntry> {
+        self.admit_new_tab(session_id, tab, || {
+            crate::session_ops::add_swarm_worker_tab_entry_with_cwd(session_id, tab, worker_name, cwd)
+        })
     }
 
     /// The checks every new agent tab passes before `add` puts it in its session.
@@ -9252,12 +9267,13 @@ impl SessionManager {
             (crate::hooks::CONTROL_SOCKET_ENV.to_string(), self.control.socket.to_string_lossy().into_owned()),
             (crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token),
         ];
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
         // A run's worker never pushes (`orchestration::guard`): every git its
         // agent starts, in a script as much as on a command line, reads a
         // configuration that sends a push nowhere. Without it the worker
         // does not start.
         if crate::orchestration::guard::limited(entry) {
-            let config = crate::orchestration::guard::git_config(&entry.id, Path::new(&entry.cwd)).context("write the run worker's git configuration")?;
+            let config = crate::orchestration::guard::git_config(&entry.id, Path::new(tab_cwd)).context("write the run worker's git configuration")?;
             env.push(("GIT_CONFIG_GLOBAL".to_string(), config.to_string_lossy().into_owned()));
         }
         // This launch's own socket, not the home's published one: another
@@ -9282,7 +9298,7 @@ impl SessionManager {
         if let Some(text) = moved {
             self.publish(rt, Payload::Status { text, handoff: None }, None);
         }
-        let grant = crate::agent_keys::launch_grant_on(&tab.harness, Path::new(&entry.cwd), crate::agent_keys::Choice { account: asked.as_deref(), project: crate::session_ops::project_key(entry) })?;
+        let grant = crate::agent_keys::launch_grant_on(&tab.harness, Path::new(tab_cwd), crate::agent_keys::Choice { account: asked.as_deref(), project: crate::session_ops::project_key(entry) })?;
         if let Some(text) = grant.route.as_ref().and_then(|route| route.notice.clone()) {
             self.publish(rt, Payload::Status { text, handoff: None }, None);
         }
@@ -9354,7 +9370,7 @@ impl SessionManager {
             watch
         });
         env.retain(|(key, _)| !matches!(key.as_str(), "TERMINALX_PORT" | "TERMINALX_PORTS"));
-        env.extend(index::workspace_ports::environment(&entry.cwd)?);
+        env.extend(index::workspace_ports::environment(tab_cwd)?);
         // No login shell runs first on Windows to `env -u` these: the pane leaves them out itself.
         #[cfg(windows)]
         for name in &unset {
@@ -9362,7 +9378,7 @@ impl SessionManager {
                 env.push((name.clone(), pty::REMOVE_FROM_ENV.to_string()));
             }
         }
-        let spec = pty::PaneSpec { cwd: &entry.cwd, cols: CLI_PANE_SIZE.0, rows: CLI_PANE_SIZE.1, command: Some(&spawned), env: &env };
+        let spec = pty::PaneSpec { cwd: tab_cwd, cols: CLI_PANE_SIZE.0, rows: CLI_PANE_SIZE.1, command: Some(&spawned), env: &env };
         #[cfg(test)]
         let refused = crate::bots::items::FAIL_LAUNCHES_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
@@ -9465,11 +9481,12 @@ impl SessionManager {
         // An added account's `projects` is a link to the person's own, so a
         // conversation resumes on whichever account the tab runs on; it is
         // followed from where this CLI writes.
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
         let projects = crate::agent_data::claude_projects_root_in(on.home.as_deref()).ok_or_else(|| anyhow!("no home directory"))?;
         let existing_provider_id = tab.provider_session_id.clone();
         let existing_path = existing_provider_id
             .as_deref()
-            .map(|id| claude::transcript::locate_in(&projects, &entry.cwd, id));
+            .map(|id| claude::transcript::locate_in(&projects, tab_cwd, id));
         let corrupted = existing_path
             .as_deref()
             .is_some_and(|p| p.is_file() && recovery::is_corrupted_jsonl(p));
@@ -9477,21 +9494,21 @@ impl SessionManager {
             // Corrupted `.jsonl` on disk would cause `claude --resume` to fail
             // immediately on every retry. Mint a fresh session id instead.
             let fresh_id = uuid::Uuid::new_v4().to_string();
-            let fresh_path = claude::transcript::locate_in(&projects, &entry.cwd, &fresh_id);
+            let fresh_path = claude::transcript::locate_in(&projects, tab_cwd, &fresh_id);
             (fresh_id.clone(), fresh_path, false, Some(fresh_id))
         } else {
             let provider_id = existing_provider_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             // Where the conversation's file is, not where a conversation started
             // in this folder would be: a resumed one is still written where it
             // began, which a renamed workspace no longer derives (#250).
-            let path = existing_path.unwrap_or_else(|| claude::transcript::locate_in(&projects, &entry.cwd, &provider_id));
+            let path = existing_path.unwrap_or_else(|| claude::transcript::locate_in(&projects, tab_cwd, &provider_id));
             let resume = tab.provider_session_id.is_some() && path.is_file();
             let minted = tab.provider_session_id.is_none().then_some(provider_id.clone());
             (provider_id, path, resume, minted)
         };
         // A fork is made from its parent until it has a file of its own, and
         // only while the parent has one to make it from.
-        let fork_from = if resume { None } else { tab.fork_from.clone().filter(|parent| claude::transcript::locate_in(&projects, &entry.cwd, parent).is_file()) };
+        let fork_from = if resume { None } else { tab.fork_from.clone().filter(|parent| claude::transcript::locate_in(&projects, tab_cwd, parent).is_file()) };
         let restart = match (&tab.provider_session_id, &tab.fork_from) {
             _ if resume => None,
             // Never launched, so nothing was sent to it. A fork loses only
@@ -9553,7 +9570,7 @@ impl SessionManager {
                 added_dirs: &added_dirs,
                 mcp_config: mcp_config.as_deref(),
             },
-            claude::trust::is_trusted(&entry.cwd),
+            claude::trust::is_trusted(tab_cwd),
         )
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
 
@@ -9563,13 +9580,13 @@ impl SessionManager {
         // checkout when they made the session.
         // In the account's own `.claude.json` when the tab runs on one.
         let trusted = match on.home.as_deref() {
-            Some(dir) => claude::trust::prepare_in(dir, &entry.cwd),
-            None => claude::trust::prepare(&entry.cwd),
+            Some(dir) => claude::trust::prepare_in(dir, tab_cwd),
+            None => claude::trust::prepare(tab_cwd),
         };
         if let Err(e) = trusted {
-            log::warn!("prepare the Claude Code config for {}: {e:#}", entry.cwd);
+            log::warn!("prepare the Claude Code config for {}: {e:#}", tab_cwd);
         }
-        let derived = claude::transcript::transcript_in(&projects, &entry.cwd, &provider_id);
+        let derived = claude::transcript::transcript_in(&projects, tab_cwd, &provider_id);
         // The folder derived from the checkout is where the CLI files what
         // it starts here, and a file it reports has to be in it — or be this
         // conversation's own, in the folder it was found in. Both stay
@@ -9584,7 +9601,7 @@ impl SessionManager {
         // into its new file when the first turn lands. The app already has all
         // of it, and the copy keeps each record's original uuid, so those are
         // the ones to drop.
-        let carried = fork_from.as_deref().and_then(|parent| claude::transcript::record_uuids_in(&projects, &entry.cwd, parent)).unwrap_or_default();
+        let carried = fork_from.as_deref().and_then(|parent| claude::transcript::record_uuids_in(&projects, tab_cwd, parent)).unwrap_or_default();
         Ok(CliLaunch {
             command,
             model: route_model.filter(|model| *model != tab.model),
@@ -9636,10 +9653,11 @@ impl SessionManager {
         // An added account's managed home, which its grant names as
         // CODEX_HOME: built again here for whether its hooks are live.
         // Otherwise the default managed home, as before accounts.
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
         let codex::home::Prepared { home, hooks_live } = match (&on.id, &on.home) {
-            (Some(id), Some(_)) => codex::home::prepare_account(&entry.cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
+            (Some(id), Some(_)) => codex::home::prepare_account(tab_cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
             _ => {
-                let prepared = codex::home::prepare(&entry.cwd, exe, grant.codex_auth.clone()).context("prepare the Codex home")?;
+                let prepared = codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone()).context("prepare the Codex home")?;
                 env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
                 prepared
             }
@@ -9684,7 +9702,7 @@ impl SessionManager {
         // Codex reads a checkout's own rules, and applies them in bypass too.
         // Without them the worker does not start: bypass is safe only with them.
         if crate::orchestration::guard::limited(entry) {
-            crate::orchestration::guard::write_codex_rules(Path::new(&entry.cwd)).context("write the run worker's deny rules")?;
+            crate::orchestration::guard::write_codex_rules(Path::new(tab_cwd)).context("write the run worker's deny rules")?;
         }
         let added_dirs = tab.added_dirs();
         let codex_personality = store::settings::load().agents.codex_personality;
@@ -10538,8 +10556,9 @@ impl SessionManager {
         };
         let paths: Vec<String> = images.iter().map(|i| i.url.clone()).collect();
         let agent = prompt.agent.clone();
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
         let held_fallback = Some((prompt.display.clone(), images.clone(), prompt.files.clone()));
-        let (mut rt, ev, queued) = self.record_composer_prompt_unlocked(rt_arc, rt, &prompt, images, &entry.cwd, receipt.clone());
+        let (mut rt, ev, queued) = self.record_composer_prompt_unlocked(rt_arc, rt, &prompt, images, tab_cwd, receipt.clone());
         // Only a continuation waits on a receipt. It is the tab's whole
         // brief: a launch that finds the CLI never took it sends it again.
         if receipt.is_some() {
@@ -14505,9 +14524,10 @@ impl SessionManager {
                 let launch = (|| -> Result<()> {
                     let entry = index::get(&rt.session_id)?;
                     let tab = entry.tab(&rt.tab_id).context("ACP queue tab missing")?;
+                    let tab_cwd = tab.effective_cwd(&entry.cwd);
                     match HarnessId::parse(&tab.harness) {
-                        HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, runtime, &entry, tab, &entry.cwd),
-                        HarnessId::OpenCode => self.start_opencode(&mut rt, runtime, &entry, tab, &entry.cwd),
+                        HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, runtime, &entry, tab, tab_cwd),
+                        HarnessId::OpenCode => self.start_opencode(&mut rt, runtime, &entry, tab, tab_cwd),
                         _ => bail!("carried queue engine replaced"),
                     }
                 })();

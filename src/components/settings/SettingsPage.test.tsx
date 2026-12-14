@@ -443,12 +443,13 @@ describe("Website links", () => {
   });
 });
 
-describe("Autocorrect (#525)", () => {
-  it("is a switch in General, after Fold tool calls, off until turned on, and saves the choice", () => {
-    setPrefs({ autocorrect: false });
+describe("Writing group (#525 / P9)", () => {
+  it("groups Spell check while typing, AI Editor, AI Editor model and English variant in General after Fold tool calls", () => {
+    setPrefs({ autocorrect: false, aiEditor: true, aiEditorModel: "claude:haiku", englishVariant: "system" });
     render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
-    const toggle = screen.getByRole("switch", { name: "Autocorrect" });
-    expect(screen.getByText("Fold tool calls").compareDocumentPosition(screen.getByText("Autocorrect")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Writing")).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Spell check while typing" });
+    expect(screen.getByText("Fold tool calls").compareDocumentPosition(screen.getByText("Spell check while typing")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
     expect(getPrefs().autocorrect).toBe(true);
@@ -456,6 +457,14 @@ describe("Autocorrect (#525)", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     expect(getPrefs().autocorrect).toBe(false);
+
+    // AI Editor model & English variant live in the same Writing group
+    expect(screen.getByRole("combobox", { name: "AI Editor model" })).toBeTruthy();
+    const variants = within(screen.getByRole("radiogroup", { name: "English variant" })).getAllByRole("radio");
+    expect(variants.map((v) => v.textContent)).toEqual([expect.stringMatching(/^System \((US|UK)\)$/), "US", "UK"]);
+    fireEvent.click(variants[2]);
+    expect(getPrefs().englishVariant).toBe("en-GB");
+    setPrefs({ englishVariant: "system" });
   });
 });
 
