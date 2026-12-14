@@ -47,12 +47,22 @@ describe("desktop bulk organization deletion", () => {
     expect(mocks.remove).toHaveBeenLastCalledWith({ organizationId: "B", contextRevision: "r2", confirmationName: "B" });
   });
 
-  it("disables personal, admin, member and required-SSO organizations", () => {
+  it("reports pending cleanup separately and asks for the next name", async () => {
+    mocks.remove.mockRejectedValueOnce({ code: "organization_delete_pending" });
+    render(<OrganizationDeleteBulk />); start(); confirm("A");
+    await screen.findByText(/A: Deletion requested/);
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    confirm("B");
+    await screen.findByText("B: Deleted");
+  });
+
+  it("allows admins and disables personal, member and required-SSO organizations", () => {
     mocks.status.organizations!.push(org("Personal", { isPersonal: true }), org("Admin", { role: "admin" }), org("Member", { role: "member" }),
       org("SSO", { sso: { enabled: true, required: true, canBypass: false, providerName: "Test", connectionId: "test", protocol: "saml" } }));
     render(<OrganizationDeleteBulk />);
     fireEvent.click(screen.getByRole("button", { name: "Delete organizations…" }));
-    for (const name of ["Personal", "Admin", "Member", "SSO"]) expect(screen.getByLabelText(`Select ${name} for deletion`).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByLabelText("Select Admin for deletion").hasAttribute("disabled")).toBe(false);
+    for (const name of ["Personal", "Member", "SSO"]) expect(screen.getByLabelText(`Select ${name} for deletion`).hasAttribute("disabled")).toBe(true);
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 

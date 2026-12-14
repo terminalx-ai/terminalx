@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { organizationDeletionError, ORGANIZATION_DELETION_REFUSALS } from "@terminalx/portable/organizationDeletion";
+import { organizationDeletionError, organizationDeletionText, ORGANIZATION_DELETION_REFUSALS } from "@terminalx/portable/organizationDeletion";
 import { Button } from "@/components/ui/button";
 import { deleteOrganization, getAccount, useAccount } from "@/lib/account";
 import { privacyEnabled, useDataPrivacy } from "@/lib/dataPrivacy";
@@ -62,8 +62,13 @@ function BulkDeletion() {
       }
     } catch (failure) {
       if (stillCurrent()) {
-        record(latest, organizationDeletionError(failure));
         const code = failure && typeof failure === "object" && "code" in failure ? String(failure.code) : "";
+        if (code === "organization_delete_pending") {
+          record(latest, organizationDeletionText.pending);
+          setQueue((pending) => pending.slice(1));
+          return;
+        }
+        record(latest, organizationDeletionError(failure));
         // Unknown outcomes and authentication/context changes stop the batch. Never retry them automatically.
         if (!(ORGANIZATION_DELETION_REFUSALS as readonly string[]).includes(code) || code === "invalid_access_token") {
           setQueue([]);
@@ -80,7 +85,7 @@ function BulkDeletion() {
 
   return <section className="my-3 rounded-lg border border-destructive/30 p-3" aria-label="Delete organizations">
     <h3 className="text-sm font-medium">Delete organizations</h3>
-    <p className="mt-1 text-xs text-muted-foreground">Select organizations you own, then type each organization's name separately to permanently delete it. Personal organizations are protected. Cloud cleanup requirements still apply.</p>
+    <p className="mt-1 text-xs text-muted-foreground">Select organizations you own or administer, then type each organization's name separately to permanently delete it. Personal organizations are protected. Deletion includes private and archived cloud workspaces.</p>
     {!open ? <Button className="mt-2" size="sm" variant="outline" onClick={() => { setOpen(true); setResults([]); }}>Delete organizations…</Button> : <>
       {needsRefresh && <Button className="mt-2" size="sm" variant="outline" disabled={busy} onClick={() => {
         setBusy(true);
@@ -107,7 +112,7 @@ function BulkDeletion() {
         }}>Review selected organizations</Button>
       </> : <div className="mt-3 flex flex-col gap-2">
         <p role="status" className="text-xs">{queue.length} organization{queue.length === 1 ? "" : "s"} remaining. Confirm {current.name} individually.</p>
-        {reason && organization?.role !== "owner" && <p role="status" className="text-xs text-muted-foreground">{reason}</p>}
+        {reason && organization?.role !== "owner" && organization?.role !== "admin" && <p role="status" className="text-xs text-muted-foreground">{reason}</p>}
         <OrganizationDelete key={current.id} organization={organization ?? current} contextRevision={status.context?.revision ?? ""}
           pending={busy} unavailableReason={reason || undefined} remove={remove} onDeleted={() => {}} />
         <Button size="sm" variant="outline" disabled={busy} onClick={() => {
