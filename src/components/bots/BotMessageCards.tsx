@@ -9,6 +9,7 @@ import {
 import { useDisclosure } from "@/components/chat/disclosures";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip, ChipButton } from "@/components/ui/chip";
 import { errorMessage } from "@/lib/api";
 import { botHandoffsApi, handoffOpen, handoffStateLabel, useSharedBotHandoffs } from "@/lib/botHandoffs";
@@ -101,7 +102,7 @@ function StateChip({ handoff, toName, toPaused, className }: { handoff: Handoff;
   const now = useNow(handoff.state === "working");
   return (
     <Chip className={cn("shrink-0 @max-[28rem]/botcard:shrink", stateTone(handoff), className)} data-testid="bot-card-state" data-state={handoff.state}>
-      {handoff.state === "working" && <Loader2 className="size-3 shrink-0 animate-spin" />}
+      {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
       {handoffStateLabel(handoff, toName, now, toPaused)}
     </Chip>
   );

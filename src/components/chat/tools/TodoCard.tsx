@@ -1,4 +1,5 @@
-import { Check, Circle, ListChecks, Loader2 } from "@/icons";
+import { Check, Circle, ListChecks } from "@/icons";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import type { ToolCardProps } from "./types";
 
@@ -68,7 +69,7 @@ export function TodoCard({ call, todoUpdateCount }: ToolCardProps) {
             {item.status === "completed" ? (
               <Check className="mt-0.5 size-3.5 shrink-0 text-add" aria-label="Completed" />
             ) : item.status === "in_progress" ? (
-              <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-warning" aria-label="In progress" />
+              <WorkingIndicator className="mt-0.5 text-warning" label="In progress" />
             ) : (
               <Circle className="mt-0.5 size-3.5 shrink-0 text-faint" aria-label="Pending" />
             )}

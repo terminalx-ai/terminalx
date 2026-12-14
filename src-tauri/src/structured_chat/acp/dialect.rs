@@ -272,6 +272,14 @@ pub trait AcpDialect: Send + Sync {
         None
     }
 
+    /// True when a standalone `agent_message_chunk` is a provider warning error line
+    /// (e.g. `⚠ NOT_FOUND (code 404): Requested entity was not found.`) that should be
+    /// buffered for `detect_turn_failure_notice` without leaking into streamed chat text.
+    fn is_standalone_failure_warning(&self, chunk_text: &str) -> bool {
+        let _ = chunk_text;
+        false
+    }
+
     /// Detect silent executor failure notices delivered with `stopReason == "end_turn"`.
     fn detect_turn_failure_notice(
         &self,

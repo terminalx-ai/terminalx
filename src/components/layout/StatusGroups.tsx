@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { ChevronDown, Circle, CircleAlert, CircleDot, LoaderCircle, Plus } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { useSessionRowFacts, type StatusSession } from "@/lib/sessionRowStatus";
 import {
   groupSessionsByStatus,
@@ -23,6 +24,9 @@ const STATUS_ICONS: Record<SidebarStatusGroup, { Icon: typeof Circle; colorClass
 /** Status glyph for a live runtime sidebar group header. */
 function StatusGroupIcon({ status }: { status: SidebarStatusGroup }) {
   const { Icon, colorClass } = STATUS_ICONS[status];
+  if (status === "running") {
+    return <WorkingIndicator decorative className={colorClass} />;
+  }
   return <Icon className={cn("size-3.5 shrink-0", colorClass)} aria-hidden />;
 }
 
