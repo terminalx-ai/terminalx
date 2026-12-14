@@ -352,3 +352,17 @@ fn windows_sh_command_line_preserves_env_quotes_and_exit_code() {
         );
     }
 }
+
+/// With no POSIX shell and cmd as the shell, the report runs Windows
+/// PowerShell from the path it is given (System32), never a bare
+/// `powershell.exe` found on `PATH`; without one, cmd reports it itself.
+#[test]
+fn a_missing_shell_is_reported_by_powershell_from_its_full_path_or_by_cmd() {
+    let powershell = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let line = cmd_missing_sh_line("Write-Error 'x'", Some(powershell));
+    assert!(line.starts_with(r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -EncodedCommand "#), "{line}");
+    let missing = cmd_missing_sh_line("Write-Error 'x'", None);
+    assert!(missing.starts_with("echo ") && missing.ends_with("exit /b 127"), "{missing}");
+    assert!(!missing.contains("powershell.exe"), "{missing}");
+    assert!(!missing.contains('%'), "cmd would expand it: {missing}");
+}

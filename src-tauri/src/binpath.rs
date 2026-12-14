@@ -288,7 +288,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
 fn trusted_dirs() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut dirs = known_dirs();
-    dirs.push(var("SystemRoot").unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32"));
+    dirs.push(system32_dir());
     // The folders `posix_sh` looks for Git in: `<base>\Git` or `<base>\Programs\Git`.
     for base in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"].into_iter().filter_map(var) {
         for git in [base.join("Git"), base.join("Programs").join("Git")] {
@@ -320,13 +320,47 @@ fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// One of Windows' own programs (`cmd`, `clip`, `taskkill`, `powershell`),
-/// from `%SystemRoot%\System32` and its Windows PowerShell folder only. Never
+/// from the system's System32 and its Windows PowerShell folder only. Never
 /// [`known_dirs`] or any folder a user or a package manager can write to,
 /// where a program of the same name would otherwise win.
 #[cfg(windows)]
 pub fn system_tool(name: &str) -> Option<PathBuf> {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|root| root.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    system_tool_in(name, &root)
+    system_tool_in(name, &windows_dir())
+}
+
+/// The Windows folder as the system reports it (`GetSystemWindowsDirectoryW`),
+/// never the `SystemRoot` variable, which whatever started the app can set.
+#[cfg(windows)]
+pub fn windows_dir() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let fallback = || PathBuf::from(r"C:\Windows");
+    let mut buffer = vec![0u16; 260];
+    loop {
+        let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buffer` is writable for `capacity` UTF-16 units.
+        let written = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), capacity) } as usize;
+        if written == 0 {
+            return fallback();
+        }
+        // Too small: `written` is the size needed, its terminating null included.
+        if written >= buffer.len() {
+            if written > 32_768 {
+                return fallback();
+            }
+            buffer.resize(written, 0);
+            continue;
+        }
+        buffer.truncate(written);
+        let dir = PathBuf::from(std::ffi::OsString::from_wide(&buffer));
+        return if dir.is_absolute() { dir } else { fallback() };
+    }
+}
+
+/// The system's System32 folder ([`windows_dir`]).
+#[cfg(windows)]
+pub fn system32_dir() -> PathBuf {
+    windows_dir().join("System32")
 }
 
 #[cfg(windows)]

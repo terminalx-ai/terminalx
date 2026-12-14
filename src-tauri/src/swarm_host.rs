@@ -18,7 +18,7 @@ use anyhow::{anyhow, bail, Result};
 
 use crate::store::index::AgentTransport;
 use crate::swarm_board::{
-    holds_member_slot, normalize_handle, MemberBoardRead, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
+    normalize_handle, MemberBoardRead, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
     SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
     SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, WorkerWorkspaceRequest,
@@ -303,18 +303,9 @@ impl SwarmHost {
         let settings = crate::store::settings::load().orchestrator;
         let max_members = configured_max_members(input.max_members);
 
+        // The member cap is checked by the add itself, under the lock the wake path leases
+        // under: workers parked after a done report have finished and do not hold a slot.
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
-        // Workers parked after a done report have finished and do not hold a slot.
-        let live_count = snap
-            .workers
-            .iter()
-            .filter(|m| holds_member_slot(m, &snap.messages))
-            .count();
-        if live_count >= max_members as usize {
-            bail!(
-                "Swarm member limit reached ({live_count}/{max_members} running). Kill a worker, wait for one to park after a [done] report, or raise orchestrator.swarmMaxMembers."
-            );
-        }
 
         let coordinator = snap.workers.iter().find(|m| m.name == "coordinator");
         let coord_meta = coordinator
@@ -361,7 +352,7 @@ impl SwarmHost {
             .as_deref()
             .map(str::trim)
             .is_some_and(|c| !c.is_empty());
-        let mut member = self.manager.add_worker_in_workspace(
+        let mut member = self.manager.add_worker_within(
             swarm_id,
             input.name,
             input.role.unwrap_or_default(),
@@ -375,6 +366,7 @@ impl SwarmHost {
                 cwd: input.cwd,
                 base_ref: input.base_ref,
             },
+            Some(max_members as usize),
         )?;
 
         let explicit_binding = input
@@ -456,8 +448,9 @@ impl SwarmHost {
                             true,
                             Some(&format!("dispatch worker '@{}' failed: {err:#}", member.name)),
                         );
-                        let _ = self.manager.kill_worker(swarm_id, &member.name);
-                        let _ = self.driver.cancel_turn(&target_session_id, &child_tab_id);
+                        let _ = self.manager.kill_worker_then(swarm_id, &member.name, |_| {
+                            let _ = self.driver.cancel_turn(&target_session_id, &child_tab_id);
+                        });
                         return Err(err);
                     }
                 }
@@ -483,26 +476,21 @@ impl SwarmHost {
     }
 
     /// Permanently kill a worker, cancel any active turn on its bound tab, and clean up its worktree.
+    /// The turn is stopped before the worktree is checked, so the worker cannot write there
+    /// after the check found it empty.
     pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
         let handle = normalize_handle(name);
         if handle == "coordinator" {
             bail!("cannot kill the swarm coordinator");
         }
-        let binding = self
-            .manager
-            .get_swarm_snapshot(swarm_id)?
-            .workers
-            .into_iter()
-            .find(|m| m.name == handle)
-            .and_then(|m| m.session_id.zip(m.tab_id));
-
-        let killed = self.manager.kill_worker(swarm_id, &handle)?;
-        if let Some((sid, tid)) = binding {
-            if let Err(err) = self.driver.cancel_turn(&sid, &tid) {
+        self.manager.kill_worker_then(swarm_id, &handle, |member| {
+            let Some((sid, tid)) = member.session_id.as_deref().zip(member.tab_id.as_deref()) else {
+                return;
+            };
+            if let Err(err) = self.driver.cancel_turn(sid, tid) {
                 log::warn!("cancel turn for killed swarm worker '@{handle}' ({sid}/{tid}): {err:#}");
             }
-        }
-        Ok(killed)
+        })
     }
 
     /// Post a board message and immediately pump wakes for any idle concerned members.
@@ -1743,6 +1731,7 @@ mod tests {
             panic!("expected the unread messages back");
         };
         assert!(!first.messages.is_empty() && first.messages.len() <= 100, "{}", first.messages.len());
+        assert!(first.more, "the caller is told more follow");
         assert!(cursor() < last, "what was not returned stays unread");
 
         let SwarmWaitOutcome::Unread(second) = host
@@ -1751,6 +1740,7 @@ mod tests {
         else {
             panic!("expected the rest back");
         };
+        assert!(!second.more, "nothing follows the rest");
         let returned: Vec<u64> = first.messages.iter().chain(&second.messages).map(|m| m.seq).collect();
         let unique: HashSet<u64> = returned.iter().copied().collect();
         assert_eq!(unique.len(), returned.len(), "none is returned twice");

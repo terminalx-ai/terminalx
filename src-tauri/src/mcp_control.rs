@@ -1035,6 +1035,7 @@ impl ControlService {
                     "swarmId": swarm_id,
                     "messages": read.messages,
                     "head": read.head,
+                    "more": read.more,
                     "roster": roster,
                     "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
                 }))
@@ -1095,12 +1096,22 @@ impl ControlService {
         match host.wait_and_pump(&swarm_id, &member_name, since, mode) {
             Ok(crate::swarm_host::SwarmWaitOutcome::Unread(read)) => {
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                let instruction = match read.messages.last().filter(|_| read.more) {
+                    Some(last) => format!(
+                        "You had more unread board messages than one call returns: the first {} are here, and your read cursor covers them (through seq {}). The rest stay unread: call read_board with since={} for them, or swarm_wait again. Act on any that need you, then call swarm_wait to park.",
+                        read.messages.len(),
+                        last.seq,
+                        last.seq
+                    ),
+                    None => "You had unread board messages, returned here; your read cursor now covers them. Act on any that need you, then call swarm_wait again to park.".to_string(),
+                };
                 Ok(json!({
                     "swarmId": swarm_id,
                     "parked": false,
                     "messages": read.messages,
                     "head": read.head,
-                    "instruction": "You had unread board messages, returned here; your read cursor now covers them. Act on any that need you, then call swarm_wait again to park.",
+                    "more": read.more,
+                    "instruction": instruction,
                     "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
                 }))
             }

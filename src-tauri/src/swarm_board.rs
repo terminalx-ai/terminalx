@@ -371,7 +371,14 @@ pub struct MemberBoardRead {
     pub messages: Vec<SwarmBoardMessage>,
     pub head: u64,
     pub roster: Vec<SwarmMember>,
+    /// More messages visible to the member follow the last one returned (a `limit` cut them).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
+
+/// The most messages `swarm_wait` returns at once when it hands back unread messages
+/// instead of parking; the rest stay unread for the next call.
+pub const SWARM_WAIT_CATCH_UP_LIMIT: usize = 100;
 
 /// What a compact roster (`read_board`) includes beyond the default fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1350,6 +1357,28 @@ impl SwarmInstance {
             .unwrap_or_default()
     }
 
+    /// Slots in use under the member cap, a wake already leased to a finished worker included.
+    /// Read under the swarm's lock by both a spawn and a wake, so the two never take one slot twice.
+    fn held_member_slots(&self) -> usize {
+        self.plan
+            .members
+            .iter()
+            .filter(|m| holds_member_slot(m, &self.messages) || (m.is_live() && self.leased.contains_key(&m.name)))
+            .count()
+    }
+
+    /// Refuse a new worker when `max_members` slots are already held.
+    fn ensure_member_slot(&self, max_members: Option<usize>) -> Result<()> {
+        let Some(max_members) = max_members else { return Ok(()) };
+        let held = self.held_member_slots();
+        if held >= max_members {
+            bail!(
+                "Swarm member limit reached ({held}/{max_members} running). Kill a worker, wait for one to park after a [done] report, or raise orchestrator.swarmMaxMembers."
+            );
+        }
+        Ok(())
+    }
+
     fn refresh_host_busy_flag(&mut self) {
         self.host_stats.busy = self
             .plan
@@ -1980,6 +2009,40 @@ impl SwarmManager {
         thread_id: Option<String>,
         workspace: &WorkerWorkspaceRequest,
     ) -> Result<SwarmMember> {
+        self.add_worker_within(
+            swarm_id,
+            name,
+            role,
+            model,
+            workspace_mode,
+            brief,
+            machine_target,
+            owned_slice,
+            thread_id,
+            workspace,
+            None,
+        )
+    }
+
+    /// [`Self::add_worker_in_workspace`] refused when `max_members` slots are already held
+    /// ([`holds_member_slot`], a leased wake included). The count and the add happen under the
+    /// swarm's write lock, the one [`Self::take_wake_within`] leases under, so a spawn and a wake
+    /// never both take the last slot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_worker_within(
+        &self,
+        swarm_id: &str,
+        name: impl Into<String>,
+        role: impl Into<String>,
+        model: impl Into<String>,
+        workspace_mode: SwarmWorkspaceMode,
+        brief: impl Into<String>,
+        machine_target: Option<SwarmMachineTarget>,
+        owned_slice: Option<String>,
+        thread_id: Option<String>,
+        workspace: &WorkerWorkspaceRequest,
+        max_members: Option<usize>,
+    ) -> Result<SwarmMember> {
         let handle = validate_handle(&name.into())?;
         let role_raw = role.into();
         let role = if role_raw.trim().is_empty() {
@@ -2014,6 +2077,8 @@ impl SwarmManager {
             {
                 bail!("worker '@{handle}' already exists in swarm '{swarm_id}'");
             }
+            // Early, before a worktree is made; checked again under the write lock below.
+            inst.ensure_member_slot(max_members)?;
             let fallback_thread = inst.plan.threads.first().map(|t| t.id.clone());
             (
                 inst.plan.root_dir.clone(),
@@ -2081,6 +2146,12 @@ impl SwarmManager {
             let inst = swarms
                 .get_mut(swarm_id)
                 .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            if let Err(full) = inst.ensure_member_slot(max_members) {
+                drop(swarms);
+                // The worktree just made for it holds nothing yet.
+                remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
+                return Err(full);
+            }
             // Replace a previously killed member with the same name or push fresh.
             if let Some(existing) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
                 if existing.is_live() {
@@ -2496,6 +2567,19 @@ impl SwarmManager {
         since: u64,
         limit: Option<usize>,
     ) -> Result<MemberBoardRead> {
+        self.read_visible(swarm_id, name, since, limit, false)
+    }
+
+    /// [`Self::read_for_member`]; with `keep_rest_unread`, a read that `limit` cuts short moves
+    /// the read cursor only through the last message returned, so the rest stay unread.
+    fn read_visible(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        limit: Option<usize>,
+        keep_rest_unread: bool,
+    ) -> Result<MemberBoardRead> {
         let handle = normalize_handle(name);
         let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
         let inst = swarms
@@ -2518,14 +2602,22 @@ impl SwarmManager {
                 m.seq > since && member_sees_message(&inst.plan.members[member_idx], m, &active_channels)
             })
             .cloned();
-        let messages: Vec<SwarmBoardMessage> = match limit {
-            Some(max) => visible_iter.take(max).collect(),
+        let mut messages: Vec<SwarmBoardMessage> = match limit {
+            Some(max) => visible_iter.take(max.saturating_add(1)).collect(),
             None => visible_iter.collect(),
         };
+        let more = limit.is_some_and(|max| messages.len() > max);
+        if let Some(max) = limit.filter(|_| more) {
+            messages.truncate(max);
+        }
 
         inst.failed_turns.remove(&handle);
         let prev_read = inst.plan.members[member_idx].last_read_seq;
-        let next_read = prev_read.max(head);
+        let read_through = match messages.last() {
+            Some(last) if more && keep_rest_unread => last.seq,
+            _ => head,
+        };
+        let next_read = prev_read.max(read_through);
         if next_read > prev_read {
             let now = Utc::now().to_rfc3339();
             inst.plan.members[member_idx].last_read_seq = next_read;
@@ -2538,6 +2630,7 @@ impl SwarmManager {
             messages,
             head,
             roster: inst.plan.members.clone(),
+            more,
         })
     }
 
@@ -2578,8 +2671,9 @@ impl SwarmManager {
     }
 
     /// Read a delivered wake that `name` has not read yet, so it can park. Returns `None` when
-    /// nothing delivered is unread; otherwise the messages visible to it since its read cursor
-    /// (the cursor then covers the board head).
+    /// nothing delivered is unread; otherwise the messages visible to it since its read cursor,
+    /// at most [`SWARM_WAIT_CATCH_UP_LIMIT`]. The cursor then covers the board head, or, when
+    /// more follow (`more`), only the last message returned.
     pub fn catch_up_before_park(
         &self,
         swarm_id: &str,
@@ -2602,7 +2696,8 @@ impl SwarmManager {
             }
             member.last_read_seq
         };
-        self.read_for_member(swarm_id, &handle, since, None).map(Some)
+        self.read_visible(swarm_id, &handle, since, Some(SWARM_WAIT_CATCH_UP_LIMIT), true)
+            .map(Some)
     }
 
     /// Park a member in `Mentions` or `Anything` wake mode after `since`.
@@ -2739,13 +2834,7 @@ impl SwarmManager {
     {
         let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
         let inst = swarms.get_mut(swarm_id)?;
-        // Slots in use, a wake already leased to a finished worker included.
-        let held = inst
-            .plan
-            .members
-            .iter()
-            .filter(|m| holds_member_slot(m, &inst.messages) || (m.is_live() && inst.leased.contains_key(&m.name)))
-            .count();
+        let held = inst.held_member_slots();
 
         // Collect dead/stale entries to prune and locate the first available member in sorted order.
         let mut stale_keys = Vec::new();
@@ -3581,6 +3670,18 @@ impl SwarmManager {
     /// Permanently mark a worker `killed` and remove the isolated worktree (and swarm branch)
     /// created for it when it holds no uncommitted changes or commits of its own.
     pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
+        self.kill_worker_then(swarm_id, name, |_| {})
+    }
+
+    /// [`Self::kill_worker`], running `stop` once the worker is marked `killed` (so no wake
+    /// reaches it) and before its worktree is checked: whatever `stop` ends cannot write there
+    /// after the check.
+    pub fn kill_worker_then(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        stop: impl FnOnce(&SwarmMember),
+    ) -> Result<SwarmMember> {
         let handle = normalize_handle(name);
         if handle == "coordinator" {
             bail!("cannot kill the swarm coordinator");
@@ -3610,20 +3711,8 @@ impl SwarmManager {
             inst.persist_host_stats()?;
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
-
-        // Only the worktree made for this worker: a `share` worker works in a folder that is
-        // not its own (the swarm's root, or another worker's worktree).
-        let own_workspace = worktrees_dir.join(&handle);
-        if matches!(member.workspace_mode, SwarmWorkspaceMode::Branch) {
-            if let Some(path) = member.worktree_path.as_deref().filter(|path| Path::new(path) == own_workspace) {
-                cleanup_worker_workspace(
-                    &root_dir,
-                    &worktrees_dir,
-                    Path::new(path),
-                    &swarm_branch_name(swarm_id, &handle),
-                );
-            }
-        }
+        stop(&member);
+        remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
 
         self.emit_event(
             Some(&tx),
@@ -3936,6 +4025,52 @@ fn prepare_worker_workspace(
     }
 }
 
+/// Remove the worktree made for `member` (and its swarm branch) when it holds no work. Only
+/// the worktree made for this worker: a `share` worker works in a folder that is not its own
+/// (the swarm's root, or another worker's worktree).
+fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_dir: &str, worktrees_dir: &Path) {
+    if !matches!(member.workspace_mode, SwarmWorkspaceMode::Branch) {
+        return;
+    }
+    let own_workspace = worktrees_dir.join(&member.name);
+    if let Some(path) = member.worktree_path.as_deref().filter(|path| Path::new(path) == own_workspace) {
+        cleanup_worker_workspace(root_dir, worktrees_dir, Path::new(path), &swarm_branch_name(swarm_id, &member.name));
+    }
+}
+
+/// Whether git lists nothing in worktree `target` that removing it would lose: no change,
+/// untracked or ignored file, submodule change, or file git was told to stop looking at
+/// (`--assume-unchanged`, `--skip-worktree`). Asked so that no setting of the person's or the
+/// repository's (`status.showUntrackedFiles`, a submodule's `ignore`, an fsmonitor) can hide a
+/// file. `false` whenever git cannot answer.
+fn worktree_is_empty_of_work(target: &Path) -> bool {
+    let status = git_output(
+        target,
+        &[
+            "-c",
+            "status.showUntrackedFiles=all",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--ignore-submodules=none",
+        ],
+    );
+    if status.is_none_or(|s| !s.is_empty()) {
+        return false;
+    }
+    // `ls-files -v` tags an assume-unchanged file with a lowercase letter and a skip-worktree one with `S`.
+    git_output(target, &["ls-files", "-v"]).is_some_and(|files| {
+        files
+            .lines()
+            .all(|line| line.chars().next().is_some_and(|tag| tag.is_ascii_uppercase() && tag != 'S'))
+    })
+}
+
 /// Remove a killed worker's worktree, and the swarm branch made for it, only when it holds no
 /// work: no uncommitted changes, no ignored files (`.env.local`, say) and no commits that no
 /// other branch or remote has. A worktree with work is left in place, and so is one whose
@@ -3959,8 +4094,7 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
         return;
     }
     {
-        let dirty = git_output(target, &["status", "--porcelain", "--ignored"]).is_none_or(|s| !s.is_empty());
-        if dirty {
+        if !worktree_is_empty_of_work(target) {
             log::info!("keeping swarm worktree {} (uncommitted changes)", target.display());
             return;
         }
@@ -3977,8 +4111,9 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
             log::info!("keeping swarm worktree {} (commits of its own)", target.display());
             return;
         }
+        // No `--force`: git checks once more and refuses a worktree it finds changed.
         let removed = git_in_dir(repo)
-            .args(["worktree", "remove", "--force"])
+            .args(["worktree", "remove"])
             .arg(target)
             .output()
             .is_ok_and(|out| out.status.success());
