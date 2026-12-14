@@ -62,8 +62,8 @@ export const SWARM_STATE = {
   updatedAt: ago(1),
   workers: [
     { id: 'coordinator', name: 'coordinator', role: 'Coordinator', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'Coordinate threads', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 4 },
-    { id: 'ui-fixer', name: 'ui-fixer', role: 'Fix Swarm Hive & Header', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'SwarmHiveGraph.tsx', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 3 },
-    { id: 'qa-verifier', name: 'qa-verifier', role: 'Verify Dark & Light shots', model: 'claude-sonnet-4-6', state: 'blocked', ownedSlice: 'scripts/webkit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+    { id: 'ui-fixer', name: 'ui-fixer', role: 'Fix Swarm Hive & Header', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'SwarmHiveGraph.tsx', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 3 },
+    { id: 'qa-verifier', name: 'qa-verifier', role: 'Verify Dark & Light shots', model: 'claude-sonnet-4-6', state: 'blocked', ownedSlice: 'scripts/webkit', workspaceMode: 'branch', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
     { id: 'rust-sync', name: 'rust-sync', role: 'Auto-move tasks on [done]', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'swarm_board.rs', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 5 },
     { id: 'old-scout', name: 'old-scout', role: 'Initial file audit', model: 'claude-sonnet-4-6', state: 'killed', ownedSlice: 'Read-only audit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
   ],
@@ -201,9 +201,14 @@ try {
       slug: "swarm-members",
       entry: "members",
       viewport: { width: 540, height: 680 },
+      arrangeFn: async (page) => {
+        await page.locator('[data-testid="swarm-member-row-ui-fixer"] [role="button"]').click();
+      },
       assertFn: async (page) => {
         const text = await page.locator('[data-testid="swarm-board-view"]').textContent();
         check(text?.includes("ui-fixer"), "members view should list ui-fixer");
+        const badge = await page.locator('[data-testid="swarm-worker-workspace-ui-fixer"]').textContent();
+        check(badge?.trim() === "shared root", `expected 'shared root' workspace badge, got: ${badge}`);
       },
     },
   ];
@@ -225,6 +230,7 @@ try {
       await page.evaluate((entry) => window.mountScene(entry), c.entry);
       await page.locator('[data-testid="swarm-board-view"]').waitFor({ timeout: 20_000 });
       await page.evaluate(() => document.fonts.ready).catch(() => {});
+      if (c.arrangeFn) await c.arrangeFn(page);
       if (!CAPTURE_ONLY) await c.assertFn(page);
       const outPath = join(shots, `${c.nn}-${c.slug}-${theme}.png`);
       await page.screenshot({ path: outPath, animations: "disabled" });
