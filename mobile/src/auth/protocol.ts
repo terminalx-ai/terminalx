@@ -184,10 +184,33 @@ export type RefreshOutcome =
   | { status: "rejected" }
   | { status: "unavailable"; reason: string };
 
+const TERMINAL_REFRESH_ERRORS = new Set([
+  "invalid_grant",
+  "invalid_refresh_token",
+  "invalid_session",
+  "session_revoked",
+  "session_expired",
+  "token_revoked",
+  "access_revoked",
+]);
+
+function isTerminalRefreshRejection(status: number, body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const error = (body as Record<string, unknown>).error;
+  if (typeof error !== "string") return false;
+  if (status === 401) return TERMINAL_REFRESH_ERRORS.has(error);
+  if (status === 403) return error === "SSO_REQUIRED";
+  return false;
+}
+
 export async function refreshSession(config: AuthConfig, session: CloudSession, fetchImpl: typeof fetch = fetch): Promise<RefreshOutcome> {
   try {
     const response = await postJson(config.refreshEndpoint, { refreshToken: session.refreshToken, clientId: config.clientId }, fetchImpl);
-    if ([400, 401, 403].includes(response.status)) return { status: "rejected" };
+    if ([400, 401, 403].includes(response.status)) {
+      const body = await response.json().catch(() => null);
+      if (isTerminalRefreshRejection(response.status, body)) return { status: "rejected" };
+      return { status: "unavailable", reason: `refresh_failed_${response.status}` };
+    }
     if (!response.ok) return { status: "unavailable", reason: `refresh_failed_${response.status}` };
     const refreshed = parseSession(await response.json());
     return refreshed ? { status: "refreshed", session: refreshed } : { status: "unavailable", reason: "invalid_refresh_response" };
@@ -212,7 +235,7 @@ function parseSession(value: unknown): CloudSession | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   const user = record.user as Record<string, unknown> | undefined;
-  if (!user || typeof record.accessToken !== "string" || !record.accessToken || typeof record.refreshToken !== "string" || !record.refreshToken || typeof record.expiresAt !== "number" || !Number.isInteger(record.expiresAt) || record.expiresAt <= 0 || typeof user.userId !== "string" || !user.userId || typeof user.email !== "string" || !user.email || (user.displayName !== undefined && typeof user.displayName !== "string")) return null;
+  if (!user || typeof record.accessToken !== "string" || !record.accessToken || typeof record.refreshToken !== "string" || !record.refreshToken || typeof record.expiresAt !== "number" || !Number.isInteger(record.expiresAt) || record.expiresAt <= 0 || typeof user.userId !== "string" || !user.userId || typeof user.email !== "string" || !user.email || (user.displayName !== undefined && user.displayName !== null && typeof user.displayName !== "string")) return null;
   return { accessToken: record.accessToken, refreshToken: record.refreshToken, expiresAt: record.expiresAt, user: { userId: user.userId, email: user.email, ...(typeof user.displayName === "string" && user.displayName ? { displayName: user.displayName } : {}) } };
 }
 

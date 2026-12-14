@@ -632,3 +632,46 @@ it("retires cached rosters in every member organization when the confirmed name 
   expect((await readOrganizationRoster("org-a")).members[0].displayName).toBe("New Name");
   expect((await readOrganizationRoster("org-b")).members[0].displayName).toBe("New Name");
 });
+
+it("retries an expired signed-in session with short bounded backoff during a server restart instead of waiting 60s", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.resetModules();
+    const expired = {
+      ...signedIn(true),
+      expiresAt: Date.now() - 1_000,
+      lastError: "TerminalX could not reach the account service. Try again.",
+    };
+    const refreshed = {
+      ...signedIn(true),
+      expiresAt: Date.now() + 30 * 60_000,
+      lastError: null,
+    };
+    let statusCalls = 0;
+    mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+      if (command === "account_status") {
+        statusCalls++;
+        return statusCalls >= 3 ? refreshed : expired;
+      }
+      if (command === "account_refresh_roles") return { status: expired, fresh: false };
+      return [];
+    });
+    const account = await import("./account");
+    await account.bootAccount();
+    expect(statusCalls).toBe(1);
+
+    // First retry fires at 5s (well inside server replay window), not 60s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusCalls).toBe(2);
+    expect(account.getAccount().status.state).toBe("signed-in");
+
+    // Second retry backs off to 10s and succeeds once the server is back.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusCalls).toBe(3);
+    expect(account.getAccount().status.lastError).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

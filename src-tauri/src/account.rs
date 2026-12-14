@@ -240,14 +240,18 @@ struct OrganizationTeamsPrice {
 #[serde(rename_all = "lowercase")]
 enum OrganizationPlanInterval { Month }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationSso {
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub required: bool,
+    #[serde(default)]
     pub provider_name: String,
+    #[serde(default)]
     pub connection_id: String,
+    #[serde(default)]
     pub protocol: String,
     #[serde(default)]
     pub can_bypass: bool,
@@ -665,6 +669,8 @@ enum CallbackAction {
 enum CloudError {
     #[error("account service returned HTTP {0}")]
     Http(u16),
+    #[error("account session was rejected")]
+    SessionRejected,
     #[error("access to organization ended")]
     AccessRevoked(Option<String>),
     #[error("organization requires single sign-on")]
@@ -815,6 +821,7 @@ impl AccountManager {
     pub fn status(&self, app: &AppHandle) -> AccountStatus {
         self.attach_app(app);
         self.ensure_loaded();
+        self.adopt_runtime_rotation();
         self.refresh_if_needed();
         self.snapshot()
     }
@@ -829,6 +836,7 @@ impl AccountManager {
     pub fn refresh_roles(&self, app: &AppHandle, force: bool) -> RolesRefresh {
         self.attach_app(app);
         self.ensure_loaded();
+        self.adopt_runtime_rotation();
         let fresh = self.refresh_roles_with(force, Instant::now(), fetch_session_body);
         RolesRefresh { status: self.snapshot(), fresh }
     }
@@ -1660,7 +1668,7 @@ impl AccountManager {
                     provider_name,
                 }));
             }
-            Err(CloudError::Http(400 | 401 | 403)) => {
+            Err(CloudError::SessionRejected) => {
                 inner.set_session(None);
                 inner.last_error = Some("Your TerminalX session expired. Sign in again.".into());
             }
@@ -1715,8 +1723,16 @@ impl AccountManager {
         };
         match crate::store::root() {
             Ok(root) if Self::runtime_copy_wanted() || crate::machine_account::session_path(&root).exists() => {
+                let shared_copy_present = crate::machine_account::session_path(&root).exists();
                 match crate::machine_account::locked(&root, || Ok(rotate())) {
                     Ok(rotated) => rotated,
+                    Err(error) if shared_copy_present => {
+                        // Never rotate unlocked while the runtime shares this
+                        // token family: a simultaneous rotation can revoke the
+                        // session on the server. Retry on the next refresh tick.
+                        log::warn!("deferring account refresh while the shared session lock is unavailable: {error:#}");
+                        None
+                    }
                     Err(error) => {
                         log::warn!("could not take the account session's lock: {error:#}");
                         rotate()
@@ -2299,7 +2315,7 @@ fn request_json<T: DeserializeOwned>(
     let response = match request.send_json(body) {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
-            if matches!(status, 401 | 403) {
+            if matches!(status, 400 | 401 | 403) {
                 let text = read_bounded_body(response, 4096);
                 return Err(parse_cloud_error(status, text.as_deref()));
             }
@@ -2415,10 +2431,27 @@ struct CloudErrorBody {
     provider_name: Option<String>,
 }
 
+const TERMINAL_SESSION_ERRORS: [&str; 6] = [
+    "invalid_grant",
+    "invalid_refresh_token",
+    "invalid_session",
+    "session_revoked",
+    "session_expired",
+    "token_revoked",
+];
+
 fn parse_cloud_error(status: u16, body: Option<&str>) -> CloudError {
     if let Some(parsed) = body.and_then(|raw| serde_json::from_str::<CloudErrorBody>(raw).ok()) {
         if status == 401 && parsed.error.as_deref() == Some("access_revoked") {
             return CloudError::AccessRevoked(trimmed(parsed.organization_name));
+        }
+        if status == 401
+            && parsed
+                .error
+                .as_deref()
+                .is_some_and(|code| TERMINAL_SESSION_ERRORS.contains(&code))
+        {
+            return CloudError::SessionRejected;
         }
         if status == 403 && parsed.error.as_deref() == Some("SSO_REQUIRED") {
             return CloudError::SsoRequired {
@@ -2448,6 +2481,9 @@ fn friendly_cloud_error(error: &CloudError) -> String {
                 (Some(org), None) => format!("{org} requires single sign-on."),
                 _ => "This organization requires single sign-on.".into(),
             }
+        }
+        CloudError::SessionRejected => {
+            "Your TerminalX session expired. Sign in again.".into()
         }
         CloudError::Http(400) => "That sign-in link was invalid or expired. Try again.".into(),
         CloudError::Http(401 | 403) => {
@@ -3457,7 +3493,7 @@ mod tests {
         assert!(manager.apply_refresh(generation, &current, Ok(newer.clone())));
         manager.settle(generation, true, Some(REFRESH_NOT_SAVED));
         assert_eq!(stored_role(&store).as_deref(), Some("member"));
-        assert!(manager.apply_refresh(generation, &newer, Err(CloudError::Http(401))));
+        assert!(manager.apply_refresh(generation, &newer, Err(CloudError::SessionRejected)));
         manager.settle(generation, true, Some(REFRESH_NOT_SAVED));
         assert_eq!(stored_session(&store).map(|session| session.access_token), None, "an expired session is removed");
         manager.inner.lock().unwrap().signing_in = true;
@@ -3691,5 +3727,30 @@ mod tests {
         assert!(matches!(status.state, AccountPhase::SignedOut));
         assert_eq!(status.access_revoked_org.as_deref(), Some("Acme Corp"));
         assert_eq!(status.last_error.as_deref(), Some("Your access to Acme Corp ended."));
+    }
+
+    #[test]
+    fn refresh_keeps_session_on_unstructured_400_401_403_and_only_signs_out_on_terminal_refusal() {
+        // Proxy/WAF HTML 403 or unstructured 400/401 during a server restart must never wipe the session.
+        assert!(matches!(parse_cloud_error(403, Some("<html>403 Forbidden</html>")), CloudError::Http(403)));
+        assert!(matches!(parse_cloud_error(401, None), CloudError::Http(401)));
+        assert!(matches!(parse_cloud_error(400, Some(r#"{"error":"invalid_request"}"#)), CloudError::Http(400)));
+        assert!(matches!(parse_cloud_error(401, Some(r#"{"error":"invalid_grant"}"#)), CloudError::SessionRejected));
+        assert!(matches!(parse_cloud_error(401, Some(r#"{"error":"invalid_refresh_token"}"#)), CloudError::SessionRejected));
+
+        let manager = signed_in("org-a");
+        let generation = manager.inner.lock().unwrap().generation;
+        let session = manager.inner.lock().unwrap().session.clone().unwrap();
+
+        for status_code in [400, 401, 403, 502, 503] {
+            let _ = manager.apply_refresh(generation, &session, Err(CloudError::Http(status_code)));
+            assert!(
+                matches!(manager.snapshot().state, AccountPhase::SignedIn),
+                "unstructured HTTP {status_code} must not sign out the desktop"
+            );
+        }
+
+        assert!(manager.apply_refresh(generation, &session, Err(CloudError::SessionRejected)));
+        assert!(matches!(manager.snapshot().state, AccountPhase::SignedOut));
     }
 }

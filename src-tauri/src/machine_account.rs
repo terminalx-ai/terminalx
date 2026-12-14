@@ -476,15 +476,16 @@ impl Api {
     }
 
     /// Rotate `session`'s tokens. [`SessionEnded`] when the account service
-    /// refuses the refresh token. Call it holding [`locked`], and save the
-    /// answer before releasing it.
+    /// explicitly refuses the refresh token. Unstructured proxy/WAF/restart
+    /// 400/401/403 answers stay transient so the saved session is not deleted.
+    /// Call it holding [`locked`], and save the answer before releasing it.
     pub fn refresh(&self, session: &Session) -> Result<Session> {
         match self.post(REFRESH_PATH, json!({ "refreshToken": session.refresh_token }), None)? {
             Ok(value) => {
                 let refreshed: Session = serde_json::from_value(value).map_err(|_| anyhow!("the account service sent an unreadable session"))?;
                 refreshed.validated()
             }
-            Err(Answered { status: 400 | 401 | 403, .. }) => Err(SessionEnded.into()),
+            Err(Answered { status, code }) if is_terminal_refresh_refusal(status, &code) => Err(SessionEnded.into()),
             Err(Answered { status, code }) => bail!("the account service refused to refresh the session ({status} {code})"),
         }
     }
@@ -523,6 +524,21 @@ impl Api {
             Err(Answered { status, code }) => bail!("the account service refused to sign out ({status} {code})"),
         }
     }
+}
+
+fn is_terminal_refresh_refusal(status: u16, code: &str) -> bool {
+    (status == 401
+        && matches!(
+            code,
+            "invalid_grant"
+                | "invalid_refresh_token"
+                | "invalid_session"
+                | "session_revoked"
+                | "session_expired"
+                | "token_revoked"
+                | "access_revoked"
+        ))
+        || (status == 403 && code == "SSO_REQUIRED")
 }
 
 #[cfg(test)]
@@ -892,10 +908,17 @@ pub(crate) mod tests {
         let mut rotated = session_body();
         rotated["accessToken"] = json!("access-2");
         rotated["refreshToken"] = json!("refresh-2");
-        let (base, seen, handle) = service(vec![(200, rotated), (401, json!({ "error": "invalid_refresh_token" }))]);
+        let (base, seen, handle) = service(vec![
+            (200, rotated),
+            (403, json!({})),
+            (401, json!({})),
+            (401, json!({ "error": "invalid_refresh_token" })),
+        ]);
         let api = Api::new(&base);
         let session: Session = serde_json::from_value(session_body()).unwrap();
         assert_eq!(api.refresh(&session).unwrap().refresh_token, "refresh-2");
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "unstructured 403 must stay transient");
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "unstructured 401 must stay transient");
         assert!(api.refresh(&session).unwrap_err().is::<SessionEnded>());
         handle.join().unwrap();
         let seen = seen.lock().unwrap();
