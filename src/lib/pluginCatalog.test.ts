@@ -9,6 +9,7 @@ import {
   getPrimaryPluginCommand,
   resolvePluginDetail,
 } from "./pluginCatalog";
+import { resolveCommandModalDoc } from "./pluginCommandDocs";
 
 describe("pluginCatalog active marketplace detail coverage", () => {
   it("exposes Google Workspace and Build with Google plugins with full overview docs, prompts, skills, links, and MCP specs", () => {
@@ -116,6 +117,12 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       expect(primary, `${item.name} primary command`).toBeTruthy();
       expect(ALL_PLUGIN_COMMAND_NAMES.has(primary.toLowerCase()), `${item.name} in ALL_PLUGIN_COMMAND_NAMES`).toBe(true);
       expect(findCatalogPluginForCommand(primary)?.name, `${item.name} reverse lookup`).toBe(item.name);
+
+      for (const cmd of detail.commands) {
+        const doc = resolveCommandModalDoc(item, detail, cmd);
+        expect(doc.markdown.trim(), `${item.name}/${cmd.command} modal markdown`).toMatch(/^#\s+\S/m);
+        expect(doc.markdown.length, `${item.name}/${cmd.command} modal markdown length`).toBeGreaterThan(80);
+      }
     }
   });
 });

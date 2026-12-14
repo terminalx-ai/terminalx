@@ -999,6 +999,26 @@ it("renders all 6 Science plugins with periodic-table logos, Antigravity tabs, U
   ]);
   expect(within(chemDetail).getByText("/rdkit-general")).toBeTruthy();
 
+  // Clicking /chembl-database opens the command detail modal with full docs and closes cleanly.
+  fireEvent.click(within(chemDetail).getByRole("button", { name: /^\/chembl-database/ }));
+  const chemblModal = screen.getByTestId("plugin-command-modal");
+  expect(within(chemblModal).getByRole("heading", { name: "/chembl-database" })).toBeTruthy();
+  expect(within(chemblModal).getByText("ChEMBL Database Query")).toBeTruthy();
+  expect(within(chemblModal).getByText("1. Check API Status")).toBeTruthy();
+  expect(within(chemblModal).getByText("10. Other Endpoints")).toBeTruthy();
+  fireEvent.click(within(chemblModal).getByRole("button", { name: "Close command details" }));
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+
+  // Clicking any command inside the Skills tab also opens the command detail modal (and Escape closes only the modal).
+  fireEvent.click(within(chemDetail).getByRole("tab", { name: "Skills" }));
+  fireEvent.click(within(within(chemDetail).getByTestId("plugin-skills-tab")).getByRole("button", { name: /^\/rdkit-general/ }));
+  const rdkitModal = screen.getByTestId("plugin-command-modal");
+  expect(within(rdkitModal).getByRole("heading", { name: "/rdkit-general" })).toBeTruthy();
+  expect(within(rdkitModal).getByText("RDKIT General")).toBeTruthy();
+  fireEvent.keyDown(rdkitModal, { key: "Escape" });
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+  expect(screen.getByTestId("plugin-detail-page")).toBeTruthy();
+
   // Mass Spectrometry: Overview doc + Skills (13), v1.0.2, clickable starter prompt redirects to chat.
   fireEvent.click(within(chemDetail).getByRole("button", { name: "Plugins" }));
   fireEvent.click(screen.getByRole("button", { name: /^Mass Spectrometry/ }));

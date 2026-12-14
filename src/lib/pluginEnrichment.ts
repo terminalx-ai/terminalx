@@ -2159,7 +2159,7 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
       "Can you show me the resonance structures of pyrrole?",
     ],
     commands: [
-      { command: "/chembl-database", description: "Query the ChEMBL database for bioactive molecules, drug targets, bioactivity data, and approved drugs.", tokens: 178 },
+      { command: "/chembl-database", description: "Query the ChEMBL database for bioactive molecules, drug targets, bioactivity data, approved drugs, and chemical structures. Use when the user asks about compounds, targets, IC50/Ki values, drug mechanisms, or structure searches.", tokens: 178 },
       { command: "/cheminformatics-cofolding", description: "Co-folds protein-ligand, protein-DNA/RNA, and covalent inhibitor complexes.", tokens: 176 },
       { command: "/cheminformatics-core", description: "Computes RDKit physicochemical descriptors (MW, cLogP, TPSA, CNS MPO, SA score) and PAINS/Brenk filters.", tokens: 184 },
       { command: "/cheminformatics-doc2mol", description: "Extracts and curates validated chemical structures from patents, literature, and synthesis procedures.", tokens: 176 },

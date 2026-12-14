@@ -29,6 +29,7 @@ import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { McpPage } from "@/components/settings/McpSettings";
 import { McpServerDialog, type McpDialogRequest } from "@/components/settings/McpServerDialog";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
@@ -50,6 +51,7 @@ import {
 } from "@/lib/marketplacePlugins";
 import { AUTH_LABELS, agentsLabel, checkedOnOpen, mcp, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { openNewSessionWithPrompt } from "@/lib/sessions";
+import { resolveCommandModalDoc } from "@/lib/pluginCommandDocs";
 import {
   ALL_CATALOG_ITEMS,
   BUILD_WITH_GOOGLE_PLUGIN_NAMES,
@@ -65,6 +67,8 @@ import {
   type FeaturedPlugin,
   type PluginApiKeySpec,
   type PluginAuthConfig,
+  type PluginCommand,
+  type ResolvedPluginDetail,
 } from "@/lib/pluginCatalog";
 import type { DiscoveredSkill, SkillDetail, SkillSource } from "@/types/skills";
 
@@ -73,7 +77,15 @@ type CustomizationsTab = "marketplace" | "installed";
 type InstalledCategory = "all" | "skills" | "plugins" | "mcp";
 type PluginDetailTab = "overview" | "accounts" | "skills" | "mcp" | "agents" | "rules" | "hooks" | "ui-plugins" | "permissions";
 
-function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
+function PluginDocCodeBlock({
+  lang,
+  code,
+  iconOnlyCopy = false,
+}: {
+  lang: string;
+  code: string;
+  iconOnlyCopy?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).catch(() => {});
@@ -82,16 +94,17 @@ function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
   };
   return (
     <div className="my-2.5 overflow-hidden rounded-lg border border-hairline bg-well">
-      <div className="flex items-center justify-between border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-hairline px-3.5 py-1.5 text-2xs text-muted-foreground">
         <span className="font-mono">{lang || "text"}</span>
         <button
           type="button"
-          aria-label={`Copy ${lang || "code"} snippet`}
+          title={copied ? "Copied" : "Copy"}
+          aria-label={copied ? "Copied snippet" : `Copy ${lang || "code"} snippet`}
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex items-center gap-1 rounded p-1 text-2xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {copied ? <Check className="size-3 text-add" aria-hidden /> : <Copy className="size-3" aria-hidden />}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          {copied ? <Check className="size-3.5 text-add" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+          {!iconOnlyCopy && <span>{copied ? "Copied" : "Copy"}</span>}
         </button>
       </div>
       <pre className="overflow-x-auto px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground/95">
@@ -102,10 +115,10 @@ function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 /**
- * Renders plugin README markdown while extracting fenced code blocks into lightweight
+ * Renders plugin README / SKILL.md markdown while extracting fenced code blocks into lightweight
  * copyable cards so plugin detail pages never rely on Streamdown's lazy syntax-highlighter chunk.
  */
-function PluginDocContent({ text }: { text: string }) {
+function PluginDocContent({ text, iconOnlyCopy = false }: { text: string; iconOnlyCopy?: boolean }) {
   const parts = useMemo(() => {
     const out: Array<{ kind: "md"; text: string } | { kind: "code"; lang: string; code: string }> = [];
     const fence = /```([\w-]*)\r?\n([\s\S]*?)```/g;
@@ -130,7 +143,7 @@ function PluginDocContent({ text }: { text: string }) {
     <div className="flex flex-col gap-2">
       {parts.map((part, index) =>
         part.kind === "code" ? (
-          <PluginDocCodeBlock key={`code-${index}`} lang={part.lang} code={part.code} />
+          <PluginDocCodeBlock key={`code-${index}`} lang={part.lang} code={part.code} iconOnlyCopy={iconOnlyCopy} />
         ) : (
           <Markdown key={`md-${index}`} text={part.text} webLinksOnly remoteImages={false} />
         ),
@@ -2326,6 +2339,58 @@ function PluginApiKeyCard({
   );
 }
 
+/** Modal showing full SKILL.md command documentation when clicking any command row. */
+function PluginCommandModal({
+  item,
+  detail,
+  cmd,
+  onClose,
+}: {
+  item: CatalogItem;
+  detail: ResolvedPluginDetail;
+  cmd: PluginCommand;
+  onClose: () => void;
+}) {
+  const doc = useMemo(() => resolveCommandModalDoc(item, detail, cmd), [item, detail, cmd]);
+  const description = doc.description ?? cmd.description;
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        showClose={false}
+        layout="pinned"
+        width="max-w-[44rem]"
+        overlayClassName="bg-black/65 backdrop-blur-[2px]"
+        data-testid="plugin-command-modal"
+        className="flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-hairline bg-popover p-0 shadow-2xl"
+      >
+        <header className="shrink-0 border-b border-hairline px-6 pt-5 pb-4">
+          <div className="flex items-start justify-between gap-4">
+            <DialogTitle className="font-mono text-base font-semibold text-foreground">
+              {cmd.command}
+            </DialogTitle>
+            <button
+              type="button"
+              aria-label="Close command details"
+              onClick={onClose}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-hairline bg-transparent text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <X aria-hidden className="size-4" />
+            </button>
+          </div>
+          <DialogDescription className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </DialogDescription>
+        </header>
+
+        <div className="plugin-command-doc min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+          <PluginDocContent text={doc.markdown} iconOnlyCopy />
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** In-page plugin detail screen with breadcrumb, prompts, Overview/Accounts/Skills/Permissions tabs, context usage, and three-dot Disable/Remove menu. */
 function PluginDetailPage({
   item,
@@ -2407,10 +2472,25 @@ function PluginDetailPage({
   const [rulesBreakdownOpen, setRulesBreakdownOpen] = useState(false);
   const [mcpBreakdownOpen, setMcpBreakdownOpen] = useState(false);
   const [expandedMcpServers, setExpandedMcpServers] = useState<Record<string, boolean>>({});
-  const [expandedSkillCmd, setExpandedSkillCmd] = useState<string | null>(null);
+  const [activeCommandModal, setActiveCommandModal] = useState<PluginCommand | null>(null);
   const [expandedRuleName, setExpandedRuleName] = useState<string | null>(null);
 
   const detail = useMemo(() => resolvePluginDetail(item), [item]);
+  const openCommandByName = (rawName: string, fallbackDescription: string) => {
+    const normalized = rawName.trim().replace(/^\//, "").toLowerCase();
+    const matched = detail.commands.find(
+      (entry) => entry.command.replace(/^\//, "").toLowerCase() === normalized,
+    );
+    if (matched) {
+      setActiveCommandModal(matched);
+      return;
+    }
+    setActiveCommandModal({
+      command: rawName.trim().startsWith("/") ? rawName.trim() : `/${rawName.trim()}`,
+      description: fallbackDescription,
+      tokens: 180,
+    });
+  };
   const hasMcpTab = detail.mcpServers.length > 0 || !!mcpRow;
   const hasRemoteMcp = detail.mcpServers.some(
     (server) => server.url.startsWith("http://") || server.url.startsWith("https://"),
@@ -2606,11 +2686,22 @@ function PluginDetailPage({
                         </thead>
                         <tbody className="divide-y divide-hairline">
                           {detail.overviewDoc.commandRefTable.map((row) => (
-                            <tr key={row.command}>
+                            <tr
+                              key={row.command}
+                              onClick={() => openCommandByName(row.command, row.description)}
+                              className="cursor-pointer transition-colors hover:bg-surface-hover/60"
+                            >
                               <td className="px-4 py-3 align-middle">
-                                <code className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent">
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openCommandByName(row.command, row.description);
+                                  }}
+                                  className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+                                >
                                   {row.command}
-                                </code>
+                                </button>
                               </td>
                               <td className="px-4 py-3 align-top text-sm leading-relaxed text-foreground/90">
                                 <Markdown text={row.description} webLinksOnly remoteImages={false} />
@@ -2640,11 +2731,22 @@ function PluginDetailPage({
                             </thead>
                             <tbody className="divide-y divide-hairline">
                               {detail.overviewDoc.skillsTable.map((row) => (
-                                <tr key={row.skill}>
+                                <tr
+                                  key={row.skill}
+                                  onClick={() => openCommandByName(row.skill, row.description)}
+                                  className="cursor-pointer transition-colors hover:bg-surface-hover/60"
+                                >
                                   <td className="px-4 py-3.5 align-middle">
-                                    <code className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent">
+                                    <button
+                                      type="button"
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        openCommandByName(row.skill, row.description);
+                                      }}
+                                      className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+                                    >
                                       {row.skill}
-                                    </code>
+                                    </button>
                                   </td>
                                   <td className="px-4 py-3.5 align-top text-sm leading-relaxed text-foreground/90">
                                     <Markdown text={row.description} webLinksOnly remoteImages={false} />
@@ -2740,12 +2842,17 @@ function PluginDetailPage({
                 </button>
 
                 {commandsOpen && (
-                  <div className="mt-3 flex flex-col gap-3">
+                  <div className="mt-3 flex flex-col gap-1">
                     {detail.commands.map((cmd) => (
-                      <div key={cmd.command} className="flex items-baseline gap-3 text-sm">
+                      <button
+                        key={cmd.command}
+                        type="button"
+                        onClick={() => setActiveCommandModal(cmd)}
+                        className="-mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                      >
                         <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
                         <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.description}</span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -2976,12 +3083,17 @@ function PluginDetailPage({
                     </button>
                   </div>
                   {skillsBreakdownOpen && (
-                    <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-xs">
+                    <div className="mt-2 flex flex-col gap-1 rounded-xl border border-hairline bg-veil-card/40 px-2.5 py-2 text-xs">
                       {detail.commands.map((cmd) => (
-                        <div key={cmd.command} className="flex items-center justify-between gap-2">
+                        <button
+                          key={cmd.command}
+                          type="button"
+                          onClick={() => setActiveCommandModal(cmd)}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                        >
                           <span className="font-mono text-foreground">{cmd.command}</span>
                           <span className="tabular-nums text-muted-foreground">{cmd.tokens.toLocaleString()} tokens</span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -3277,31 +3389,18 @@ function PluginDetailPage({
         )}
 
         {subTab === "skills" && (
-          <div className="mt-6 flex flex-col gap-2.5" data-testid="plugin-skills-tab">
-            {detail.commands.map((cmd) => {
-              const expanded = expandedSkillCmd === cmd.command;
-              return (
-                <button
-                  key={cmd.command}
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedSkillCmd((cur) => (cur === cmd.command ? null : cmd.command))}
-                  className="flex flex-col rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                >
-                  <span className="flex w-full items-baseline gap-3 text-sm">
-                    <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
-                    <span className={cn("min-w-0 flex-1 text-muted-foreground", !expanded && "truncate")}>
-                      {cmd.description}
-                    </span>
-                  </span>
-                  {expanded && (
-                    <span className="mt-1 text-xs tabular-nums text-faint">
-                      Context budget: {cmd.tokens.toLocaleString()} tokens
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="mt-6 flex flex-col gap-1.5" data-testid="plugin-skills-tab">
+            {detail.commands.map((cmd) => (
+              <button
+                key={cmd.command}
+                type="button"
+                onClick={() => setActiveCommandModal(cmd)}
+                className="-mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-baseline gap-3 rounded-lg px-2 py-2 text-left text-sm outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              >
+                <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.description}</span>
+              </button>
+            ))}
             {!detail.overviewDoc && (
               <div className="mt-3 flex items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -3479,6 +3578,15 @@ function PluginDetailPage({
           )}
         </footer>
       </div>
+
+      {activeCommandModal && (
+        <PluginCommandModal
+          item={item}
+          detail={detail}
+          cmd={activeCommandModal}
+          onClose={() => setActiveCommandModal(null)}
+        />
+      )}
     </div>
   );
 }
