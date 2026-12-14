@@ -68,7 +68,32 @@ function mcpSpec(
   };
 }
 
+function toRecommendedMcp(spec: PluginSpecInput): RecommendedServer | undefined {
+  if (spec.mcpPreset && MCP_BY_NAME[spec.mcpPreset]) {
+    return MCP_BY_NAME[spec.mcpPreset];
+  }
+  const primary = spec.mcpServers?.[0];
+  if (!primary || !/^https?:\/\//i.test(primary.url)) {
+    return undefined;
+  }
+  return {
+    name: primary.name,
+    title: spec.title,
+    description: spec.description,
+    target: primary.url,
+    auth:
+      primary.noSignInNeeded || primary.authBadge === "NONE"
+        ? "none"
+        : primary.authBadge === "BEARER"
+          ? "bearer"
+          : "oauth",
+    icon: spec.icon,
+    tint: spec.tint,
+  };
+}
+
 function toCatalogItem(spec: PluginSpecInput): CatalogItem {
+  const mcp = toRecommendedMcp(spec);
   return {
     name: spec.name,
     slug: spec.slug ?? spec.name,
@@ -78,7 +103,7 @@ function toCatalogItem(spec: PluginSpecInput): CatalogItem {
     tint: spec.tint,
     provider: spec.provider,
     capabilities: spec.capabilities,
-    ...(spec.mcpPreset && MCP_BY_NAME[spec.mcpPreset] ? { mcp: MCP_BY_NAME[spec.mcpPreset] } : {}),
+    ...(mcp ? { mcp } : {}),
   };
 }
 
