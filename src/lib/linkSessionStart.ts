@@ -21,6 +21,7 @@ import { pipelineLaunchDefaults, pipelineSettings } from "@/lib/issuePipeline";
 import { issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { getPrefs } from "@/lib/prefs";
+import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { getSessionStore, selectSession, upsertSession } from "@/lib/sessions";
 import { whenSessionsLoaded } from "@/lib/tabDeepLink";
@@ -159,9 +160,11 @@ export async function startLinkSession(shownId: number): Promise<void> {
   patch(id, { busy: true, error: null });
   try {
     const prefs = getPrefs();
+    const defaults = launchDefaults(prefs);
     const harnesses = getSessionStore().harnesses.filter((harness) => harness.available);
-    const harness = harnesses.find((candidate) => candidate.id === prefs.lastAgent) ?? harnesses[0];
+    const harness = harnesses.find((candidate) => candidate.id === defaults.harness) ?? harnesses[0];
     if (!harness) throw new Error("Install and sign in to an agent before starting a session.");
+    const agentDefaults = defaultLaunchForAgent(harness.id, prefs);
     const prompt = link.prompt?.trim() ?? "";
     const title = (issue ? `${issue.identifier} ${issue.title}` : prompt.split("\n")[0]).slice(0, issue ? 80 : 60);
     const named = issue ? issueWorktreeName(issue.identifier, issue.title) : worktreeNameFromPrompt(prompt);
@@ -176,8 +179,8 @@ export async function startLinkSession(shownId: number): Promise<void> {
       ...(issue ? { issue: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url } } : {}),
       tab: {
         harness: harness.id,
-        model: prefs.lastModel[harness.id] ?? "",
-        effort: prefs.lastEffort[harness.id] ?? null,
+        model: agentDefaults.model,
+        effort: agentDefaults.effort,
         permissionMode: linkPermissionMode(prefs.lastMode),
       },
     });

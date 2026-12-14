@@ -49,7 +49,7 @@ export function extractCodexPlan(input: unknown): CodexPlan | null {
     const status: CodexPlanStep["status"] =
       rawStatus === "completed" || rawStatus === "done"
         ? "completed"
-        : rawStatus === "in_progress" || rawStatus === "in-progress"
+        : rawStatus === "in_progress" || rawStatus === "inProgress" || rawStatus === "in-progress"
           ? "in_progress"
           : "pending";
     steps.push({ step: step.trim(), status });

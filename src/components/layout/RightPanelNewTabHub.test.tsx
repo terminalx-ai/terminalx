@@ -172,6 +172,7 @@ describe("RightPanelNewTabHub", () => {
           pullRequests={[
             { number: 419, title: "Auto-unlink GitHub", state: "open" },
             { number: 1810, title: "Polish live SSH", state: "merged" },
+            { number: 967, source: "mentioned" },
           ]}
           subagents={[{ id: "s1", name: "Codebase Researcher", state: "working" }]}
           backgroundTasks={[{ id: "t1", label: "Start Vite dev server", status: "running" }]}
@@ -190,6 +191,11 @@ describe("RightPanelNewTabHub", () => {
     );
 
     expect(screen.getByTestId("hub-section-prs").textContent).toContain("#419");
+    const merged = screen.getByRole("button", { name: /#1810.*merged/i });
+    expect(merged.querySelector("svg")?.classList.contains("text-merged")).toBe(true);
+    const mention = screen.getByRole("button", { name: /#967.*Mentioned/ });
+    expect(mention.getAttribute("data-pr-state")).toBe("unknown");
+    expect(mention.querySelector("svg")?.classList.contains("text-add")).toBe(false);
     expect(screen.getByTestId("hub-section-subagents").textContent).toContain("Codebase Researcher");
     expect(screen.getByTestId("hub-section-tasks").textContent).toContain("Start Vite dev server");
     expect(screen.getByTestId("hub-section-goals").textContent).toContain("Implement overview sections");

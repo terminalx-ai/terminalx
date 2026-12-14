@@ -78,10 +78,14 @@ async function boot(list: SessionEntry[]) {
 }
 
 describe("new-chat entry points", () => {
-  it("announces manual status alongside the branch row's accessible name", async () => {
+  it("announces live runtime status without legacy manual status alongside the branch row's accessible name", async () => {
     await boot([session("here", "/repos/web", new Date().toISOString(), { manualStatus: "in_review" })]);
     mount();
-    expect(screen.getByRole("button", { name: "main, Talk here", description: /Status: In review$/ })).toBeTruthy();
+    const row = screen.getByRole("button", { name: "main, Talk here" });
+    const desc = document.getElementById(row.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+    expect(desc).toBeTruthy();
+    expect(desc).not.toContain("Status:");
+    expect(desc).not.toContain("In review");
   });
 
   it("opens the composer from the New session destination and a project's +, without creating a session", async () => {
@@ -563,7 +567,7 @@ describe("the conversation list", () => {
     const descId = main.getAttribute("aria-describedby")!;
     expect(document.getElementById(descId)?.textContent).toContain("Needs you");
     expect(main.querySelector("[data-session-status]")).toBeNull();
-    expect(within(main).queryByText("Needs you")).toBeNull();
+    expect(within(main).queryByText("Needs you", { selector: ":not([hidden])" })).toBeNull();
     fireEvent.click(main);
     expect(within(web).getByRole("button", { name: "main, Talk m1" }).getAttribute("aria-current")).toBe("true");
     expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
@@ -606,8 +610,8 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Automations", "Plugins"]);
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Cloud VMs", "Automations", "Plugins"]);
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false]);
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
@@ -632,7 +636,7 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Automations", "Plugins", "Issues"]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]);
   });
 
   it("hides swarm and run worker sessions from the top-level sidebar list while keeping them in the session store", async () => {
@@ -973,24 +977,21 @@ it("offers checkout cleanup separately from conversation deletion in the active 
 });
 
 
-it("keeps removed-workspace provenance separate from a live checkout on the same branch", async () => {
+it("hides removed-workspace conversations from the project sidebar while keeping live checkouts on the same branch", async () => {
   prefs.setPrefs({ branchSessions: "tabs" });
   await boot([
     session("old", "/repos/web", new Date().toISOString(), { branch: "main", worktreeRemoved: true, removedWorkspace: { name: "old", path: "/repos/web/.raccoon/worktrees/old", branch: "topic" } }),
     session("live", "/repos/web", new Date().toISOString(), { branch: "topic", worktreeName: "live", cwd: "/repos/web/.raccoon/worktrees/live" }),
   ]);
   mount();
-  // Set apart under its fold, and not among the live work (#696).
+  expect(screen.queryByRole("button", { name: /Removed workspaces/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "topic (workspace removed), Talk old" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
-  const kept = screen.getByRole("button", { name: "topic (workspace removed), Talk old" });
-  expect(kept.closest("div[title]")?.getAttribute("title")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
   expect(screen.getByRole("button", { name: "topic, Talk live" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /main.*Talk old/ })).toBeNull();
 });
 
-it.each(["simple", "list"] as const)("offers Restore workspace for a removed conversation in the %s sidebar", async (sidebarLayout) => {
-  prefs.setPrefs({ sidebarLayout });
+it("offers Restore workspace for a removed conversation in the list sidebar", async () => {
+  prefs.setPrefs({ sidebarLayout: "list" });
   await boot([session("restore", "/repos/web", new Date().toISOString(), {
     worktreeRemoved: true, removedWorkspace: { name: "old", path: "/repos/web/.raccoon/worktrees/old", branch: "topic" },
   })]);
@@ -1006,9 +1007,7 @@ it.each(["simple", "list"] as const)("offers Restore workspace for a removed con
   act(dialogs.closeWorkspaceRestore);
 });
 
-
-/** #696: "Review #590", its workspace gone on Oct 24, sat among the live work for good. */
-it("sets removed workspaces apart under a fold, which opens while it holds the open conversation", async () => {
+it("hides the Removed workspaces fold from projects even when multiple workspaces were removed", async () => {
   const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
   const gone = (name: string) => ({ branch: "main", worktreeRemoved: true, removedWorkspace: { name, path: `/repos/web/.raccoon/worktrees/${name}`, branch: name } });
   await boot([
@@ -1017,36 +1016,23 @@ it("sets removed workspaces apart under a fold, which opens while it holds the o
     session("other", "/repos/web", at(1), gone("other")),
   ]);
   mount();
-  const fold = screen.getByRole("button", { name: "Removed workspaces (2)" });
-  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("removed-workspaces")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Removed workspaces/ })).toBeNull();
   expect(screen.getByRole("button", { name: "feature, Talk live" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Talk review/ })).toBeNull();
   // Not counted among the few a project shows before "View all".
   expect(screen.queryByRole("button", { name: "View all" })).toBeNull();
-
-  fireEvent.click(fold);
-  expect(prefs.getPrefs().sidebarSections["removed-workspaces:/repos/web"]).toBe("expanded");
-  fireEvent.click(screen.getByRole("button", { name: "review-590 (workspace removed), Talk review" }));
-  // Folded again, it stays open while it holds the open conversation.
-  fireEvent.click(fold);
-  expect(fold.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByRole("button", { name: "review-590 (workspace removed), Talk review" })).toBeTruthy();
 });
 
-it("marks a collapsed group of kept conversations as a removed workspace", async () => {
+it("shows empty project placeholder when a project has only removed-workspace conversations", async () => {
   const removed = { branch: "main", worktreeRemoved: true, removedWorkspace: { name: "old", path: "/repos/web/.raccoon/worktrees/old", branch: "topic" } };
   await boot([
     session("old1", "/repos/web", new Date().toISOString(), removed),
     session("old2", "/repos/web", new Date().toISOString(), removed),
   ]);
   mount();
-  fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
-  const group = screen.getByTitle("topic (workspace removed)");
-  expect(group.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(group);
-  expect(screen.getByRole("button", { name: /^Talk old1/ })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /^Talk old2/ })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /New (session|workspace).*topic/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Removed workspaces/ })).toBeNull();
+  expect(screen.getByText("No chats yet")).toBeTruthy();
 });
 
 describe("the archive (#718)", () => {
@@ -1906,7 +1892,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     expect(leading("wait1")).toEqual([]);
     expect(leading("i1")).toEqual([]);
     // Screen readers still hear each row's status.
-    expect(row("w1").querySelector("[hidden]")?.textContent).toMatch(/^Working\./);
+    expect(row("w1").querySelector("[hidden]")?.textContent).toBe("Working");
   });
 
   it("extracts Windows backslash basenames in View -> Advanced -> Filters -> Project", async () => {
@@ -2093,5 +2079,149 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     expect(screen.getByRole("menuitem", { name: "Conversation ID" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Project Name" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+  });
+});
+
+describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesign 45.01 / 45.05)", () => {
+  afterEach(async () => {
+    const botStore = await import("@/lib/bots");
+    const botsPage = await import("@/lib/botsPage");
+    const experimental = await import("@/lib/experimentalSettings");
+    botStore.resetBotsForTests();
+    botsPage.resetBotsPageForTests();
+    experimental.resetExperimentalSettingsForTests();
+    prefs.setPrefs({ sidebarSections: {} });
+  });
+
+  it("shows Bots destination and expandable per-bot session tree with status icons, source micro-labels, hover +, and Setup menu", async () => {
+    const botStore = await import("@/lib/bots");
+    const botsPage = await import("@/lib/botsPage");
+    const experimental = await import("@/lib/experimentalSettings");
+    experimental.noteExperimentalSettings({
+      nativeCodex: false,
+      orchestratorRuns: false,
+      localVmTasks: false,
+      experimentalChatTerminalHandoff: false,
+      experimentalLegacyPtyAgent: false,
+      worktreeFromRemoteMain: true,
+      antigravityClaudeGptLimits: false,
+      bots: true,
+    });
+
+    const now = new Date().toISOString();
+    const atlas = { id: "b1", slug: "atlas", name: "Atlas", roleTitle: "CTO", roleTemplateId: "cto", harness: "claude", model: "", access: "full", runsOn: "thisMac", reportsTo: "owner", worksIn: ["personal"], created: now, modified: now };
+    const iris = { id: "b2", slug: "iris", name: "Iris", roleTitle: "UX designer", roleTemplateId: "ux-designer", harness: "claude", model: "", access: "full", runsOn: "thisMac", reportsTo: "owner", worksIn: ["personal"], created: now, modified: now };
+    const createdChat = session("atlas-new", "/bots/b1", now, { title: "New Atlas chat", bot: { id: "b1" } });
+
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "bot_list") return { revision: 1, bots: [atlas, iris], unreadable: 0 };
+      if (command === "bot_new_chat") return createdChat;
+      return base(command, args);
+    });
+
+    await boot([
+      session("proj-1", "/repos/web", now, { branch: "main" }),
+      { ...session("atlas-home", "/bots/b1", now, { title: "Home chat", bot: { id: "b1", home: true } }), tabs: [{ id: "t1", title: "Home chat", harness: "claude", model: "", permissionMode: "auto", status: "idle" as const, created: now, modified: now }] },
+      { ...session("atlas-slack", "/bots/b1", now, { title: "Deploy flake", bot: { id: "b1" }, botChannel: { kind: "slack", label: "#eng-ops", url: "https://slack.example/eng-ops" } }), tabs: [{ id: "t2", title: "Deploy flake", harness: "claude", model: "", permissionMode: "auto", status: "in_progress" as const, created: now, modified: now }] },
+      { ...session("atlas-ask", "/bots/b1", now, { title: "PR #42 check", bot: { id: "b1" }, botChannel: { kind: "github", label: "acme/app#42", url: "https://github.com/acme/app/pull/42" } }), tabs: [{ id: "t3", title: "PR #42 check", harness: "claude", model: "", permissionMode: "auto", status: "waiting" as const, created: now, modified: now }] },
+      { ...session("atlas-duty", "/bots/b1", now, { title: "Nightly audit", bot: { id: "b1" }, botDuty: { id: "d1" } }), tabs: [{ id: "t4", title: "Nightly audit", harness: "claude", model: "", permissionMode: "auto", status: "completed" as const, created: now, modified: now }] },
+      { ...session("iris-home", "/bots/b2", now, { title: "Home chat", bot: { id: "b2", home: true } }), tabs: [{ id: "t5", title: "Home chat", harness: "claude", model: "", permissionMode: "auto", status: "idle" as const, created: now, modified: now }] },
+    ]);
+    await act(async () => botStore.bootBots());
+    mount();
+
+    // Bots destination and sidebar section are visible by default when experimental Bots is ON.
+    const destinations = screen.getByRole("toolbar", { name: "Destinations" });
+    expect(within(destinations).getByRole("button", { name: /^Bots/ })).toBeTruthy();
+    const botsSection = screen.getByTestId("bots-sidebar-section");
+
+    // Bot sessions are listed under Bots, never duplicated under Projects.
+    const projectGroup = screen.getByRole("group", { name: "web" });
+    expect(within(projectGroup).queryByText("Deploy flake")).toBeNull();
+    expect(within(projectGroup).getByText("Talk proj-1")).toBeTruthy();
+
+    // Atlas auto-expands because it has active (waiting / in_progress) sessions; Iris starts collapsed.
+    const atlasGroup = within(botsSection).getByRole("group", { name: "Atlas" });
+    const irisGroup = within(botsSection).getByRole("group", { name: "Iris" });
+    expect(within(atlasGroup).getAllByTestId("bot-session-row")).toHaveLength(4);
+    expect(within(irisGroup).queryAllByTestId("bot-session-row")).toHaveLength(0);
+
+    // Indented child rows show live runtime status icons and source app micro-labels.
+    const rowsById = new Map(
+      within(atlasGroup).getAllByTestId("bot-session-row").map((el) => [el.dataset.session!, el]),
+    );
+    expect(rowsById.get("atlas-ask")?.dataset.status).toBe("needs_attention");
+    expect(rowsById.get("atlas-ask")?.dataset.source).toBe("github");
+    expect(within(rowsById.get("atlas-ask")!).getByTestId("bot-session-source").textContent).toBe("GitHub · acme/app#42");
+    expect(rowsById.get("atlas-slack")?.dataset.status).toBe("running");
+    expect(rowsById.get("atlas-slack")?.dataset.source).toBe("slack");
+    expect(within(rowsById.get("atlas-slack")!).getByTestId("bot-session-source").textContent).toBe("Slack · #eng-ops");
+    expect(rowsById.get("atlas-duty")?.dataset.status).toBe("unread");
+    expect(rowsById.get("atlas-duty")?.dataset.source).toBe("duty");
+    expect(rowsById.get("atlas-home")?.dataset.status).toBe("idle");
+    expect(rowsById.get("atlas-home")?.dataset.source).toBe("home");
+
+    // Clicking an indented child session selects that exact session.
+    fireEvent.click(rowsById.get("atlas-slack")!);
+    expect(store.getSessionStore().selectedSessionId).toBe("atlas-slack");
+
+    // Expanding Iris persists via useFold.
+    fireEvent.click(within(irisGroup).getByTestId("bot-fold"));
+    expect(within(irisGroup).getAllByTestId("bot-session-row")).toHaveLength(1);
+    expect(prefs.getPrefs().sidebarSections["bot:b2"]).toBe("expanded");
+
+    // Hover + button starts a new chat with Atlas and selects it.
+    await act(async () => {
+      fireEvent.click(within(atlasGroup).getByTestId("bot-row-new-chat"));
+    });
+    expect(store.getSessionStore().selectedSessionId).toBe("atlas-new");
+
+    // Right-click Setup opens BotView with inspector on "setup".
+    fireEvent.contextMenu(within(atlasGroup).getByTestId("bot-row"));
+    const menu = await screen.findByTestId("bot-row-menu");
+    fireEvent.click(within(menu).getByTestId("bot-row-setup"));
+    expect(botsPage.getBotInspectorRequest()).toMatchObject({ botId: "b1", tab: "setup" });
+    expect(store.getSessionStore().view).toBe("bot");
+    expect(store.getSessionStore().selectedBotId).toBe("b1");
+  });
+
+  it("renders a 1-line empty prompt and inline Hire a bot CTA when 0 bots exist", async () => {
+    const botStore = await import("@/lib/bots");
+    const botsPage = await import("@/lib/botsPage");
+    const experimental = await import("@/lib/experimentalSettings");
+    experimental.noteExperimentalSettings({
+      nativeCodex: false,
+      orchestratorRuns: false,
+      localVmTasks: false,
+      experimentalChatTerminalHandoff: false,
+      experimentalLegacyPtyAgent: false,
+      worktreeFromRemoteMain: true,
+      antigravityClaudeGptLimits: false,
+      bots: true,
+    });
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === "bot_list" ? { revision: 0, bots: [], unreadable: 0 } : base(command, args),
+    );
+    await boot([]);
+    await act(async () => botStore.bootBots());
+    mount();
+
+    const empty = screen.getByTestId("bots-sidebar-empty");
+    expect(empty.textContent).toContain("No bots yet.");
+    fireEvent.click(within(empty).getByTestId("bots-sidebar-empty-hire"));
+    expect(botsPage.getBotsPage()).toEqual({ page: "hire", roleId: null });
+    expect(store.getSessionStore().view).toBe("bots");
+  });
+
+  it("never hides bot sessions when sidebarShowPlugins is turned off", async () => {
+    const { passesSidebarViewFilters } = await import("./SidebarTitlebar");
+    const now = new Date().toISOString();
+    const botChat = session("b-chat", "/bots/b1", now, { bot: { id: "b1", home: true } });
+    const botStarted = session("b-started", "/repos/web", now, { botStarted: { id: "b1" } });
+    const filterPrefs = { sidebarLastActivity: "any" as const, sidebarShowAutomations: true, sidebarShowPlugins: false };
+    expect(passesSidebarViewFilters(botChat, filterPrefs, null)).toBe(true);
+    expect(passesSidebarViewFilters(botStarted, filterPrefs, null)).toBe(true);
   });
 });

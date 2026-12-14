@@ -1,5 +1,60 @@
 # TerminalX changelog
 
+## 0.2.64
+
+- Local mid-turn steering: enabled `Steer` in the desktop Follow-up Mode menu for local sessions (Antigravity, Codex, Claude, Pi) so guidance can be injected into running turns without stopping them (#1919).
+- Mobile ACP & Antigravity tool summaries: replaced generic `"Used tool"` / `"Used a tool"` rows in the expandable `Working for Xs` activity fold with real tool verbs and targets across ACP/Antigravity tools (`default_api:*`, `execute`, `run_command`, `read_file`, `manage_task`, etc.) and bumped mobile iOS/Android build to `9` (#1919).
+- Runtime & Claude reliability: committed Claude `stream-json` assistant frames directly to the structured transcript, resolved a `FramePool::submit` concurrency deadlock during blocking permission hooks, and gated desktop bot-containment prompts on active bots while preserving all bot security and untrusted-repo Claude launch hardening (#1919).
+- Responsive Bots & CI stability: improved narrow-viewport wrapping and inspector responsiveness for Bots headers, cards, and panels, and fixed all remaining Rust, Windows, `serve-tests`, `machines-e2e`, and Linux/macOS WebKit layout checks on `main` (#1919, #1920).
+
+## 0.2.63
+
+- Cloud VMs & Interactive Desktop: added a dedicated Cloud VMs fleet hub in the sidebar and command palette with organization scoping, live status filters, 1-click Open Chat, Desktop, Share, Wake/Stop, and live side-by-side interactive Linux desktop inside Cloud VM sessions (#1913, #1914, #1916).
+- Bots V2.1: enabled Bots by default with an expandable multi-session bot tree in the sidebar, unified live Status Groups, a chat-first bot workspace with toggleable Inspector (Work, Duties, Setup), Team Brief drawer, Quick Hire recommended access defaults, and mobile Bots V2.1 parity (#1913, #1916).
+- Chat composer & mobile parity: added a collapsible Tasks checklist panel above the mobile composer, 2-level expandable `Working for Xs` / `Worked for Xs` activity folds on mobile, reduced expanded work activity height to `360px` on desktop (`240px` on mobile), hid Read Aloud on mobile when local TTS is unavailable, and removed the inline code white border and listening text banner (#1913, #1916, #1917).
+- Immediate mid-turn steering & durable mobile outbox: follow-up messages steer active Antigravity, Codex (`turn/steer`), Claude, and Pi turns immediately instead of blocking in the local queue, and queued mobile sends persist across disconnects and auto-resend idempotently on reconnect (#1917).
+- Mobile New Session projects load cleanly without per-repo `gh` timeouts (#1915).
+
+## 0.2.62
+
+- Sidebar sessions are grouped by live runtime status (#1908).
+- One live Steps checklist works across Codex, Claude and Antigravity (#1909).
+- Automations run non-PTY offered agents with structured input/output and lifecycle hooks (#1907).
+- Chat activity stays aligned; long prompts and command histories scroll independently, and dictation keeps the composer border neutral (#1910).
+- The Overview panel refreshes linked pull request titles and states and preserves multiline GitHub metadata (#1910).
+- Mobile transcripts open session images and videos, including resolved attachment paths (#1910).
+- Session titles describe the task behind slash commands, terminal snapshot warnings omit session identifiers, and CI selection and Rust Clippy issues are fixed (#1911).
+
+## 0.2.61
+
+- Mobile parity: the phone app gains session and worktree lifecycle
+  controls, pull requests, CI logs, review threads and git sync, diff review
+  and editing, issues and pipelines, a unified agent dashboard, Bots
+  authoring, live swarms and runs, automations and personas, artifacts,
+  machine settings, full-duplex voice and Read Aloud, stats, org admin, and
+  iPad, widget and share-extension support, with the Phone RPCs behind them
+  (PRO-626–PRO-643, #1893, #1895, #1897, #1901, #1902, #1904, #1905, #1906).
+- The phone recovers missing host credentials by itself when signed in to a
+  TerminalX account, and detects the simulator signing team (#1896).
+- Plugins: Build with Google and Design, Creative & Media marketplace
+  shelves, with detail pages, local runtime sync for Claude Code and Codex,
+  and starter prompts that open a chat with the plugin's chip (#1888, #1889).
+- Home polish, AI Edit on Home and local agents, Windows voice, automations
+  for offered agents with drafts, and queued follow-ups (#1890).
+- New sessions keep the default model chosen in Settings › Default models,
+  and the favourite model slots now agree across desktop and phone (#1899,
+  #1900).
+- New sessions are titled by the session's own agent in 3–7 words (#1903).
+- Send stops dictation in the chat composer, a tighter model chevron and a
+  solid TerminalX emblem (#1887).
+- Simulator two-finger scrolling, top controls placement and dictation
+  auto-scroll fixes (#1892).
+- The Projects sidebar hides removed workspaces, Antigravity Claude/GPT
+  limits sit behind an experimental flag, and Antigravity limits show reset
+  countdowns (#1898).
+- A rewritten README with a hero image; reference sections moved to docs
+  (#1894).
+
 ## 0.2.60
 
 - Google Workspace plugins: the Customizations view is now Plugins, with

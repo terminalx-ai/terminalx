@@ -4,8 +4,59 @@ import type { LocalVmStatus } from "@/lib/api";
 
 const localVm = vi.hoisted(() => ({ status: vi.fn(), start: vi.fn(), stop: vi.fn(), reset: vi.fn(), startRuntime: vi.fn() }));
 const invoke = vi.hoisted(() => vi.fn());
+const cloudMocks = vi.hoisted(() => ({
+  account: { state: "signed-out", identity: null, expiresAt: null, lastError: null, organizations: [] } as Record<string, unknown>,
+  catalog: {
+    owner: null as string | null,
+    revision: null as string | null,
+    loaded: true,
+    orgs: {} as Record<string, { orgId: string; workspaces: unknown[] }>,
+    createMemory: {},
+    notices: [] as unknown[],
+  },
+  retainCloudConnection: vi.fn(),
+  reconnectCloudWorkspace: vi.fn(),
+  resumeCloudWorkspace: vi.fn(async () => undefined),
+  openCloudVms: vi.fn(),
+  openCloudSetup: vi.fn(),
+  desktopProps: [] as Record<string, unknown>[],
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("@/lib/api", () => ({ api: { localVm }, invoke, fs: {}, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
+vi.mock("@/lib/account", () => ({ useAccount: () => ({ status: cloudMocks.account, ready: true, busy: false }) }));
+vi.mock("@/lib/cloudCatalog", () => ({
+  useCloudCatalog: () => cloudMocks.catalog,
+  resumeCloudWorkspace: cloudMocks.resumeCloudWorkspace,
+}));
+vi.mock("@/lib/cloudConnections", () => ({
+  retainCloudConnection: cloudMocks.retainCloudConnection,
+  reconnectCloudWorkspace: cloudMocks.reconnectCloudWorkspace,
+  subscribeCloudConnections: () => () => {},
+}));
+vi.mock("@/lib/cloudBrowser", () => ({
+  useCloudDesktopAgent: () => null,
+}));
+vi.mock("@/lib/sessions", () => ({
+  openCloudVms: cloudMocks.openCloudVms,
+}));
+vi.mock("@/lib/cloudSetupFlow", () => ({
+  openCloudSetup: cloudMocks.openCloudSetup,
+}));
+vi.mock("@/components/cloud/CloudDesktopPane", () => ({
+  CloudDesktopPane: (props: Record<string, unknown>) => {
+    cloudMocks.desktopProps.push(props);
+    return (
+      <div
+        data-testid="mock-cloud-desktop-pane"
+        data-workspace-name={String(props.workspaceName ?? "")}
+        data-control={String(props.control)}
+        data-connected={String((props.client as { connection?: { state?: string } } | null)?.connection?.state === "connected")}
+      >
+        Live Cloud Desktop: {String(props.workspaceName ?? "")}
+      </div>
+    );
+  },
+}));
 const views = vi.hoisted(() => [] as { port: number; password: string; control: boolean }[]);
 vi.mock("./VncView", async () => {
   const { useEffect } = await import("react");
@@ -34,6 +85,9 @@ const show = async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   views.length = 0;
+  cloudMocks.desktopProps.length = 0;
+  cloudMocks.account = { state: "signed-out", identity: null, expiresAt: null, lastError: null, organizations: [] };
+  cloudMocks.catalog = { owner: null, revision: null, loaded: true, orgs: {}, createMemory: {}, notices: [] };
   choosing(false);
 });
 afterEach(cleanup);
@@ -132,11 +186,86 @@ describe("the Computer tab", () => {
     expect(screen.getByRole("button", { name: "Start Local VM" })).toBeTruthy();
   });
 
-  it("offers the cloud VM as coming soon", async () => {
+  it("shows a clean empty state for Cloud VM when signed out or no VMs exist (no coming soon)", async () => {
     localVm.status.mockResolvedValue(vm("not_created"));
     await show();
     fireEvent.click(screen.getByRole("radio", { name: "Cloud VM" }));
-    expect(screen.getByText(/Cloud VM — coming soon/)).toBeTruthy();
+    expect(screen.queryByText(/coming soon/i)).toBeNull();
+    expect(screen.getByText("Sign in to use Cloud VMs")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Set up Cloud VMs" }));
+    expect(cloudMocks.openCloudSetup).toHaveBeenCalledWith({ kind: "create" });
+    fireEvent.click(screen.getByRole("button", { name: "Open Cloud VMs" }));
+    expect(cloudMocks.openCloudVms).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-selects a running Cloud VM, connects its desktop live, and resumes a suspended Cloud VM", async () => {
+    localVm.status.mockResolvedValue(vm("not_created"));
+    const release = vi.fn();
+    const fakeClient = {
+      connection: { state: "connected", authority: "manage" },
+      hasCapability: () => true,
+      onState: () => () => {},
+    };
+    cloudMocks.retainCloudConnection.mockResolvedValue({
+      key: "cloud:org-1:ws-run",
+      client: fakeClient,
+      current: () => ({ client: fakeClient }),
+      state: () => fakeClient.connection,
+      ended: () => false,
+      release,
+    });
+    cloudMocks.account = {
+      state: "signed-in",
+      identity: { name: "Ada", email: "ada@example.com", organization: "Acme", organizationId: "org-1" },
+      expiresAt: null,
+      lastError: null,
+      organizations: [{ id: "org-1", name: "Acme", cloud: { enabled: true } }],
+    };
+    const suspendedItem = {
+      workspace: { id: "ws-sleep", orgId: "org-1", name: "staging-vm", provider: "box", state: "suspended", authority: "manage", createdAt: 1, updatedAt: 5 },
+      latestOperation: null,
+    };
+    const runningItem = {
+      workspace: { id: "ws-run", orgId: "org-1", name: "dev-vm", provider: "box", state: "ready", authority: "manage", createdAt: 1, updatedAt: 2 },
+      latestOperation: null,
+    };
+    cloudMocks.catalog = {
+      owner: "ada@example.com",
+      revision: "r1",
+      loaded: true,
+      orgs: {
+        "org-1": { orgId: "org-1", workspaces: [suspendedItem, runningItem] },
+      },
+      createMemory: {},
+      notices: [],
+    };
+
+    const { unmount } = render(<ComputerPanel active />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("radio", { name: "Cloud VM" }));
+
+    // Auto-selects the running VM first even though suspended was listed earlier.
+    await waitFor(() =>
+      expect(cloudMocks.retainCloudConnection).toHaveBeenCalledWith(
+        { orgId: "org-1", workspaceId: "ws-run" },
+        "connect",
+      ),
+    );
+    const desktop = await screen.findByTestId("mock-cloud-desktop-pane");
+    expect(desktop.getAttribute("data-workspace-name")).toBe("dev-vm");
+    expect(desktop.getAttribute("data-control")).toBe("true");
+    expect(desktop.getAttribute("data-connected")).toBe("true");
+
+    // Switch to the suspended VM and resume it.
+    fireEvent.click(screen.getByRole("combobox", { name: "Cloud VM" }));
+    fireEvent.click(await screen.findByRole("option", { name: /staging-vm · Stopped/ }));
+    expect(screen.getByText("staging-vm is stopped")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume VM" }));
+    await waitFor(() => expect(cloudMocks.resumeCloudWorkspace).toHaveBeenCalledWith(suspendedItem));
+
+    unmount();
+    expect(release).toHaveBeenCalled();
   });
 
   it("offers a Try again button when initial status check fails (U-36)", async () => {

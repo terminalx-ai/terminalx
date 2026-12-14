@@ -59,7 +59,7 @@ export function resetReduceMotionStoreForTests(): void {
 }
 
 /** Whether the person asked the system for less motion; a working mark then holds still. */
-function useReduceMotion(): boolean {
+export function useReduceMotion(): boolean {
   return useSyncExternalStore(subscribeReduceMotion, getReduceMotion, getReduceMotion);
 }
 

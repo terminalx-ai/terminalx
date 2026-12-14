@@ -58,7 +58,7 @@ import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import { openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
-import { api, gh, type PullRequest } from "@/lib/api";
+import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
@@ -76,12 +76,12 @@ import {
   useEditors,
   type FileEditorEntry,
 } from "@/lib/editors";
+import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
 import {
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
   extractOverviewGoals,
-  extractOverviewPullRequests,
   extractOverviewSubagents,
   extractOverviewUploads,
 } from "@/lib/rightPanelOverview";
@@ -250,6 +250,7 @@ export const RightPanel = memo(function RightPanel({
   portsCount = 0,
   terminals = false,
   computer = false,
+  cloudDesktop,
   browser = false,
   dock,
   onClose,
@@ -300,6 +301,8 @@ export const RightPanel = memo(function RightPanel({
   terminals?: boolean;
   /** A local session's panel: the Computer tab, a desktop to watch and that agents can use. */
   computer?: boolean;
+  /** A cloud session's side-by-side live desktop, rendered inside the panel's Desktop tab when active. */
+  cloudDesktop?: () => ReactNode;
   /** A local session's panel: the Browser tab, the workspace's pages beside the chat, shared with the agent. */
   browser?: boolean;
   /** Terminals that are not this computer's, docked below the tabs whenever the bottom dock is shown (PRO-347). */
@@ -350,12 +353,12 @@ export const RightPanel = memo(function RightPanel({
       if (candidate === "swarm") return true;
       if (candidate === "artifacts") return hasArtifactsTab;
       if (candidate === "ports") return !!ports;
-      if (candidate === "computer") return computer;
+      if (candidate === "computer") return computer || !!cloudDesktop;
       if (candidate === "browser") return browser && !!sessionId;
       if (candidate === "simulator") return !gitSource?.cloud;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, browser, sessionId, isGit, gitSource?.cloud],
+    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, gitSource?.cloud],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -370,8 +373,14 @@ export const RightPanel = memo(function RightPanel({
   const initialCoreTabRef = useRef<PanelTab | null | undefined>(undefined);
   if (initialCoreTabRef.current === undefined) {
     const asked = takePanelTab();
+    const remembered = sessionId ? rememberedPanelTab(sessionId) : null;
     const candidate =
-      asked ?? (ports && sessionId && rememberedPanelTab(sessionId) === "ports" ? "ports" : null);
+      asked ??
+      (ports && remembered === "ports"
+        ? "ports"
+        : cloudDesktop && remembered === "computer"
+          ? "computer"
+          : null);
     initialCoreTabRef.current = candidate && isCoreTabAvailable(candidate) ? candidate : null;
   }
   const initialCoreTab = initialCoreTabRef.current;
@@ -488,7 +497,6 @@ export const RightPanel = memo(function RightPanel({
     }
   }, [prefs.panelTerminalOpen, prefs.panelTerminalDock, hasRunningSetup]);
   const [modifiedFiles, setModifiedFiles] = useState<RightPanelModifiedFile[]>([]);
-  const [linkedPrs, setLinkedPrs] = useState<RightPanelPullRequestSummary[]>([]);
   const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorker[]>([]);
   const [selectedDiffRequest, setSelectedDiffRequest] = useState<{ path: string; seq: number } | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
@@ -1072,32 +1080,6 @@ export const RightPanel = memo(function RightPanel({
     };
   }, [optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
 
-  // Refresh live PR links and swarm workers lazily when the + launcher is open.
-  useEffect(() => {
-    if (activeAuxTab !== "hub" || !isGit || !sessionId || gitSource?.cloud) return;
-    if (typeof gh?.associationsBatch !== "function") return;
-    let cancelled = false;
-    void gh
-      .associationsBatch([sessionId])
-      .then((bySession) => {
-        if (cancelled) return;
-        const rows = bySession?.[sessionId] ?? [];
-        setLinkedPrs(
-          rows.map((row) => ({
-            number: row.number,
-            title: row.head,
-            url: row.url,
-          })),
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setLinkedPrs([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeAuxTab, isGit, sessionId, gitSource?.cloud, focusPr, refreshTick]);
-
   useEffect(() => {
     if (activeAuxTab !== "hub" || !effectiveSwarmId) {
       if (!effectiveSwarmId) setSwarmWorkers([]);
@@ -1268,9 +1250,12 @@ export const RightPanel = memo(function RightPanel({
     activeAuxTab === "hub" && hasLocalArtifacts,
   );
 
-  const overviewPullRequests = useMemo(
-    () => extractOverviewPullRequests(events, linkedPrs),
-    [events, linkedPrs, version],
+  const overviewPullRequests = useOverviewPullRequests(
+    cwd,
+    activeAuxTab === "hub" && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
+    events,
+    version,
+    `${focusPr}:${refreshTick}:${statusKey}`,
   );
   const overviewSubagents = useMemo(
     () => extractOverviewSubagents(events, hubSubagents),
@@ -1394,12 +1379,7 @@ export const RightPanel = memo(function RightPanel({
 
   const handleOpenPullRequestFromHub = useCallback(
     (pr: RightPanelPullRequestSummary) => {
-      const isLocalBranchPr = linkedPrs.some(
-        (linked) =>
-          (pr.url && linked.url && linked.url.toLowerCase() === pr.url.toLowerCase()) ||
-          (!pr.url && linked.number === pr.number),
-      );
-      if (pr.url && !isLocalBranchPr) {
+      if (pr.url && pr.source !== "linked") {
         if (browser && sessionId) {
           handleOpenUrlFromHub(pr.url);
         } else {
@@ -1411,7 +1391,7 @@ export const RightPanel = memo(function RightPanel({
       }
       openCoreTab("branch");
     },
-    [linkedPrs, browser, sessionId, handleOpenUrlFromHub, openCoreTab],
+    [browser, sessionId, handleOpenUrlFromHub, openCoreTab],
   );
 
   useEffect(() => {
@@ -1500,6 +1480,7 @@ export const RightPanel = memo(function RightPanel({
             const meta = TAB_BY_ID.get(id);
             if (!meta) return null;
             const Icon = meta.icon;
+            const tabLabel = id === "computer" && cloudDesktop ? "Desktop" : meta.label;
             const active = effectiveCoreTab === id;
             const tabStop = active || (!hasAnySelectedTab && idx === 0);
             return (
@@ -1535,7 +1516,7 @@ export const RightPanel = memo(function RightPanel({
                     )}
                   >
                     <WithTooltip
-                      label={id === "branch" && checksMark === "failed" ? "Checks · failing" : meta.label}
+                      label={id === "branch" && checksMark === "failed" ? "Checks · failing" : tabLabel}
                       shortcut={meta.shortcut}
                     >
                       <button
@@ -1548,7 +1529,7 @@ export const RightPanel = memo(function RightPanel({
                         className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                       >
                         <Icon aria-hidden className="size-3.5 shrink-0" />
-                        <span>{meta.label}</span>
+                        <span>{tabLabel}</span>
                         {id === "swarm" && effectiveSwarmId && (
                           <span
                             className="inline-block size-1.5 rounded-full bg-accent"
@@ -1586,7 +1567,7 @@ export const RightPanel = memo(function RightPanel({
                     <button
                       type="button"
                       data-testid={`panel-core-tab-close-${id}`}
-                      aria-label={`Close ${meta.label} tab`}
+                      aria-label={`Close ${tabLabel} tab`}
                       onClick={() => closeCoreTab(id)}
                       className={cn(
                         "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
@@ -2005,7 +1986,8 @@ export const RightPanel = memo(function RightPanel({
               hasBrowser={browser && !!sessionId}
               hasPorts={!!ports}
               portsCount={portsCount}
-              hasComputer={computer}
+              hasComputer={computer || !!cloudDesktop}
+              isCloudDesktop={!!cloudDesktop}
               hasTerminals={Boolean(terminals || dock)}
               canOpenLocalShell={canOpenLocalShell}
               showLegacyBottomDock={showBottomDock}
@@ -2286,8 +2268,14 @@ export const RightPanel = memo(function RightPanel({
             </div>
           )}
           {/* Only while shown: it holds a live connection to the desktop. */}
-          {computer && effectiveCoreTab === "computer" && (
-            <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
+          {(computer || !!cloudDesktop) && effectiveCoreTab === "computer" && (
+            cloudDesktop ? (
+              <div className="flex h-full min-h-0 flex-col" data-testid="panel-cloud-desktop">
+                {cloudDesktop()}
+              </div>
+            ) : (
+              <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
+            )
           )}
           {/* Keep BrowserPanel mounted while its tab stays open so artifact pages & picked tab survive tab switches; `active` pauses screencast while hidden. */}
           {browser && sessionId && visibleOpenCoreTabs.includes("browser") && (

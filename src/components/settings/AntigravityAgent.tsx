@@ -37,6 +37,8 @@ import {
 import { cn } from "@/lib/cn";
 import { refreshModels } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
+import { isAntigravityClaudeGptLimit } from "@/lib/antigravityUsage";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import type { HarnessInfo } from "@/types/session";
 import { AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -315,7 +317,11 @@ export function AntigravityAgent({
   const usesApiKey = activeMethod === "gemini-api-key" || activeMethod === "agent-platform";
   const needsGcp = activeMethod === "oauth-business" || activeMethod === "agent-platform";
   const flowActive = flow && ["starting", "waiting", "verifying"].includes(flow.phase);
-  const now = useCountdownNow((usage?.allowances ?? []).map(parseAllowanceResetMs));
+  const showClaudeGptLimits = useExperimentalSettings()?.antigravityClaudeGptLimits === true;
+  const visibleAllowances = usage
+    ? usage.allowances.filter((a) => showClaudeGptLimits || !isAntigravityClaudeGptLimit(a))
+    : [];
+  const now = useCountdownNow(visibleAllowances.map(parseAllowanceResetMs));
 
   return (
     <div>
@@ -640,9 +646,9 @@ export function AntigravityAgent({
           </div>
           {usage.error ? (
             <p className="mt-1.5 text-2xs text-destructive">{usage.error}</p>
-          ) : usage.allowances.length > 0 ? (
+          ) : visibleAllowances.length > 0 ? (
             <div className="mt-2.5 space-y-2.5">
-              {usage.allowances.map((a) => {
+              {visibleAllowances.map((a) => {
                 const percent = Math.max(0, Math.min(100, Math.round(a.usedPercent)));
                 const resetText = formatAllowanceReset(a, now);
                 return (

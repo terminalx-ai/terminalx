@@ -145,6 +145,11 @@ pub(crate) fn claude_program_for_tests(program: std::path::PathBuf) -> TestProgr
 }
 
 #[cfg(test)]
+pub(crate) fn test_program_override() -> Option<std::path::PathBuf> {
+    TEST_PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg(test)]
 impl Drop for TestProgram {
     fn drop(&mut self) {
         *TEST_PROGRAM.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -154,6 +159,7 @@ impl Drop for TestProgram {
 /// The shell command line the pane runs. `Terminals::spawn` execs it from a
 /// login shell (or passes direct argv / `fish_quote` on Unix), and injects
 /// `--setting-sources user` automatically when `cwd` is not trusted.
+#[cfg(test)]
 pub fn launch_command(opts: LaunchOptions<'_>) -> Option<String> {
     launch_command_with_trust(opts, true)
 }

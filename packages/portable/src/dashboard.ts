@@ -68,7 +68,9 @@ export function toggleFilter<T extends string>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
 }
 
-export function sessionColumn(session: DashboardSession): ColumnId {
+export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages" | "lastMessageAt" | "rowStatus">;
+
+export function sessionColumn(session: SessionActivityInput): ColumnId {
   if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
   if (session.tabs.some((tab) => tab.status === "in_progress") || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
   // Opening, renaming or configuring a chat changes `modified`, but starts no turn.
@@ -76,7 +78,7 @@ export function sessionColumn(session: DashboardSession): ColumnId {
   return "not-started";
 }
 
-export function isUnread(session: DashboardSession): boolean {
+export function isUnread(session: SessionActivityInput): boolean {
   return session.tabs.some((tab) => tab.markedUnread) || (sessionColumn(session) === "done" && session.tabs.some((tab) => tab.status === "completed"));
 }
 

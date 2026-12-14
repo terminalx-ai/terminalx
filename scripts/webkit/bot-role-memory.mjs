@@ -84,30 +84,31 @@ const viewports = [
   { width: 760, height: 520 },
 ];
 
-async function measure(page) {
-  return page.evaluate(() => {
-    const main = document.querySelector("main").getBoundingClientRect();
+async function measure(page, rootSelector = "[data-testid=bot-drawer-role]") {
+  return page.evaluate((rootSelector) => {
+    const host = document.querySelector(rootSelector) ?? document.querySelector("main");
+    const main = host.getBoundingClientRect();
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) problems.push(`page scrolls sideways (${document.documentElement.scrollWidth} > ${innerWidth})`);
-    const screen = document.querySelector("[data-testid=bot-role-memory]");
+    const screen = host.querySelector("[data-testid=bot-role-memory]");
     if (!screen) return ["the screen is not shown"];
     const inScroller = (element) => {
-      for (let parent = element.parentElement; parent && parent.tagName !== "MAIN"; parent = parent.parentElement) {
+      for (let parent = element.parentElement; parent && parent !== host; parent = parent.parentElement) {
         if (/auto|scroll/.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth) return true;
       }
       return false;
     };
-    for (const element of document.querySelectorAll("main button, main h1, main h2, main h3, main input, main select, main textarea, main [data-testid=bot-change], main [data-testid=bot-memory-place]")) {
+    for (const element of host.querySelectorAll("button, h1, h2, h3, input, select, textarea, [data-testid=bot-change], [data-testid=bot-memory-place]")) {
       const box = element.getBoundingClientRect();
       if (!box.width || !box.height || inScroller(element)) continue;
-      if (box.left < main.left - 1 || box.right > main.right + 1) problems.push(`${(element.textContent || element.getAttribute("aria-label") || element.tagName).trim().slice(0, 40)} spills out of the main slot`);
+      if (box.left < main.left - 1 || box.right > main.right + 1) problems.push(`${(element.textContent || element.getAttribute("aria-label") || element.tagName).trim().slice(0, 40)} spills out of the panel`);
     }
     // The role column and the memory column never overlap.
-    const role = document.querySelector("[data-testid=bot-role-editor]")?.getBoundingClientRect();
-    const memory = document.querySelector("[data-testid=bot-memory]")?.getBoundingClientRect();
+    const role = host.querySelector("[data-testid=bot-role-editor]")?.getBoundingClientRect();
+    const memory = host.querySelector("[data-testid=bot-memory]")?.getBoundingClientRect();
     if (role && memory && role.left < memory.right - 1 && memory.left < role.right - 1 && role.top < memory.bottom - 1 && memory.top < role.bottom - 1) problems.push("the role editor overlaps the memory column");
     // Each change keeps its time, text and action inside its row, side by side.
-    for (const row of document.querySelectorAll("[data-testid=bot-change]")) {
+    for (const row of host.querySelectorAll("[data-testid=bot-change]")) {
       const box = row.getBoundingClientRect();
       for (const child of row.children) {
         const inner = child.getBoundingClientRect();
@@ -115,7 +116,7 @@ async function measure(page) {
       }
     }
     // A place card's line count stays on its card.
-    for (const card of document.querySelectorAll("[data-testid=bot-memory-place]")) {
+    for (const card of host.querySelectorAll("[data-testid=bot-memory-place]")) {
       const box = card.getBoundingClientRect();
       for (const child of card.querySelectorAll("span")) {
         const inner = child.getBoundingClientRect();
@@ -123,7 +124,7 @@ async function measure(page) {
       }
     }
     return problems;
-  });
+  }, rootSelector);
 }
 
 const shot = (page, name) => (process.env.BOTS_SHOTS ? page.screenshot({ path: `${process.env.BOTS_SHOTS}/${name}.png`, fullPage: true }) : null);
@@ -136,56 +137,65 @@ try {
   const rail = await sidebar(page);
   await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
   const main = page.locator("main");
-  await main.locator("[data-testid=bots-table-row]").nth(2).waitFor();
-  await main.locator("[data-testid=bots-table-row][data-bot=bot-1] [data-testid=bot-role-memory-open]").click();
-  await main.locator("[data-testid=bot-role-text]").waitFor();
-  await main.locator("[data-testid=bot-change]").nth(4).waitFor();
+  await main.locator("[data-testid=bot-card]").nth(2).waitFor();
+  await main.locator("[data-testid=bot-card][data-bot=bot-1] [data-testid=bot-setup-open]").click();
+  const view = page.getByRole("main", { name: "Atlas, CTO" });
+  await view.getByTestId("inspector-role-edit").click();
+  const drawer = page.getByTestId("bot-drawer-role");
+  await drawer.locator("[data-testid=bot-role-text]").waitFor();
+  await drawer.locator("[data-testid=bot-change]").nth(4).waitFor();
+  await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
 
   failed += report("role and memory", {
-    "three places": (await main.locator("[data-testid=bot-memory-place]").count()) === 3,
-    "the organisation's notes are picked": (await main.locator("[data-testid=bot-memory-place][aria-checked=true]").getAttribute("data-place")).startsWith("Kestrel"),
-    "five changes": (await main.locator("[data-testid=bot-change]").count()) === 5,
-    "lines not read are named": (await main.getByTestId("bot-memory-not-read").count()) === 1,
+    "three places": (await drawer.locator("[data-testid=bot-memory-place]").count()) === 3,
+    "the organisation's notes are picked": (await drawer.locator("[data-testid=bot-memory-place][aria-checked=true]").getAttribute("data-place")).startsWith("Kestrel"),
+    "five changes": (await drawer.locator("[data-testid=bot-change]").count()) === 5,
+    "lines not read are named": (await drawer.getByTestId("bot-memory-not-read").count()) === 1,
   });
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     const problems = await measure(page);
-    failed += report(`role and memory ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0 }, problems);
+    failed += report(`role and memory ${viewport.width}x${viewport.height}`, { "fits the drawer": problems.length === 0 }, problems);
   }
   await page.setViewportSize(viewports[0]);
   await shot(page, "2306-role-memory");
 
   // History and the template's changes open under the editor and still fit.
-  await main.getByTestId("bot-role-history-toggle").click();
-  await main.locator("[data-testid=bot-role-version]").nth(2).waitFor();
+  await drawer.getByTestId("bot-role-history-toggle").click();
+  await drawer.locator("[data-testid=bot-role-version]").nth(2).waitFor();
   // A version's text, read when shown, opens under it and still fits.
-  await main.locator("[data-testid=bot-role-version]").nth(0).getByTestId("bot-role-version-show").click();
-  await main.getByTestId("bot-role-version-text").waitFor();
+  await drawer.locator("[data-testid=bot-role-version]").nth(0).getByTestId("bot-role-version-show").click();
+  await drawer.getByTestId("bot-role-version-text").waitFor();
   for (const viewport of [viewports[0], viewports[3]]) {
     await page.setViewportSize(viewport);
     const problems = await measure(page);
-    failed += report(`role history ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0 }, problems);
+    failed += report(`role history ${viewport.width}x${viewport.height}`, { "fits the drawer": problems.length === 0 }, problems);
   }
-  await main.getByTestId("bot-role-template-toggle").click();
-  await main.getByTestId("bot-role-template-diff").waitFor();
+  await drawer.getByTestId("bot-role-template-toggle").click();
+  await drawer.getByTestId("bot-role-template-diff").waitFor();
   const diffProblems = await measure(page);
-  failed += report("template changes 760x520", { "fits the main slot": diffProblems.length === 0 }, diffProblems);
+  failed += report("template changes 760x520", { "fits the drawer": diffProblems.length === 0 }, diffProblems);
 
-  // The same screen as the bot's own Role and memory tab, in its view (PRO-468).
+  // Close drawer, reopen via BotView's Setup inspector tab directly from openSession.
   await page.setViewportSize(viewports[0]);
-  const view = await openSession(page, "atlas-home", "Atlas, CTO");
-  await view.getByRole("tab", { name: "Role and memory" }).click();
-  await view.locator("[data-testid=bot-role-text]").waitFor();
-  await view.locator("[data-testid=bot-change]").nth(4).waitFor();
-  failed += report("bot view's Role and memory tab", {
-    "the tab is selected": (await view.getByRole("tab", { name: "Role and memory" }).getAttribute("aria-selected")) === "true",
-    "three places": (await view.locator("[data-testid=bot-memory-place]").count()) === 3,
-    "below the tabs": (await view.getByRole("tabpanel", { name: "Role and memory" }).boundingBox()).y >= (await view.getByRole("tablist").boundingBox()).y,
+  await drawer.getByTestId("bot-drawer-close").click();
+  await drawer.waitFor({ state: "detached" });
+  const reopened = await openSession(page, "atlas-home", "Atlas, CTO");
+  await reopened.getByTestId("inspector-tab-setup").click();
+  await reopened.getByTestId("inspector-memory-open").click();
+  await drawer.locator("[data-testid=bot-role-text]").waitFor();
+  await drawer.locator("[data-testid=bot-change]").nth(4).waitFor();
+  await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
+  const drawerBox = await drawer.boundingBox();
+  failed += report("bot view's Setup → Role and memory drawer", {
+    "Setup tab is selected": (await reopened.getByTestId("inspector-tab-setup").getAttribute("aria-selected")) === "true",
+    "three places": (await drawer.locator("[data-testid=bot-memory-place]").count()) === 3,
+    "drawer fits inside the window": !!drawerBox && drawerBox.x + drawerBox.width <= viewports[0].width + 1,
   });
   for (const viewport of [viewports[0], viewports[3]]) {
     await page.setViewportSize(viewport);
     const problems = await measure(page);
-    failed += report(`bot view's Role and memory ${viewport.width}x${viewport.height}`, { "fits the main slot": problems.length === 0 }, problems);
+    failed += report(`bot view's Role and memory ${viewport.width}x${viewport.height}`, { "fits the drawer": problems.length === 0 }, problems);
   }
   await shot(page, "2306-role-memory-in-bot-view");
   await page.close();

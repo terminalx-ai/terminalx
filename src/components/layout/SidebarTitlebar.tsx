@@ -291,7 +291,6 @@ export function passesSidebarViewFilters(
 ): boolean {
   if (session.id === selectedId) return true;
   if (!prefs.sidebarShowAutomations && (session.automation || session.botDuty)) return false;
-  if (!prefs.sidebarShowPlugins && (session.bot || session.botStarted)) return false;
   if (prefs.sidebarLastActivity !== "any") {
     const ts = Date.parse(conversationTime(session)) || Date.parse(session.modified) || Date.parse(session.created) || 0;
     if (ts > 0 && now - ts > LAST_ACTIVITY_MS[prefs.sidebarLastActivity]) return false;

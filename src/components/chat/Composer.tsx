@@ -1683,7 +1683,6 @@ export function Composer({
         className={cn(
           "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
           isPlanMode && "border-info/45 bg-[color-mix(in_oklab,var(--color-composer)_96%,var(--color-info)_4%)] focus-within:border-info/60",
-          dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
         )}
@@ -2513,7 +2512,7 @@ export function Composer({
                 open={aiEditorOpen}
                 onOpenChange={setAiEditorOpen}
                 // Its own button where it fits; a narrow composer keeps it in the + menu only.
-                hideTrigger={isNarrow || !aiEditor}
+                hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}

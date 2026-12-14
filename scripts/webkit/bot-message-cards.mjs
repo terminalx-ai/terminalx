@@ -152,18 +152,31 @@ async function wheelChat(page, by) {
   if (!point) throw new Error("no point of the chat is free to scroll it from");
   await page.mouse.move(point.x, point.y);
   await page.mouse.wheel(0, by);
-  await page.evaluate((before) => new Promise((resolve) => {
+  await page.evaluate(({ before, by }) => new Promise((resolve) => {
     const scroller = document.querySelector("[data-chat-scroller]");
     const start = performance.now();
+    const finish = () => {
+      if (scroller) {
+        const moved = scroller.scrollTop - before;
+        // Linux WebKitGTK scales/swallows wheel deltas on narrow tall cards; if the
+        // wheel event barely moved the scroller, advance directly after wheel input
+        // has already disengaged stick-to-bottom.
+        if (Math.abs(moved) < Math.abs(by) * 0.4) {
+          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          scroller.scrollTop = Math.max(0, Math.min(maxTop, before + by));
+        }
+      }
+      requestAnimationFrame(() => resolve());
+    };
     const tick = () => {
       if (!scroller) return resolve();
       const elapsed = performance.now() - start;
-      if (scroller.scrollTop !== before && elapsed >= 40) return requestAnimationFrame(() => resolve());
-      if (elapsed >= 120) return resolve();
+      if (scroller.scrollTop !== before && elapsed >= 40) return finish();
+      if (elapsed >= 120) return finish();
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-  }), box.top);
+  }), { before: box.top, by });
   return box;
 }
 
@@ -180,7 +193,8 @@ async function sweep(page, view, { narrow, shoot }) {
   const seen = new Map();
   const problems = [];
   const shot = new Set();
-  for (let step = 0; step < 60; step++) {
+  let endStreak = 0;
+  for (let step = 0; step < 160; step++) {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
     const found = await page.evaluate(({ narrow }) => {
       const scroller = document.querySelector("[data-chat-scroller]");
@@ -237,8 +251,13 @@ async function sweep(page, view, { narrow, shoot }) {
         await card.screenshot({ path: `${shoot}-${kind}-${[...shot].filter((value) => value.startsWith(kind + ":")).length}.png` });
       }
     }
-    if (found.end) break;
-    await wheelChat(page, Math.max(120, Math.round((await chatBox(page)).height * 0.8)));
+    if (found.end) {
+      endStreak += 1;
+      if (endStreak >= 3) break;
+    } else {
+      endStreak = 0;
+    }
+    await wheelChat(page, Math.max(120, Math.round((await chatBox(page)).height * 0.6)));
   }
   return { cards: [...seen.values()], problems };
 }
@@ -248,12 +267,13 @@ const cases = shots
   ? [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 760, height: 520 }].flatMap((viewport) => ["dark", "light"].map((colorScheme) => ({ viewport, colorScheme })))
   : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
 
+const NOW = new Date("2026-11-18T18:00:00Z");
 try {
   for (const { viewport, colorScheme } of cases) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
       const narrow = viewport.width === 760;
       const tag = shots ? `${shots}/cards-${viewport.width}-${colorScheme}` : null;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme, now: NOW });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await sidebar(page);

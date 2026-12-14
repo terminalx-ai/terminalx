@@ -10,6 +10,7 @@ import { bootSettingsFile } from "./lib/settingsFile";
 import { followReduceTransparency } from "./lib/glass";
 import { followUiFont } from "./lib/uiFont";
 import { startDraftPersistence } from "./lib/draftPersistence";
+import { startDesktopModelDefaultsSync } from "./lib/modelDefaultsSync";
 import { AppErrorScreen, ErrorBoundary } from "./components/ErrorBoundary";
 
 window.addEventListener("error", (e) => {
@@ -28,6 +29,7 @@ installAppContextMenu();
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 void Promise.all([bootDataPrivacy(), bootSettingsFile()]).then(() => {
   void startDraftPersistence();
+  startDesktopModelDefaultsSync();
   root.render(
     <React.StrictMode>
       <ErrorBoundary label="TerminalX" fallback={(error) => <AppErrorScreen error={error} />}>

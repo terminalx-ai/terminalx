@@ -583,16 +583,10 @@ impl CodexProtocol {
         self.build_turn_start_with_images(prompt, &[])
     }
 
-    /// Build a `turn/start` JSON-RPC request with optional image inputs.
-    pub fn build_turn_start_with_images(
-        &mut self,
+    fn build_user_input(
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
-    ) -> Option<Value> {
-        let thread_id = self.thread_id.as_deref()?.to_string();
-        let id = self.alloc_id();
-        self.pending_turn_req_ids.insert(id);
-        let (approval_policy, _, sandbox_policy_type) = self.access_policy();
+    ) -> Vec<Value> {
         let mut input: Vec<Value> = Vec::with_capacity(images.len() + 1);
         if !prompt.trim().is_empty() || images.is_empty() {
             input.push(json!({ "type": "text", "text": prompt }));
@@ -607,6 +601,20 @@ impl CodexProtocol {
                 }));
             }
         }
+        input
+    }
+
+    /// Build a `turn/start` JSON-RPC request with optional image inputs.
+    pub fn build_turn_start_with_images(
+        &mut self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> Option<Value> {
+        let thread_id = self.thread_id.as_deref()?.to_string();
+        let id = self.alloc_id();
+        self.pending_turn_req_ids.insert(id);
+        let (approval_policy, _, sandbox_policy_type) = self.access_policy();
+        let input = Self::build_user_input(prompt, images);
         let mut params = json!({
             "threadId": thread_id,
             "input": input,
@@ -623,6 +631,29 @@ impl CodexProtocol {
             "id": id,
             "method": "turn/start",
             "params": params,
+        }))
+    }
+
+    /// Build a `turn/steer` JSON-RPC request to inject a follow-up message
+    /// immediately into the currently active Codex turn.
+    pub fn build_turn_steer_with_images(
+        &mut self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> Option<Value> {
+        let thread_id = self.thread_id.as_deref()?.to_string();
+        let expected_turn_id = self.active_turn_id.as_deref()?.to_string();
+        let id = self.alloc_id();
+        self.pending_turn_req_ids.insert(id);
+        let input = Self::build_user_input(prompt, images);
+        Some(json!({
+            "id": id,
+            "method": "turn/steer",
+            "params": {
+                "threadId": thread_id,
+                "expectedTurnId": expected_turn_id,
+                "input": input,
+            },
         }))
     }
 
@@ -746,7 +777,10 @@ impl CodexProtocol {
                     return out;
                 }
                 if self.pending_turn_req_ids.remove(&id) || self.shared_rpc_ids.is_none() {
-                    if let Some(turn_id) = v["result"]["turn"]["id"].as_str() {
+                    if let Some(turn_id) = v["result"]["turn"]["id"]
+                        .as_str()
+                        .or_else(|| v["result"]["turnId"].as_str())
+                    {
                         self.active_turn_id = Some(turn_id.to_string());
                     }
                 }
@@ -784,6 +818,11 @@ impl CodexProtocol {
                     provider_session_id: self.thread_id.clone(),
                     model: self.model.clone(),
                 });
+            }
+            "turn/plan/updated" => {
+                if let Some(events) = crate::harness::codex::plan::notification(p, self.active_turn_id.as_deref()) {
+                    out.events.extend(events);
+                }
             }
             "item/agentMessage/delta" => {
                 let item_id = p["itemId"].as_str().unwrap_or("assistant").to_string();
@@ -1439,8 +1478,13 @@ impl StructuredProvider for PooledCodexDriver {
                 p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
                 return Ok(());
             } else if p.thread_id.is_some() && p.initialized {
-                p.build_turn_start_with_images(prompt, images)
-                    .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
+                if p.active_turn_id.is_some() {
+                    p.build_turn_steer_with_images(prompt, images)
+                        .ok_or_else(|| anyhow::anyhow!("Codex active turn id unavailable"))?
+                } else {
+                    p.build_turn_start_with_images(prompt, images)
+                        .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
+                }
             } else if p.initialized {
                 p.build_open_thread_with_images(Some((prompt.to_string(), images.to_vec())))
             } else {
@@ -1740,6 +1784,27 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["threadId"], "th-fresh");
         assert_eq!(interrupt["params"]["turnId"], "turn-7");
+    }
+
+    #[test]
+    fn codex_plan_snapshots_follow_only_the_active_turn() {
+        let mut cfg = identity_cfg("s", "t", "token", "1", "/tmp");
+        cfg.provider_session_id = Some("thread".into());
+        let mut proto = CodexProtocol::new(&cfg);
+        proto.parse_frame(&json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"current"}}}), 1);
+        let plan = |thread: &str, turn: &str| json!({"method":"turn/plan/updated","params":{
+            "threadId":thread,"turnId":turn,"plan":[{"step":"Write tests","status":"inProgress"}]
+        }});
+        assert!(proto.parse_frame(&plan("other", "current"), 2).events.is_empty());
+        assert!(proto.parse_frame(&plan("thread", "stale"), 3).events.is_empty());
+        let snapshot = plan("thread", "current");
+        let first = proto.parse_frame(&snapshot, 4);
+        let second = proto.parse_frame(&snapshot, 5);
+        assert!(matches!(first.events.as_slice(), [
+            StructuredEvent::ToolUse { name, input, call_id, .. },
+            StructuredEvent::ToolResult { call_id: finished, is_error: false, .. }
+        ] if name == "update_plan" && input["plan"][0]["step"] == "Write tests" && call_id == finished));
+        assert_ne!(first.events, second.events);
     }
 
     fn identity_cfg(
@@ -2092,7 +2157,58 @@ mod tests {
         assert_eq!(turn_manual["params"]["approvalPolicy"], "on-request");
         assert_eq!(turn_manual["params"]["sandboxPolicy"]["type"], "workspaceWrite");
         let r_off = proto.parse_frame(&approval_req, 104);
-        assert!(r_off.outbound_frames.is_empty());
+        assert_eq!(r_off.outbound_frames.len(), 0);
         assert_eq!(r_off.events.len(), 1);
+    }
+
+    #[test]
+    fn codex_turn_steer_uses_active_turn_id_and_updates_from_response() {
+        let cfg = StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider: ProviderKind::Codex,
+            cwd: "/tmp".into(),
+            binary: None,
+            model: Some("gpt-5.4".into()),
+            effort: None,
+            permission_mode: Some("manual".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        let mut proto = CodexProtocol::new(&cfg);
+        proto.initialized = true;
+        let open = proto.build_open_thread(None);
+        proto.parse_frame(
+            &json!({"id": open["id"], "result": {"thread": {"id": "thr-steer"}}}),
+            2,
+        );
+        proto.parse_frame(
+            &json!({"method": "turn/started", "params": {"threadId": "thr-steer", "turn": {"id": "turn-42"}}}),
+            3,
+        );
+        assert_eq!(proto.active_turn_id(), Some("turn-42"));
+
+        let steer = proto
+            .build_turn_steer_with_images("Focus on mobile tests first", &[])
+            .expect("turn/steer frame");
+        assert_eq!(steer["method"], "turn/steer");
+        assert_eq!(steer["params"]["threadId"], "thr-steer");
+        assert_eq!(steer["params"]["expectedTurnId"], "turn-42");
+        assert_eq!(steer["params"]["input"][0]["type"], "text");
+        assert_eq!(steer["params"]["input"][0]["text"], "Focus on mobile tests first");
+
+        let steer_id = steer["id"].as_u64().unwrap();
+        proto.parse_frame(&json!({"id": steer_id, "result": {"turnId": "turn-42"}}), 4);
+        assert_eq!(proto.active_turn_id(), Some("turn-42"));
     }
 }

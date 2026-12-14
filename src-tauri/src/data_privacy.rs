@@ -377,6 +377,21 @@ pub(crate) fn refresh() -> Status {
     apply_status(policy(), read_status(), None)
 }
 
+/// Read the current effective data privacy status (refreshed from disk and managed profile).
+pub(crate) fn status_current() -> Status {
+    refresh()
+}
+
+/// Update the persisted local data privacy preference, honoring managed policy enforcement.
+pub(crate) fn set_preference(enabled: bool) -> anyhow::Result<Status> {
+    let _settings = SETTINGS.lock().unwrap();
+    let current = read_status();
+    anyhow::ensure!(enabled || !current.managed, "Managed by your organisation");
+    let root = crate::store::root()?;
+    crate::store::write_json(&root.join("data-privacy.json"), &Preference { enabled })?;
+    Ok(apply_status(policy(), read_status(), Some(&root)))
+}
+
 /// Called before any desktop clients start. The local runtime uses the same
 /// profile domain and file, so a detached owner observes policy changes too.
 pub fn initialize() {

@@ -415,10 +415,15 @@ export const Chat = memo(function Chat({
     let dragging = false;
     let lastHeight = el.scrollHeight;
     let touchY: number | null = null;
+    // Browsing a long prompt or tool list should not unpin the conversation itself.
+    const insideScrollableMessage = (event: Event) => {
+      const box = event.target instanceof Element && event.target.closest("[data-chat-scrollbox]");
+      return box && box.scrollHeight > box.clientHeight;
+    };
     const onWheel = (e: WheelEvent) => {
       pendingJump.current = null;
       lastPromptNav.current = null;
-      if (e.deltaY < 0 && el.scrollTop > 0) follow(false);
+      if (e.deltaY < 0 && el.scrollTop > 0 && !insideScrollableMessage(e)) follow(false);
     };
     const onTouchStart = (e: TouchEvent) => {
       pendingJump.current = null;
@@ -428,7 +433,7 @@ export const Chat = memo(function Chat({
     const onTouchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
       if (y == null || touchY == null) return;
-      if (y > touchY + 2 && el.scrollTop > 0) follow(false);
+      if (y > touchY + 2 && el.scrollTop > 0 && !insideScrollableMessage(e)) follow(false);
       touchY = y;
     };
     const onTouchEnd = () => {
@@ -443,7 +448,7 @@ export const Chat = memo(function Chat({
         pendingJump.current = null;
         lastPromptNav.current = null;
       }
-      if (up && el.scrollTop > 0) follow(false);
+      if (up && el.scrollTop > 0 && !insideScrollableMessage(e)) follow(false);
     };
     const onReaderScroll = () => {
       pendingJump.current = null;

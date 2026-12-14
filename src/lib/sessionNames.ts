@@ -1,3 +1,5 @@
+import { sessionTitleLine } from "@terminalx/portable/harnessText";
+
 /**
  * Short names for sessions started from a long prompt (PRO-333). Pure and
  * deterministic, no model call. Mirrors src-tauri/src/session_names.rs, which
@@ -11,6 +13,11 @@
  */
 const MAX_WORDS = 6;
 const ATTRIBUTION = "[TerminalX Effective User v1] ";
+
+/** The provisional title shown while the session's agent generates one. */
+export function initialSessionTitle(prompt: string, limit = 60): string {
+  return sessionTitleLine(prompt).slice(0, limit);
+}
 
 const PREAMBLES = ["you are", "you're", "you will be", "your role", "your job", "act as", "as the", "as a", "continue work from", "continue from", "continuing", "context", "background", "this is", "the goal", "goal", "why"];
 const LEADERS = ["please", "can you", "could you", "would you", "i want you to", "i need you to", "i'd like you to", "help me", "we need to", "we should", "let's", "lets", "go ahead and", "now", "first", "then", "your task is to", "your task", "task"];

@@ -5,8 +5,8 @@ import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
-import { getPrefs, usePrefs } from "@/lib/prefs";
-import { localAiEditor } from "@/lib/aiEdit";
+import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
+import { draftAiEditor, localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -660,6 +660,20 @@ export function TabView({
         && !/^\s*[/!]/.test(text)
         && goalCommand(text) === null
       ) {
+        if (local) {
+          const pressedAt = Date.now();
+          let drawnAt: number | undefined;
+          afterPaint(() => { drawnAt = Date.now(); });
+          const out = await backend.send(tab.id, text, images, { pressedAt });
+          const answeredAt = Date.now();
+          for (const ev of out.events) applyEvent(ev);
+          if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+          const seq = out.events.find((ev) => ev.payload.type === "user_message")?.seq;
+          if (seq != null) {
+            afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
+          }
+          return;
+        }
         await backend.steer(tab.id, text);
         return;
       }
@@ -1023,12 +1037,30 @@ export function TabView({
   useShortcut("session.interrupt", () => (takesKey() ? (actions.pressedWith("shortcut"), interrupt(), true) : false), {
     enabled: focused && active && !continuationOpen && !terminalMode && interrupts,
   });
+  // Persist local chat model/effort choices so new sessions reflect them when Slot 1 is empty.
+  const rememberLocalLaunch = useCallback((agent: string, patch: { model?: string; effort?: string | null }) => {
+    if (!local) return;
+    const currentPrefs = getPrefs();
+    const nextEffort = { ...currentPrefs.lastEffort };
+    if ("effort" in patch) {
+      if (patch.effort) nextEffort[agent] = patch.effort;
+      else delete nextEffort[agent];
+    }
+    setPrefs({
+      lastAgent: agent,
+      lastAgentChosen: true,
+      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [agent]: patch.model } } : {}),
+      ...("effort" in patch ? { lastEffort: nextEffort } : {}),
+    });
+  }, [local]);
+
   // Apply a favourite model slot (PRO-219): switches live on matching agent, opens a new tab otherwise.
   const applyFavouriteSlot = useCallback(async (slot: FavouriteModelSlot) => {
     if (blockedRef.current || optimistic) return;
     if (!local && !backend.caps.write) return;
     if (gate && !gate.mayConfigure) return;
     if (slot.agent === tab.harness) {
+      rememberLocalLaunch(slot.agent, { model: slot.model, effort: slot.effort ?? null });
       try {
         if (slot.model !== tab.model) {
           await backend.setModel(tab.id, slot.model);
@@ -1047,6 +1079,7 @@ export function TabView({
     const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
     try {
       if (local) {
+        rememberLocalLaunch(slot.agent, { model: slot.model, effort: slot.effort ?? null });
         const created = await addTab(session.id, slot.agent, slot.model, slot.effort ?? null, mode);
         if (slot.agent === "claude" && slot.fast && backend.setFastMode && created?.id) {
           void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
@@ -1062,7 +1095,7 @@ export function TabView({
     } catch (e) {
       setError(local ? safeError(e) : commandError(e));
     }
-  }, [backend, gate, local, openRemoteAgentTab, optimistic, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
+  }, [backend, gate, local, openRemoteAgentTab, optimistic, rememberLocalLaunch, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
   const retryRef = useRef(retry);
   retryRef.current = retry;
@@ -1081,6 +1114,7 @@ export function TabView({
     const currentProvider = tab.harness.trim().toLowerCase();
     if (provider === currentProvider) {
       if (handLock.model) return;
+      rememberLocalLaunch(provider, { model: slot.model, effort: slot.effort ?? null });
       if (recovery) {
         await retryRef.current(slot.model, "chat");
         return;
@@ -1127,6 +1161,7 @@ export function TabView({
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
+        rememberLocalLaunch(provider, { model: slot.model, effort: targetEffort });
         await addTab(session.id, provider, slot.model, targetEffort, mode);
       } else {
         const opened = await openRemoteAgentTab({
@@ -1142,7 +1177,7 @@ export function TabView({
     } catch (e) {
       setError(local ? safeError(e) : commandError(e));
     }
-  }, [allLocalModels, backend, gate, handLock.model, harnesses, local, models, openRemoteAgentTab, optimistic, readOnly, recovery, runtimeModels, session.id, tab.effort, tab.harness, tab.id, tab.model, tab.permissionMode]);
+  }, [allLocalModels, backend, gate, handLock.model, harnesses, local, models, openRemoteAgentTab, optimistic, readOnly, recovery, rememberLocalLaunch, runtimeModels, session.id, tab.effort, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
   const applyFavouriteByIndex = useCallback((index: number) => {
     const slot = getFavouriteSlots()[index];
@@ -1545,7 +1580,7 @@ export function TabView({
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
   ) : (placement === "composer" && asksInChat ? null :
-    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
+    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
@@ -1791,8 +1826,9 @@ export function TabView({
     [canAskSideQuestion, session.id, session.cwd, tab.id, tab.harness, tab.model],
   );
 
-  const composerCanSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live);
-  const canSteer = !!(composerCanSteer && (!backend.changeHeldQueue || followUps === "hold"));
+  const harnessCanSteer = harnesses.find((h) => h.id === tab.harness)?.caps?.steer ?? true;
+  const composerCanSteer = !!(backend.caps.steer && harnessCanSteer && backend.caps.write && !gate?.blocked);
+  const canSteer = !!(composerCanSteer && live && (!backend.changeHeldQueue || followUps === "hold"));
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 
@@ -1915,8 +1951,8 @@ export function TabView({
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
-            aiEditor: local && tab.harness === "claude" ? localAiEditor(session.id, tab.id) : null,
-            aiEditorUnavailable: local ? "The AI Editor works in Claude Code tabs for now" : "The AI Editor works in local tabs for now",
+            aiEditor: local ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd)) : null,
+            aiEditorUnavailable: "The AI Editor works in local tabs for now",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,
@@ -1950,6 +1986,7 @@ export function TabView({
             stopMode: !interrupts ? "stop" : unanswered ? "force" : "interrupt",
             onSetModel: (m) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
+              rememberLocalLaunch(tab.harness, { model: m });
               if (recovery) { void retry(m, "chat"); return; }
               // Not patched in here: the tab's model is what the agent is running, and the
               // session's own update says when that has changed or is still on its way (#404).
@@ -1957,6 +1994,7 @@ export function TabView({
             },
             onSetEffort: (e) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
+              rememberLocalLaunch(tab.harness, { effort: e });
               void backend.setEffort(tab.id, e).catch((err) => setError(local ? safeError(err) : commandError(err)));
             },
             onSetMode: (m) => {

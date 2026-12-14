@@ -49,6 +49,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { signIn, useAccount } from "@/lib/account";
 import { agent, errorMessage } from "@/lib/api";
 import { describeSchedule, nextWallTime, relativeNext } from "@/lib/automationSchedule";
+import { deleteAutomationDraft, useAutomationDrafts, type AutomationDraft } from "@/lib/automationDrafts";
 import {
   deleteAutomation,
   loadAutomationRuns,
@@ -213,6 +214,8 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const [selectedId, setSelectedId] = useState(initialAutomationId);
   const [editing, setEditing] = useState<Automation | null | undefined>(undefined);
   const [duplicating, setDuplicating] = useState<Automation | null>(null);
+  const [editingDraft, setEditingDraft] = useState<AutomationDraft | null>(null);
+  const drafts = useAutomationDrafts();
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [listVersion, setListVersion] = useState(0);
@@ -455,23 +458,26 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     );
   };
 
-  if (editing !== undefined || duplicating !== null) {
+  if (editing !== undefined || duplicating !== null || editingDraft !== null) {
     return (
       <AutomationEditor
         open
         presentation="inline"
-        automation={duplicating ? null : (editing ?? null)}
+        automation={duplicating || editingDraft ? null : (editing ?? null)}
         duplicateFrom={duplicating}
+        draft={editingDraft}
         onOpenChange={(open) => {
           if (!open) {
             setEditing(undefined);
             setDuplicating(null);
+            setEditingDraft(null);
           }
         }}
         onSaved={(automation) => {
           setSelectedId(automation.id);
           setEditing(undefined);
           setDuplicating(null);
+          setEditingDraft(null);
         }}
       />
     );
@@ -837,6 +843,49 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                 <MessageSquare className="size-3.5" /> Set up in chat
               </Button>
             </div>
+
+            {drafts.length > 0 && (
+              <section className="pt-1" data-testid="automation-drafts-section" aria-label="Saved drafts">
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <h2 className="text-xs font-medium text-muted-foreground">Drafts ({drafts.length})</h2>
+                </div>
+                <div className="divide-y divide-hairline overflow-hidden rounded-2xl border border-hairline bg-card/50">
+                  {drafts.map((draft) => (
+                    <div
+                      key={draft.id}
+                      data-testid="automation-draft-row"
+                      className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/60"
+                    >
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        onClick={() => setEditingDraft(draft)}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-medium text-foreground">{draft.title}</span>
+                            <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Draft</span>
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {draft.input.prompt.trim() || "Incomplete draft"} · Saved {relativeTime(draft.updatedAt)}
+                          </p>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Delete draft ${draft.title}`}
+                        className="shrink-0 rounded-full text-muted-foreground hover:text-destructive"
+                        onClick={() => deleteAutomationDraft(draft.id)}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {!automationStore.loaded ? (
               <div className="flex items-center gap-2 px-1 py-6 text-sm text-muted-foreground">

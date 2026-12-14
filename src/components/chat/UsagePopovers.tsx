@@ -14,6 +14,8 @@ import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { cn } from "@/lib/cn";
 import { EFFORT_LABEL, estimatedClaudeContextWindow, modelLabel, pickerMode } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
+import { isAntigravityClaudeGptLimit } from "@/lib/antigravityUsage";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import type { Turn } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
 
@@ -85,6 +87,7 @@ function FullMark({ account, threshold, now }: { account: AccountUsage; threshol
 
 function AccountDetails({ agent, local, accountId, settings }: { agent: string; local: boolean; accountId: string | null; settings: ReactNode }) {
   const { usage } = useStatus();
+  const showAntigravityClaudeGpt = useExperimentalSettings(agent === "antigravity")?.antigravityClaudeGptLimits === true;
   // Automatic switching (#981): full accounts are marked, and where new sessions start is said.
   const view = useAgentAccounts(local && takesAccounts(agent) ? agent : null);
   const switching = switchesIn(view, null);
@@ -103,7 +106,10 @@ function AccountDetails({ agent, local, accountId, settings }: { agent: string; 
     void read.then((answer) => { if (current) setAccount(answer); }, () => { if (current) setAccount(null); });
     return () => { current = false; };
   }, [agent, local, readOwn]);
-  const windows = own ? own.windows : local ? usage.windows.filter((window) => window.agent === agent) : [];
+  const rawWindows = own ? own.windows : local ? usage.windows.filter((window) => window.agent === agent) : [];
+  const windows = rawWindows.filter(
+    (window) => showAntigravityClaudeGpt || window.agent !== "antigravity" || !isAntigravityClaudeGptLimit(window),
+  );
   const now = useCountdownNow([...windows, ...accounts.slice(1).flatMap((other) => other.windows)].flatMap((window) => [window.resetsAt, window.updatedAt + 30 * 60_000]));
   const ownNotice = own ? accountUsageNotice(own) : null;
   const plan = local && account?.plan ? planLabel(agent, account.plan) : null;
@@ -161,6 +167,7 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
 }) {
   const [open, setOpen] = useState(false);
   const { usage } = useStatus();
+  const showAntigravityClaudeGpt = useExperimentalSettings(tab.harness === "antigravity")?.antigravityClaudeGptLimits === true;
   const [sending, setSending] = useState(false);
   const pending = useRef(false);
   const [error, setError] = useState(false);
@@ -171,10 +178,14 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
   const percentText = percent == null ? null : `${estimated ? "≈" : ""}${percent}%`;
   const tightestQuota = useMemo(() => {
     if (!showQuota || !local) return null;
-    const windows = usage.windows.filter((window) => window.agent === tab.harness);
+    const windows = usage.windows.filter(
+      (window) =>
+        window.agent === tab.harness &&
+        (showAntigravityClaudeGpt || window.agent !== "antigravity" || !isAntigravityClaudeGptLimit(window)),
+    );
     if (!windows.length) return null;
     return windows.reduce((best, window) => (window.usedPercent > best.usedPercent ? window : best));
-  }, [showQuota, local, usage.windows, tab.harness]);
+  }, [showQuota, local, usage.windows, tab.harness, showAntigravityClaudeGpt]);
   const quotaPercent = tightestQuota ? Math.min(100, Math.max(0, Math.round(tightestQuota.usedPercent))) : null;
   const ring = (percent ?? 0) > 85 ? "var(--destructive)" : (percent ?? 0) > 65 ? "var(--warning)" : "var(--ink-muted)";
   const model = reportedModel || tab.requestedModel || tab.model;

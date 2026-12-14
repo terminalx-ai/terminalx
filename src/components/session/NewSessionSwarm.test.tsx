@@ -1,6 +1,7 @@
 import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as optimisticSession from "@/lib/optimisticSession";
 import type { HarnessInfo, Project, SessionEntry } from "@/types/session";
 import type { SwarmSnapshot } from "@/lib/swarmClient";
 
@@ -225,6 +226,7 @@ beforeEach(() => {
       return [{ name: "review", description: "Review local changes", source: "project" }];
     }
     if (cmd === "create_session") return createdSession;
+    if (cmd === "swarm_create") return makeSnapshot("swarm-title", "Launch", project.path);
     return null;
   });
 });
@@ -284,6 +286,28 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     await waitFor(() => expect(screen.queryByTestId("swarm-problem")).toBeNull());
   });
 
+  it.each([
+    ["/swarm --workers 2 fix non-test related CI build on main", "fix non-test related CI build on main"],
+    ['/swarm --title "Release readiness" Audit the logs', "Audit the logs"],
+    [`/swarm ${"x".repeat(70)}`, "x".repeat(60)],
+  ])("uses the same initial and saved session title for %s", async (command, title) => {
+    const begin = vi.fn();
+    const host = vi.spyOn(optimisticSession, "getOptimisticSessionHost").mockReturnValue({
+      begin, reconcile: vi.fn(), rollback: vi.fn(),
+    });
+    try {
+      const onCreated = vi.fn();
+      render(<NewSessionView onCreated={onCreated} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+      fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: command } });
+      fireEvent.click(screen.getByTestId("new-session-create"));
+      expect(begin).toHaveBeenCalledWith(expect.objectContaining({ title }));
+      await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+      expect(invoke).toHaveBeenCalledWith("create_session", { req: expect.objectContaining({ title }) });
+    } finally {
+      host.mockRestore();
+    }
+  });
+
   it("creates a project session, bootstraps a live swarm without auto-opening the swarm panel, and dispatches the @coordinator prompt", async () => {
     const snapshot = makeSnapshot("swarm-new-1", "Ship Wave 8", project.path);
     const createdSession = makeSession("session-swarm-1", "tab-swarm-1", project.path);
@@ -318,6 +342,9 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
 
       await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
 
+      expect(invoke).toHaveBeenCalledWith("create_session", {
+        req: expect.objectContaining({ title: "Ship Wave 8" }),
+      });
       expect(invoke).toHaveBeenCalledWith(
         "swarm_create",
         expect.objectContaining({
@@ -354,8 +381,8 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     }
   });
 
-  it("bootstraps a live swarm when submitting /swarm <goal> from projectless New Chat", async () => {
-    const snapshot = makeSnapshot("swarm-chat-1", "Audit logs", "/Users/dev/Chats");
+  it.each([false, true])("keeps the board title separate from the generated chat title (quick=%s)", async (quick) => {
+    const snapshot = { ...makeSnapshot("swarm-chat-1", "Audit the logs", "/Users/dev/Chats"), title: "Release readiness" };
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "check_agent_readiness") return { state: "ready", checkedAt: null, version: null };
       if (cmd === "agent_accounts_list") return { agent: "claude", accounts: [] };
@@ -373,19 +400,21 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
 
     try {
       store.newSessionChat = true;
-      render(<NewSessionView onCreated={onCreated} />);
+      render(<NewSessionView onCreated={onCreated} quick={quick || undefined} />);
       const box = screen.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement;
 
-      fireEvent.change(box, { target: { value: "/swarm Audit logs --workers 2", selectionStart: 28 } });
+      fireEvent.change(box, { target: { value: '/swarm Audit the logs --title "Release readiness" --workers 2' } });
       fireEvent.click(screen.getByTestId("new-session-create"));
 
       await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
-      expect(createChat).toHaveBeenCalledTimes(1);
+      const create = quick ? createQuickChat : createChat;
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "Audit the logs" }));
       expect(invoke).toHaveBeenCalledWith(
         "swarm_create",
         expect.objectContaining({
-          title: "Audit logs",
-          goal: "Audit logs",
+          title: "Release readiness",
+          goal: "Audit the logs",
           rootDir: "/Users/dev/Chats",
           sessionId: "chat-swarm-1",
           tabId: "chat-tab-1",

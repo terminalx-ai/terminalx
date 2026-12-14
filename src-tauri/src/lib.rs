@@ -298,6 +298,7 @@ mod sidebar_activity;
 mod session_archive;
 mod session_usage;
 mod session_names;
+mod session_title;
 mod session_fork;
 mod session_ops;
 mod workspace_setup;
@@ -1328,6 +1329,7 @@ pub fn run() {
             commands::set_tab_unread,
             commands::tab_status,
             commands::list_models,
+            commands::save_model_loadouts,
             commands::frontend_log,
             commands::search_files,
             commands::count_files,
@@ -1354,6 +1356,7 @@ pub fn run() {
             commands::git_hunk_count,
             commands::generate_commit_message,
             ai_edit::ai_edit,
+            ai_edit::ai_edit_draft,
             ai_edit::ai_edit_cancel,
             side_question::ask_side_question,
             side_question::cancel_side_question,
@@ -1416,6 +1419,7 @@ pub fn run() {
             commands::pr_attach,
             commands::pr_associations,
             commands::pr_associations_batch,
+            commands::pr_overview,
             commands::pr_link_candidates,
             commands::pr_link,
             commands::pr_unlink,

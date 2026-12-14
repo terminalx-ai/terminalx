@@ -1818,7 +1818,7 @@ fn genuine_blank_session_still_initializes_its_own_root() {
 
 #[test]
 fn the_desktops_native_codex_setting_reaches_a_workspace_session_under_a_macs_rules() {
-    use crate::store::index::AgentTransport::{ExperimentalCodexStdio as Native, Pty};
+    use crate::store::index::AgentTransport::{ExperimentalCodexStdio as Native, Pty, StructuredStdio};
     let _home = crate::store::temp_home();
     let mut f = fixture();
     let manager = SessionManager::new(
@@ -1833,10 +1833,18 @@ fn the_desktops_native_codex_setting_reaches_a_workspace_session_under_a_macs_ru
     };
     let issue = json!({"provider":"github","id":"1","identifier":"#1","title":"Fix it","url":"https://github.com/acme/api/issues/1"});
     assert_eq!(transport(json!({"agent":"codex","nativeCodex":true})), Native);
-    assert_eq!(transport(json!({"agent":"codex"})), Pty, "the setting off, or an older desktop");
-    assert_eq!(transport(json!({"agent":"codex","mode":"manual","nativeCodex":true})), Pty, "Ask every time");
-    assert_eq!(transport(json!({"agent":"claude","nativeCodex":true})), Pty);
+    assert_eq!(transport(json!({"agent":"codex"})), StructuredStdio, "interactive cloud sessions default to structured stdio");
+    assert_eq!(transport(json!({"agent":"codex","mode":"manual","nativeCodex":true})), StructuredStdio, "Ask every time uses structured stdio");
+    assert_eq!(transport(json!({"agent":"claude","nativeCodex":true})), StructuredStdio);
     assert_eq!(transport(json!({"agent":"codex","nativeCodex":true,"issue":issue,"pipeline":false})), Pty, "an issue's session");
+
+    // Opting into legacy PTY agent mode restores PTY defaults when nativeCodex is off.
+    let mut settings = crate::store::settings::load();
+    settings.experimental.experimental_legacy_pty_agent = true;
+    crate::store::settings::save(&settings).unwrap();
+    assert_eq!(transport(json!({"agent":"codex"})), Pty, "legacy PTY opt-out");
+    assert_eq!(transport(json!({"agent":"codex","mode":"manual","nativeCodex":true})), Pty, "Ask every time under legacy PTY opt-out");
+    assert_eq!(transport(json!({"agent":"claude","nativeCodex":true})), Pty, "Claude under legacy PTY opt-out");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2392,6 +2400,7 @@ async fn attaching_to_an_agent_terminal_replays_its_screen_and_never_restarts_th
 const NATIVE_TERMINAL_CODEX: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 printf '%s\n' "$*" >> "$here/launches"
+while [ "$1" = "-c" ]; do shift 2; done
 case "$1" in
   --version) echo "codex-cli 0.166.0"; exit 0 ;;
   --help) printf '%s\n' "Usage: codex [OPTIONS]" "      --no-daemon  Keep this session to itself"; exit 0 ;;
@@ -4297,4 +4306,431 @@ async fn workspace_ssh_does_not_offer_an_uninitialized_listener() {
     let hello = json!({ "protocol": PROTOCOL, "want": ["ports/1", protocol::WORKSPACE_SSH] });
     assert_eq!(call(&f.rpc, &peer, "rpc.hello", hello).await.unwrap()["capabilities"], json!(["ports/1"]));
     assert_eq!(code(call(&f.rpc, &peer, "ssh.open", json!({})).await), "capability_not_granted");
+}
+
+/// PRO-626: a phone (`terminalx-mobile`, `participate` scope) that negotiates
+/// `fs/1` and `git/1` may call all read-only file and git methods (for viewer,
+/// driver and manager roles), while every filesystem write, `fs.watch`, and
+/// every git write/network operation remains strictly blocked.
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_participate_allows_readonly_fs_and_git_and_blocks_writes_and_watch() {
+    let f = fixture();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        crate::git::run(&f.root, args).unwrap();
+    }
+    std::fs::write(f.root.join("README.md"), "hello world\n").unwrap();
+    std::fs::write(f.root.join("logo.png"), [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    crate::git::run(&f.root, &["add", "."]).unwrap();
+    crate::git::run(&f.root, &["commit", "-q", "-m", "initial"]).unwrap();
+    let head_tree = crate::git::head_tree(&f.root).unwrap();
+    std::fs::write(f.root.join("README.md"), "hello updated\n").unwrap();
+
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "driver", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+
+    for (device, user) in [("phone-viewer", "viewer"), ("phone-driver", "driver"), ("phone-manager", "owner")] {
+        let (phone, _events) = Peer::for_user(device.into(), Authority::Participate, Some(user.into()));
+        let hello = call(
+            &f.rpc,
+            &phone,
+            "rpc.hello",
+            json!({
+                "protocol": PROTOCOL,
+                "client": { "app": MOBILE_APP, "version": "1.0.0" },
+                "want": ["session/1", "fs/1", "git/1", "collab/1"],
+            }),
+        )
+        .await
+        .unwrap();
+        let granted: Vec<&str> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(granted.contains(&"fs/1") && granted.contains(&"git/1"), "{user}: {granted:?}");
+
+        // Read-only fs/1 methods succeed.
+        assert!(call(&f.rpc, &phone, "fs.list", json!({})).await.is_ok(), "{user}: fs.list");
+        assert_eq!(call(&f.rpc, &phone, "fs.read", json!({ "path": "README.md" })).await.unwrap()["text"], "hello updated\n");
+        assert!(call(&f.rpc, &phone, "fs.stat", json!({ "path": "README.md" })).await.is_ok(), "{user}: fs.stat");
+        assert!(call(&f.rpc, &phone, "fs.search", json!({ "searchId": format!("search-{user}"), "query": "updated" })).await.is_ok(), "{user}: fs.search");
+        assert!(call(&f.rpc, &phone, "fs.cancel", json!({ "searchId": format!("search-{user}") })).await.is_ok(), "{user}: fs.cancel");
+
+        // Read-only git/1 methods succeed.
+        assert!(call(&f.rpc, &phone, "git.repositories", json!({})).await.is_ok(), "{user}: git.repositories");
+        assert!(call(&f.rpc, &phone, "git.status", json!({})).await.is_ok(), "{user}: git.status");
+        assert!(call(&f.rpc, &phone, "git.workingChanges", json!({})).await.is_ok(), "{user}: git.workingChanges");
+        assert!(call(&f.rpc, &phone, "git.diff", json!({})).await.is_ok(), "{user}: git.diff");
+        assert!(call(&f.rpc, &phone, "git.fileContents", json!({ "path": "README.md", "base": head_tree })).await.is_ok(), "{user}: git.fileContents");
+        assert!(call(&f.rpc, &phone, "git.mediaContent", json!({ "path": "logo.png" })).await.is_ok(), "{user}: git.mediaContent");
+        assert!(call(&f.rpc, &phone, "git.reviewRange", json!({ "uncommitted": true })).await.is_ok(), "{user}: git.reviewRange");
+        assert!(call(&f.rpc, &phone, "git.changesBetween", json!({ "base": head_tree })).await.is_ok(), "{user}: git.changesBetween");
+        assert!(call(&f.rpc, &phone, "git.log", json!({ "limit": 5 })).await.is_ok(), "{user}: git.log");
+        assert!(call(&f.rpc, &phone, "git.branches", json!({})).await.is_ok(), "{user}: git.branches");
+        assert!(call(&f.rpc, &phone, "git.branchBase", json!({ "base": "main" })).await.is_ok(), "{user}: git.branchBase");
+        assert!(call(&f.rpc, &phone, "git.branchDiffSize", json!({ "base": "main" })).await.is_ok(), "{user}: git.branchDiffSize");
+
+        // Filesystem writes and fs.watch remain strictly blocked.
+        for (method, params) in [
+            ("fs.write", json!({ "path": "README.md", "text": "x", "clientRequestId": "phone-write-001" })),
+            ("fs.writePart", json!({ "uploadId": "up-1", "offset": 0, "dataB64": "eA==", "clientRequestId": "phone-write-002" })),
+            ("fs.delete", json!({ "path": "README.md", "clientRequestId": "phone-write-003" })),
+            ("fs.rename", json!({ "from": "README.md", "to": "OLD.md", "clientRequestId": "phone-write-004" })),
+            ("fs.mkdir", json!({ "path": "sub", "clientRequestId": "phone-write-005" })),
+            ("fs.watch", json!({})),
+        ] {
+            assert_eq!(code(call(&f.rpc, &phone, method, params).await), "forbidden", "{user} must be refused {method}");
+        }
+
+        // Git writes and network operations remain strictly blocked.
+        for (method, params) in [
+            ("git.stage", json!({ "paths": ["README.md"], "clientRequestId": "phone-git-001" })),
+            ("git.unstage", json!({ "paths": ["README.md"], "clientRequestId": "phone-git-002" })),
+            ("git.commit", json!({ "message": "nope", "author": { "name": "T", "email": "t@example.com" }, "clientRequestId": "phone-git-003" })),
+            ("git.push", json!({ "clientRequestId": "phone-git-004" })),
+            ("git.fetch", json!({ "clientRequestId": "phone-git-005" })),
+            ("git.pull", json!({ "clientRequestId": "phone-git-006" })),
+            ("git.checkout", json!({ "branch": "main", "clientRequestId": "phone-git-007" })),
+        ] {
+            assert_eq!(code(call(&f.rpc, &phone, method, params).await), "forbidden", "{user} must be refused {method}");
+        }
+    }
+
+    // An unshared phone user cannot read files or git state.
+    let (stranger, _events) = Peer::for_user("phone-stranger".into(), Authority::Participate, Some("stranger".into()));
+    call(
+        &f.rpc,
+        &stranger,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "client": { "app": MOBILE_APP, "version": "1.0.0" }, "want": ["fs/1", "git/1"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code(call(&f.rpc, &stranger, "fs.list", json!({})).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &stranger, "git.status", json!({})).await), "forbidden");
+
+    // A phone that did not negotiate fs/1 or git/1 still gets capability_not_granted.
+    let (older, _events) = Peer::for_user("phone-older".into(), Authority::Participate, Some("driver".into()));
+    call(
+        &f.rpc,
+        &older,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "client": { "app": MOBILE_APP, "version": "1.0.0" }, "want": ["session/1"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code(call(&f.rpc, &older, "fs.list", json!({})).await), "capability_not_granted");
+    assert_eq!(code(call(&f.rpc, &older, "git.status", json!({})).await), "capability_not_granted");
+
+    // A desktop participate viewer keeps fs.watch access.
+    let (desktop_viewer, _events) = Peer::for_user("desk-viewer".into(), Authority::Participate, Some("viewer".into()));
+    call(
+        &f.rpc,
+        &desktop_viewer,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "client": { "app": "terminalx-desktop", "version": "1.0.0" }, "want": ["fs/1"] }),
+    )
+    .await
+    .unwrap();
+    assert!(call(&f.rpc, &desktop_viewer, "fs.watch", json!({})).await.is_ok());
+}
+
+/// PRO-632: live `session.setModel`, `session.setEffort`, and `session.setMode`
+/// from `terminalx-mobile` `participate` attachments allow authorized managers
+/// and approving drivers (respecting "The Wheel" driver lease), strictly refuse
+/// Bypass mode (preserving `BYPASS_NOT_FROM_PHONE`), and keep viewers and plain
+/// drivers blocked.
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_participate_session_controls_enforce_role_lease_and_bypass_refusal() {
+    struct RecordingTab {
+        session_id: String,
+        tab_id: String,
+        recorded: Mutex<Vec<crate::cloud_agents::Settings>>,
+    }
+    impl crate::cloud_agents::AgentOps for RecordingTab {
+        fn tabs(&self) -> Vec<crate::cloud_agents::AgentTabInfo> {
+            vec![crate::cloud_agents::AgentTabInfo {
+                session_id: self.session_id.clone(),
+                tab_id: self.tab_id.clone(),
+                title: Some("Fix login".into()),
+                harness: "claude".into(),
+                transport: crate::store::index::AgentTransport::Pty,
+                model: "sonnet".into(),
+                effort: Some("medium".into()),
+                requested_model: None,
+                requested_effort: None,
+                permission_mode: "manual".into(),
+                requested_permission_mode: None,
+                status: crate::store::index::TabStatus::Idle,
+                process: "running",
+                pending_permissions: Vec::new(),
+                follow_ups: Vec::new(),
+                lease: None,
+                sign_in: None,
+                login: None,
+                last_seq: 0,
+                created: String::new(),
+                modified: String::new(),
+                last_message_at: None,
+                has_messages: false,
+                session_created: None,
+                session_last_message_at: None,
+                session_has_messages: false,
+                history: None,
+                reset: None,
+            }]
+        }
+        fn busy(&self, _: &str, _: &str) -> bool { false }
+        fn send(&self, _: &str, _: &str, _: &str) -> anyhow::Result<()> { Ok(()) }
+        fn stop(&self, _: &str, _: &str) -> anyhow::Result<()> { Ok(()) }
+        fn respond(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), crate::cloud_agents::DecisionError> {
+            Err(crate::cloud_agents::DecisionError::NotPending)
+        }
+        fn answer(&self, _: &str, _: &str, _: &str, _: HashMap<String, String>) -> Result<(), crate::cloud_agents::DecisionError> {
+            Err(crate::cloud_agents::DecisionError::NotPending)
+        }
+        fn configure(&self, _: &str, _: &str, settings: &crate::cloud_agents::Settings) -> anyhow::Result<()> {
+            self.recorded.lock().unwrap().push(settings.clone());
+            Ok(())
+        }
+        fn note(&self, _: &str, _: &str, _: &str) {}
+        fn events(&self, _: &str, _: &str) -> anyhow::Result<Vec<Value>> { Ok(Vec::new()) }
+    }
+
+    let _home = crate::store::temp_home();
+    let f = fixture();
+    let session = seed_session(&f.root, "Fix login", None);
+    let tab_id = session.tabs[0].id.clone();
+    let ops = Arc::new(RecordingTab {
+        session_id: session.id.clone(),
+        tab_id: tab_id.clone(),
+        recorded: Mutex::new(Vec::new()),
+    });
+    let agents = crate::cloud_agents::CloudAgents::open(&f._dir.path().join("agents"), ops.clone(), None, None, 7).unwrap();
+    f.rpc.set_agents(agents);
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "approver", "role": "driver", "canApprove": true },
+        { "userId": "plain", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": true },
+    ])));
+
+    let connect_phone = |device: &str, user: &str, want: Vec<&'static str>| {
+        let rpc = f.rpc.clone();
+        let (device, user) = (device.to_string(), user.to_string());
+        async move {
+            let (peer, _events) = Peer::for_user(device, Authority::Participate, Some(user));
+            let hello = call(
+                &rpc,
+                &peer,
+                "rpc.hello",
+                json!({ "protocol": PROTOCOL, "client": { "app": MOBILE_APP, "version": "1.0.0" }, "want": want }),
+            )
+            .await
+            .unwrap();
+            (peer, hello)
+        }
+    };
+
+    let want = vec!["session/1", "session/4", "collab/1"];
+    let (owner, owner_hello) = connect_phone("phone-owner", "owner", want.clone()).await;
+    let (approver, _) = connect_phone("phone-approver", "approver", want.clone()).await;
+    let (plain, _) = connect_phone("phone-plain", "plain", want.clone()).await;
+    let (viewer, _) = connect_phone("phone-viewer", "viewer", want.clone()).await;
+    let (stranger, _) = connect_phone("phone-stranger", "stranger", want).await;
+
+    assert!(owner_hello["capabilities"].as_array().unwrap().iter().any(|cap| cap == "session/4"));
+
+    // Manager and approving driver may switch model, effort, and non-Bypass permission mode.
+    call(&f.rpc, &owner, "session.setModel", json!({ "sessionId": session.id, "tabId": tab_id, "model": "opus", "clientRequestId": "req-model-owner" })).await.unwrap();
+    call(&f.rpc, &owner, "session.setEffort", json!({ "sessionId": session.id, "tabId": tab_id, "effort": "high", "clientRequestId": "req-effort-owner" })).await.unwrap();
+    call(&f.rpc, &owner, "session.setEffort", json!({ "sessionId": session.id, "tabId": tab_id, "effort": null, "clientRequestId": "req-effort-clear" })).await.unwrap();
+    for (idx, mode) in ["plan", "manual", "auto", "acceptEdits"].into_iter().enumerate() {
+        call(&f.rpc, &owner, "session.setMode", json!({ "sessionId": session.id, "tabId": tab_id, "mode": mode, "clientRequestId": format!("req-mode-owner-{idx}") })).await.unwrap();
+    }
+    call(&f.rpc, &approver, "session.setModel", json!({ "sessionId": session.id, "tabId": tab_id, "model": "haiku", "clientRequestId": "req-model-approver" })).await.unwrap();
+    call(&f.rpc, &approver, "session.setMode", json!({ "sessionId": session.id, "tabId": tab_id, "mode": "plan", "clientRequestId": "req-mode-approver" })).await.unwrap();
+    assert_eq!(ops.recorded.lock().unwrap().len(), 9);
+
+    // Bypass mode is strictly blocked from phones (both manager and driver, both "bypassPermissions" and "bypass").
+    let before_bypass = ops.recorded.lock().unwrap().len();
+    for (peer_name, peer) in [("owner", &owner), ("approver", &approver)] {
+        for (idx, mode) in ["bypassPermissions", "bypass"].into_iter().enumerate() {
+            let reply = f.rpc.handle(peer, &json!({
+                "id": "1",
+                "method": "session.setMode",
+                "params": { "sessionId": session.id, "tabId": tab_id, "mode": mode, "clientRequestId": format!("req-bypass-{peer_name}-{idx}") }
+            })).await;
+            assert_eq!(reply["error"]["code"], "forbidden", "{peer_name} {mode}: {reply}");
+            assert_eq!(reply["error"]["data"]["reason"], "mode-needs-manage", "{peer_name} {mode}: {reply}");
+        }
+    }
+    let unknown = f.rpc.handle(&owner, &json!({
+        "id": "1",
+        "method": "session.setMode",
+        "params": { "sessionId": session.id, "tabId": tab_id, "mode": "yolo", "clientRequestId": "req-unknown-mode" }
+    })).await;
+    assert_eq!(unknown["error"]["code"], "invalid_params");
+    assert_eq!(unknown["error"]["data"]["reason"], "mode-unknown");
+    assert_eq!(ops.recorded.lock().unwrap().len(), before_bypass, "refused modes must never reach AgentOps::configure");
+
+    // Driver lease ("The Wheel"): while owner holds the lease, approving driver is refused with lease_held.
+    call(&f.rpc, &owner, "lease.acquire", json!({ "tabId": tab_id })).await.unwrap();
+    for (idx, (method, extra)) in [
+        ("session.setModel", json!({ "model": "sonnet" })),
+        ("session.setEffort", json!({ "effort": "low" })),
+        ("session.setMode", json!({ "mode": "auto" })),
+    ].into_iter().enumerate() {
+        let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "clientRequestId": format!("req-leased-{idx}") });
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(code(call(&f.rpc, &approver, method, params).await), "lease_held", "{method} must respect the wheel");
+    }
+    call(&f.rpc, &owner, "lease.release", json!({ "tabId": tab_id })).await.unwrap();
+    call(&f.rpc, &approver, "session.setEffort", json!({ "sessionId": session.id, "tabId": tab_id, "effort": "low", "clientRequestId": "req-after-release" })).await.unwrap();
+
+    // Plain driver (canApprove: false) is refused with forbidden + approval-required.
+    for (idx, (method, extra)) in [
+        ("session.setModel", json!({ "model": "opus" })),
+        ("session.setEffort", json!({ "effort": "high" })),
+        ("session.setMode", json!({ "mode": "plan" })),
+    ].into_iter().enumerate() {
+        let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "clientRequestId": format!("req-plain-{idx}") });
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let reply = f.rpc.handle(&plain, &json!({ "id": "1", "method": method, "params": params })).await;
+        assert_eq!(reply["error"]["code"], "forbidden", "{method}: {reply}");
+        assert_eq!(reply["error"]["data"]["reason"], "approval-required", "{method}: {reply}");
+    }
+
+    // Viewer (even with canApprove: true) and unshared stranger are strictly refused.
+    for (who, peer) in [("viewer", &viewer), ("stranger", &stranger)] {
+        for (idx, (method, extra)) in [
+            ("session.setModel", json!({ "model": "opus" })),
+            ("session.setEffort", json!({ "effort": "high" })),
+            ("session.setMode", json!({ "mode": "plan" })),
+        ].into_iter().enumerate() {
+            let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "clientRequestId": format!("req-{who}-{idx}") });
+            params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert_eq!(code(call(&f.rpc, peer, method, params).await), "forbidden", "{who} must be refused {method}");
+        }
+    }
+
+    // An older phone client that did not negotiate session/4 gets capability_not_granted.
+    let (older, _) = connect_phone("phone-older", "owner", vec!["session/1", "session/3", "collab/1"]).await;
+    assert_eq!(
+        code(call(&f.rpc, &older, "session.setModel", json!({ "sessionId": session.id, "tabId": tab_id, "model": "opus", "clientRequestId": "req-older-1" })).await),
+        "capability_not_granted"
+    );
+
+    // Desktop Manage attachment can still set bypassPermissions.
+    let (desktop, _events) = Peer::for_user("desk-owner".into(), Authority::Manage, Some("owner".into()));
+    call(&f.rpc, &desktop, "rpc.hello", json!({ "protocol": PROTOCOL, "client": { "app": "terminalx-desktop", "version": "1.0.0" }, "want": ["session/1", "session/4", "collab/1"] })).await.unwrap();
+    call(&f.rpc, &desktop, "session.setMode", json!({ "sessionId": session.id, "tabId": tab_id, "mode": "bypassPermissions", "clientRequestId": "req-desktop-bypass" })).await.unwrap();
+}
+
+/// PRO-632: phone (`terminalx-mobile`) `participate` attachments negotiating
+/// `pty/1`, `pty/2`, `agent-pty/1`, and `composer/3` may observe/drive the
+/// agent tab's terminal and upload prompt images according to role, approval,
+/// and driver lease, while viewers stay strictly read-only and `pty.create`/
+/// `pty.kill` stay `manage`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_participate_pty_and_image_attachments_enforce_role_lease_and_read_only_viewer() {
+    let _home = crate::store::temp_home();
+    let f = fixture();
+    let agents = with_tab(&f);
+    let session = seed_session(&f.root, "Fix login", None);
+    let tab_id = session.tabs[0].id.clone();
+    start_agent_cli(&f);
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "approver", "role": "driver", "canApprove": true },
+        { "userId": "plain", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+
+    let connect_phone = |device: &str, user: &str| {
+        let rpc = f.rpc.clone();
+        let (device, user) = (device.to_string(), user.to_string());
+        async move {
+            let (peer, events) = Peer::for_user(device, Authority::Participate, Some(user));
+            let hello = call(
+                &rpc,
+                &peer,
+                "rpc.hello",
+                json!({
+                    "protocol": PROTOCOL,
+                    "client": { "app": MOBILE_APP, "version": "1.0.0" },
+                    "want": ["session/1", "session/3", "session/4", "pty/1", "pty/2", protocol::AGENT_PTY, "composer/3", "composer/4", "collab/1"],
+                }),
+            )
+            .await
+            .unwrap();
+            (peer, events, hello)
+        }
+    };
+
+    let (owner, _oe, owner_hello) = connect_phone("phone-owner", "owner").await;
+    let (approver, _ae, _) = connect_phone("phone-approver", "approver").await;
+    let (plain, _pe, _) = connect_phone("phone-plain", "plain").await;
+    let (viewer, _ve, _) = connect_phone("phone-viewer", "viewer").await;
+
+    let granted: Vec<&str> = owner_hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    for cap in ["pty/1", "pty/2", protocol::AGENT_PTY, "composer/3", "composer/4"] {
+        assert!(granted.contains(&cap), "expected {cap} in {granted:?}");
+    }
+
+    // Viewer can list & observe the agent terminal, but cannot control, write, or resize.
+    assert!(call(&f.rpc, &viewer, "pty.list", json!({})).await.is_ok());
+    assert!(call(&f.rpc, &viewer, "pty.attach", json!({ "ptyId": AGENT_TERMINAL })).await.is_ok());
+    assert_eq!(code(call(&f.rpc, &viewer, "pty.control", json!({ "ptyId": AGENT_TERMINAL })).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &viewer, "pty.write", json!({ "ptyId": AGENT_TERMINAL, "data": "ls\n", "seq": 1, "writerId": "v" })).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &viewer, "pty.resize", json!({ "ptyId": AGENT_TERMINAL, "cols": 80, "rows": 24 })).await), "forbidden");
+
+    // Plain driver (canApprove: false) can observe, but cannot control, write, or resize.
+    assert!(call(&f.rpc, &plain, "pty.attach", json!({ "ptyId": AGENT_TERMINAL })).await.is_ok());
+    let plain_control = f.rpc.handle(&plain, &json!({ "id": "1", "method": "pty.control", "params": { "ptyId": AGENT_TERMINAL } })).await;
+    assert_eq!(plain_control["error"]["code"], "forbidden");
+    assert_eq!(plain_control["error"]["data"]["reason"], "approval-required");
+
+    // Approving driver can take control, resize, and write when nobody else holds the wheel.
+    assert_eq!(call(&f.rpc, &approver, "pty.control", json!({ "ptyId": AGENT_TERMINAL, "cols": 72, "rows": 22 })).await.unwrap()["control"], "you");
+    assert_eq!(call(&f.rpc, &approver, "pty.resize", json!({ "ptyId": AGENT_TERMINAL, "cols": 64, "rows": 20 })).await.unwrap()["cols"], 64);
+    assert_eq!(call(&f.rpc, &approver, "pty.write", json!({ "ptyId": AGENT_TERMINAL, "data": "true\n", "seq": 1, "writerId": "ph-1" })).await.unwrap()["applied"], true);
+
+    // Manager on phone can take over the agent terminal (taking the wheel), and then approving driver gets lease_held.
+    assert_eq!(call(&f.rpc, &owner, "pty.control", json!({ "ptyId": AGENT_TERMINAL, "cols": 80, "rows": 24 })).await.unwrap()["control"], "you");
+    assert_eq!(call(&f.rpc, &owner, "pty.write", json!({ "ptyId": AGENT_TERMINAL, "data": "true\n", "seq": 1, "writerId": "ph-2" })).await.unwrap()["applied"], true);
+    assert_eq!(code(call(&f.rpc, &approver, "pty.control", json!({ "ptyId": AGENT_TERMINAL })).await), "lease_held");
+    assert_eq!(code(call(&f.rpc, &approver, "pty.write", json!({ "ptyId": AGENT_TERMINAL, "data": "x", "seq": 2, "writerId": "ph-1" })).await), "lease_held");
+
+    // pty.create and pty.kill remain strictly manage-only even for a phone manager.
+    assert_eq!(code(call(&f.rpc, &owner, "pty.create", json!({ "clientRequestId": "phone-pty-create-1" })).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &owner, "pty.kill", json!({ "ptyId": AGENT_TERMINAL })).await), "forbidden");
+
+    // Prompt image uploads via session.attach: drivers/managers succeed, viewer is strictly forbidden.
+    let attach = |peer: &Arc<Peer>, id: &str, req: &str| {
+        let (rpc, peer) = (f.rpc.clone(), peer.clone());
+        let params = json!({
+            "sessionId": session.id,
+            "tabId": tab_id,
+            "attachmentId": id,
+            "mediaType": "image/png",
+            "name": "photo.png",
+            "offset": 0,
+            "data": STANDARD.encode(b"\x89PNG\r\n\x1a\n"),
+            "last": true,
+            "clientRequestId": req,
+        });
+        async move { call(&rpc, &peer, "session.attach", params).await }
+    };
+    assert_eq!(attach(&owner, "phone-img-owner", "req-img-1").await.unwrap()["complete"], true);
+    assert_eq!(attach(&approver, "phone-img-approver", "req-img-2").await.unwrap()["complete"], true);
+    assert_eq!(attach(&plain, "phone-img-plain", "req-img-3").await.unwrap()["complete"], true);
+    assert_eq!(code(attach(&viewer, "phone-img-viewer", "req-img-4").await), "forbidden");
+    assert!(agents.attachments.load("owner", &["phone-img-owner".into()]).is_ok());
+    assert!(agents.attachments.load("viewer", &["phone-img-viewer".into()]).is_err());
 }

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, useColorScheme, View } from "react-native";
-import { useRouter } from "expo-router";
-import { Bell, Check, ChevronRight } from "lucide-react-native";
+import { useRouter, type Href } from "expo-router";
+import { BarChart3, Bell, CalendarClock, Check, ChevronRight, Puzzle, SlidersHorizontal } from "lucide-react-native";
 import { useCancelledDeletionNotice } from "@mobile/account/cancelled-notice";
 import { accountDeletionText, deletionDate } from "@mobile/account/deletion";
 import { usePendingDeletion } from "@mobile/account/pending-deletion";
-import { useCloudCatalog } from "@mobile/cloud/CloudProvider";
+import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { settingsSummary } from "@mobile/notifications/model";
 import { useNotificationSettings } from "@mobile/notifications/store";
 import type { MacSettings } from "@mobile/data/host-api";
@@ -43,7 +43,39 @@ function SettingsScreen() {
   useEffect(() => app.api.onSettingsChanged(() => setSettingsRevision((value) => value + 1)), [app.api]);
 
   // Asked again when the machine starts or stops offering them (#730).
-  const macOffered = useHostFeatures(app.api, app.activeHost?.id)?.macSettings === 1;
+  const hostFeatures = useHostFeatures(app.api, app.activeHost?.id);
+  const macOffered = hostFeatures?.macSettings === 1;
+  const cloudCatalog = useCloudCatalog();
+  useCatalogSnapshot(cloudCatalog);
+  const [hasLocalAutomations, setHasLocalAutomations] = useState(false);
+  useEffect(() => {
+    if (hostFeatures?.automations === 1) {
+      setHasLocalAutomations(true);
+      return;
+    }
+    if (!connected || typeof app.api?.hasAutomations !== "function") {
+      setHasLocalAutomations(false);
+      return;
+    }
+    let current = true;
+    void app.api
+      .hasAutomations()
+      .then((supported) => {
+        if (current) setHasLocalAutomations(supported);
+      })
+      .catch(() => {
+        if (current) setHasLocalAutomations(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [app.api, connected, hostFeatures?.automations]);
+  const hasOrgAutomations = Boolean(
+    cloudCatalog?.api &&
+      typeof cloudCatalog.api.managesOrgSchedules === "function" &&
+      cloudCatalog.api.managesOrgSchedules(),
+  );
+  const showAutomations = hasLocalAutomations || hasOrgAutomations;
   const request = useMemo(() => ({ api: app.api, connected, host: app.activeHost?.id, macOffered, settingsRevision }), [app.api, connected, app.activeHost?.id, macOffered, settingsRevision]);
   const [previousRequest, setPreviousRequest] = useState(request);
   if (previousRequest !== request) {
@@ -74,7 +106,7 @@ function SettingsScreen() {
   // PRO-584: after confirming, the day the account goes until then (or until a sign-in cancels it);
   // after a sign-in that cancelled it, the server's one notice saying so.
   const pendingDeletion = usePendingDeletion(!!user);
-  const cancelledNotice = useCancelledDeletionNotice(useCloudCatalog()?.api ?? null, user?.userId ?? null);
+  const cancelledNotice = useCancelledDeletionNotice(cloudCatalog?.api ?? null, user?.userId ?? null);
   const who = user ? user.displayName ?? user.email : null;
   const machineName = machine?.name ?? (app.activeHost ? hostDisplayName(app.activeHost) : null);
 
@@ -93,6 +125,26 @@ function SettingsScreen() {
     {/* Its own page (#990, design 22.07): the row says what is switched on. */}
     <Card><Pressable accessibilityRole="button" accessibilityLabel={`Notifications, ${notificationSettings ? settingsSummary(notificationSettings) : ""}`} onPress={() => router.push("/notifications")} style={({ pressed }) => [styles.settingRow, pressed && { backgroundColor: palette.raised }]}><Bell size={20} color={palette.ink} /><View style={styles.flex}><Text style={[styles.rowName, { color: palette.ink }]}>Notifications</Text>{notificationSettings ? <Text style={[styles.detail, { color: palette.muted }]}>{settingsSummary(notificationSettings)}</Text> : null}</View><ChevronRight size={18} color={palette.faint} /></Pressable></Card>
 
+    {showAutomations ? <>
+      <SectionTitle>Automations</SectionTitle>
+      <Card>
+        <Pressable
+          testID="settings-automations-row"
+          accessibilityRole="button"
+          accessibilityLabel="Automations & Personas, Schedules, event triggers, and resident personas"
+          onPress={() => router.push("/automations")}
+          style={({ pressed }) => [styles.settingRow, pressed && { backgroundColor: palette.raised }]}
+        >
+          <CalendarClock size={20} color={palette.ink} />
+          <View style={styles.flex}>
+            <Text style={[styles.rowName, { color: palette.ink }]}>Automations &amp; Personas</Text>
+            <Text style={[styles.detail, { color: palette.muted }]}>Schedules, event triggers, and resident personas</Text>
+          </View>
+          <ChevronRight size={18} color={palette.faint} />
+        </Pressable>
+      </Card>
+    </> : null}
+
     <SectionTitle>Appearance</SectionTitle>
     <View testID="theme-grid" style={[styles.themeGrid, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
       const colours = themePalette(theme, scheme);
@@ -110,7 +162,50 @@ function SettingsScreen() {
     {app.activeHost && machineName ? <><SectionTitle>{machineName}</SectionTitle>
     <Card>{mac ? <View style={styles.settingRow}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Native Codex</Text><Text style={[styles.detail, { color: palette.muted }]}>Experimental. A more reliable chat for new Codex sessions.</Text></View><Switch accessibilityLabel="Native Codex" value={mac.nativeCodex} onValueChange={(value) => void toggleNativeCodex(value)} trackColor={{ true: palette.accent }} /></View>
       : <View style={styles.block}><Text style={[styles.detail, { color: palette.muted }]}>{!connected ? "Connect to this machine to change its settings." : mac === undefined ? "Reading this machine’s settings…" : macError ?? "Update TerminalX on this machine to change its settings from your phone."}</Text></View>}
-      {mac && macError ? <Text accessibilityRole="alert" style={[styles.detail, styles.macError, { color: palette.danger }]}>{macError}</Text> : null}</Card></> : null}
+      {mac && macError ? <Text accessibilityRole="alert" style={[styles.detail, styles.macError, { color: palette.danger }]}>{macError}</Text> : null}
+      <Pressable
+        testID="settings-machine-settings-row"
+        accessibilityRole="button"
+        accessibilityLabel="Connected Machine, Defaults, accounts, paired devices, and updates"
+        onPress={() => router.push("/machine-settings" as Href)}
+        style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}
+      >
+        <SlidersHorizontal size={20} color={palette.ink} />
+        <View style={styles.flex}>
+          <Text style={[styles.rowName, { color: palette.ink }]}>Connected Machine</Text>
+          <Text style={[styles.detail, { color: palette.muted }]}>Defaults, accounts, paired devices, and updates</Text>
+        </View>
+        <ChevronRight size={18} color={palette.faint} />
+      </Pressable>
+      <Pressable
+        testID="settings-customizations-row"
+        accessibilityRole="button"
+        accessibilityLabel="Customizations, Skills, plugins, and MCP servers"
+        onPress={() => router.push("/customizations" as Href)}
+        style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}
+      >
+        <Puzzle size={20} color={palette.ink} />
+        <View style={styles.flex}>
+          <Text style={[styles.rowName, { color: palette.ink }]}>Customizations</Text>
+          <Text style={[styles.detail, { color: palette.muted }]}>Skills, plugins, and MCP servers</Text>
+        </View>
+        <ChevronRight size={18} color={palette.faint} />
+      </Pressable>
+      <Pressable
+        testID="settings-stats-row"
+        accessibilityRole="button"
+        accessibilityLabel="Stats & Usage, Token usage, rate limits, and host resources"
+        onPress={() => router.push("/stats" as Href)}
+        style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}
+      >
+        <BarChart3 size={20} color={palette.ink} />
+        <View style={styles.flex}>
+          <Text style={[styles.rowName, { color: palette.ink }]}>Stats &amp; Usage</Text>
+          <Text style={[styles.detail, { color: palette.muted }]}>Token usage, rate limits, and host resources</Text>
+        </View>
+        <ChevronRight size={18} color={palette.faint} />
+      </Pressable>
+    </Card></> : null}
 
     <SectionTitle>Privacy and help</SectionTitle>
     <Card>

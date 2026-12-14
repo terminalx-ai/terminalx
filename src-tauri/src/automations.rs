@@ -330,7 +330,7 @@ pub fn definition_from_input(
     if prompt.is_empty() {
         bail!("Prompt is required.");
     }
-    if !matches!(input.harness.as_str(), "claude" | "codex") {
+    if !crate::harness::offered().iter().any(|h| h.id == input.harness) {
         bail!("Choose an offered agent.");
     }
     match input.workspace {
@@ -1176,7 +1176,15 @@ pub fn issue_prompt(template: &str, issue: &crate::issues::Issue) -> String {
 /// automation's own saved permission mode rather than the session store's
 /// default or whatever an interactive session last used.
 fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
-    crate::session_ops::NewTab { transport: Default::default(),
+    let transport = if crate::session::pty_first(&automation.harness).is_some()
+        || crate::harness::custom::is_custom(&automation.harness)
+    {
+        index::AgentTransport::Pty
+    } else {
+        index::AgentTransport::StructuredStdio
+    };
+    crate::session_ops::NewTab {
+        transport,
         harness: automation.harness.clone(),
         model: automation.model.clone(),
         effort: automation.effort.clone(),
@@ -3008,6 +3016,46 @@ mod tests {
     }
 
     #[test]
+    fn offered_agents_including_antigravity_are_accepted_and_unknown_agents_are_rejected() {
+        let now = at("2026-09-05T12:00:00Z");
+        for harness in ["claude", "codex", "antigravity", "opencode", "pi", "gemini"] {
+            let mut input = automation_input(None, false);
+            input.harness = harness.into();
+            let saved = definition_from_input(input, None, now).unwrap();
+            assert_eq!(saved.harness, harness);
+        }
+        for unknown in ["", "not-a-real-agent"] {
+            let mut input = automation_input(None, false);
+            input.harness = unknown.into();
+            let err = definition_from_input(input, None, now).unwrap_err().to_string();
+            assert_eq!(err, "Choose an offered agent.");
+        }
+    }
+
+    #[test]
+    fn updating_automation_provider_model_and_effort_to_antigravity_succeeds() {
+        let now = at("2026-09-05T12:00:00Z");
+        let created = definition_from_input(automation_input(None, false), None, now).unwrap();
+        assert_eq!(created.harness, "claude");
+
+        let mut updated_input = automation_input(Some(&created.mode), false);
+        updated_input.harness = "antigravity".into();
+        updated_input.model = "gemini-4-neon".into();
+        updated_input.effort = Some("high".into());
+
+        let updated = definition_from_input(
+            updated_input,
+            Some(&created),
+            now + chrono::TimeDelta::minutes(1),
+        )
+        .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.harness, "antigravity");
+        assert_eq!(updated.model, "gemini-4-neon");
+        assert_eq!(updated.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
     fn a_saved_automation_without_a_mode_still_loads_in_bypass() {
         // A definition written before the mode field existed, or with the
         // field stripped, must not come back in a mode that stops to ask.
@@ -3051,6 +3099,23 @@ mod tests {
         assert_eq!(tab.harness, bypass.harness);
         assert_eq!(tab.model, bypass.model);
         assert_eq!(tab.effort, bypass.effort);
+        assert_eq!(tab.transport, index::AgentTransport::Pty);
+
+        for harness in ["antigravity", "gemini", "pi", "opencode"] {
+            let mut structured = automation();
+            structured.harness = harness.into();
+            structured.model = "gemini-4-neon".into();
+            structured.effort = Some("high".into());
+            let tab = run_tab(&structured);
+            assert_eq!(tab.transport, index::AgentTransport::StructuredStdio, "{harness}");
+            assert_eq!(tab.harness, harness);
+            assert_eq!(tab.model, "gemini-4-neon");
+            assert_eq!(tab.effort.as_deref(), Some("high"));
+        }
+
+        let mut custom = automation();
+        custom.harness = "acp:my-agent".into();
+        assert_eq!(run_tab(&custom).transport, index::AgentTransport::Pty);
     }
 
     // Archiving a completed run's session (#887).

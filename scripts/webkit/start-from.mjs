@@ -136,13 +136,16 @@ try {
   await page.keyboard.press("Escape");
   await plus.waitFor({ state: "detached" });
 
-  // The form is the box: it is the last thing in its column (a local form has no line under it), and no
+  // The form is the box: at most the starter prompt pills sit below it (a local form has no notice line under it), and no
   // text of the form is drawn outside it. The heading above the column is the page's, not the form's.
-  assert.equal(await box.evaluate((el) => el.nextElementSibling === null), true, "nothing is drawn under the box");
+  assert.equal(await box.evaluate((el) => {
+    const next = el.nextElementSibling;
+    return next === null || (next.matches("[data-testid='home-starter-prompts']") && next.nextElementSibling === null);
+  }), true, "nothing is drawn under the box");
   const outside = await box.evaluate((frameElement) => {
     const frame = frameElement.getBoundingClientRect();
     return [...frameElement.parentElement.querySelectorAll("*")].filter((el) => {
-      if (el.closest(".sr-only, [data-testid='home-starter-prompts']") || [...el.childNodes].every((node) => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())) return false;
+      if (el.closest(".sr-only, [data-testid='home-starter-prompts'], [data-testid='new-session-heading']") || [...el.childNodes].every((node) => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && (r.bottom > frame.bottom + 0.5 || r.top < frame.top - 0.5 || r.left < frame.left - 0.5 || r.right > frame.right + 0.5);
     }).map((el) => el.textContent.trim().slice(0, 40));

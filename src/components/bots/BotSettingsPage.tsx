@@ -14,14 +14,14 @@ export function BotSettingsPage({ botId }: { botId: string }) {
   const store = useBotStore();
   const bot = store.bots.find((value) => value.id === botId) ?? null;
   const back = (
-    <Button variant="ghost" size="sm" onClick={() => showBotsTeam(true)} data-testid="bot-settings-back">
+    <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bot-settings-back">
       <ArrowLeft /> Bots
     </Button>
   );
   if (!bot) {
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="bot-settings-page">
-        <header className="flex min-h-12 shrink-0 items-center border-b border-hairline px-4 py-2">{back}</header>
+        <header className="flex min-h-12 shrink-0 items-center border-b border-hairline px-6 py-2">{back}</header>
         <p className="px-6 py-8 text-sm text-muted-foreground" data-testid="bot-settings-missing">
           {!store.loaded ? "Reading the bots…" : store.error ? `The bots cannot be read: ${store.error}` : store.unreadable > 0 ? "This bot cannot be read by this version of TerminalX." : "This bot is no longer here."}
         </p>
@@ -30,7 +30,7 @@ export function BotSettingsPage({ botId }: { botId: string }) {
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="bot-settings-page">
-      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2">
         {back}
         <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" paused={!!bot.paused} />
         <div className="min-w-0 flex-1">

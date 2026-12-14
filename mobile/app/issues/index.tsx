@@ -1,0 +1,1124 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  FlatList,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronLeft,
+  Circle,
+  CircleDot,
+  Layers,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldOff,
+  User,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react-native";
+import type { DeviceScope, Issue, IssueProvider } from "@mobile/data/host-api";
+import {
+  ISSUES_PIPELINE_UNAVAILABLE_MESSAGE,
+  JIRA_READ_ONLY_MESSAGE,
+  useIssuesBrowser,
+  type IssueClaimFilter,
+  type WorkClaimCollision,
+} from "@mobile/data/use-issues-pipeline";
+import { useApp } from "@mobile/state/AppProvider";
+import { hostDisplayName } from "@mobile/store/host-name";
+import { GlassIconButton } from "@mobile/ui/glass";
+import { paletteTint } from "@mobile/ui/lifecycle/tint";
+import { Button, EmptyState } from "@mobile/ui/primitives";
+import { useTheme } from "@mobile/ui/theme";
+import {
+  claimStateLabel,
+  formatRelativeTime,
+  initialsOf,
+  normalizeProvider,
+  priorityMeta,
+  providerLabel,
+  sanitizeHexColor,
+  statusTone,
+} from "@mobile/components/issues/issue-format";
+
+const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
+
+const PROVIDERS: readonly IssueProvider[] = ["github", "linear", "jira"];
+
+type StateFilterKey = "open" | "all" | "closed";
+
+const STATE_FILTERS: readonly { key: StateFilterKey; label: string }[] = [
+  { key: "open", label: "Active" },
+  { key: "all", label: "All" },
+  { key: "closed", label: "Closed" },
+];
+
+const CLAIM_FILTERS: readonly { key: IssueClaimFilter; label: string }[] = [
+  { key: "all", label: "All claims" },
+  { key: "hide_claimed", label: "Hide claimed" },
+  { key: "only_mine", label: "Only mine" },
+];
+
+export default function IssuesBrowserScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{
+    provider?: string;
+    projectId?: string;
+    sessionId?: string;
+    projectName?: string;
+  }>();
+  const app = useApp();
+  const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
+
+  const [provider, setProvider] = useState<IssueProvider>(() =>
+    normalizeProvider(params.provider, "linear"),
+  );
+  const [searchInput, setSearchInput] = useState("");
+  const [stateFilter, setStateFilter] = useState<StateFilterKey>("open");
+  const [assignedToMe, setAssignedToMe] = useState(false);
+  const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
+  const [claimFilter, setClaimFilter] = useState<IssueClaimFilter>("all");
+  const [deviceScope, setDeviceScope] = useState<DeviceScope | null | undefined>(undefined);
+
+  const linked = app.connectionStage === "connected" && Boolean(app.activeHost);
+
+  useEffect(() => {
+    if (!linked || typeof app.api?.deviceScope !== "function") {
+      if (!linked) setDeviceScope(null);
+      return;
+    }
+    let active = true;
+    void app.api
+      .deviceScope()
+      .then((scope) => {
+        if (active) setDeviceScope(scope);
+      })
+      .catch(() => {
+        if (active) setDeviceScope(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [app.api, linked, app.activeHost?.id]);
+
+  // Clear label filter when switching tracker providers.
+  const handleSelectProvider = (next: IssueProvider) => {
+    setProvider(next);
+    setSelectedLabel(null);
+  };
+
+  const activeLabels = useMemo(
+    () => (selectedLabel ? [selectedLabel] : undefined),
+    [selectedLabel],
+  );
+
+  const browser = useIssuesBrowser(linked ? app.api : null, {
+    provider,
+    projectId: params.projectId,
+    sessionId: params.sessionId,
+    state: stateFilter === "all" ? undefined : stateFilter,
+    search: searchInput.trim() || undefined,
+    assignedToMe: assignedToMe || undefined,
+    labels: activeLabels,
+    claimFilter,
+    deviceScope,
+    enabled: linked,
+  });
+
+  const availableLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of browser.issues) {
+      for (const lbl of item.labels) {
+        if (lbl.name && !map.has(lbl.name)) {
+          map.set(lbl.name, lbl.color);
+        }
+      }
+    }
+    return [...map.entries()].slice(0, 8).map(([name, color]) => ({ name, color }));
+  }, [browser.issues]);
+
+  const activeClaimsCount = useMemo(() => {
+    let count = 0;
+    for (const item of browser.filteredIssues) {
+      const col = browser.collisionsFor(item);
+      if (col.byOthers.length > 0 || col.byYou.length > 0) count += 1;
+    }
+    return count;
+  }, [browser]);
+
+  const hasActiveFilters = Boolean(
+    searchInput.trim() || assignedToMe || selectedLabel || claimFilter !== "all" || stateFilter !== "open",
+  );
+
+  const clearFilters = () => {
+    setSearchInput("");
+    setStateFilter("open");
+    setAssignedToMe(false);
+    setSelectedLabel(null);
+    setClaimFilter("all");
+  };
+
+  const hostLabel = app.activeHost ? hostDisplayName(app.activeHost) : "No computer";
+  const subtitle = [params.projectName || null, hostLabel].filter(Boolean).join(" · ");
+
+  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
+  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
+  const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
+  const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
+
+  const openIssueDetail = (item: Issue) => {
+    router.push({
+      pathname: "/issues/[issueId]",
+      params: {
+        issueId: item.id,
+        provider: normalizeProvider(item.provider, provider),
+        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+        ...(params.projectName ? { projectName: params.projectName } : {}),
+      },
+    });
+  };
+
+  const openNewIssue = () => {
+    router.push({
+      pathname: "/issues/new",
+      params: {
+        provider: provider === "jira" ? "linear" : provider,
+        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+        ...(params.projectName ? { projectName: params.projectName } : {}),
+      },
+    });
+  };
+
+  return (
+    <View style={[styles.page, { backgroundColor: palette.page }]}>
+      <Stack.Screen options={{ title: "Issues", headerShown: false }} />
+
+      {/* Top Header */}
+      <View
+        style={[
+          styles.header,
+          { paddingTop: insets.top + 6, backgroundColor: palette.page },
+        ]}
+      >
+        <View style={styles.headerTopRow}>
+          <GlassIconButton
+            label="Back"
+            size={40}
+            icon={<ChevronLeft size={23} color={palette.ink} strokeWidth={2.2} />}
+            onPress={() => router.back()}
+          />
+          <View style={styles.titleBlock}>
+            <View style={styles.titleRow}>
+              <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
+                Issues
+              </Text>
+              {browser.supported ? (
+                <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+                  <Text style={[styles.countText, { color: palette.muted }]}>
+                    {browser.filteredIssues.length}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[styles.subtitle, { color: palette.muted }]} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          </View>
+
+          <GlassIconButton
+            label="Refresh issues"
+            testID="refresh-issues-button"
+            size={40}
+            disabled={!linked || !browser.supported || browser.loading}
+            icon={<RefreshCw size={17} color={palette.ink} strokeWidth={2} />}
+            onPress={() => void browser.refresh()}
+          />
+
+          {browser.canWrite ? (
+            <GlassIconButton
+              label="New issue"
+              testID="new-issue-button"
+              size={40}
+              prominent
+              icon={<Plus size={20} color={palette.accentInk} strokeWidth={2.3} />}
+              onPress={openNewIssue}
+            />
+          ) : null}
+        </View>
+
+        {/* Provider Switcher: GitHub / Linear / Jira (Read-Only) */}
+        <View
+          accessibilityRole="tablist"
+          testID="provider-switcher"
+          style={[styles.providerBar, { backgroundColor: palette.raised }]}
+        >
+          {PROVIDERS.map((entry) => {
+            const active = provider === entry;
+            const isJira = entry === "jira";
+            return (
+              <Pressable
+                key={entry}
+                accessibilityRole="tab"
+                accessibilityLabel={isJira ? "Jira, read-only" : providerLabel(entry)}
+                accessibilityState={{ selected: active }}
+                testID={`provider-tab-${entry}`}
+                onPress={() => handleSelectProvider(entry)}
+                style={[
+                  styles.providerTab,
+                  active && {
+                    backgroundColor: palette.card,
+                    borderColor: palette.border,
+                    borderWidth: StyleSheet.hairlineWidth,
+                  },
+                ]}
+              >
+                {entry === "github" ? (
+                  <CircleDot
+                    size={13}
+                    color={active ? palette.accent : palette.muted}
+                    strokeWidth={2}
+                  />
+                ) : entry === "linear" ? (
+                  <Layers
+                    size={13}
+                    color={active ? palette.accent : palette.muted}
+                    strokeWidth={2}
+                  />
+                ) : null}
+                <Text
+                  style={[
+                    styles.providerTabLabel,
+                    {
+                      color: active ? palette.ink : palette.muted,
+                      fontWeight: active ? "600" : "500",
+                    },
+                  ]}
+                >
+                  {providerLabel(entry)}
+                </Text>
+                {isJira ? (
+                  <View
+                    testID="jira-readonly-badge"
+                    style={[
+                      styles.roBadge,
+                      {
+                        backgroundColor: active ? palette.raised : palette.card,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                  >
+                    <Lock size={9} color={palette.muted} strokeWidth={2.2} />
+                    <Text style={[styles.roBadgeText, { color: palette.muted }]}>RO</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* Search Bar */}
+        {browser.supported ? (
+          <View
+            style={[
+              styles.searchRow,
+              { backgroundColor: palette.raised, borderColor: palette.border },
+            ]}
+          >
+            <Search size={16} color={palette.muted} strokeWidth={2} />
+            <TextInput
+              accessibilityLabel="Search issues"
+              testID="issues-search-input"
+              value={searchInput}
+              onChangeText={setSearchInput}
+              placeholder="Search issues, #ID, label, assignee…"
+              placeholderTextColor={palette.faint}
+              returnKeyType="search"
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[styles.searchInput, { color: palette.ink }]}
+            />
+            {searchInput.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+                onPress={() => setSearchInput("")}
+                hitSlop={8}
+              >
+                <X size={15} color={palette.muted} strokeWidth={2.2} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* Filter Chips */}
+        {browser.supported ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterChips}
+          >
+            {/* State Filter */}
+            {STATE_FILTERS.map((entry) => {
+              const selected = stateFilter === entry.key;
+              return (
+                <Pressable
+                  key={entry.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Filter status ${entry.label}`}
+                  accessibilityState={{ selected }}
+                  testID={`status-filter-${entry.key}`}
+                  onPress={() => setStateFilter(entry.key)}
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: selected ? palette.ink : palette.raised,
+                      borderColor: selected ? palette.ink : palette.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      {
+                        color: selected ? palette.page : palette.ink,
+                        fontWeight: selected ? "600" : "500",
+                      },
+                    ]}
+                  >
+                    {entry.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+
+            {/* Assigned to me */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Assigned to me"
+              accessibilityState={{ selected: assignedToMe }}
+              testID="filter-assigned-to-me"
+              onPress={() => setAssignedToMe((prev) => !prev)}
+              style={[
+                styles.filterChip,
+                {
+                  backgroundColor: assignedToMe ? accentSoft : palette.raised,
+                  borderColor: assignedToMe ? accentBorder : palette.border,
+                },
+              ]}
+            >
+              <UserCheck
+                size={13}
+                color={assignedToMe ? palette.accent : palette.muted}
+                strokeWidth={2}
+              />
+              <Text
+                style={[
+                  styles.filterChipText,
+                  {
+                    color: assignedToMe ? palette.accent : palette.ink,
+                    fontWeight: assignedToMe ? "600" : "500",
+                  },
+                ]}
+              >
+                Assigned to me
+              </Text>
+            </Pressable>
+
+            {/* Work-Claim Filters: All / Hide claimed / Only mine */}
+            {CLAIM_FILTERS.map((entry) => {
+              const selected = claimFilter === entry.key;
+              return (
+                <Pressable
+                  key={entry.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={entry.label}
+                  accessibilityState={{ selected }}
+                  testID={`claim-filter-${entry.key}`}
+                  onPress={() => setClaimFilter(entry.key)}
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: selected ? accentSoft : palette.raised,
+                      borderColor: selected ? accentBorder : palette.border,
+                    },
+                  ]}
+                >
+                  {entry.key === "hide_claimed" ? (
+                    <ShieldOff
+                      size={13}
+                      color={selected ? palette.accent : palette.muted}
+                      strokeWidth={2}
+                    />
+                  ) : entry.key === "only_mine" ? (
+                    <User
+                      size={13}
+                      color={selected ? palette.accent : palette.muted}
+                      strokeWidth={2}
+                    />
+                  ) : null}
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      {
+                        color: selected ? palette.accent : palette.ink,
+                        fontWeight: selected ? "600" : "500",
+                      },
+                    ]}
+                  >
+                    {entry.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+
+            {/* Label Filter Chips */}
+            {availableLabels.map((lbl) => {
+              const selected = selectedLabel === lbl.name;
+              const dotColor = sanitizeHexColor(lbl.color) ?? palette.info;
+              return (
+                <Pressable
+                  key={lbl.name}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Filter by label ${lbl.name}`}
+                  accessibilityState={{ selected }}
+                  testID={`label-filter-${lbl.name}`}
+                  onPress={() =>
+                    setSelectedLabel((prev) => (prev === lbl.name ? null : lbl.name))
+                  }
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: selected ? accentSoft : palette.raised,
+                      borderColor: selected ? accentBorder : palette.border,
+                    },
+                  ]}
+                >
+                  <View style={[styles.labelDot, { backgroundColor: dotColor }]} />
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      {
+                        color: selected ? palette.accent : palette.ink,
+                        fontWeight: selected ? "600" : "500",
+                      },
+                    ]}
+                  >
+                    {lbl.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+      </View>
+
+      {/* Main Content */}
+      {!linked ? (
+        <View style={styles.stateWrap}>
+          <EmptyState
+            title="Computer disconnected"
+            detail="Reconnect to your paired computer to browse issues and active team work claims."
+          />
+          <Button label="Reconnect" onPress={() => app.retryConnection()} />
+        </View>
+      ) : browser.checking ? (
+        <EmptyState
+          busy
+          title="Checking issues support"
+          detail="Connecting to your computer's issue tracker integrations…"
+        />
+      ) : !browser.supported ? (
+        <View style={styles.stateWrap} testID="issues-unsupported-state">
+          <EmptyState
+            title="Update TerminalX on your computer"
+            detail={ISSUES_PIPELINE_UNAVAILABLE_MESSAGE}
+          />
+        </View>
+      ) : (
+        <FlatList
+          data={browser.filteredIssues}
+          keyExtractor={(item) => `${item.provider}:${item.id}`}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingBottom: Math.max(insets.bottom, 16) + 24 },
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={browser.loading && browser.issues.length > 0}
+              onRefresh={() => void browser.refresh()}
+              tintColor={palette.accent}
+            />
+          }
+          ListHeaderComponent={
+            <View style={styles.listHeader}>
+              {browser.readOnly ? (
+                <View
+                  testID="jira-readonly-banner"
+                  style={[
+                    styles.infoBanner,
+                    { backgroundColor: palette.raised, borderColor: palette.border },
+                  ]}
+                >
+                  <Lock size={14} color={palette.muted} strokeWidth={2} />
+                  <Text style={[styles.infoBannerText, { color: palette.muted }]}>
+                    {JIRA_READ_ONLY_MESSAGE}
+                  </Text>
+                </View>
+              ) : null}
+
+              {browser.error ? (
+                <View
+                  accessibilityRole="alert"
+                  testID="issues-error-banner"
+                  style={[
+                    styles.errorBanner,
+                    { backgroundColor: dangerSoft, borderColor: dangerBorder },
+                  ]}
+                >
+                  <Text style={[styles.errorBannerText, { color: palette.danger }]}>
+                    {browser.error}
+                  </Text>
+                  <Button
+                    label="Retry"
+                    kind="secondary"
+                    size="small"
+                    onPress={() => void browser.refresh()}
+                  />
+                </View>
+              ) : null}
+
+              {browser.filteredIssues.length > 0 ? (
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionLabel, { color: palette.muted }]}>
+                    {providerLabel(provider).toUpperCase()}
+                  </Text>
+                  <Text style={[styles.sectionMeta, { color: palette.faint }]}>
+                    {activeClaimsCount > 0
+                      ? `${activeClaimsCount} active ${activeClaimsCount === 1 ? "claim" : "claims"}`
+                      : `${browser.filteredIssues.length} ${browser.filteredIssues.length === 1 ? "issue" : "issues"}`}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          }
+          renderItem={({ item, index }) => (
+            <IssueRow
+              issue={item}
+              collision={browser.collisionsFor(item)}
+              first={index === 0}
+              last={index === browser.filteredIssues.length - 1}
+              onPress={() => openIssueDetail(item)}
+            />
+          )}
+          ListEmptyComponent={
+            browser.loading ? (
+              <EmptyState
+                busy
+                title={`Loading ${providerLabel(provider)} issues`}
+                detail="Fetching open issues and team work claims…"
+              />
+            ) : (
+              <View style={styles.stateWrap} testID="issues-empty-state">
+                <EmptyState
+                  title={hasActiveFilters ? "No matching issues" : `No ${providerLabel(provider)} issues`}
+                  detail={
+                    hasActiveFilters
+                      ? "Try clearing your search or claim filters."
+                      : `No issues returned for ${providerLabel(provider)} right now.`
+                  }
+                />
+                {hasActiveFilters ? (
+                  <Button label="Clear filters" kind="secondary" onPress={clearFilters} />
+                ) : null}
+              </View>
+            )
+          }
+        />
+      )}
+    </View>
+  );
+}
+
+function IssueRow({
+  issue,
+  collision,
+  first,
+  last,
+  onPress,
+}: {
+  issue: Issue;
+  collision: WorkClaimCollision;
+  first: boolean;
+  last: boolean;
+  onPress(): void;
+}) {
+  const { palette } = useTheme();
+  const tone = statusTone(issue.stateType, issue.state);
+  const toneColor =
+    tone === "success"
+      ? palette.success
+      : tone === "info"
+        ? palette.info
+        : tone === "warning"
+          ? palette.warning
+          : palette.faint;
+
+  const statusSoft = paletteTint(toneColor, "24") ?? palette.raised;
+  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
+  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
+  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
+  const warningBorder = paletteTint(palette.warning, "58") ?? palette.border;
+
+  const priority = priorityMeta(issue.priorityName);
+  const priorityColor =
+    priority?.tone === "warning"
+      ? palette.warning
+      : priority?.tone === "accent"
+        ? palette.accent
+        : priority?.tone === "info"
+          ? palette.info
+          : palette.muted;
+  const prioritySoft = paletteTint(priorityColor, "24") ?? palette.raised;
+
+  const otherClaim = collision.byOthers[0] ?? null;
+  const ownClaim = collision.byYou[0] ?? null;
+  const primaryAssignee = issue.assignee?.name ?? issue.assignees[0]?.name ?? null;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${issue.identifier}: ${issue.title}`}
+      testID={`issue-row-${issue.identifier}`}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.row,
+        {
+          backgroundColor: palette.card,
+          borderColor: palette.border,
+          borderTopLeftRadius: first ? 16 : 0,
+          borderTopRightRadius: first ? 16 : 0,
+          borderBottomLeftRadius: last ? 16 : 0,
+          borderBottomRightRadius: last ? 16 : 0,
+          borderTopWidth: first ? StyleSheet.hairlineWidth : 0,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderLeftWidth: StyleSheet.hairlineWidth,
+          borderRightWidth: StyleSheet.hairlineWidth,
+          opacity: pressed ? 0.78 : 1,
+        },
+      ]}
+    >
+      <View style={styles.rowStatusIcon}>
+        {tone === "success" ? (
+          <CheckCircle2 size={18} color={palette.success} strokeWidth={2} />
+        ) : tone === "info" ? (
+          <CircleDot size={18} color={palette.info} strokeWidth={2} />
+        ) : tone === "warning" ? (
+          <AlertCircle size={18} color={palette.warning} strokeWidth={2} />
+        ) : (
+          <Circle size={18} color={palette.faint} strokeWidth={2} />
+        )}
+      </View>
+
+      <View style={styles.rowBody}>
+        <View style={styles.rowTopLine}>
+          <View style={styles.rowTopLeft}>
+            <Text style={[styles.identifier, { color: palette.muted }]}>{issue.identifier}</Text>
+            {issue.state ? (
+              <View style={[styles.stateChip, { backgroundColor: statusSoft }]}>
+                <Text style={[styles.stateChipText, { color: toneColor }]} numberOfLines={1}>
+                  {issue.state}
+                </Text>
+              </View>
+            ) : null}
+            {priority ? (
+              <View style={[styles.stateChip, { backgroundColor: prioritySoft }]}>
+                <Text style={[styles.stateChipText, { color: priorityColor }]} numberOfLines={1}>
+                  {priority.label}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          <Text style={[styles.timeText, { color: palette.faint }]}>
+            {formatRelativeTime(issue.updatedAt)}
+          </Text>
+        </View>
+
+        <Text style={[styles.issueTitle, { color: palette.ink }]} numberOfLines={3}>
+          {issue.title}
+        </Text>
+
+        {/* Live Team Work Claim Badges */}
+        {otherClaim || ownClaim ? (
+          <View style={styles.claimsRow}>
+            {ownClaim ? (
+              <View
+                testID={`claim-badge-you-${issue.identifier}`}
+                style={[
+                  styles.claimPill,
+                  { backgroundColor: accentSoft, borderColor: accentBorder },
+                ]}
+              >
+                <View style={[styles.claimDot, { backgroundColor: palette.accent }]} />
+                <Text style={[styles.claimText, { color: palette.accent }]} numberOfLines={1}>
+                  {`You · ${claimStateLabel(ownClaim.state)}`}
+                </Text>
+              </View>
+            ) : null}
+            {otherClaim ? (
+              <View
+                testID={`claim-badge-other-${issue.identifier}`}
+                style={[
+                  styles.claimPill,
+                  { backgroundColor: warningSoft, borderColor: warningBorder },
+                ]}
+              >
+                <Users size={11} color={palette.warning} strokeWidth={2.2} />
+                <Text style={[styles.claimText, { color: palette.warning }]} numberOfLines={1}>
+                  {`Claimed by ${otherClaim.personName || "Teammate"} · ${
+                    otherClaim.deviceLabel || claimStateLabel(otherClaim.state)
+                  }`}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* Labels & Assignee */}
+        {issue.labels.length > 0 || primaryAssignee ? (
+          <View style={styles.metaFooter}>
+            <View style={styles.labelsRow}>
+              {issue.labels.slice(0, 4).map((lbl) => (
+                <View
+                  key={lbl.id ?? lbl.name}
+                  style={[
+                    styles.labelTag,
+                    { backgroundColor: palette.raised, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.labelTagText, { color: palette.muted }]} numberOfLines={1}>
+                    {lbl.name}
+                  </Text>
+                </View>
+              ))}
+            </View>
+            {primaryAssignee ? (
+              <View
+                accessibilityLabel={`Assigned to ${primaryAssignee}`}
+                style={[styles.avatar, { backgroundColor: palette.selected }]}
+              >
+                <Text style={[styles.avatarText, { color: palette.ink }]}>
+                  {initialsOf(primaryAssignee)}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: {
+    flex: 1,
+  },
+  header: {
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    gap: 10,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  titleBlock: {
+    flex: 1,
+    minWidth: 0,
+    paddingLeft: 2,
+  },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  title: {
+    fontSize: 18,
+    fontWeight: "700",
+    letterSpacing: -0.4,
+  },
+  countPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  countText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  subtitle: {
+    fontSize: 12.5,
+    marginTop: 1,
+  },
+  providerBar: {
+    flexDirection: "row",
+    padding: 3,
+    borderRadius: 12,
+    gap: 4,
+  },
+  providerTab: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 9,
+    paddingHorizontal: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+  },
+  providerTabLabel: {
+    fontSize: 13,
+  },
+  roBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  roBadgeText: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    letterSpacing: 0.3,
+  },
+  searchRow: {
+    minHeight: 40,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14.5,
+    paddingVertical: 8,
+  },
+  filterChips: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 2,
+  },
+  filterChip: {
+    minHeight: 32,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  filterChipText: {
+    fontSize: 12.5,
+  },
+  labelDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  listContent: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+  },
+  listHeader: {
+    gap: 10,
+    marginBottom: 8,
+  },
+  infoBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  infoBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 4,
+  },
+  sectionLabel: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    letterSpacing: 0.7,
+  },
+  sectionMeta: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    fontVariant: ["tabular-nums"],
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 11,
+    padding: 14,
+  },
+  rowStatusIcon: {
+    marginTop: 2,
+    width: 20,
+    alignItems: "center",
+  },
+  rowBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 6,
+  },
+  rowTopLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  rowTopLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  identifier: {
+    fontFamily: MONO,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  stateChip: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  stateChipText: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  timeText: {
+    fontSize: 12,
+    fontVariant: ["tabular-nums"],
+    flexShrink: 0,
+  },
+  issueTitle: {
+    fontSize: 15.5,
+    fontWeight: "600",
+    lineHeight: 20,
+    letterSpacing: -0.2,
+  },
+  claimsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    paddingTop: 2,
+  },
+  claimPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: "100%",
+  },
+  claimDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  claimText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
+  metaFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingTop: 2,
+  },
+  labelsRow: {
+    flex: 1,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 5,
+  },
+  labelTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  labelTagText: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  avatar: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  avatarText: {
+    fontSize: 10,
+    fontWeight: "600",
+  },
+  stateWrap: {
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 20,
+  },
+});

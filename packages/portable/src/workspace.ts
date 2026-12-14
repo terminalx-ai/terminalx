@@ -13,6 +13,7 @@
 //   replacement nothing is sent to them and their views are told they ended;
 // - subscriptions resume from their last offset or cursor after a
 //   reconnect, and resync from a snapshot when the runtime generation moved.
+import { randomUuid } from "./randomId";
 import { PortableRpcClient, type RpcCallResult, type RpcErrorData, type RpcResponse, type RpcWireRequest } from "./rpc";
 
 export const WORKSPACE_PROTOCOL = "terminalx-workspace-rpc/1";
@@ -89,7 +90,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -149,6 +150,9 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.delete": "session/2",
   "session.interrupt": "session/3",
   "session.toTerminal": "session/3",
+  "session.setModel": "session/4",
+  "session.setEffort": "session/4",
+  "session.setMode": "session/4",
   "session.turnCheckpoint": "checkpoints/1",
   "session.keepTurn": "checkpoints/1",
   "session.undoTurn": "checkpoints/1",
@@ -459,7 +463,7 @@ export interface AgentTabInfo {
   title: string | null;
   harness: string;
   /** Native Codex (#644): absent for an agent run in the tab's terminal. Its terminal view moves it there (`moveAgentTabToTerminal`). */
-  transport?: "experimentalCodexStdio";
+  transport?: "experimentalCodexStdio" | "structuredStdio";
   /** What the agent is running. */
   model: string;
   effort: string | null;
@@ -2498,7 +2502,7 @@ function refusalError(method: string, refusal: RpcErrorData): WorkspaceRpcError 
 }
 
 function randomRequestId(): string {
-  return `req-${crypto.randomUUID().replace(/-/g, "")}`;
+  return `req-${randomUuid().replace(/-/g, "")}`;
 }
 
 function outputSize(value: unknown): { cols: number; rows: number } | undefined {

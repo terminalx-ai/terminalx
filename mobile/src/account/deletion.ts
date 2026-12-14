@@ -31,6 +31,8 @@ export const accountDeletionText = {
   owner: (org: string) => `Hand over ${org}`,
   ownerDetail: (n: number) => `You are its only owner and it has ${n} other members. Make another member the owner, or remove the members.`,
   ownerPhone: "The phone cannot change owners yet. Open the web console to do it.",
+  ownerPhoneInApp: "Open this organization in the app to transfer ownership or remove members.",
+  ownerTransferAction: "Manage organization",
   openConsole: "Open web console",
   blockedConfirm: "Finish the steps above to delete your account.",
 
@@ -203,23 +205,56 @@ const BLOCKERS = ["sole_owner_with_members", "last_admin", "session_runtime_clea
 
 // ── The page's rows ─────────────────────────────────────────────────────────────────────────────────────────
 
-/** One row of Before you can delete, with where to fix it: an organization's page in the web console. */
-export interface BlockerRow { key: string; title: string; detail: string; consoleUrl: string | null }
+/** One row of Before you can delete, with where to fix it: in-app when supported, else the organization's page in the web console. */
+export interface BlockerRow {
+  key: string;
+  title: string;
+  detail: string;
+  consoleUrl: string | null;
+  /** Present when the server advertises `transfersOrgOwnership()` so mobile can hand off in-app (PRO-643). */
+  organizationId?: string;
+  canTransferInApp?: boolean;
+  actionLabel?: string;
+}
+
+export interface BlockerRowsOptions {
+  /** Pass `cloudApi.transfersOrgOwnership()` to enable in-app ownership transfer routing for `sole_owner_with_members`. */
+  canTransferOwnership?: boolean;
+}
 
 /**
  * Before you can delete, one row per blocker. A code the phone has no words
  * for, or one that came without its organization's name, is a general row
  * that opens the web console: never left out, so the card is never empty.
  */
-export function blockerRows(blockers: readonly AccountDeletionBlocker[]): BlockerRow[] {
+export function blockerRows(
+  blockers: readonly AccountDeletionBlocker[],
+  options?: BlockerRowsOptions,
+): BlockerRow[] {
+  const canTransferInApp = options?.canTransferOwnership === true;
   return blockers.flatMap((blocker, index): BlockerRow[] => {
     const org = blocker.organizationName?.trim() || null;
+    const orgId = blocker.organizationId?.trim() || null;
     const url = blocker.organizationId ? consoleOrganizationUrl(blocker.organizationId) : null;
     const key = `${blocker.code}:${blocker.organizationId ?? index}`;
     const general: BlockerRow[] = [{ key, title: T.otherBlockerTitle(org), detail: T.otherBlocker, consoleUrl: url ?? WEB_CONSOLE }];
     switch (blocker.code) {
-      case "sole_owner_with_members":
-        return org ? [{ key, title: T.owner(org), detail: `${blocker.otherMembers === 1 ? T.ownerDetailOne : T.ownerDetail(blocker.otherMembers ?? 0)} ${T.ownerPhone}`, consoleUrl: url }] : general;
+      case "sole_owner_with_members": {
+        if (!org) return general;
+        const baseDetail = blocker.otherMembers === 1 ? T.ownerDetailOne : T.ownerDetail(blocker.otherMembers ?? 0);
+        if (canTransferInApp && orgId) {
+          return [{
+            key,
+            title: T.owner(org),
+            detail: `${baseDetail} ${T.ownerPhoneInApp}`,
+            consoleUrl: url,
+            organizationId: orgId,
+            canTransferInApp: true,
+            actionLabel: T.ownerTransferAction,
+          }];
+        }
+        return [{ key, title: T.owner(org), detail: `${baseDetail} ${T.ownerPhone}`, consoleUrl: url }];
+      }
       case "last_admin":
         return [{ key, title: T.lastAdminTitle, detail: T.lastAdmin, consoleUrl: null }];
       case "cloud_cleanup_required":

@@ -1,6 +1,5 @@
-import { ThisComputer } from "@/lib/platform";
 import { useState, type ReactNode } from "react";
-import { AppWindow, CalendarClock, ChevronLeft, Copy, Loader2, Pause, Pencil, Play, Sparkles, Trash2, Zap } from "@/icons";
+import { AppWindow, CalendarClock, ChevronLeft, Copy, Loader2, Pause, Pencil, Play, ShieldAlert, Sparkles, Trash2, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { MachineHostError } from "@/components/machines/MachineHostError";
@@ -33,6 +32,13 @@ import type { Automation, AutomationRun } from "@/types/automations";
 import type { Bot } from "@/types/bots";
 import type { DutyState } from "@/types/botDuties";
 import { quietText } from "./BotDuties";
+import { usePlaceName } from "./useBotPlace";
+
+/** Whether an imported duty's shell precheck or watch command is quarantined awaiting local owner approval (S-17). */
+export function isDutyShellQuarantined(duty: Automation): boolean {
+  const raw = duty as Automation & { quarantinedShellApproval?: unknown; is_shell_quarantined?: unknown };
+  return raw.quarantinedShellApproval === true || raw.is_shell_quarantined === true;
+}
 
 /**
  * One duty (PRO-471, design 23.10): what happens each time in four steps (wakes on, first checks, then the bot looks,
@@ -69,6 +75,9 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
     if (yes) act("remove", () => dutiesApi.remove(bot.id, duty.id).then(onBack));
   };
   const last = lastRun(runs);
+  const running = last?.status === "running" || last?.status === "pending";
+  const quarantined = isDutyShellQuarantined(duty);
+  const placeName = usePlaceName(bot.runsOn);
   const today = todayCounts(runs);
   const spend = dutySpend(runs, spent);
   const note = state?.notes[duty.id] ?? null;
@@ -89,7 +98,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             {duty.enabled ? <><Pause /> Pause</> : <><Play /> Switch on</>}
           </Button>
           {!builtin && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => act("duplicate", () => dutiesApi.duplicate(bot.id, duty.id).then((copy) => onOpenDuty(copy.id, copy)))}><Copy /> Duplicate</Button>}
-          <Button size="sm" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : undefined} onClick={() => act("run", () => dutiesApi.run(bot.id, duty.id))} data-testid="duty-run">
+          <Button size="sm" disabled={!!busy || !!bot.paused || quarantined} title={bot.paused ? `${bot.name} is paused` : quarantined ? "Review and save this imported duty before running quarantined shell commands" : undefined} onClick={() => act("run", () => dutiesApi.run(bot.id, duty.id))} data-testid="duty-run">
             {busy === "run" ? <Loader2 className="animate-spin" /> : <Play />} Run now
           </Button>
         </div>
@@ -97,8 +106,15 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
       <h2 className="mt-3 flex min-w-0 items-baseline gap-2 text-base font-semibold text-foreground">
         <span className="truncate" title={duty.name}>{duty.name}</span>
         {builtin && <Chip title="Every bot has it. Switch it off to stop it." data-testid="duty-builtin">Built in</Chip>}
-        <span className={cn("shrink-0 text-xs font-normal", duty.enabled && !bot.paused ? "text-success" : "text-faint")} data-testid="duty-status">· {status}</span>
+        {running && <Chip className="text-info" data-testid="duty-running"><Loader2 className="size-3 animate-spin" /> Running</Chip>}
+        {quarantined && <Chip className="text-warning" data-testid="duty-quarantined"><ShieldAlert className="size-3" /> Shell quarantined</Chip>}
+        <span className={cn("shrink-0 text-xs font-normal", !duty.enabled ? "text-faint" : bot.paused ? "text-muted-foreground" : "text-success")} data-testid="duty-status">· {status}</span>
       </h2>
+      {quarantined && (
+        <p role="note" className="mt-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="duty-quarantined-banner">
+          Imported shell commands on this duty are quarantined until you review and save them on this computer.
+        </p>
+      )}
       {error && <MachineHostError error={error} onRestarted={() => { setError(null); if (failed) act(failed.name, failed.action); }} onFailed={setError} className="mt-3" />}
 
       <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2" data-testid="duty-stats">
@@ -203,7 +219,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
               {/* Its runs use the bot's model as it is now (`duties::bind`), not the one stored with the duty (PRO-492). */}
               <Fact label="Model">{bot.model || "The agent's default"}</Fact>
-              <Fact label="Runs on">{ThisComputer}, in {bot.name}'s home</Fact>
+              <Fact label="Runs on">{placeName}, in {bot.name}'s home</Fact>
               <Fact label="Conversation">New each time</Fact>
               <Fact label="Access">{accessLabel(bot.access)}</Fact>
               <Fact label="If it fails">You are told, outside quiet hours</Fact>

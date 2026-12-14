@@ -5,6 +5,7 @@ import { MobileE2EESession } from "./e2ee-session";
 import { PHONE_CLOSE, type PhoneCloseCode } from "./phone-close";
 import { secureRandom } from "./random";
 import { decodeTerminalFrame } from "./terminal-stream";
+import { createTransportWebSocket } from "./websocket-factory";
 import { delivery, encodeFragments, FragmentAssembler, FRAGMENTS_VERSION, isFragment, MessageTooLargeError } from "./wire";
 
 export type RelayConnectionState = "connecting" | "handshaking" | "connected" | "disconnected";
@@ -162,7 +163,7 @@ export class RelayClient {
       this.resolveConnect = resolve;
       this.rejectConnect = reject;
     });
-    const socket = (this.options.createSocket ?? ((url) => new WebSocket(url)))(direct ? this.options.endpoint : relaySocketUrl(this.options.relay));
+    const socket = (this.options.createSocket ?? createTransportWebSocket)(direct ? this.options.endpoint : relaySocketUrl(this.options.relay));
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.handshakeTimer = setTimeout(() => this.fail(new Error(`${direct ? "Direct" : "Relay"} handshake timed out after 15 seconds`)), 15_000);
@@ -186,16 +187,17 @@ export class RelayClient {
     return this.connectPromise;
   }
 
-  request<T>(method: string, params?: unknown, timeoutMs = 30_000): Promise<RpcCallResult<T>> {
+  request<T>(method: string, params?: unknown, timeoutMs?: number): Promise<RpcCallResult<T>> {
     if (!this.authenticated || !this.session || !this.socket || this.socket.readyState !== this.socket.OPEN) {
       return Promise.reject(new Error("Relay connection unavailable"));
     }
+    const effectiveTimeoutMs = timeoutMs ?? (method === "sessions.options" ? 90_000 : 30_000);
     const id = `mobile-${Date.now()}-${++this.requestCounter}`;
     return new Promise<RpcCallResult<T>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`RPC timed out: ${method}`));
-      }, timeoutMs);
+      }, effectiveTimeoutMs);
       this.pending.set(id, { resolve: (result) => resolve(result as RpcCallResult<T>), reject, timer });
       this.sendRequestFrame(id, method, params);
     });

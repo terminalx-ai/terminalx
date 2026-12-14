@@ -6,13 +6,36 @@ import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowUp, CornerDownLeft, FileText, Keyboard as KeyboardIcon, Mic, Plus, TextCursorInput, Shield, ShieldAlert, Square, StickyNote, WifiOff, X } from "lucide-react-native";
+import { ArrowUp, ArrowUpRight, AudioLines, Bookmark, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, Mic, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
+import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
-import { mergeEvents, type AttachmentInput, type ChatNote } from "@mobile/data/host-api";
+import { heldQueueFrom } from "@terminalx/portable/heldQueue";
+import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
+import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
+import { useIssuePipeline } from "@mobile/data/use-issues-pipeline";
+import {
+  applyComposerTrigger,
+  extractSnippetVariables,
+  formatFileMention,
+  formatSlashInsertion,
+  formatSubagentMention,
+  useComposerAutocomplete,
+  useHeldQueueController,
+  usePromptSnippets,
+  type ComposerTrigger,
+} from "@mobile/data/use-composer-extras";
+import {
+  useChatFind,
+  useMediaPreviewLoader,
+  usePromptMap,
+  useSideQuestion,
+  useTurnCheckpoints,
+  type TranscriptSearchHit,
+} from "@mobile/data/use-transcript-tools";
 import { useApp } from "@mobile/state/AppProvider";
 import { useHostWords, type HostWords } from "@mobile/state/host-words";
 import { connectionWords, useConnectionState, type ConnectionState } from "@mobile/state/connection-view";
@@ -27,6 +50,11 @@ import { Glass } from "@mobile/ui/glass";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { useDictation } from "@mobile/ui/useDictation";
 import { useTwoWayVoice } from "@mobile/ui/useTwoWayVoice";
+import { useDuplexVoiceTransport } from "@mobile/voice/duplex-transport";
+import { useReadAloud } from "@mobile/voice/read-aloud";
+import type { MobilePlatformInfo } from "@mobile/voice/twoWayVoice";
+import { ReadingAloudBar } from "@mobile/ui/voice/ReadingAloudBar";
+import { VoiceModeBar } from "@mobile/ui/voice/VoiceModeBar";
 import { clipboardImage, pasteFromMenu } from "@mobile/ui/clipboard-image";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
@@ -34,31 +62,69 @@ import { agentConversations } from "@mobile/data/session-navigation";
 import { rowName } from "@mobile/data/session-list";
 import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
+import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
+import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
+import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
+import { SessionSwarmRunPills } from "@mobile/components/swarm/SessionSwarmRunPills";
+import { RunActionsSetupSheet } from "@mobile/components/host-admin/RunActionsSetupSheet";
+import { PreviewsSnapshotsSheet } from "@mobile/components/stats-previews/PreviewsSnapshotsSheet";
 import { SessionNotificationsSheet, useSessionOverride } from "@mobile/ui/notifications/SessionNotifications";
 import { LinkedText } from "@mobile/ui/LinkedText";
-import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow } from "@mobile/ui/transcript";
+import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, TranscriptToolsContext } from "@mobile/ui/transcript";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { SessionControls } from "@mobile/ui/SessionControls";
 import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
+import { ComposerStepsPanel, latestTurnSteps, type RunningStepItem } from "@mobile/ui/RunningStepsBox";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
+import { pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
+import {
+  AddAgentTabSheet,
+  RenameTabSheet,
+  ReopenTabSheet,
+  SessionTabStrip,
+  TabLongPressMenu,
+  type SessionTabTarget,
+} from "@mobile/ui/lifecycle/TabLifecycleSheets";
+import { MentionPopover } from "@mobile/ui/composer/MentionPopover";
+import { SnippetPickerSheet } from "@mobile/ui/composer/SnippetPickerSheet";
+import { SnippetVariablesSheet } from "@mobile/ui/composer/SnippetVariablesSheet";
+import { HeldQueueTray } from "@mobile/ui/composer/HeldQueueTray";
+import { ChatFindBar } from "@mobile/ui/transcript-tools/ChatFindBar";
+import { PromptMapSheet } from "@mobile/ui/transcript-tools/PromptMapSheet";
+import { SideQuestionSheet } from "@mobile/ui/transcript-tools/SideQuestionSheet";
+import { CheckpointActionSheet } from "@mobile/ui/transcript-tools/CheckpointActionSheet";
+import { ResetChatDialog } from "@mobile/ui/transcript-tools/ResetChatDialog";
+import { ForkSheet } from "@mobile/ui/transcript-tools/ForkSheet";
+import { ShellTabMenu } from "@mobile/ui/terminal/ShellTabMenu";
+import { TerminalWidthBar } from "@mobile/ui/terminal/TerminalWidthBar";
+import { canResizeTerminalTab, useShellTerminals } from "@mobile/terminal/shell-terminals";
+import { useTerminalViewportResize, type TerminalSize } from "@mobile/terminal/viewport-resize";
 import { evictConversationKey, holdSend, releaseSend, showConversation, takeHeldSend, useConversationState } from "@mobile/state/conversation-state";
 import { addPasteImageListener, type PastedImage } from "../../modules/paste-image";
+import { MediaPreviewProvider } from "@mobile/ui/transcript-tools/MediaPreviewRow";
 import { PromptImageContext } from "@mobile/ui/PromptImages";
 import { useHostFeatures } from "@mobile/state/host-features";
 import { BotQuestionOver } from "@mobile/ui/BotQuestionSheet";
-import { FOREGROUND as TERMINAL_FOREGROUND, TerminalScreen, type Row as ScreenRow } from "@mobile/terminal/screen";
-import { controlSequence, keySequence, pasteSequence, type TerminalKey } from "@mobile/terminal/keys";
+import { FOREGROUND as TERMINAL_FOREGROUND, type Row as ScreenRow } from "@mobile/terminal/screen";
+import { keySequence, type TerminalKey } from "@mobile/terminal/keys";
 import { ScreenHistory } from "@mobile/terminal/history";
+import {
+  createTerminalRuntimeSession,
+  encodeTerminalBufferedInput,
+  encodeTerminalKeyInput,
+  encodeTerminalTypedInput,
+  type TerminalRuntimeSession,
+  type TxTerminalViewHandle,
+} from "@mobile/terminal/runtime";
+import { getActiveNativeTerminalModule, resolveNativeTerminalSurface } from "@mobile/terminal/NativeTerminalSurface";
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENT_COUNT = 8;
 const DRAFT_SAVE_DEBOUNCE_MS = 450;
 
 const keyOfConversationItem = (item: ConversationItem) => item.key;
-const renderConversationItem = ({ item }: { item: ConversationItem }) =>
-  item.kind === "turn" ? <TranscriptRow row={item.row} /> : <NoteCard note={item.note} first={item.first} />;
 const keyOfTerminalRow = (row: ScreenRow) => row.key;
 const renderTerminalRow = ({ item }: { item: ScreenRow }) => <TerminalLine row={item} />;
 
@@ -96,15 +162,99 @@ export default function SessionScreen() {
   // Offered by what the Mac offers, not by the connection: while it is down they stay, dimmed (#983).
   const canAdd = features?.sessionControls === 1;
   const canClose = features?.closeTab === 1;
+  const hasSessionLifecycle = features?.sessionLifecycle === 1 && typeof app.api?.hasSessionLifecycle === "function";
+  const hasComposerExtras = features?.composerExtras === 1 && typeof app.api?.hasComposerExtras === "function";
+  const hasTranscriptTools = features?.transcriptTools === 1 && typeof app.api?.hasTranscriptTools === "function";
+  const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
+  const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
+  const hasSwarmOrchestration = features?.swarmOrchestration === 1 && typeof app.api?.hasSwarmOrchestration === "function";
+  const hasArtifacts = features?.artifacts === 1 && typeof app.api?.hasArtifacts === "function";
+  const hasHostAdmin = features?.hostAdmin === 1 && typeof app.api?.hasHostAdmin === "function";
+  const hasPreviewsSnapshots = features?.previewsSnapshots === 1 && typeof app.api?.hasPreviewsSnapshots === "function";
+  const hasVoiceDuplex =
+    features?.voiceDuplex === 1
+    && typeof app.api?.hasVoiceDuplex === "function"
+    && typeof app.api?.voiceStart === "function"
+    && typeof app.api?.voiceStop === "function"
+    && typeof app.api?.voiceInterrupt === "function"
+    && typeof app.api?.voiceSendAudioChunk === "function"
+    && typeof app.api?.voiceStatus === "function";
   // Whether this Mac takes an answer to an agent's question from a phone (#979): null until it has said.
   const answersQuestions = features ? features.questions === 1 : null;
   const [adding, setAdding] = useState(false);
+  const [addingAgentTab, setAddingAgentTab] = useState(false);
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const [tabMenuTarget, setTabMenuTarget] = useState<SessionTabTarget | null>(null);
+  const [renamingTab, setRenamingTab] = useState<SessionTabTarget | null>(null);
+  const [lifecycleModels, setLifecycleModels] = useState<ModelInfo[]>([]);
+  const [activeShellTabId, setActiveShellTabId] = useState<string | null>(null);
+  const [shellMenuTabId, setShellMenuTabId] = useState<string | null>(null);
   const [notifying, setNotifying] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [runActionsOpen, setRunActionsOpen] = useState(false);
+  const [previewsOpen, setPreviewsOpen] = useState(false);
+  const [pipelineDrawerOpen, setPipelineDrawerOpen] = useState(false);
+  const [deviceScope, setDeviceScope] = useState<DeviceScope | null>(null);
   const override = useSessionOverride(app.activeHost?.id ?? "", sessionId);
+
+  useEffect(() => {
+    if (!linked || typeof app.api?.deviceScope !== "function") {
+      if (!linked) setDeviceScope(null);
+      return;
+    }
+    let active = true;
+    const loadScope = () => {
+      void app.api.deviceScope().then((scope) => {
+        if (active) setDeviceScope(scope);
+      }).catch(() => {
+        if (active) setDeviceScope(null);
+      });
+    };
+    loadScope();
+    const detach = typeof app.api.onFeaturesChanged === "function" ? app.api.onFeaturesChanged(loadScope) : undefined;
+    return () => { active = false; detach?.(); };
+  }, [app.api, linked, app.activeHost?.id]);
+
+  const canDrive = deviceScope === "driver";
+  const lifecycle = useSessionLifecycle(hasSessionLifecycle ? app.api : null, {
+    deviceScope,
+    onChanged: () => { void app.refreshSessions?.(); },
+  });
+  const shellTerminals = useShellTerminals(hasShellTerminals ? app.api : null, sessionId, {
+    deviceScope,
+    autoLoad: linked && hasShellTerminals,
+  });
+  const issuePipeline = useIssuePipeline(hasIssuesPipeline ? app.api : null, {
+    sessionId,
+    deviceScope,
+    enabled: linked && hasIssuesPipeline,
+  });
+
+  useEffect(() => {
+    if (!addingAgentTab || typeof app.api?.models !== "function") return;
+    let active = true;
+    void app.api.models().then((list) => {
+      if (active) setLifecycleModels(list);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [addingAgentTab, app.api]);
+
+  // Keep active shell tab valid when shells are killed or session switches.
+  useEffect(() => {
+    if (activeShellTabId && !shellTerminals.tabs.some((t) => t.tabId === activeShellTabId)) {
+      setActiveShellTabId(null);
+    }
+  }, [activeShellTabId, shellTerminals.tabs]);
+
   const workspaceClient = useMemo(
-    () => (typeof app.connection?.request === "function" ? hostWorkspaceRpcClient(app.connection) : null),
-    [app.connection],
+    () => (typeof app.connection?.request === "function"
+      ? hostWorkspaceRpcClient(app.connection, { sessionId, scope: deviceScope })
+      : null),
+    [app.connection, sessionId, deviceScope],
+  );
+  const readTransport = useCallback(
+    () => (typeof app.api?.transport === "function" ? app.api.transport() : null),
+    [app.api],
   );
 
   if (!app.activeHost || !tabId || (params.hostId && params.hostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
@@ -116,7 +266,10 @@ export default function SessionScreen() {
   const named = summary ? rowName(summary, summary.title?.trim() || label).name : label;
   const hostId = app.activeHost.id;
   const machine = hostDisplayName(app.activeHost);
-  const select = (next: string) => router.setParams({ sessionId, tabId: next, hostId, title: label });
+  const select = (next: string) => {
+    setActiveShellTabId(null);
+    router.setParams({ sessionId, tabId: next, hostId, title: label });
+  };
   // Closing stops that chat's agent, as on the Mac; its history stays there. The neighbour opens in its place.
   const close = (closing: string) => {
     const tabs = summary?.tabs ?? [];
@@ -129,17 +282,357 @@ export default function SessionScreen() {
       await app.refreshSessions();
     }).catch((cause: unknown) => Alert.alert("Could not close the chat", screenMessage(cause, `Couldn’t reach ${machine}. Try again once it is connected.`))) }]);
   };
+
+  const activeShellTab: ShellTerminalTab | null = activeShellTabId
+    ? shellTerminals.tabs.find((t) => t.tabId === activeShellTabId) ?? null
+    : null;
+  const shellMenuTab: ShellTerminalTab | null = shellMenuTabId
+    ? shellTerminals.tabs.find((t) => t.tabId === shellMenuTabId) ?? null
+    : null;
+
+  const handleSpawnShell = async () => {
+    const res = await shellTerminals.spawn();
+    if (res.done) {
+      setActiveShellTabId(res.tab.tabId);
+    }
+  };
+
+  const handleRenameTabSave = async (targetTabId: string, nextTitle: string | null) => {
+    const res = await lifecycle.renameTab(sessionId, targetTabId, nextTitle);
+    if (res.done) {
+      setRenamingTab(null);
+      return true;
+    }
+    return false;
+  };
+
+  const handleReopenTab = async (closedTabId: string) => {
+    const res = await lifecycle.reopenTab(sessionId, closedTabId);
+    if (res.done) {
+      setReopenOpen(false);
+      select(res.tab.id);
+    }
+  };
+
+  const handleAddAgentTab = async (input: AddTabInput) => {
+    const res = await lifecycle.addTab(sessionId, input);
+    if (res.done) {
+      setAddingAgentTab(false);
+      select(res.tab.id);
+    }
+  };
+
+  const handleShellRename = async (shellId: string, nextTitle: string) => {
+    const res = await shellTerminals.rename(shellId, nextTitle);
+    if (res.done) {
+      setShellMenuTabId(null);
+      return true;
+    }
+    return false;
+  };
+
+  const handleShellKill = async (shellId: string) => {
+    const res = await shellTerminals.kill(shellId);
+    if (res.done) {
+      setShellMenuTabId(null);
+      if (activeShellTabId === shellId) setActiveShellTabId(null);
+      return true;
+    }
+    return false;
+  };
+
+  const useEnhancedStrip = hasSessionLifecycle || hasShellTerminals;
+  const showEnhancedStrip = Boolean(
+    summary
+    && (summary.tabs.length > 1 || canAdd || lifecycle.canMutate || (summary.closedTabs?.length ?? 0) > 0 || shellTerminals.tabs.length > 0 || shellTerminals.canManage),
+  );
+  const currentTabHarness = summary?.tabs.find((t) => t.id === tabId)?.harness ?? "claude";
+
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
     <Stack.Screen options={{ title: label, headerShown: false }} />
     {params.botId && params.item && Number.isSafeInteger(Number(params.item)) ? <BotQuestionOver botId={params.botId} number={Number(params.item)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
-    <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
-    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} onClose={() => setChangesOpen(false)} />
+    <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
+    {hasSwarmOrchestration ? (
+      <SessionSwarmRunPills
+        api={app.api}
+        sessionId={sessionId}
+        enabled={linked && hasSwarmOrchestration}
+        onOpenSwarm={(swarmId) => {
+          router.push({
+            pathname: "/swarm/[sessionId]",
+            params: { sessionId, swarmId, hostId },
+          });
+        }}
+        onOpenRun={(runId) => {
+          router.push({
+            pathname: "/run/[runId]",
+            params: { runId, sessionId, hostId },
+          });
+        }}
+      />
+    ) : null}
+    {hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline) ? (
+      <>
+        <LinkedIssueChip
+          issueRef={summary?.issueRef}
+          pipeline={issuePipeline.pipeline}
+          onPress={() => {
+            issuePipeline.clearError();
+            setPipelineDrawerOpen(true);
+          }}
+        />
+        <IssuePipelineDrawer
+          visible={pipelineDrawerOpen}
+          pipeline={issuePipeline.pipeline}
+          settings={issuePipeline.settings}
+          sessionId={sessionId}
+          tabId={tabId}
+          issueRef={summary?.issueRef}
+          canMutate={issuePipeline.canMutate}
+          loading={issuePipeline.loading}
+          busy={issuePipeline.busy}
+          error={issuePipeline.error}
+          onClose={() => setPipelineDrawerOpen(false)}
+          onStart={issuePipeline.start}
+          onPause={issuePipeline.pause}
+          onResume={issuePipeline.resume}
+          onCancel={issuePipeline.cancel}
+          onConfigure={issuePipeline.configure}
+          onJumpToSession={(ref) => {
+            router.push({
+              pathname: "/session/[sessionId]",
+              params: { sessionId: ref.sessionId, tabId: ref.tabId, hostId },
+            });
+          }}
+          onOpenIssue={(issue) => {
+            router.push({
+              pathname: "/issues/[issueId]",
+              params: { issueId: issue.id, provider: issue.provider, sessionId },
+            });
+          }}
+        />
+      </>
+    ) : null}
+    <SessionChangesModal
+      visible={changesOpen}
+      title={named}
+      client={workspaceClient}
+      worktree={summary?.worktree}
+      deviceScope={deviceScope}
+      canDrive={canDrive}
+      transport={readTransport}
+      hostApi={app.api}
+      sessionId={sessionId}
+      activeTabId={tabId}
+      onClose={() => setChangesOpen(false)}
+    />
+    {hasArtifacts || hasHostAdmin || hasPreviewsSnapshots ? (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 2 }}>
+        {hasArtifacts ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Artifacts"
+            onPress={() => {
+              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId } });
+            }}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Artifacts</Text>
+          </Pressable>
+        ) : null}
+        {hasHostAdmin ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Run actions and setup"
+            onPress={() => setRunActionsOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Actions</Text>
+          </Pressable>
+        ) : null}
+        {hasPreviewsSnapshots ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previews and snapshots"
+            onPress={() => setPreviewsOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Previews</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    ) : null}
+    {hasHostAdmin ? (
+      <RunActionsSetupSheet
+        visible={runActionsOpen}
+        hostApi={app.api}
+        sessionId={sessionId}
+        deviceScope={deviceScope}
+        sessionTitle={named}
+        onSendToAgent={tabId && canDrive ? async (prompt) => {
+          await app.api?.sendSession(tabId, prompt);
+        } : undefined}
+        onClose={() => setRunActionsOpen(false)}
+      />
+    ) : null}
+    {hasPreviewsSnapshots ? (
+      <PreviewsSnapshotsSheet
+        visible={previewsOpen}
+        hostApi={app.api}
+        sessionId={sessionId}
+        sessionTitle={named}
+        hostName={machineName ?? hostDisplayName(app.activeHost)}
+        onClose={() => setPreviewsOpen(false)}
+      />
+    ) : null}
     {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
     <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
-    {summary && (summary.tabs.length > 1 || canAdd) ? <ChatTabs key={JSON.stringify([hostId, sessionId])} session={summary} selectedTabId={tabId} onSelect={select} onAdd={canAdd ? () => setAdding(true) : undefined} onClose={canClose ? close : undefined} actionsDisabled={!linked} /> : null}
+    {useEnhancedStrip ? (
+      showEnhancedStrip && summary ? (
+        <SessionTabStrip
+          key={JSON.stringify([hostId, sessionId])}
+          session={summary}
+          selectedTabId={tabId}
+          activeShellTabId={activeShellTabId}
+          shellTabs={shellTerminals.tabs}
+          onSelectTab={select}
+          onSelectShellTab={(shellId) => setActiveShellTabId(shellId)}
+          onLongPressTab={(target) => { lifecycle.clearError(); setTabMenuTarget(target); }}
+          onLongPressShellTab={(shell) => { shellTerminals.clearError(); setShellMenuTabId(shell.tabId); }}
+          onAddTab={lifecycle.canMutate ? () => { lifecycle.clearError(); setAddingAgentTab(true); } : canAdd ? () => setAdding(true) : undefined}
+          onCloseTab={canClose ? close : undefined}
+          onOpenReopen={() => { lifecycle.clearError(); setReopenOpen(true); }}
+          onSpawnShell={() => { void handleSpawnShell(); }}
+          canMutateLifecycle={lifecycle.canMutate}
+          canManageShells={shellTerminals.canManage}
+          actionsDisabled={!linked}
+        />
+      ) : null
+    ) : (
+      summary && (summary.tabs.length > 1 || canAdd) ? <ChatTabs key={JSON.stringify([hostId, sessionId])} session={summary} selectedTabId={tabId} onSelect={select} onAdd={canAdd ? () => setAdding(true) : undefined} onClose={canClose ? close : undefined} actionsDisabled={!linked} /> : null
+    )}
     <NewChatSheet visible={adding} sessionId={sessionId} tabId={tabId} onClose={() => setAdding(false)} onStarted={(next) => { setAdding(false); select(next); }} />
-    {!available ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
-    {!terminal ? <ChatPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} available={available} connected={available && linked} state={state} machine={machine} epoch={app.connectionEpoch ?? 0} answersQuestions={answersQuestions} /> : <TerminalPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} connected={available && linked} state={state} />}
+    {hasSessionLifecycle ? (
+      <>
+        <TabLongPressMenu
+          target={tabMenuTarget}
+          closedCount={summary?.closedTabs?.length ?? 0}
+          canClose={Boolean(canClose && (summary?.tabs.length ?? 0) > 1)}
+          canMutate={lifecycle.canMutate}
+          onClose={() => setTabMenuTarget(null)}
+          onRename={() => { if (tabMenuTarget) setRenamingTab(tabMenuTarget); }}
+          onReopenClosed={() => setReopenOpen(true)}
+          onCloseTab={() => { if (tabMenuTarget) close(tabMenuTarget.id); }}
+        />
+        <RenameTabSheet
+          target={renamingTab}
+          busy={lifecycle.busy}
+          error={lifecycle.error}
+          onClose={() => setRenamingTab(null)}
+          onSave={handleRenameTabSave}
+        />
+        <ReopenTabSheet
+          visible={reopenOpen}
+          closedTabs={summary?.closedTabs ?? []}
+          busy={lifecycle.busy}
+          error={lifecycle.error}
+          onClose={() => setReopenOpen(false)}
+          onReopen={handleReopenTab}
+        />
+        <AddAgentTabSheet
+          visible={addingAgentTab}
+          models={lifecycleModels}
+          defaultHarness={currentTabHarness}
+          busy={lifecycle.busy}
+          error={lifecycle.error}
+          onClose={() => setAddingAgentTab(false)}
+          onAdd={handleAddAgentTab}
+          onOpenNewChatWithPrompt={canAdd ? () => setAdding(true) : undefined}
+        />
+      </>
+    ) : null}
+    {hasShellTerminals ? (
+      <ShellTabMenu
+        tab={shellMenuTab}
+        canManage={shellTerminals.canManage}
+        busy={shellTerminals.busy}
+        error={shellTerminals.error}
+        onClose={() => setShellMenuTabId(null)}
+        onRename={handleShellRename}
+        onKill={handleShellKill}
+      />
+    ) : null}
+    {!available && !activeShellTab ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
+    {activeShellTab ? (
+      <TerminalPane
+        key={`shell:${hostId}:${sessionId}:${activeShellTab.tabId}`}
+        hostId={hostId}
+        sessionId={sessionId}
+        tabId={activeShellTab.tabId}
+        connected={linked}
+        state={state}
+        isStandaloneShell
+        shellTab={activeShellTab}
+        hasShellTerminals={hasShellTerminals}
+        deviceScope={deviceScope}
+        onResizePty={async (cols, rows, opts) => {
+          await shellTerminals.resize(activeShellTab.tabId, cols, rows, opts);
+        }}
+      />
+    ) : !terminal ? (
+      <ChatPane
+        key={key}
+        hostId={app.activeHost.id}
+        sessionId={sessionId}
+        tabId={tabId}
+        available={available}
+        connected={available && linked}
+        state={state}
+        machine={machine}
+        epoch={app.connectionEpoch ?? 0}
+        answersQuestions={answersQuestions}
+        canDrive={canDrive}
+        deviceScope={deviceScope}
+        hasComposerExtras={hasComposerExtras}
+        hasTranscriptTools={hasTranscriptTools}
+        hasVoiceDuplex={hasVoiceDuplex}
+      />
+    ) : (
+      <TerminalPane
+        key={key}
+        hostId={app.activeHost.id}
+        sessionId={sessionId}
+        tabId={tabId}
+        connected={available && linked}
+        state={state}
+        hasShellTerminals={hasShellTerminals}
+        deviceScope={deviceScope}
+        onResizePty={hasShellTerminals ? async (cols, rows, opts) => {
+          await shellTerminals.resize(tabId, cols, rows, opts);
+        } : undefined}
+      />
+    )}
   </View>;
 }
 
@@ -169,7 +662,45 @@ const CHIP_SLOP = {
 /** What a question's card says on a phone paired with a computer that takes no answer from it (#979). */
 const answerThere = (words: HostWords) => `Answer this question from ${words.your}.`;
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions }: { hostId: string; sessionId: string; tabId: string; available: boolean; connected: boolean; state: ConnectionState; machine: string; epoch: number; answersQuestions: boolean | null }) {
+function findRowKeyForSearchHit(items: readonly ConversationItem[], hit: TranscriptSearchHit | null, promptSeqs: readonly number[]): string | null {
+  if (!hit) return null;
+  if (hit.kind === "prompt") {
+    const exact = `prompt:${hit.seq}:0`;
+    if (items.some((item) => item.key === exact)) return exact;
+  }
+  const needle = hit.text.slice(hit.from, hit.to).trim().toLowerCase();
+  if (needle) {
+    for (const item of items) {
+      if (item.kind !== "turn") continue;
+      if (item.row.kind === "prompt" && item.row.text.toLowerCase().includes(needle)) return item.key;
+      if (item.row.kind === "markdown" && "raw" in item.row.token && typeof item.row.token.raw === "string" && item.row.token.raw.toLowerCase().includes(needle)) return item.key;
+      if (item.row.kind === "work" && "text" in item.row.item && typeof item.row.item.text === "string" && item.row.item.text.toLowerCase().includes(needle)) return item.key;
+    }
+  }
+  const turnSeq = promptSeqs[hit.turnIndex];
+  if (turnSeq !== undefined) {
+    const fallback = `prompt:${turnSeq}:0`;
+    if (items.some((item) => item.key === fallback)) return fallback;
+  }
+  return null;
+}
+
+function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasVoiceDuplex }: {
+  hostId: string;
+  sessionId: string;
+  tabId: string;
+  available: boolean;
+  connected: boolean;
+  state: ConnectionState;
+  machine: string;
+  epoch: number;
+  answersQuestions: boolean | null;
+  canDrive: boolean;
+  deviceScope: DeviceScope | null;
+  hasComposerExtras: boolean;
+  hasTranscriptTools: boolean;
+  hasVoiceDuplex: boolean;
+}) {
   const app = useApp();
   const words = useHostWords();
   const router = useRouter();
@@ -187,6 +718,9 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const earlierRequest = useRef<object | null>(null);
   const [sending, setSending] = useState(false);
   const [composerHeight, setComposerHeight] = useState(0);
+  const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
+  const [promotingNoteId, setPromotingNoteId] = useState<string | null>(null);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
   const [answeringPermission, setAnsweringPermission] = useConversationState<string | null>(`${stateKey}:answeringPermission`, null);
   const [permissionErrors, setPermissionErrors] = useConversationState<Record<string, string>>(`${stateKey}:permissionErrors`, {});
   // In flight as a ref too: a second tap lands before the first one's render.
@@ -304,13 +838,159 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
 
   const history = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
   const queue = useMessageQueue(sessionId, tabId, events, connected && features?.messageQueue === 1, epoch);
-  const items = useMemo(() => queue.length ? history.concat(queuedRows(queue)) : history, [history, queue]);
+  const resendQueued = useCallback(
+    (entry: PendingQueuedSend) => app.api.sendSession(tabId, entry.text, entry.inputs, entry.id),
+    [app.api, tabId],
+  );
+  const { pendingSends, recordQueued } = usePendingSends({
+    stateKey,
+    connected,
+    epoch,
+    events,
+    serverQueue: queue,
+    resend: resendQueued,
+  });
+  const items = useMemo(() => {
+    const extra = queuedRows(queue).concat(pendingSendRows(pendingSends, queue, connected));
+    return extra.length ? history.concat(extra) : history;
+  }, [history, queue, pendingSends, connected]);
+  const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
   const tabStatus = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId)?.status;
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
+
+  // PRO-631 Transcript Tools (ChatFind, Prompt Map, Side Question, Checkpoints/Reset/Fork, Media Preview).
+  const chatFind = useChatFind(events);
+  const checkpoints = useTurnCheckpoints(hasTranscriptTools ? app.api : null, sessionId, tabId, {
+    deviceScope,
+    autoLoad: connected && hasTranscriptTools,
+    onTranscriptMutated: () => { setRetry((v) => v + 1); },
+  });
+  const promptMap = usePromptMap(events, {
+    isRunning: status?.kind === "working",
+    hasPendingAsk: transcript.pendingAsks.length > 0,
+    checkpoints: checkpoints.checkpoints,
+  });
+  const sideQuestion = useSideQuestion(hasTranscriptTools ? app.api : null, sessionId, tabId, {
+    events,
+    deviceScope,
+  });
+  const mediaLoader = useMediaPreviewLoader(hasTranscriptTools ? app.api : null, sessionId);
+
+  const [promptMapOpen, setPromptMapOpen] = useState(false);
+  const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
+  const [activeCheckpoint, setActiveCheckpoint] = useState<TurnCheckpointSummary | null>(null);
+  const [resetTargetSeq, setResetTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
+  const [forkTargetSeq, setForkTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
+  const [scrollTarget, setScrollTarget] = useState<{ key: string; nonce: number } | null>(null);
+  const scrollNonceRef = useRef(0);
+
+  const promptSeqs = useMemo(() => promptMap.entries.map((e) => e.seq), [promptMap.entries]);
+  const activeHitRowKey = useMemo(
+    () => (hasTranscriptTools && chatFind.open ? findRowKeyForSearchHit(items, chatFind.activeHit, promptSeqs) : null),
+    [hasTranscriptTools, chatFind.open, chatFind.activeHit, items, promptSeqs],
+  );
+
+  useEffect(() => {
+    if (!activeHitRowKey) return;
+    setScrollTarget({ key: activeHitRowKey, nonce: ++scrollNonceRef.current });
+  }, [activeHitRowKey, chatFind.activeIndex]);
+
+  const transcriptToolsValue = useMemo(
+    () => (hasTranscriptTools
+      ? {
+        highlightQuery: chatFind.open ? chatFind.query : undefined,
+        activeHitRowKey,
+        checkpointsBySeq: checkpoints.checkpointsBySeq,
+        onOpenCheckpoint: (cp: TurnCheckpointSummary) => { checkpoints.clearError(); setActiveCheckpoint(cp); },
+        mediaLoader,
+      }
+      : null),
+    [hasTranscriptTools, chatFind.open, chatFind.query, activeHitRowKey, checkpoints.checkpointsBySeq, checkpoints.clearError, mediaLoader],
+  );
 
   const addNote = useCallback((note: ChatNote) => {
     setNotes((current) => [...current.filter((item) => item.id !== note.id), note].sort((left, right) => left.createdAt - right.createdAt));
   }, [setNotes]);
+
+  const agentLabel = harness ? providerName(harness) : "Agent";
+
+  // PRO-642: Per-message Read Aloud (TTS) controller with host synthesis + on-device fallback.
+  // Pass `app.api` on initial mount because `useReadAloud` creates its controller once; `play()` itself checks `api.hasVoiceDuplex()`.
+  const readAloudApi = useMemo(
+    () => (typeof app.api?.hasVoiceDuplex === "function" && typeof app.api?.voiceTtsSynthesize === "function" ? app.api : null),
+    [app.api],
+  );
+  const readAloud = useReadAloud({ api: readAloudApi });
+  const handleReadAloud = useCallback((itemId: string, text: string) => {
+    if (readAloud.activeMessageId === itemId && (readAloud.isPlaying || readAloud.isPaused)) {
+      void readAloud.togglePause();
+      return;
+    }
+    void readAloud.play(itemId, text);
+  }, [readAloud]);
+
+  const promoteNote = useCallback(async (note: ChatNote) => {
+    if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;
+    setPromotingNoteId(note.id);
+    setPromoteError(null);
+    try {
+      const result = await app.api.promoteNotes(sessionId, tabId, [note.id]);
+      if (!result.sent) {
+        setPromoteError(result.message);
+        return;
+      }
+      const refreshed = await app.api.listNotes(sessionId).catch(() => null);
+      if (refreshed) {
+        setNotes(refreshed);
+      } else {
+        setNotes((current) =>
+          current.map((item) =>
+            item.id === note.id
+              ? { ...item, promotedTo: [...(item.promotedTo ?? []), { tabId, seq: 0 }] }
+              : item,
+          ),
+        );
+      }
+    } catch (cause) {
+      setPromoteError(screenMessage(cause, "Could not promote note to agent."));
+    } finally {
+      setPromotingNoteId(null);
+    }
+  }, [app.api, canDrive, connected, promotingNoteId, sessionId, setNotes, tabId]);
+
+  const postDrawerNote = useCallback(async (body: string): Promise<boolean> => {
+    if (!connected || typeof app.api?.postNote !== "function") return false;
+    setPromoteError(null);
+    try {
+      const posted = await app.api.postNote(sessionId, body);
+      if (!posted.sent) {
+        setPromoteError(posted.message);
+        return false;
+      }
+      addNote(posted.note);
+      return true;
+    } catch (cause) {
+      setPromoteError(screenMessage(cause, "Could not post note."));
+      return false;
+    }
+  }, [addNote, app.api, connected, sessionId]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationItem }) =>
+      item.kind === "turn" ? (
+        <TranscriptRow row={item.row} />
+      ) : (
+        <NoteCard
+          note={item.note}
+          first={item.first}
+          canDrive={canDrive}
+          connected={connected}
+          promoting={promotingNoteId === item.note.id}
+          onPromote={() => void promoteNote(item.note)}
+        />
+      ),
+    [canDrive, connected, promoteNote, promotingNoteId],
+  );
 
   const openTab = useCallback((next: string) => {
     router.setParams({ tabId: next, hostId });
@@ -372,10 +1052,115 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
 
   // The bar is drawn in this screen, so the view starts where the screen does: no offset.
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
-  return <PromptImageContext.Provider value={imageSource}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}<TranscriptList inset={composerHeight} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderConversationItem} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
+  const latestTurnSeq = promptMap.entries.length > 0 ? promptMap.entries[promptMap.entries.length - 1].seq : null;
+
+  return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? (
+    <View testID="transcript-tools-bar" style={[styles.toolsStrip, { borderBottomColor: palette.border }]}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.toolsStripContent}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Find in chat"
+          accessibilityState={{ selected: chatFind.open }}
+          onPress={() => chatFind.setOpen(!chatFind.open)}
+          style={[styles.toolPill, { backgroundColor: chatFind.open ? palette.selected : palette.card, borderColor: chatFind.open ? palette.accent : palette.border }]}
+        >
+          <Search size={13} color={chatFind.open ? palette.accent : palette.muted} />
+          <Text style={[styles.toolPillText, { color: palette.ink }]}>Find</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open prompt map"
+          onPress={() => setPromptMapOpen(true)}
+          style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border }]}
+        >
+          <ListOrdered size={13} color={palette.muted} />
+          <Text style={[styles.toolPillText, { color: palette.ink }]}>
+            {promptMap.count > 0 ? `Turns (${promptMap.count})` : "Prompt Map"}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Ask side question"
+          onPress={() => setSideQuestionOpen(true)}
+          style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border }]}
+        >
+          <MessageCircleQuestion size={13} color={palette.accent} />
+          <Text style={[styles.toolPillText, { color: palette.ink }]}>Side Question</Text>
+        </Pressable>
+        {checkpoints.canMutate ? (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Fork conversation"
+              disabled={!connected}
+              onPress={() => setForkTargetSeq({ open: true, seq: null })}
+              style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border, opacity: connected ? 1 : 0.45 }]}
+            >
+              <GitBranch size={13} color={palette.muted} />
+              <Text style={[styles.toolPillText, { color: palette.ink }]}>Fork</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reset chat"
+              disabled={!connected}
+              onPress={() => setResetTargetSeq({ open: true, seq: latestTurnSeq })}
+              style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border, opacity: connected ? 1 : 0.45 }]}
+            >
+              <RotateCcw size={13} color={palette.muted} />
+              <Text style={[styles.toolPillText, { color: palette.ink }]}>Reset</Text>
+            </Pressable>
+          </>
+        ) : null}
+      </ScrollView>
+    </View>
+  ) : null}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
-  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><ChatComposer
+  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
+    <>
+      <PromptMapSheet
+        visible={promptMapOpen}
+        entries={promptMap.entries}
+        searchHits={chatFind.open ? chatFind.hits : []}
+        onClose={() => setPromptMapOpen(false)}
+        onSelectTurn={(entry) => {
+          setScrollTarget({ key: `prompt:${entry.seq}:0`, nonce: ++scrollNonceRef.current });
+        }}
+      />
+      <SideQuestionSheet
+        visible={sideQuestionOpen}
+        controller={sideQuestion}
+        onClose={() => setSideQuestionOpen(false)}
+      />
+      <CheckpointActionSheet
+        checkpoint={activeCheckpoint}
+        controller={checkpoints}
+        onClose={() => setActiveCheckpoint(null)}
+        onOpenReset={(seq) => setResetTargetSeq({ open: true, seq })}
+        onOpenFork={(seq) => setForkTargetSeq({ open: true, seq })}
+      />
+      <ResetChatDialog
+        visible={resetTargetSeq.open}
+        endSeq={resetTargetSeq.seq}
+        controller={checkpoints}
+        onClose={() => setResetTargetSeq({ open: false, seq: null })}
+      />
+      <ForkSheet
+        visible={forkTargetSeq.open}
+        atSeq={forkTargetSeq.seq}
+        controller={checkpoints}
+        onClose={() => setForkTargetSeq({ open: false, seq: null })}
+        onForked={(res) => {
+          void app.refreshSessions?.();
+          if (res.into === "session" && res.sessionId !== sessionId) {
+            router.push({ pathname: "/session/[sessionId]", params: { sessionId: res.sessionId, tabId: res.tabId, hostId, title: res.title } });
+          } else {
+            openTab(res.tabId);
+          }
+        }}
+      />
+    </>
+  ) : null}<ChatComposer
     hostId={hostId}
     sessionId={sessionId}
     tabId={tabId}
@@ -388,11 +1173,19 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     events={events}
     asks={transcript.pendingAsks.length}
     composerHeight={composerHeight}
+    canDrive={canDrive}
+    deviceScope={deviceScope}
+    hasComposerExtras={hasComposerExtras}
+    hasVoiceDuplex={hasVoiceDuplex}
+    agentLabel={agentLabel}
+    readAloud={readAloud}
+    activeSteps={activeSteps}
+    onQueuedSend={recordQueued}
     onHeightChange={setComposerHeight}
     onNotePosted={addNote}
     onOpenTab={openTab}
     onSendingChange={setSending}
-  /></View></KeyboardAvoidingView></PromptImageContext.Provider>;
+  /></View></KeyboardAvoidingView></TranscriptToolsContext.Provider></MediaPreviewProvider></PromptImageContext.Provider>;
 }
 
 /**
@@ -400,7 +1193,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
  * re-render `ChatPane` or `TranscriptList`. Draft writes to `AsyncStorage`
  * are debounced and flushed on unmount.
  */
-const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
+const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, activeSteps, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -413,6 +1206,14 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   events: AgentEvent[];
   asks: number;
   composerHeight: number;
+  canDrive: boolean;
+  deviceScope: DeviceScope | null;
+  hasComposerExtras: boolean;
+  hasVoiceDuplex: boolean;
+  agentLabel: string;
+  readAloud: ReturnType<typeof useReadAloud>;
+  activeSteps: { turnKey: string; steps: RunningStepItem[]; active: boolean } | null;
+  onQueuedSend(entry: PendingQueuedSend): Promise<void>;
   onHeightChange(height: number): void;
   onNotePosted(note: ChatNote): void;
   onOpenTab(tabId: string): void;
@@ -421,7 +1222,12 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const app = useApp();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const isViewer = deviceScope === "viewer";
   const [draft, setDraft] = useConversationState(`${stateKey}:draft`, "");
+  const [cursor, setCursor] = useState<number | undefined>(undefined);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [pendingVarSnippet, setPendingVarSnippet] = useState<{ snippet: HostSnippet; trigger: ComposerTrigger | null } | null>(null);
   // The id the draft was last sent under, kept until a send under it succeeds (#675).
   const [draftId, setDraftId] = useConversationState<DraftId | null>(`${stateKey}:draftId`, null);
   const [sendToAgent, setSendToAgent] = useConversationState(`${stateKey}:sendToAgent`, true);
@@ -506,6 +1312,49 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   // Speaking into the composer: what is said goes after what was already typed.
   const typedBefore = useRef("");
   const twoWayVoice = useTwoWayVoice();
+  const voicePlatform = useMemo<MobilePlatformInfo>(() => {
+    const rawOs = Platform?.OS;
+    const os: MobilePlatformInfo["os"] =
+      rawOs === "ios" || rawOs === "android" || rawOs === "web" ? rawOs : "unknown";
+    return { os, osVersion: Platform?.Version ?? 0 };
+  }, []);
+  const duplexVoiceApi = useMemo(
+    () =>
+      typeof app.api?.hasVoiceDuplex === "function"
+      && typeof app.api?.voiceStart === "function"
+      && typeof app.api?.voiceStop === "function"
+      && typeof app.api?.voiceInterrupt === "function"
+      && typeof app.api?.voiceSendAudioChunk === "function"
+      && typeof app.api?.voiceStatus === "function"
+        ? app.api
+        : null,
+    [app.api],
+  );
+  const duplexVoice = useDuplexVoiceTransport({
+    api: duplexVoiceApi,
+    sessionId,
+    tabId,
+    platform: voicePlatform,
+    onTranscript: (spoken, isFinal) => {
+      if (!isFinal || !spoken.trim()) return;
+      draftEdited.current = true;
+      setHeld(false);
+      setDraft((current) => {
+        const next = current.trim() ? `${current.trimEnd()} ${spoken.trim()}` : spoken.trim();
+        scheduleDraftSave(next);
+        return next;
+      });
+    },
+  });
+  const [voiceLevels, setVoiceLevels] = useState<number[]>(() => Array<number>(20).fill(0));
+  const [pttPressed, setPttPressed] = useState(false);
+  const [voiceErrorDismissed, setVoiceErrorDismissed] = useState(false);
+  useEffect(() => {
+    if (!duplexVoice.snapshot.active) return;
+    const level = Math.max(duplexVoice.snapshot.inputLevel, duplexVoice.snapshot.rms);
+    setVoiceLevels((prev) => [...prev.slice(1), Math.max(0, Math.min(1, level))]);
+  }, [duplexVoice.snapshot.active, duplexVoice.snapshot.inputLevel, duplexVoice.snapshot.rms]);
+
   const dictation = useDictation((said) => {
     draftEdited.current = true;
     setHeld(false);
@@ -516,15 +1365,57 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   }, {
     onVolumeLevel: (level) => {
       if (twoWayVoice.active) twoWayVoice.handleInputVolume(level);
+      if (duplexVoice.snapshot.active) duplexVoice.transport.handleInputVolume(level);
     },
   });
-  const beginDictation = async () => { typedBefore.current = draft.trimEnd(); await dictation.start(); };
+  const beginDictation = async () => {
+    if (readAloud.state !== "idle") void readAloud.stop();
+    typedBefore.current = draft.trimEnd();
+    await dictation.start();
+  };
   // Cancelled, what was said goes: the draft is what it was before.
   const cancelDictation = () => {
     dictation.cancel();
     if (twoWayVoice.active) twoWayVoice.interrupt(true);
     setDraft(typedBefore.current);
     scheduleDraftSave(typedBefore.current);
+  };
+
+  const startVoiceMode = async () => {
+    if (!hasVoiceDuplex || !canDrive || !available || !connected || isViewer) return;
+    if (readAloud.state !== "idle") void readAloud.stop();
+    if (dictation.listening) dictation.cancel();
+    setVoiceErrorDismissed(false);
+    setPttPressed(false);
+    await duplexVoice.start({
+      vadMode: duplexVoice.snapshot.vadMode,
+      bargeInEnabled: true,
+    });
+  };
+  const stopVoiceMode = async () => {
+    setPttPressed(false);
+    await duplexVoice.stop(true);
+  };
+  const toggleVoiceMode = () => {
+    if (duplexVoice.snapshot.active || duplexVoice.snapshot.starting) {
+      void stopVoiceMode();
+    } else {
+      void startVoiceMode();
+    }
+  };
+  const handleChangeVadMode = (mode: VoiceVadMode) => {
+    duplexVoice.setVadMode(mode);
+    setPttPressed(false);
+    duplexVoice.transport.setMuted(mode === "push_to_talk");
+  };
+  const handlePttPressIn = () => {
+    setPttPressed(true);
+    duplexVoice.transport.setMuted(false);
+  };
+  const handlePttPressOut = () => {
+    setPttPressed(false);
+    duplexVoice.transport.setMuted(true);
+    void duplexVoice.transport.sendPcmFrame(new Uint8Array(2), { isFinal: true });
   };
 
   /** `released`: the held message, now that the phone is connected (from this screen or from the app, if it was left). */
@@ -571,6 +1462,9 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         const inputs = attachments.map(({ mediaType, data, name }) => ({ mediaType, data, name }));
         const sent = await app.api.sendSession(tabId, text, inputs, sendId.id);
         if (!sent.sent) return showError(sent.message);
+        if (sent.queued) {
+          await onQueuedSend({ id: sendId.id, text, inputs, createdAt: Date.now() });
+        }
       } else {
         const posted = await app.api.postNote(sessionId, text, sendId.id);
         if (!posted.sent) return showError(posted.message);
@@ -683,6 +1577,110 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     }
   };
 
+  /** Take a photo directly with the camera and attach it as JPEG (PRO-630 `30.04`). */
+  const hasCameraPicker = () => {
+    try {
+      return Object.prototype.hasOwnProperty.call(ImagePicker, "launchCameraAsync") && typeof ImagePicker.launchCameraAsync === "function";
+    } catch {
+      return false;
+    }
+  };
+  const takePhoto = async () => {
+    setAttachmentError(null);
+    try {
+      if (Object.prototype.hasOwnProperty.call(ImagePicker, "requestCameraPermissionsAsync") && typeof ImagePicker.requestCameraPermissionsAsync === "function") {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          setAttachmentError("Camera permission is needed to take a photo. Allow Camera access in Settings.");
+          return;
+        }
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ["images"],
+        quality: 0.7,
+        base64: true,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      await addPicked(result.assets.map((asset, index) => ({
+        id: `camera:${asset.assetId ?? asset.uri}:${Date.now()}:${index}`,
+        uri: asset.uri,
+        name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Camera Photo ${index + 1}.jpg`,
+        mimeType: asset.base64 ? "image/jpeg" : asset.mimeType,
+        size: null,
+        base64: asset.base64,
+      })));
+    } catch {
+      setAttachmentError("Could not capture a photo. Please try again.");
+    }
+  };
+
+  // PRO-630 Rich Composer: `@` & `/` autocomplete, saved prompt snippets, and editable held queue.
+  const snippetsCtrl = usePromptSnippets(hasComposerExtras ? app.api : null, {
+    deviceScope,
+    autoLoad: hasComposerExtras && connected,
+  });
+  const autocomplete = useComposerAutocomplete(hasComposerExtras ? app.api : null, {
+    sessionId,
+    tabId,
+    harness,
+    draft,
+    cursor: cursor ?? draft.length,
+    snippets: snippetsCtrl.snippets,
+    enabled: hasComposerExtras && connected && sendToAgent && !isViewer,
+  });
+  const heldQueueCtrl = useHeldQueueController(hasComposerExtras ? app.api : null, sessionId, tabId, {
+    deviceScope,
+  });
+
+  useEffect(() => {
+    if (!hasComposerExtras || !connected) return;
+    void heldQueueCtrl.refresh();
+    const detach = app.connection.onEvent((event) => {
+      if (event.method === "session.queueChanged") void heldQueueCtrl.refresh();
+    });
+    return () => { detach(); };
+  }, [hasComposerExtras, connected, app.connection, heldQueueCtrl.refresh]);
+
+  const effectiveHeldQueue = useMemo(
+    () => (hasComposerExtras ? heldQueueCtrl.queue?.held ?? heldQueueFrom(events, null) : null),
+    [hasComposerExtras, heldQueueCtrl.queue, events],
+  );
+
+  const activeTriggerKey = autocomplete.trigger
+    ? `${autocomplete.trigger.kind}:${autocomplete.trigger.start}:${autocomplete.trigger.query}`
+    : null;
+  const showMentionPopover = Boolean(hasComposerExtras && autocomplete.trigger && activeTriggerKey !== dismissedTriggerKey);
+
+  const updateDraftValue = useCallback((next: string, nextCursor?: number) => {
+    draftEdited.current = true;
+    setDraft(next);
+    setCursor(nextCursor ?? next.length);
+    setDismissedTriggerKey(null);
+    setHeld(false);
+    setSendFailure(null);
+    scheduleDraftSave(next);
+  }, [setDraft, setHeld, scheduleDraftSave]);
+
+  const insertSnippetBody = useCallback((body: string, triggerToReplace: ComposerTrigger | null) => {
+    if (triggerToReplace) {
+      const applied = applyComposerTrigger(draft, triggerToReplace, body);
+      updateDraftValue(applied.text, applied.cursor);
+      return;
+    }
+    const separator = draft.length > 0 && !/\s$/.test(draft) ? "\n" : "";
+    const next = `${draft}${separator}${body}`;
+    updateDraftValue(next, next.length);
+  }, [draft, updateDraftValue]);
+
+  const handleSelectSnippet = useCallback((snippet: HostSnippet, triggerToReplace: ComposerTrigger | null) => {
+    setSnippetsOpen(false);
+    if (extractSnippetVariables(snippet.body).length > 0) {
+      setPendingVarSnippet({ snippet, trigger: triggerToReplace });
+    } else {
+      insertSnippetBody(snippet.body, triggerToReplace);
+    }
+  }, [insertSnippetBody]);
+
   // An image pasted into the message field becomes an attachment, as a chat app's does.
   const composerFocused = useRef(false);
   const onPastedImage = useRef<(image: PastedImage) => void>(() => undefined);
@@ -697,7 +1695,15 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   useEffect(() => addPasteImageListener((image) => { if (composerFocused.current) onPastedImage.current(image); }), []);
 
   // Once the wait is a real one, the box says a message waits for the connection.
-  const placeholder = !available ? "This conversation is no longer available" : state === "waiting" || state === "offline" ? "Message sends when connected" : harness ? `Message ${providerName(harness)}` : "Message this session";
+  const placeholder = !available
+    ? "This conversation is no longer available"
+    : isViewer
+      ? "View-only device · cannot send messages"
+      : state === "waiting" || state === "offline"
+        ? "Message sends when connected"
+        : harness
+          ? `Message ${providerName(harness)}`
+          : "Message this session";
 
   /** The image on the clipboard, as if pasted into the message field (Android, where the keyboard cannot). */
   const pasteClipboardImage = async () => {
@@ -710,24 +1716,35 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     }
   };
 
-  /** The + button: photos or files, from the system's own chooser. */
+  /** The + button: photos, camera, files, or snippets, from the system's own chooser. */
+  const canTakePhoto = canDrive && hasCameraPicker();
   const chooseAttachment = () => {
     // A note takes no attachments: offered only while there are none.
-    showChoices("Add attachment", ["Photo Library", "Choose File", ...(pasteFromMenu() ? ["Paste Image"] : []), ...(attachments.length ? [] : ["Worktree note"])], (choice) => {
+    const choices = [
+      "Photo Library",
+      ...(canTakePhoto ? ["Take Photo"] : []),
+      "Choose File",
+      ...(pasteFromMenu() ? ["Paste Image"] : []),
+      ...(hasComposerExtras ? ["Prompt Snippets"] : []),
+      ...(attachments.length ? [] : ["Worktree note"]),
+    ];
+    showChoices("Add attachment", choices, (choice) => {
       if (choice === "Photo Library") void pickPhotos();
+      else if (choice === "Take Photo") void takePhoto();
       else if (choice === "Choose File") void pickAttachments();
       else if (choice === "Paste Image") void pasteClipboardImage();
+      else if (choice === "Prompt Snippets") setSnippetsOpen(true);
       else if (choice === "Worktree note") { setSendToAgent(false); setSendFailure(null); }
     });
   };
 
   // Not connected, a message can still be sent: it is held, and goes once the phone connects.
-  // An unavailable/deleted conversation cannot accept or queue new messages.
-  const sendDisabled = !available || (!draft.trim() && !attachments.length) || sending || held;
+  // An unavailable/deleted conversation or Viewer device cannot accept or queue new messages.
+  const sendDisabled = !available || isViewer || (!draft.trim() && !attachments.length) || sending || held;
   // The model, effort and mode stay in place while not connected, dimmed (#983).
   const dimmed = connected ? undefined : styles.dimmed;
 
-  return <SessionControls sessionId={sessionId} tabId={tabId} events={events} asks={asks} connected={connected} onOpenTab={onOpenTab}>{(controls) => {
+  return <SessionControls sessionId={sessionId} tabId={tabId} events={events} asks={asks} connected={connected} deviceScope={hasComposerExtras ? deviceScope : undefined} onOpenTab={onOpenTab}>{(controls) => {
     // Send stays Send while the agent works; the turn is stopped from the status line (22.03).
     const ready = !sendDisabled;
     const action = <Pressable accessibilityRole="button" accessibilityLabel="Send" disabled={sendDisabled} hitSlop={6} onPress={() => void send()} style={[styles.send, { backgroundColor: ready ? palette.ink : palette.raised, borderColor: ready ? palette.ink : palette.border }]}><ArrowUp size={16} color={ready ? palette.page : palette.ink} strokeWidth={2.4} /></Pressable>;
@@ -737,18 +1754,113 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     return <View onLayout={({ nativeEvent }) => onHeightChange(nativeEvent.layout.height)} style={[styles.composer, styles.dock, { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 8 }]}>
       <EdgeFade edge="bottom" height={composerHeight + 32} />
       {controls?.panel}
+      {hasComposerExtras ? (
+        <HeldQueueTray
+          held={effectiveHeldQueue}
+          canEdit={heldQueueCtrl.canEdit}
+          pendingItemId={heldQueueCtrl.pendingItemId}
+          error={heldQueueCtrl.error}
+          onEdit={(itemId, text) => heldQueueCtrl.editQueued(itemId, text)}
+          onCancel={(itemId) => heldQueueCtrl.cancelQueued(itemId)}
+          onSendNow={(itemId) => heldQueueCtrl.sendQueuedNow(itemId)}
+        />
+      ) : null}
+      {showMentionPopover ? (
+        <MentionPopover
+          trigger={autocomplete.trigger}
+          files={autocomplete.files}
+          subagents={autocomplete.subagents}
+          commands={autocomplete.commands}
+          snippets={autocomplete.matchingSnippets}
+          loadingFiles={autocomplete.loadingFiles}
+          loadingCommands={autocomplete.loadingCommands}
+          error={autocomplete.error}
+          onSelectFile={(hit) => {
+            if (!autocomplete.trigger) return;
+            const applied = applyComposerTrigger(draft, autocomplete.trigger, formatFileMention(hit.path));
+            updateDraftValue(applied.text, applied.cursor);
+          }}
+          onSelectSubagent={(agent) => {
+            if (!autocomplete.trigger) return;
+            const applied = applyComposerTrigger(draft, autocomplete.trigger, formatSubagentMention(agent.name));
+            updateDraftValue(applied.text, applied.cursor);
+          }}
+          onSelectCommand={(cmd) => {
+            if (!autocomplete.trigger) return;
+            const applied = applyComposerTrigger(draft, autocomplete.trigger, formatSlashInsertion(cmd.name));
+            updateDraftValue(applied.text, applied.cursor);
+          }}
+          onSelectSnippet={(snippet) => handleSelectSnippet(snippet, autocomplete.trigger)}
+          onDismiss={() => setDismissedTriggerKey(activeTriggerKey)}
+        />
+      ) : null}
       {attachments.length ? <View style={styles.attachments}>{attachments.map((attachment) => <View key={attachment.id} style={styles.attachment}>{attachment.mediaType.startsWith("image/") ? <Image source={{ uri: attachment.uri }} accessibilityLabel={attachment.name} style={styles.attachmentImage} /> : <View accessibilityLabel={attachment.name} style={[styles.attachmentImage, styles.fileAttachment, { backgroundColor: palette.raised }]}><FileText size={22} color={palette.muted} /><Text numberOfLines={1} style={[styles.fileAttachmentName, { color: palette.muted }]}>{attachment.name}</Text></View>}<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${attachment.name}`} hitSlop={11} onPress={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))} style={styles.removeAttachment}><X size={13} color="#fff" /></Pressable></View>)}</View> : null}
-      {attachmentError ? <Text style={[styles.attachmentError, { color: palette.danger }]}>{attachmentError}</Text> : null}
-      {dictation.error ? <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, { color: palette.danger }]}>{dictation.error}</Text> : null}
+      {attachmentError ? (
+        <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.danger }]}>
+          <Text style={[styles.attachmentError, styles.flex, { color: palette.danger }]}>{attachmentError}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss attachment error" hitSlop={10} onPress={() => setAttachmentError(null)}>
+            <X size={14} color={palette.muted} />
+          </Pressable>
+        </View>
+      ) : null}
+      {dictation.error ? (
+        <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.danger }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, styles.flex, { color: palette.danger }]}>{dictation.error}</Text>
+        </View>
+      ) : null}
+      {/* Pinned collapsible tasks checklist above the composer, mirroring desktop's running steps panel. */}
+      {activeSteps ? (
+        <ComposerStepsPanel turnKey={activeSteps.turnKey} steps={activeSteps.steps} active={activeSteps.active} />
+      ) : null}
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
-      {connected ? <StatusLine state={status} onStop={controls ? controls.interrupt : undefined} onStopSession={stopSession} stopping={!!controls?.working} /> : null}
+      {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
+      {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}
+      {hasVoiceDuplex && canDrive ? (
+        <VoiceModeBar
+          snapshot={voiceErrorDismissed ? { ...duplexVoice.snapshot, lastError: null } : duplexVoice.snapshot}
+          levels={voiceLevels}
+          agentName={agentLabel}
+          pttPressed={pttPressed}
+          onStart={() => void startVoiceMode()}
+          onStop={() => void stopVoiceMode()}
+          onInterrupt={() => void duplexVoice.interrupt("user_interrupt", true)}
+          onToggleMute={() => { duplexVoice.toggleMute(); }}
+          onChangeVadMode={handleChangeVadMode}
+          onPushToTalkPressIn={handlePttPressIn}
+          onPushToTalkPressOut={handlePttPressOut}
+          onResume={() => void startVoiceMode()}
+          onDismissError={() => setVoiceErrorDismissed(true)}
+        />
+      ) : null}
+      {/* PRO-642: Per-message Read Aloud (TTS) playback bar. */}
+      {readAloud.state !== "idle" ? (
+        <ReadingAloudBar
+          snapshot={readAloud.snapshot}
+          speakerLabel={agentLabel}
+          onTogglePause={() => void readAloud.togglePause()}
+          onStop={() => void readAloud.stop()}
+          onChangeRate={readAloud.setRate}
+        />
+      ) : null}
       {/* A held message is still to go, so the line says so until it does (#983); nothing else about a send is kept. */}
-      {available && held && !sendFailure ? <View style={styles.feedbackLine}><Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.muted }]}>Sends when connected.</Text></View> : null}
-      {sendFailure ? <View style={styles.feedbackLine}><Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.danger }]}>{sendFailure.message}</Text>{sendFailure.resend ? <Button label="Resend" kind="secondary" disabled={sendDisabled} onPress={() => void send()} style={styles.resend} /> : null}</View> : null}
+      {available && held && !sendFailure ? (
+        <View style={[styles.feedbackCard, styles.feedbackLine, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.muted }]}>Sends when connected.</Text>
+        </View>
+      ) : null}
+      {sendFailure ? (
+        <View style={[styles.feedbackCard, styles.feedbackLine, { backgroundColor: palette.card, borderColor: palette.danger }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.danger }]}>{sendFailure.message}</Text>
+          {sendFailure.resend ? <Button label="Resend" kind="secondary" disabled={sendDisabled} onPress={() => void send()} style={styles.resend} /> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss send error" hitSlop={10} onPress={() => setSendFailure(null)}>
+            <X size={14} color={palette.muted} />
+          </Pressable>
+        </View>
+      ) : null}
       {/* As 22.01 and 22.03 draw it: the message on top, and beneath it what to send it with. */}
       <Glass style={styles.inputGlass}>
         {!sendToAgent ? <View style={styles.noteBanner}><StickyNote size={14} color={palette.warning} /><Text style={[styles.noteBannerText, { color: palette.muted }]}>Worktree note · not sent to the agent</Text><Pressable accessibilityRole="button" accessibilityLabel="Send to agent" hitSlop={14} onPress={() => { setSendToAgent(true); setSendFailure(null); }}><X size={15} color={palette.muted} /></Pressable></View> : null}
-        <TextInput value={draft} editable={available && !sending} autoFocus={false} onFocus={() => { composerFocused.current = true; }} onBlur={() => { composerFocused.current = false; }} onChangeText={(value) => { draftEdited.current = true; setDraft(value); setHeld(false); setSendFailure(null); scheduleDraftSave(value); }} multiline placeholder={dictation.listening ? "Listening…" : placeholder} placeholderTextColor={palette.faint} style={[styles.composeInput, { color: palette.ink }]} />
+        <TextInput value={draft} editable={available && !sending && !isViewer} autoFocus={false} onFocus={() => { composerFocused.current = true; }} onBlur={() => { composerFocused.current = false; }} onSelectionChange={({ nativeEvent }) => setCursor(nativeEvent.selection.end)} onChangeText={(value) => { draftEdited.current = true; setDraft(value); setCursor(value.length); setDismissedTriggerKey(null); setHeld(false); setSendFailure(null); scheduleDraftSave(value); }} multiline placeholder={dictation.listening ? "Listening…" : placeholder} placeholderTextColor={palette.faint} style={[styles.composeInput, { color: palette.ink }]} />
         {dictation.listening ? <View style={styles.toolbar}>
           {/* Listening, as the best chat apps show it: cancel, the voice as it is heard, stop and keep, or send. */}
           <IconButton label="Cancel dictation" icon={<X size={20} color={palette.ink} strokeWidth={2.2} />} onPress={cancelDictation} />
@@ -756,7 +1868,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           <IconButton label="Stop dictation" icon={<Square size={14} color={palette.ink} fill={palette.ink} />} onPress={dictation.stop} />
           {action}
         </View> : <View style={styles.toolbar}>
-          {sendToAgent ? <IconButton label="Add attachment" icon={<Plus size={20} color={palette.ink} strokeWidth={2} />} disabled={!available || sending} onPress={chooseAttachment} /> : null}
+          {sendToAgent ? <IconButton label="Add attachment" icon={<Plus size={20} color={palette.ink} strokeWidth={2} />} disabled={!available || sending || isViewer} onPress={chooseAttachment} /> : null}
+          {hasComposerExtras && sendToAgent ? <IconButton label="Prompt snippets" icon={<Bookmark size={18} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => setSnippetsOpen(true)} /> : null}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={[styles.flex, styles.chipStrip]} contentContainerStyle={styles.chips}>
             {controls ? <>
               {/* The model and its effort in one line, the model bold; each opens its own picker. */}
@@ -764,16 +1877,76 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
                 <Pressable accessibilityRole="button" accessibilityLabel={controls.settings.model.label} disabled={controls.settings.model.disabled} hitSlop={CHIP_SLOP.model} onPress={controls.settings.model.open}><Text numberOfLines={1} style={[styles.modelText, { color: palette.ink }]}>{controls.settings.model.label}</Text></Pressable>
                 {controls.settings.effort ? <Pressable accessibilityRole="button" accessibilityLabel={controls.settings.effort.label} disabled={controls.settings.effort.disabled} hitSlop={CHIP_SLOP.effort} onPress={controls.settings.effort.open}><Text numberOfLines={1} style={[styles.effortText, { color: palette.muted }]}>{controls.settings.effort.label}</Text></Pressable> : null}
               </View>
+              {controls.settings.fastMode ? (
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityLabel={controls.settings.fastMode.enabled ? "Fast mode on" : "Fast mode off"}
+                  accessibilityState={{ checked: controls.settings.fastMode.enabled, disabled: controls.settings.fastMode.disabled }}
+                  disabled={controls.settings.fastMode.disabled}
+                  hitSlop={8}
+                  onPress={controls.settings.fastMode.toggle}
+                  style={[styles.fastChip, dimmed, { borderColor: controls.settings.fastMode.enabled ? palette.accent : palette.border, backgroundColor: controls.settings.fastMode.enabled ? `${palette.accent}20` : "transparent" }]}
+                >
+                  <Zap size={12} color={controls.settings.fastMode.enabled ? palette.accent : palette.muted} />
+                  <Text style={[styles.fastChipText, { color: controls.settings.fastMode.enabled ? palette.accent : palette.muted }]}>Fast</Text>
+                </Pressable>
+              ) : null}
               {/* The permission mode as a mark alone, named for assistive technology; Bypass by its own shape, not a colour. */}
               <Pressable accessibilityRole="button" accessibilityLabel={`Permission mode: ${controls.settings.mode.label}`} disabled={controls.settings.mode.disabled} hitSlop={CHIP_SLOP.mode} onPress={controls.settings.mode.open} style={dimmed}>
                 {controls.settings.mode.bypass ? <ShieldAlert size={18} color={palette.muted} /> : <Shield size={18} color={palette.muted} />}
               </Pressable>
             </> : null}
           </ScrollView>
-          {dictation.available ? <IconButton label="Dictate" icon={<Mic size={20} color={palette.muted} />} disabled={!available || sending} onPress={() => void beginDictation()} /> : null}
+          {dictation.available ? <IconButton label="Dictate" icon={<Mic size={20} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => void beginDictation()} /> : null}
+          {hasVoiceDuplex && canDrive ? (
+            <Pressable
+              testID="composer-voice-mode-button"
+              accessibilityRole="button"
+              accessibilityLabel={duplexVoice.snapshot.active ? "Voice Mode active" : "Start Voice Mode"}
+              accessibilityState={{ selected: duplexVoice.snapshot.active, disabled: !available || !connected || sending || isViewer }}
+              disabled={!available || !connected || sending || isViewer}
+              hitSlop={6}
+              onPress={toggleVoiceMode}
+              style={[
+                duplexVoice.snapshot.active ? styles.voiceLivePill : styles.voiceToggleBtn,
+                {
+                  backgroundColor: duplexVoice.snapshot.active ? palette.accent : palette.raised,
+                  borderColor: duplexVoice.snapshot.active ? palette.accent : palette.border,
+                  opacity: !available || !connected || sending || isViewer ? 0.4 : 1,
+                },
+              ]}
+            >
+              <AudioLines size={duplexVoice.snapshot.active ? 15 : 17} color={duplexVoice.snapshot.active ? palette.accentInk : palette.ink} />
+              {duplexVoice.snapshot.active ? (
+                <Text style={[styles.voiceLiveText, { color: palette.accentInk }]}>Live</Text>
+              ) : null}
+            </Pressable>
+          ) : null}
           {action}
         </View>}
       </Glass>
+      {hasComposerExtras ? (
+        <>
+          <SnippetPickerSheet
+            visible={snippetsOpen}
+            snippets={snippetsCtrl.snippets}
+            canEdit={snippetsCtrl.canEdit}
+            loading={snippetsCtrl.loading}
+            busy={snippetsCtrl.busy}
+            error={snippetsCtrl.error}
+            currentDraft={draft}
+            onClose={() => setSnippetsOpen(false)}
+            onSelect={(snippet) => handleSelectSnippet(snippet, null)}
+            onSave={(input) => snippetsCtrl.save(input)}
+            onDelete={(id) => snippetsCtrl.remove(id)}
+          />
+          <SnippetVariablesSheet
+            snippet={pendingVarSnippet?.snippet ?? null}
+            onClose={() => setPendingVarSnippet(null)}
+            onInsert={(interpolated) => insertSnippetBody(interpolated, pendingVarSnippet?.trigger ?? null)}
+          />
+        </>
+      ) : null}
     </View>;
   }}</SessionControls>;
 });
@@ -805,9 +1978,55 @@ function base64Size(value: string): number {
   return Math.max(0, Math.floor(value.length * 3 / 4) - padding);
 }
 
-const NoteCard = memo(function NoteCard({ note, first }: { note: ChatNote; first: boolean }) {
+const NoteCard = memo(function NoteCard({
+  note,
+  first,
+  canDrive = false,
+  connected = false,
+  promoting = false,
+  onPromote,
+}: {
+  note: ChatNote;
+  first: boolean;
+  canDrive?: boolean;
+  connected?: boolean;
+  promoting?: boolean;
+  onPromote?(): void;
+}) {
   const { palette } = useTheme();
-  return <Card style={styles.note}>{first ? <Text style={[styles.noteAuthor, { color: palette.accent }]}>{note.author.displayName ?? "Participant"} · note</Text> : null}<LinkedText style={[styles.body, { color: palette.ink }]}>{note.body}</LinkedText></Card>;
+  return (
+    <Card style={styles.note}>
+      {first ? (
+        <View style={styles.noteHeaderRow}>
+          <Text style={[styles.noteAuthor, { color: palette.accent }]}>
+            {note.author.displayName ?? "Participant"} · note
+          </Text>
+          {canDrive && onPromote ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Promote to agent"
+              disabled={!connected || promoting}
+              onPress={onPromote}
+              style={[
+                styles.notePromoteButton,
+                {
+                  backgroundColor: palette.raised,
+                  borderColor: palette.border,
+                  opacity: !connected || promoting ? 0.5 : 1,
+                },
+              ]}
+            >
+              <ArrowUpRight size={13} color={palette.accent} />
+              <Text style={[styles.notePromoteText, { color: palette.ink }]}>
+                {promoting ? "Promoting…" : "Promote to agent"}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      <LinkedText style={[styles.body, { color: palette.ink }]}>{note.body}</LinkedText>
+    </Card>
+  );
 });
 
 /** How much of the retained output is replayed at a time, so the history in it is seen as it scrolls by. */
@@ -830,7 +2049,29 @@ const TERMINAL_KEYS: { key: TerminalKey; label: string; name: string }[] = [
  * view goes away. Opening it starts the tab's agent in its terminal, and moves
  * a native Codex tab to Codex's own terminal for good, as the desktop does.
  */
-function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: string; sessionId: string; tabId: string; connected: boolean; state: ConnectionState }) {
+function TerminalPane({
+  hostId,
+  sessionId,
+  tabId,
+  connected,
+  state,
+  isStandaloneShell = false,
+  shellTab = null,
+  hasShellTerminals = false,
+  deviceScope = null,
+  onResizePty,
+}: {
+  hostId: string;
+  sessionId: string;
+  tabId: string;
+  connected: boolean;
+  state: ConnectionState;
+  isStandaloneShell?: boolean;
+  shellTab?: ShellTerminalTab | null;
+  hasShellTerminals?: boolean;
+  deviceScope?: DeviceScope | null;
+  onResizePty?(cols: number, rows: number, options?: { allowSharedResize?: boolean }): Promise<void>;
+}) {
   const app = useApp();
   const words = useHostWords();
   const endedText = `${words.The} ended the terminal view.`;
@@ -841,21 +2082,61 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   const [rows, setRows] = useState<ScreenRow[]>([]);
   const insets = useSafeAreaInsets();
   const keyboardShown = useKeyboardShown();
-  const [opening, setOpening] = useState(true);
+  const [opening, setOpening] = useState(!isStandaloneShell);
   const [problem, setProblem] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [control, setControl] = useState(false);
+  const [alt, setAlt] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const screen = useRef<TerminalScreen | null>(null);
-  const request = useMemo(() => ({ api: app.api, connection: app.connection, connected, sessionId, tabId, attempt }), [app.api, app.connection, connected, sessionId, tabId, attempt]);
+  const [nativeFailed, setNativeFailed] = useState(false);
+  const [allowSharedResize, setAllowSharedResize] = useState(false);
+  const [hostSize, setHostSize] = useState<TerminalSize | null>(() => (shellTab ? { cols: shellTab.cols, rows: shellTab.rows } : null));
+  const isViewer = deviceScope === "viewer";
+  const canDrive = deviceScope === "driver";
+  const showWidthBar = hasShellTerminals || isStandaloneShell;
+  const canResize = canResizeTerminalTab({
+    isStandaloneShell,
+    supported: hasShellTerminals,
+    canDrive,
+    allowSharedResize,
+  });
+  const viewportResize = useTerminalViewportResize({
+    initialMode: isStandaloneShell ? "fit-phone" : "desktop-width",
+    glyph: { fontSize: 11 },
+    hostSize,
+    canResize: Boolean(canResize && connected && !opening && !problem && onResizePty),
+    onResize: async (size) => {
+      if (!onResizePty) return;
+      await onResizePty(size.cols, size.rows, { allowSharedResize: !isStandaloneShell && allowSharedResize });
+    },
+  });
+  const NativeSurface = useMemo(() => (nativeFailed ? null : resolveNativeTerminalSurface()), [nativeFailed]);
+  const nativeSurfaceRef = useRef(NativeSurface);
+  nativeSurfaceRef.current = NativeSurface;
+  const nativeViewRef = useRef<TxTerminalViewHandle | null>(null);
+  const screen = useRef<TerminalRuntimeSession | null>(null);
+  const historyRef = useRef<ScreenHistory>(new ScreenHistory());
+  const request = useMemo(() => ({ api: app.api, connection: app.connection, connected, sessionId, tabId, attempt, isStandaloneShell, isViewer }), [app.api, app.connection, connected, sessionId, tabId, attempt, isStandaloneShell, isViewer]);
   const [previousRequest, setPreviousRequest] = useState(request);
   if (previousRequest !== request) {
     setPreviousRequest(request);
     if (connected) {
-      setOpening(true);
+      setOpening(!isStandaloneShell && !isViewer);
       setProblem(null);
     }
   }
+
+  useEffect(() => {
+    if (shellTab) {
+      setHostSize({ cols: shellTab.cols, rows: shellTab.rows });
+    }
+  }, [shellTab?.cols, shellTab?.rows]);
+
+  useEffect(() => {
+    if (NativeSurface || !screen.current) return;
+    const current = screen.current;
+    setRows([...historyRef.current.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]);
+  }, [NativeSurface]);
 
   useEffect(() => {
     if (!connected) return;
@@ -865,47 +2146,87 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     // Output is parsed in order, and drawn at most every 50 ms however fast it comes.
     let parsed = Promise.resolve();
     // A program that redraws its screen in place (Claude Code) leaves the terminal no history: the phone keeps it.
-    let history = new ScreenHistory();
-    const draw = () => { if (!frame) frame = setTimeout(() => { frame = null; const current = screen.current; if (active && current) setRows([...history.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]); }, 50); };
+    historyRef.current = new ScreenHistory();
+    const draw = () => {
+      if (!frame) frame = setTimeout(() => {
+        frame = null;
+        const current = screen.current;
+        if (active && current && (!nativeSurfaceRef.current || current.backend !== "libghostty-vt")) {
+          setRows([...historyRef.current.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]);
+        }
+      }, 50);
+    };
     /** Output parsed, then the screen looked at, so what moved off its top is kept. */
     // Only a normal screen with no history of its own: a terminal's own scrollback, or a full-screen program's moves, are not kept twice.
-    const feed = (text: string) => apply(async (current) => { await current.write(text); if (!current.hasHistory() && !current.modes().alternate) history.observe(current.viewport()); });
-    const apply = (step: (current: TerminalScreen) => void | Promise<void>) => {
+    const feed = (text: string, reset = false) => apply(async (current) => {
+      await current.writeOutput(text, reset);
+      if (!current.hasHistory() && !current.modes().alternate) historyRef.current.observe(current.viewport());
+    });
+    const apply = (step: (current: TerminalRuntimeSession) => void | Promise<void>) => {
       parsed = parsed.then(async () => { if (active && screen.current) await step(screen.current); }).then(draw, draw);
     };
     const ended = app.connection.onEvent((message) => {
       if (active && message.method === "terminal.closed") setProblem((message.params as { message?: string } | null)?.message ?? endedText);
     });
-    void app.api.openTerminal(sessionId, tabId).then((opened) => {
-      if (!active) return;
-      setOpening(false);
-      if (!opened.opened) { setProblem(opened.message); return; }
+    const attachSubscription = () => {
       unsubscribe = app.api.subscribeTerminal(sessionId, tabId, (packet) => {
         if (!active) return;
         if (packet.type === "error") setProblem(packet.message ?? endedText);
         else if (packet.type === "scrollback") {
           // A new subscription (also after a reconnect) starts from the retained output.
           screen.current?.dispose();
-          screen.current = new TerminalScreen(packet.cols ?? 80, packet.rows ?? 24);
-          history = new ScreenHistory();
+          const cols = packet.cols ?? shellTab?.cols ?? 80;
+          const rowsCount = packet.rows ?? shellTab?.rows ?? 24;
+          setHostSize({ cols, rows: rowsCount });
+          const mountedNativeView = nativeSurfaceRef.current ? nativeViewRef.current : null;
+          screen.current = createTerminalRuntimeSession({
+            cols,
+            rows: rowsCount,
+            nativeModule: mountedNativeView ? getActiveNativeTerminalModule() : null,
+            nativeView: mountedNativeView,
+            onNativeError: () => { if (active) setNativeFailed(true); },
+          });
+          historyRef.current = new ScreenHistory();
           setProblem(null);
           // The retained output, a piece at a time, so the history it held is kept as it is replayed.
           const retained = packet.serialized ?? "";
-          for (let at = 0; at < retained.length; at += REPLAY_PIECE) feed(retained.slice(at, at + REPLAY_PIECE));
-        } else if (packet.type === "resized" && packet.cols && packet.rows) apply((current) => current.resize(packet.cols!, packet.rows!));
-        else if (packet.type === "data" && packet.chunk) feed(packet.chunk);
+          if (retained.length === 0) {
+            feed("", true);
+          } else {
+            for (let at = 0; at < retained.length; at += REPLAY_PIECE) {
+              feed(retained.slice(at, at + REPLAY_PIECE), at === 0);
+            }
+          }
+        } else if (packet.type === "resized" && packet.cols && packet.rows) {
+          setHostSize({ cols: packet.cols, rows: packet.rows });
+          apply((current) => current.resize(packet.cols!, packet.rows!));
+        } else if (packet.type === "data" && packet.chunk) feed(packet.chunk);
       });
-    // The connection's own failure is the connection state's to say; the Mac's refusal is said as it is.
-    }, (cause: unknown) => { if (active) { setOpening(false); setProblem(isTransportError(cause) ? null : screenMessage(cause, endedText)); } });
-    return () => { active = false; if (frame) clearTimeout(frame); ended(); unsubscribe(); screen.current?.dispose(); screen.current = null; };
-  }, [app.api, app.connection, connected, sessionId, tabId, attempt]);
+    };
 
-  useEffect(() => () => { void app.api.releaseInput(sessionId, tabId); }, [app.api, sessionId, tabId]);
+    // Standalone shell PTYs are already spawned; Viewer devices subscribe read-only without calling `terminal.open` (driver-only).
+    if (isStandaloneShell || isViewer) {
+      setOpening(false);
+      attachSubscription();
+    } else {
+      void app.api.openTerminal(sessionId, tabId).then((opened) => {
+        if (!active) return;
+        setOpening(false);
+        if (!opened.opened) { setProblem(opened.message); return; }
+        attachSubscription();
+      // The connection's own failure is the connection state's to say; the Mac's refusal is said as it is.
+      }, (cause: unknown) => { if (active) { setOpening(false); setProblem(isTransportError(cause) ? null : screenMessage(cause, endedText)); } });
+    }
+    return () => { active = false; if (frame) clearTimeout(frame); ended(); unsubscribe(); screen.current?.dispose(); screen.current = null; };
+  }, [app.api, app.connection, connected, sessionId, tabId, attempt, isStandaloneShell, isViewer]);
+
+  useEffect(() => () => { if (!isViewer) void app.api.releaseInput(sessionId, tabId); }, [app.api, sessionId, tabId, isViewer]);
 
   const modes = () => screen.current?.modes() ?? { bracketedPaste: false, applicationCursorKeys: false, mouse: false, alternate: false };
   const live = connected && !opening && !problem;
+  const interactive = live && !isViewer && (!isStandaloneShell || shellTab?.running !== false);
   const write = async (text: string) => {
-    if (!live || !text) return false;
+    if (!interactive || !text) return false;
     try {
       const result = await app.api.queueInput(sessionId, tabId, text);
       setRefusal(result.accepted ? null : result.message);
@@ -915,57 +2236,123 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
       return false;
     }
   };
-  /** What was typed in direct mode: a character, or with Ctrl held its control code. */
+  /** What was typed in direct mode: a character, or with sticky Ctrl/Alt held its encoded sequence. */
   const typed = (text: string) => {
-    if (control && text.length === 1) {
-      setControl(false);
-      const code = controlSequence(text);
-      if (code) return void write(code);
+    if (!interactive) return;
+    const encoded = encodeTerminalTypedInput(text, { ctrl: control, alt });
+    if (encoded.consumedModifiers) {
+      if (control) setControl(false);
+      if (alt) setAlt(false);
     }
-    void write(text);
+    void write(encoded.data);
+  };
+  const pressKey = (id: TerminalKey) => {
+    if (!interactive) return;
+    const encoded = encodeTerminalKeyInput(id, modes(), { ctrl: control, alt });
+    if (control) setControl(false);
+    if (alt) setAlt(false);
+    void write(encoded);
   };
 
   const offline = connectionWords(state === "connected" ? "connecting" : state, words) ?? "Connecting…";
-  const status = !connected ? offline : opening ? "Opening…" : problem ? "Unavailable" : refusal ? "Refused" : "Live";
-  const statusDetail = !connected ? `${offline} · what you type is kept` : opening ? "Opening the terminal…" : problem ? "The terminal isn't available" : refusal ? "Input refused" : `Live · typing here pauses typing on ${words.the}`;
+  const status = !connected ? offline : opening ? "Opening…" : problem ? "Unavailable" : isViewer ? "Read-only" : refusal ? "Refused" : (isStandaloneShell && shellTab && !shellTab.running) ? `Exited${typeof shellTab.exitCode === "number" ? ` (${shellTab.exitCode})` : ""}` : "Live";
+  const statusDetail = !connected ? `${offline} · what you type is kept` : opening ? "Opening the terminal…" : problem ? "The terminal isn't available" : isViewer ? "View-only terminal" : refusal ? "Input refused" : `Live · typing here pauses typing on ${words.the}`;
   // Enter is the key most pressed: the big button at the thumb. Writing first, it sends the text and then Enter.
   const enter = () => {
-    if (mode === "buffered" && input) return void write(pasteSequence(input, modes()) + keySequence("enter", modes())).then((accepted) => { if (accepted) setInput(""); });
+    if (!interactive) return;
+    if (mode === "buffered" && input) return void write(encodeTerminalBufferedInput(input, modes()) + keySequence("enter", modes())).then((accepted) => { if (accepted) setInput(""); });
     void write(keySequence("enter", modes()));
   };
   const sendsText = mode === "buffered" && input.length > 0;
   const reversedRows = useMemo(() => [...rows].reverse(), [rows]);
   return <KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}>
+    {showWidthBar ? (
+      <TerminalWidthBar
+        mode={viewportResize.mode}
+        onModeChange={viewportResize.setMode}
+        size={viewportResize.appliedSize ?? viewportResize.targetSize ?? hostSize}
+        resizing={viewportResize.resizing}
+        canDrive={canDrive}
+        canResize={canResize}
+        isStandaloneShell={isStandaloneShell}
+        allowSharedResize={allowSharedResize}
+        onToggleAllowSharedResize={() => setAllowSharedResize((prev) => !prev)}
+        error={viewportResize.error}
+      />
+    ) : null}
     {/* The agent's screen, edge to edge on the terminal's own black, with how the link is doing in a corner. */}
-    <View style={[styles.flex, { backgroundColor: palette.terminal }]}>
-      {/* The screen and its history, scrolled as any list; a line wider than the screen wraps onto the next. */}
-      <FlatList inverted data={reversedRows} keyExtractor={keyOfTerminalRow} renderItem={renderTerminalRow} contentContainerStyle={styles.terminalOutput} />
+    <View
+      onLayout={({ nativeEvent }) => {
+        if (showWidthBar) {
+          viewportResize.setViewport({
+            width: nativeEvent.layout.width,
+            height: nativeEvent.layout.height,
+            paddingX: 22,
+            paddingY: 26,
+          });
+        }
+      }}
+      style={[styles.flex, { backgroundColor: palette.terminal }]}
+    >
+      {/* Native libghostty-vt surface when linked; falls back to headless xterm + FlatList otherwise. */}
+      {NativeSurface ? (
+        <NativeSurface
+          ref={nativeViewRef}
+          terminalKey={stateKey}
+          fontSize={11}
+          fontFamily={Platform.select({ ios: "Menlo", default: "monospace" })}
+          readOnly={!interactive}
+          autoFocus={false}
+          backgroundColor={palette.terminal}
+          foregroundColor={TERMINAL_FOREGROUND}
+          onInput={({ nativeEvent }) => {
+            const data = nativeEvent?.data;
+            if (!data || !interactive) return;
+            if (mode === "direct") typed(data);
+            else setInput((current) => current + data);
+          }}
+          onPaste={({ nativeEvent }) => {
+            const text = nativeEvent?.text;
+            if (!text || !interactive) return;
+            if (mode === "direct") void write(encodeTerminalBufferedInput(text, modes()));
+            else setInput((current) => current + text);
+          }}
+          style={styles.flex}
+        />
+      ) : (
+        <FlatList inverted data={reversedRows} keyExtractor={keyOfTerminalRow} renderItem={renderTerminalRow} contentContainerStyle={styles.terminalOutput} />
+      )}
       <View accessibilityLabel={statusDetail} style={[styles.terminalStatus, { backgroundColor: `${palette.page}cc`, borderColor: palette.border }]}>
-        <StatusDot color={live && !refusal ? palette.success : palette.warning} />
+        <StatusDot color={interactive && !refusal ? palette.success : palette.warning} />
         <Text style={[styles.terminalStatusText, { color: palette.muted }]}>{status}</Text>
       </View>
       {problem ? <Card style={[styles.notice, styles.terminalProblem]}><Text style={[styles.noticeTitle, { color: palette.ink }]}>The terminal isn&apos;t available</Text><Text style={[styles.noticeDetail, { color: palette.muted }]}>{problem}</Text><Button label="Try again" kind="secondary" disabled={!connected} onPress={() => setAttempt((n) => n + 1)} style={styles.resend} /></Card> : null}
     </View>
     {refusal ? <Text style={[styles.terminalRefusal, { color: palette.danger }]}>{refusal}</Text> : null}
-    {/* The keys a phone keyboard lacks, and the symbols a shell wants most, a thumb's reach above the keyboard. */}
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.terminalKeysBar} contentContainerStyle={styles.terminalKeys}>
-      <KeyCap label="ctrl" name="Control" live={live} selected={control} onPress={() => setControl((held) => !held)} />
-      {TERMINAL_KEYS.filter(({ key: id }) => id !== "enter").map(({ key: id, label, name }) => <KeyCap key={name} label={label} name={name} live={live} onPress={() => void write(keySequence(id, modes()))} />)}
-      {TERMINAL_SYMBOLS.map((symbol) => <KeyCap key={symbol} label={symbol} name={`Type ${symbol}`} live={live} onPress={() => typed(symbol)} />)}
-    </ScrollView>
-    {/* Clear of the home indicator, until the keyboard covers it. */}
-    <View style={[styles.terminalInputBar, { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 8 }]}>
-      <Glass style={styles.terminalInputGlass}>
-        <TextInput value={input} onChangeText={(value) => { if (mode === "direct" && live) { const addition = value.startsWith(input) ? value.slice(input.length) : value; setInput(""); typed(addition); } else setInput(value); }} onKeyPress={({ nativeEvent }) => { if (mode === "direct" && live && nativeEvent.key === "Backspace" && input.length === 0) void write(keySequence("backspace", modes())); }} onSubmitEditing={() => { if (mode === "direct") void write(keySequence("enter", modes())); }} multiline={mode === "buffered"} autoCapitalize="none" autoCorrect={false} spellCheck={false} smartInsertDelete={false} autoComplete="off" placeholder={mode === "direct" ? "Type to the terminal" : "Write, then send"} placeholderTextColor={palette.faint} style={[styles.terminalInput, { color: palette.ink }]} />
-        {/* Typing straight in, or writing first and sending it whole: one tap between them. */}
-        <Pressable accessibilityRole="button" accessibilityLabel={mode === "direct" ? "Buffered" : "Direct"} accessibilityHint={mode === "direct" ? "Write first, then send it whole" : "Type straight into the terminal"} hitSlop={6} onPress={() => setMode(mode === "direct" ? "buffered" : "direct")} style={[styles.terminalMode, { backgroundColor: mode === "buffered" ? palette.selected : "transparent" }]}>
-          {mode === "direct" ? <KeyboardIcon size={19} color={palette.muted} /> : <TextCursorInput size={19} color={palette.ink} />}
-        </Pressable>
-      </Glass>
-      <Pressable accessibilityRole="button" accessibilityLabel={sendsText ? "Send terminal input" : "Enter"} disabled={!live} onPress={enter} style={({ pressed }) => [styles.terminalEnter, { backgroundColor: palette.ink, opacity: !live ? 0.35 : pressed ? 0.8 : 1 }]}>
-        {sendsText ? <ArrowUp size={22} color={palette.page} strokeWidth={2.6} /> : <CornerDownLeft size={22} color={palette.page} strokeWidth={2.4} />}
-      </Pressable>
-    </View>
+    {!isViewer ? (
+      <>
+        {/* The keys a phone keyboard lacks, and the symbols a shell wants most, a thumb's reach above the keyboard. */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.terminalKeysBar} contentContainerStyle={styles.terminalKeys}>
+          <KeyCap label="ctrl" name="Control" live={interactive} selected={control} onPress={() => setControl((held) => !held)} />
+          <KeyCap label="alt" name="Alt" live={interactive} selected={alt} onPress={() => setAlt((held) => !held)} />
+          {TERMINAL_KEYS.filter(({ key: id }) => id !== "enter").map(({ key: id, label, name }) => <KeyCap key={name} label={label} name={name} live={interactive} onPress={() => pressKey(id)} />)}
+          {TERMINAL_SYMBOLS.map((symbol) => <KeyCap key={symbol} label={symbol} name={`Type ${symbol}`} live={interactive} onPress={() => typed(symbol)} />)}
+        </ScrollView>
+        {/* Clear of the home indicator, until the keyboard covers it. */}
+        <View style={[styles.terminalInputBar, { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 8 }]}>
+          <Glass style={styles.terminalInputGlass}>
+            <TextInput value={input} editable={interactive} onChangeText={(value) => { if (mode === "direct" && interactive) { const addition = value.startsWith(input) ? value.slice(input.length) : value; setInput(""); typed(addition); } else setInput(value); }} onKeyPress={({ nativeEvent }) => { if (mode === "direct" && interactive && nativeEvent.key === "Backspace" && input.length === 0) void write(keySequence("backspace", modes())); }} onSubmitEditing={() => { if (mode === "direct") void write(keySequence("enter", modes())); }} multiline={mode === "buffered"} autoCapitalize="none" autoCorrect={false} spellCheck={false} smartInsertDelete={false} autoComplete="off" placeholder={mode === "direct" ? "Type to the terminal" : "Write, then send"} placeholderTextColor={palette.faint} style={[styles.terminalInput, { color: palette.ink }]} />
+            {/* Typing straight in, or writing first and sending it whole: one tap between them. */}
+            <Pressable accessibilityRole="button" accessibilityLabel={mode === "direct" ? "Buffered" : "Direct"} accessibilityHint={mode === "direct" ? "Write first, then send it whole" : "Type straight into the terminal"} hitSlop={6} onPress={() => setMode(mode === "direct" ? "buffered" : "direct")} style={[styles.terminalMode, { backgroundColor: mode === "buffered" ? palette.selected : "transparent" }]}>
+              {mode === "direct" ? <KeyboardIcon size={19} color={palette.muted} /> : <TextCursorInput size={19} color={palette.ink} />}
+            </Pressable>
+          </Glass>
+          <Pressable accessibilityRole="button" accessibilityLabel={sendsText ? "Send terminal input" : "Enter"} disabled={!interactive} onPress={enter} style={({ pressed }) => [styles.terminalEnter, { backgroundColor: palette.ink, opacity: !interactive ? 0.35 : pressed ? 0.8 : 1 }]}>
+            {sendsText ? <ArrowUp size={22} color={palette.page} strokeWidth={2.6} /> : <CornerDownLeft size={22} color={palette.page} strokeWidth={2.4} />}
+          </Pressable>
+        </View>
+      </>
+    ) : null}
   </KeyboardAvoidingView>;
 }
 
@@ -998,7 +2385,20 @@ const styles = StyleSheet.create({
   tool: { minHeight: 38, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 11, paddingVertical: 8 },
   toolText: { flex: 1, fontSize: 13 },
   note: { padding: 13, gap: 6 },
+  noteHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   noteAuthor: { fontSize: 12, fontWeight: "700" },
+  notePromoteButton: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
+  notePromoteText: { fontSize: 12, fontWeight: "600" },
+  notesStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+  notesPill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  notesPillText: { fontSize: 12, fontWeight: "600" },
+  notesInlineError: { flex: 1, fontSize: 12 },
+  toolsStrip: { borderBottomWidth: StyleSheet.hairlineWidth },
+  toolsStripContent: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 12, paddingVertical: 7 },
+  toolPill: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  toolPillText: { fontSize: 12, fontWeight: "600" },
+  fastChip: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 2 },
+  fastChipText: { fontSize: 12, fontWeight: "600" },
   permission: { padding: 15, gap: 7, marginTop: 10 },
   permissionLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
   permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
@@ -1019,8 +2419,9 @@ const styles = StyleSheet.create({
   // 6 pt above and below the 32 pt row, and 8 pt at each end, given back by the margins: the strip's frame is 44 pt tall, nothing moves.
   chipStrip: { marginVertical: -6, marginHorizontal: -8 },
   chips: { alignItems: "center", gap: 12, minHeight: 44, paddingLeft: 8, paddingRight: 24 },
-  sendFeedback: { flex: 1, fontSize: 13, lineHeight: 18, paddingHorizontal: 6 },
+  sendFeedback: { flex: 1, fontSize: 13, lineHeight: 18 },
   feedbackLine: { flexDirection: "row", alignItems: "center", gap: 9 },
+  feedbackCard: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   resend: { minHeight: 44, paddingHorizontal: 12 },
   notice: { padding: 15, gap: 8 },
   noticeTitle: { fontSize: 15, fontWeight: "700" },
@@ -1036,9 +2437,12 @@ const styles = StyleSheet.create({
   fileAttachment: { alignItems: "center", justifyContent: "center", padding: 5, gap: 2 },
   fileAttachmentName: { width: 48, fontSize: 8, textAlign: "center" },
   removeAttachment: { position: "absolute", right: -4, top: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: "#252525dd", alignItems: "center", justifyContent: "center" },
-  attachmentError: { fontSize: 13, lineHeight: 18, paddingHorizontal: 6 },
+  attachmentError: { fontSize: 13, lineHeight: 18 },
   disabled: { opacity: 0.4 },
   composeInput: { minHeight: 22, maxHeight: 150, padding: 0, fontSize: 16, lineHeight: 21 },
+  voiceToggleBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  voiceLivePill: { minHeight: 32, paddingHorizontal: 10, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 5 },
+  voiceLiveText: { fontSize: 12, fontWeight: "700" },
   send: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   detail: { fontSize: 12, marginTop: 2 },
   terminalOutput: { paddingHorizontal: 11, paddingVertical: 13 },

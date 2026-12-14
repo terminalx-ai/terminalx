@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { archiveWithUndo } from "@/lib/archiveNotices";
+import { defaultLaunchForAgent } from "@/lib/useSessionAgent";
 import {
   Archive,
   ArrowLeft,
@@ -608,7 +609,15 @@ export function TabMenuItems({
             </ContextMenuSubTrigger>
             <ContextMenuSubContent>
               {store.harnesses.map((harness) => (
-                <ContextMenuItem key={harness.id} disabled={!harness.available} onSelect={() => open({ kind: "agent", harness: harness.id, model: getPrefs().lastModel[harness.id], effort: getPrefs().lastEffort[harness.id] ?? null, mode: getPrefs().lastMode })}>
+                <ContextMenuItem
+                  key={harness.id}
+                  disabled={!harness.available}
+                  onSelect={() => {
+                    const currentPrefs = getPrefs();
+                    const defaults = defaultLaunchForAgent(harness.id, currentPrefs);
+                    open({ kind: "agent", harness: harness.id, model: defaults.model || undefined, effort: defaults.effort, mode: currentPrefs.lastMode });
+                  }}
+                >
                   <AgentMark id={harness.id} decorative />
                   <span>{harness.name}</span>
                   {!harness.available ? <span className="ml-auto pl-3 text-xs text-faint">not installed</span> : null}

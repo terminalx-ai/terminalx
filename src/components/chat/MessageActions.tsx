@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Bookmark, Check, Copy, Link2, Loader2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -63,23 +63,70 @@ export function formatRelativePromptTime(ts?: string, now = Date.now()): string 
   return time.short;
 }
 
-/** Keeps recent relative prompt timestamps (`just now`, `1m ago`, …) advancing live without ticking old messages. */
+const RELATIVE_TIME_TICK_MS = 30_000;
+const RELATIVE_TIME_WINDOW_MS = 60 * 60 * 1000;
+
+let sharedClockNow = Date.now();
+let sharedClockTimer: number | null = null;
+const sharedClockListeners = new Set<() => void>();
+
+function subscribeMinuteClock(listener: () => void): () => void {
+  sharedClockListeners.add(listener);
+  if (sharedClockTimer === null && typeof window !== "undefined") {
+    sharedClockNow = Date.now();
+    sharedClockTimer = window.setInterval(() => {
+      sharedClockNow = Date.now();
+      for (const notify of sharedClockListeners) notify();
+    }, RELATIVE_TIME_TICK_MS);
+  }
+  return () => {
+    sharedClockListeners.delete(listener);
+    if (sharedClockListeners.size === 0 && sharedClockTimer !== null && typeof window !== "undefined") {
+      window.clearInterval(sharedClockTimer);
+      sharedClockTimer = null;
+    }
+  };
+}
+
+function subscribeStaticClock(): () => void {
+  return () => {};
+}
+
+function getSharedClockSnapshot(): number {
+  return sharedClockNow;
+}
+
+function getStaticClockSnapshot(): number {
+  return 0;
+}
+
+/**
+ * Keeps recent relative prompt timestamps (`just now`, `1m ago`, …) advancing
+ * via a single shared minute-clock store. Timestamps >= 1 hour old never
+ * subscribe and return their formatted static time without creating timers.
+ */
 function useRelativePromptTime(ts?: string): string | null {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const time = messageTime(ts);
-    if (!time) return;
-    const at = Date.parse(time.iso);
-    if (!Number.isFinite(at)) return;
-    if (Date.now() - at >= 60 * 60 * 1000) return;
-    const id = window.setInterval(() => {
-      const current = Date.now();
-      setNow(current);
-      if (current - at >= 60 * 60 * 1000) window.clearInterval(id);
-    }, 30_000);
-    return () => window.clearInterval(id);
-  }, [ts]);
-  return formatRelativePromptTime(ts, now);
+  const time = ts ? messageTime(ts) : null;
+  const at = time ? Date.parse(time.iso) : Number.NaN;
+  const hasValidTime = time !== null && Number.isFinite(at);
+  const referenceNow = sharedClockTimer !== null ? sharedClockNow : Date.now();
+  const needsTick = hasValidTime && referenceNow - at < RELATIVE_TIME_WINDOW_MS;
+  if (needsTick && sharedClockTimer === null) sharedClockNow = referenceNow;
+
+  const now = useSyncExternalStore(
+    needsTick ? subscribeMinuteClock : subscribeStaticClock,
+    needsTick ? getSharedClockSnapshot : getStaticClockSnapshot,
+    getStaticClockSnapshot,
+  );
+
+  if (!time) return null;
+  if (!Number.isFinite(at)) return time.short;
+  if (!needsTick) return time.short;
+  const diffSec = Math.max(0, Math.floor((now - at) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  return time.short;
 }
 
 /** Hash fragment pointing to a specific turn in the current chat (`#turn=<key>`). */

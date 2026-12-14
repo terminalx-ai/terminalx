@@ -190,6 +190,17 @@ export interface BotTemplateDuty {
   enabled: boolean;
 }
 
+/** Optional initial overrides when hiring a bot. Any field left out uses the template or app default. */
+export interface BotCreateOptions {
+  access?: BotAccess;
+  harness?: string;
+  model?: string;
+  effort?: string;
+  reportsTo?: string;
+  worksIn?: string[];
+  roleText?: string;
+}
+
 /** A bundled role: no credentials, no permissions, every duty off. */
 export interface BotRoleTemplate {
   id: string;
@@ -199,4 +210,6 @@ export interface BotRoleTemplate {
   role: string;
   skills: string[];
   duties: BotTemplateDuty[];
+  /** Recommended default access level for this role (e.g. `readReport` for security-auditor). */
+  recommendedAccess?: BotAccess;
 }

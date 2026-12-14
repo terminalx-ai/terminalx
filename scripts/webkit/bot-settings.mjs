@@ -63,7 +63,9 @@ const viewports = [
 
 async function measure(page) {
   return page.evaluate(() => {
-    const main = document.querySelector("main").getBoundingClientRect();
+    const drawer = document.querySelector("[data-testid=bot-drawer-settings]");
+    if (!drawer) return ["no settings drawer"];
+    const main = drawer.getBoundingClientRect();
     const problems = [];
     const rect = (element) => element.getBoundingClientRect();
     const visible = (element) => rect(element).width > 0 && rect(element).height > 0;
@@ -71,12 +73,12 @@ async function measure(page) {
     const overlap = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
     const label = (element) => (element.getAttribute("aria-label") || element.textContent || element.tagName).trim().slice(0, 40);
     if (document.documentElement.scrollWidth > innerWidth + 1) problems.push(`page scrolls sideways (${document.documentElement.scrollWidth} > ${innerWidth})`);
-    const page = document.querySelector("[data-testid=bot-settings-page]");
-    if (!page) return ["no settings page"];
-    for (const element of page.querySelectorAll("button, h1, h2, li, [role=radio]")) {
-      if (visible(element) && !within(rect(element), main)) problems.push(`${label(element)} spills out of the main slot`);
+    const settingsRoot = drawer.querySelector("[data-testid=bot-settings]");
+    if (!settingsRoot) return ["no settings content"];
+    for (const element of settingsRoot.querySelectorAll("button, h1, h2, li, [role=radio]")) {
+      if (visible(element) && !within(rect(element), main)) problems.push(`${label(element)} spills out of the drawer`);
     }
-    for (const section of page.querySelectorAll("[data-testid=bot-settings-section]")) {
+    for (const section of settingsRoot.querySelectorAll("[data-testid=bot-settings-section]")) {
       const box = rect(section);
       const title = section.querySelector("h2").textContent;
       for (const element of section.querySelectorAll("[role=radio], li, button, [role=switch]")) {
@@ -92,14 +94,8 @@ async function measure(page) {
         for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (overlap(rect(parts[i]), rect(parts[j]))) problems.push(`${title}: "${label(parts[i])}" overlaps "${label(parts[j])}"`);
       }
     }
-    const header = page.querySelector("header");
-    const controls = [...header.querySelectorAll("button, h1")].filter(visible);
-    for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
-      if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
-      if (overlap(rect(controls[i]), rect(controls[j]))) problems.push(`header: "${label(controls[i])}" overlaps "${label(controls[j])}"`);
-    }
-    const name = header.querySelector("h1 span");
-    if (name && name.scrollWidth > name.clientWidth + 1 && getComputedStyle(name).textOverflow !== "ellipsis") problems.push("the bot's name does not truncate");
+    const title = drawer.querySelector("h2");
+    if (title && title.scrollWidth > title.clientWidth + 1 && getComputedStyle(title).textOverflow !== "ellipsis") problems.push("the bot's name does not truncate");
     return problems;
   });
 }
@@ -132,44 +128,64 @@ async function measurePopup(page, selector) {
   }, selector);
 }
 
-/** Open each popup the page has, measure it, and close it. */
-async function popups(page, main) {
+/** Open each popup the settings drawer has, measure it, and close it. */
+async function popups(page, drawer) {
   const results = {};
   const close = async (selector) => {
-    await page.keyboard.press("Escape");
-    await page.waitForFunction((selector) => ![...document.querySelectorAll(selector)].some((element) => element.getBoundingClientRect().width > 0), selector);
+    if (selector === "[role=dialog]") {
+      const child = page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first();
+      const closeBtn = child.locator("button[aria-label='Close'], button:has-text('Cancel')").first();
+      if (await closeBtn.count()) await closeBtn.click();
+      else await page.keyboard.press("Escape");
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await page.waitForFunction((selector) => {
+      const open = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
+      return open.length === 0;
+    }, selector);
   };
-  const menu = async () => {
-    await main.getByTestId("bot-menu").click();
-    await page.locator("[role=menu]").waitFor();
-  };
-  await menu();
-  results["the header menu"] = await measurePopup(page, "[role=menu]");
-  for (const [item, name] of [["bot-menu-agent", "agent and model"], ["bot-menu-rename", "rename"], ["bot-menu-delete", "delete"]]) {
-    await page.getByTestId(item).click();
-    await page.locator("[role=dialog], [role=alertdialog]").first().waitFor();
-    results[`the ${name} dialog`] = await measurePopup(page, "[role=dialog], [role=alertdialog]");
-    await close("[role=dialog], [role=alertdialog]");
-    if (item !== "bot-menu-delete") await menu();
-  }
+  const measureChildDialog = async (selector) => page.evaluate((selector) => {
+    const popups = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
+    if (popups.length !== 1) return [`${popups.length} open ${selector}`];
+    const popup = popups[0];
+    const box = popup.getBoundingClientRect();
+    const problems = [];
+    if (box.left < -1 || box.top < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1) problems.push(`${selector} leaves the window`);
+    const overlap = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+    const label = (element) => (element.getAttribute("aria-label") || element.textContent || element.tagName).trim().slice(0, 40);
+    const controls = [...popup.querySelectorAll("button, input, select, [role=menuitem], [role=menuitemradio], h2")].filter((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom;
+    });
+    for (const control of controls) {
+      const rect = control.getBoundingClientRect();
+      if (rect.left < box.left - 1 || rect.right > box.right + 1) problems.push(`"${label(control)}" spills out of ${selector}`);
+    }
+    for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
+      if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
+      if (overlap(controls[i].getBoundingClientRect(), controls[j].getBoundingClientRect())) problems.push(`"${label(controls[i])}" overlaps "${label(controls[j])}"`);
+    }
+    return problems;
+  }, selector);
   // PRO-482: the place pickers Runs on opens (the cloud workspaces listed, or how to get one; the paired machines).
   for (const [card, name] of [["bot-runs-on-cloud", "cloud workspace"], ["bot-runs-on-machine", "machine"]]) {
-    await main.getByTestId(card).scrollIntoViewIfNeeded();
-    await main.getByTestId(card).click();
+    await drawer.getByTestId(card).scrollIntoViewIfNeeded();
+    await drawer.getByTestId(card).click();
     await page.locator("[role=dialog][data-testid=bot-move-dialog]").waitFor();
-    results[`the move to a ${name} dialog`] = await measurePopup(page, "[role=dialog]");
+    results[`the move to a ${name} dialog`] = await measureChildDialog("[role=dialog]");
     await close("[role=dialog]");
   }
   // PRO-480: a person's GitHub login, from their row's menu.
-  const person = main.getByTestId("bot-asker").nth(1);
+  const person = drawer.getByTestId("bot-asker").nth(1);
   await person.scrollIntoViewIfNeeded();
   await person.getByTestId("bot-asker-may").click();
   await page.getByTestId("bot-asker-github").click();
-  await page.locator("[role=dialog]").first().waitFor();
-  results["the GitHub login dialog"] = await measurePopup(page, "[role=dialog]");
+  await page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first().waitFor();
+  results["the GitHub login dialog"] = await measureChildDialog("[role=dialog]");
   await close("[role=dialog]");
-  await main.getByTestId("bot-asker-add").scrollIntoViewIfNeeded();
-  await main.getByTestId("bot-asker-add").click();
+  await drawer.getByTestId("bot-asker-add").scrollIntoViewIfNeeded();
+  await drawer.getByTestId("bot-asker-add").click();
   await page.locator("[role=menu]").waitFor();
   results["the Add a person or a bot list"] = await measurePopup(page, "[role=menu]");
   await close("[role=menu]");
@@ -187,17 +203,20 @@ try {
     const rail = await sidebar(page);
     await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
     const main = page.locator("main");
-    await main.locator("[data-testid=bots-table-row]").nth(1).waitFor();
-    await main.getByRole("button", { name: `${LONG_NAME}'s settings` }).click();
-    await main.getByTestId("bot-settings").waitFor();
-    await main.getByTestId("bot-channel-linear-state").getByText("Connected").waitFor();
-    await main.getByTestId("bot-channel-activity").waitFor();
+    await main.locator("[data-testid=bot-card]").nth(1).waitFor();
+    await main.locator("[data-testid=bot-card][data-bot=b1] [data-testid=bot-setup-open]").click();
+    await page.getByTestId("inspector-open-settings").click();
+    const drawer = page.getByTestId("bot-drawer-settings");
+    await drawer.getByTestId("bot-settings").waitFor();
+    await drawer.getByTestId("bot-channel-linear-state").getByText("Connected").waitFor();
+    await drawer.getByTestId("bot-channel-activity").waitFor();
+    await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
     failed += report(name, {
-      "five sections": (await main.getByTestId("bot-settings-section").count()) === 5,
-      "organisation rows": (await main.getByTestId("bot-works-in-org").count()) === orgs,
-      "places it does not know are shown": (await main.getByTestId("bot-works-in-unknown").count()) === (orgs ? 1 : 2),
-      "the owner and three askers": (await main.getByTestId("bot-asker").count()) === 3 && (await main.getByTestId("bot-asker-owner").count()) === 1,
-      "what reached it and what it posted": (await main.getByTestId("bot-channel-activity").getByRole("listitem").count()) === 3,
+      "five sections": (await drawer.getByTestId("bot-settings-section").count()) === 5,
+      "organisation rows": (await drawer.getByTestId("bot-works-in-org").count()) === orgs,
+      "places it does not know are shown": (await drawer.getByTestId("bot-works-in-unknown").count()) === (orgs ? 1 : 2),
+      "the owner and three askers": (await drawer.getByTestId("bot-asker").count()) === 3 && (await drawer.getByTestId("bot-asker-owner").count()) === 1,
+      "what reached it and what it posted": (await drawer.getByTestId("bot-channel-activity").getByRole("listitem").count()) === 3,
     });
     for (const viewport of viewports) {
       await page.setViewportSize(viewport);
@@ -206,15 +225,34 @@ try {
       failed += report(`${name} ${viewport.width}x${viewport.height}`, { "fits, nothing overlaps": problems.length === 0 }, problems);
       if (shots) await page.screenshot({ path: `${shots}/bot-settings-${orgs}-${scheme}-${viewport.width}.png`, fullPage: true });
       if (viewport === viewports[0] || viewport === viewports.at(-1)) {
-        const found = await popups(page, main);
+        const found = await popups(page, drawer);
         const all = Object.entries(found).flatMap(([what, problems]) => problems.map((problem) => `${what}: ${problem}`));
-        failed += report(`${name} ${viewport.width}x${viewport.height}: menu, dialogs and Add list`, Object.fromEntries(Object.entries(found).map(([what, problems]) => [`${what} fits`, problems.length === 0])), all);
+        failed += report(`${name} ${viewport.width}x${viewport.height}: dialogs and Add list`, Object.fromEntries(Object.entries(found).map(([what, problems]) => [`${what} fits`, problems.length === 0])), all);
       }
     }
     await page.setViewportSize(viewports[0]);
-    await main.getByTestId("bot-access-readReport").click();
+    await drawer.getByTestId("bot-access-readReport").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=bot-access-readReport]")?.getAttribute("aria-checked") === "true");
     failed += report(`${name}: access`, { "Read and report is saved and shown": true });
+    // Close settings drawer and verify header menu + its three dialogs (agent, rename, delete).
+    await drawer.getByTestId("bot-drawer-close").click();
+    await drawer.waitFor({ state: "detached" });
+    const headerMenu = async () => {
+      await page.getByTestId("bot-menu").click();
+      await page.locator("[role=menu]").waitFor();
+    };
+    await headerMenu();
+    const menuResults = { "the header menu": await measurePopup(page, "[role=menu]") };
+    for (const [item, label] of [["bot-menu-agent", "agent and model"], ["bot-menu-rename", "rename"], ["bot-menu-delete", "delete"]]) {
+      await page.getByTestId(item).click();
+      await page.locator("[role=dialog], [role=alertdialog]").first().waitFor();
+      menuResults[`the ${label} dialog`] = await measurePopup(page, "[role=dialog], [role=alertdialog]");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => ![...document.querySelectorAll("[role=dialog], [role=alertdialog]")].some((el) => el.getBoundingClientRect().width > 0));
+      if (item !== "bot-menu-delete") await headerMenu();
+    }
+    const menuProblems = Object.entries(menuResults).flatMap(([what, problems]) => problems.map((problem) => `${what}: ${problem}`));
+    failed += report(`${name}: header menu and dialogs`, Object.fromEntries(Object.entries(menuResults).map(([what, problems]) => [`${what} fits`, problems.length === 0])), menuProblems);
     await page.close();
   }
 } finally {

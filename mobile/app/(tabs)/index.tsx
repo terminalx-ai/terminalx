@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { useCameraPermissions } from "expo-camera";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Keyboard, Plus, QrCode, X } from "lucide-react-native";
+import { Cpu, Keyboard, Plus, QrCode, X } from "lucide-react-native";
 import type { PairingProgress } from "@mobile/pairing/pair";
 import { useApp } from "@mobile/state/AppProvider";
 import { TERMINAL_PAIRING, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
@@ -20,6 +20,9 @@ import { useTheme, type Palette } from "@mobile/ui/theme";
 import { PairingScanner } from "@mobile/ui/PairingScanner";
 import { DeviceOptionsButton, MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { takePairingRequest } from "@mobile/state/pairing-request";
+import { SshFleetSection } from "@mobile/components/fleet/SshFleetSection";
+import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
+import { HostResourcesSheet } from "@mobile/components/stats-previews/HostResourcesSheet";
 
 /**
  * Machines (#987): one list of every machine this phone knows, paired ones
@@ -32,6 +35,13 @@ function MachinesScreen() {
   const router = useRouter();
   const [pairing, setPairing] = useState<"general" | "server" | null>(null);
   const [showHidden, setShowHidden] = useState(false);
+  const [canDrive, setCanDrive] = useState(false);
+  const [hasStatsResources, setHasStatsResources] = useState(false);
+  const [resourcesSheetOpen, setResourcesSheetOpen] = useState(false);
+  const [transferSheet, setTransferSheet] = useState<{ visible: boolean; targetId: string | null }>({
+    visible: false,
+    targetId: null,
+  });
   const { session, refreshMachines, clearError } = app;
   const pairingOpen = pairing !== null;
   const openPairing = () => { app.clearError(); setPairing("general"); };
@@ -41,12 +51,43 @@ function MachinesScreen() {
   const connect = async (machine: PairedMachine) => {
     // Sessions is a sibling tab. dismissTo emits a stack POP_TO action, which
     // the tab navigator cannot handle when Machines is already at the root.
-    if (await app.connectHost(machine.host)) router.navigate("/(tabs)/sessions");
+    if (await app.connectHost(machine.host)) {
+      app.setDashboardMode?.("host");
+      router.navigate("/(tabs)/sessions");
+    }
   };
   const menu = useDeviceMenu({ onPairAgain: openPairing, onScanServer: openServerPairing, onConnect: (machine) => void connect(machine) });
   const state = useConnectionState(app);
   const pull = usePullRefresh(app.refreshMachines);
   const { paired, available, hidden } = menu.machines;
+
+  useEffect(() => {
+    const hostApi = app.api;
+    if (!hostApi) {
+      setCanDrive(false);
+      setHasStatsResources(false);
+      return;
+    }
+    let cancelled = false;
+    const probe = () => {
+      if (typeof hostApi.canDrive === "function") {
+        void hostApi.canDrive().then((ok) => { if (!cancelled) setCanDrive(ok); }).catch(() => { if (!cancelled) setCanDrive(false); });
+      } else {
+        setCanDrive(false);
+      }
+      if (typeof hostApi.hasStatsResources === "function") {
+        void hostApi.hasStatsResources().then((ok) => { if (!cancelled) setHasStatsResources(ok); }).catch(() => { if (!cancelled) setHasStatsResources(false); });
+      } else {
+        setHasStatsResources(false);
+      }
+    };
+    probe();
+    const unsub = typeof hostApi.onFeaturesChanged === "function" ? hostApi.onFeaturesChanged(probe) : undefined;
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [app.api, app.activeHost?.id, app.connectionStage]);
 
   // Read the account again each time the list comes into view: whether a machine is online must not be stale.
   useFocusEffect(useCallback(() => { if (session) void refreshMachines(); }, [refreshMachines, session]));
@@ -91,9 +132,60 @@ function MachinesScreen() {
       {!session ? <Card style={styles.stateCard}><Text style={[styles.rowTitle, { color: palette.ink }]}>See every machine on your account</Text><Text style={[styles.detail, { color: palette.muted }]}>Sign in with the account you use in TerminalX on your computer.</Text><Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} kind="secondary" onPress={() => void app.signIn()} /></Card> : null}
 
       {paired.length ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
+
+      {/* PRO-643 Host Resources Monitor trigger (capability-gated on statsResources: 1) */}
+      {app.activeHost && hasStatsResources ? (
+        <Card style={styles.resourcesCard}>
+          <View style={styles.resourcesRow}>
+            <View style={styles.rowCopy}>
+              <Text style={[styles.rowTitle, { color: palette.ink }]}>Host resources</Text>
+              <Text style={[styles.rowDetail, { color: palette.muted }]}>
+                {`Monitor CPU, RAM, and orphaned processes on ${menu.nameOf(app.activeHost)}.`}
+              </Text>
+            </View>
+            <Button
+              testID="machines-host-resources-trigger"
+              label="Monitor"
+              kind="secondary"
+              size="small"
+              icon={(color) => <Cpu size={14} color={color} />}
+              onPress={() => setResourcesSheetOpen(true)}
+            />
+          </View>
+        </Card>
+      ) : null}
+
+      {/* PRO-637 SSH Fleet & Workspace Transfer section (capability-gated on multiMachineTransfer: 1) */}
+      {app.activeHost ? (
+        <SshFleetSection
+          api={app.api}
+          hostName={menu.nameOf(app.activeHost)}
+          canDrive={canDrive}
+          onOpenTransfer={(targetId) => setTransferSheet({ visible: true, targetId: targetId ?? null })}
+          onPairDiscoveredHost={() => openServerPairing()}
+        />
+      ) : null}
     </Screen>
     {menu.element}
     {sheet}
+    <HostResourcesSheet
+      visible={resourcesSheetOpen}
+      api={app.activeHost && hasStatsResources ? app.api : null}
+      hostName={app.activeHost ? menu.nameOf(app.activeHost) : "This computer"}
+      onClose={() => setResourcesSheetOpen(false)}
+    />
+    <TransferWorkspaceSheet
+      visible={transferSheet.visible}
+      api={app.api}
+      sourceHostName={app.activeHost ? menu.nameOf(app.activeHost) : "This computer"}
+      sessions={app.sessions}
+      initialTargetId={transferSheet.targetId}
+      onClose={() => setTransferSheet({ visible: false, targetId: null })}
+      onOpenTransferredHost={(targetId) => {
+        const target = paired.find((m) => m.id === targetId);
+        if (target) void connect(target);
+      }}
+    />
   </>;
 }
 
@@ -270,6 +362,8 @@ const styles = StyleSheet.create({
   // The same characters, the same size as on the Mac, so they are compared at a glance.
   fingerprint: { fontSize: 30, lineHeight: 38, fontWeight: "700", letterSpacing: 2, fontVariant: ["tabular-nums"] },
   codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", fontSize: 15 },
+  resourcesCard: { padding: 14 },
+  resourcesRow: { flexDirection: "row", alignItems: "center", gap: 12 },
 });
 
 // Signed out, the heading and its sentence stop growing at a set size, so Sign in stays in sight on an SE (PRO-601).

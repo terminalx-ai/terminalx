@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
-import { openBots, openWelcome, useSessionStore } from "@/lib/sessions";
+import { openBot, openBots, openWelcome, useSessionStore } from "@/lib/sessions";
 
 /**
  * Which Bots screen the main slot shows while the view is `bots` (PRO-467): the team (23.02, or 23.11 with no bots)
@@ -9,9 +9,60 @@ import { openBots, openWelcome, useSessionStore } from "@/lib/sessions";
  */
 export type BotsPage = { page: "team"; focus?: boolean } | { page: "hire"; roleId: string | null } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "handoffs"; number?: number };
 
+/** Contextual Right Inspector tabs on `BotView`. */
+export type BotInspectorTab = "work" | "duties" | "setup";
+
+export interface BotInspectorRequest {
+  botId: string;
+  tab: BotInspectorTab;
+  subSection?: string;
+  /** Monotonic sequence so repeated requests for the same tab still trigger the inspector. */
+  seq: number;
+}
+
 let current: BotsPage = { page: "team" };
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+let inspectorRequest: BotInspectorRequest | null = null;
+let inspectorSeq = 0;
+const inspectorListeners = new Set<() => void>();
+const __subscribe_inspector = (listener: () => void) => { inspectorListeners.add(listener); return () => { inspectorListeners.delete(listener); }; };
+
+function notifyInspector() {
+  for (const listener of [...inspectorListeners]) listener();
+}
+
+/**
+ * Open a bot's `BotView` directly with its contextual Right Inspector on `tab` (and optional `subSection`).
+ */
+export function openBotInspector(botId: string, tab: BotInspectorTab, subSection?: string) {
+  inspectorSeq += 1;
+  inspectorRequest = subSection !== undefined ? { botId, tab, subSection, seq: inspectorSeq } : { botId, tab, seq: inspectorSeq };
+  notifyInspector();
+  openBot(botId);
+}
+
+/** Subscribe to the latest contextual inspector navigation request. */
+export function useBotInspectorRequest(): BotInspectorRequest | null {
+  return useSyncExternalStore(
+    __subscribe_inspector,
+    () => inspectorRequest,
+    () => inspectorRequest,
+  );
+}
+
+export function getBotInspectorRequest(): BotInspectorRequest | null {
+  return inspectorRequest;
+}
+
+/** Clear the pending inspector request once `BotView` has handled it. */
+export function clearBotInspectorRequest(seq?: number) {
+  if (!inspectorRequest) return;
+  if (seq !== undefined && inspectorRequest.seq !== seq) return;
+  inspectorRequest = null;
+  notifyInspector();
+}
 
 function set(next: BotsPage) {
   current = next;
@@ -93,4 +144,7 @@ export function useLeaveBotsWhenOff() {
 export function resetBotsPageForTests() {
   current = { page: "team" };
   listeners.clear();
+  inspectorRequest = null;
+  inspectorSeq = 0;
+  inspectorListeners.clear();
 }

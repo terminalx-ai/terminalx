@@ -26,8 +26,10 @@ export function SimulatorFloatingDock() {
 
   const isDuo = Boolean(floating.secondary);
   const maxHeight = typeof window !== "undefined" ? Math.max(320, window.innerHeight - 92) : 760;
-  // Clamp single phone width so the phone never grows taller than the viewport.
-  const maxWidthForViewport = Math.min(SIMULATOR_MAX_WIDTH, Math.floor(maxHeight * (9 / 19.5)));
+  // Reserve vertical space for the top chrome bar + bottom quick-controls pill so the
+  // full simulator stack never grows taller than the viewport.
+  const maxBezelHeight = Math.max(240, maxHeight - 72);
+  const maxWidthForViewport = Math.min(SIMULATOR_MAX_WIDTH, Math.floor(maxBezelHeight * (9 / 19.5)));
   const unitWidth = Math.max(
     SIMULATOR_MIN_WIDTH,
     Math.min(isDuo ? Math.min(280, maxWidthForViewport) : maxWidthForViewport, floating.width),

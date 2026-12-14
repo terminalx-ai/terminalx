@@ -2683,8 +2683,9 @@ export const botsApi = {
   list: () => invoke<BotList>("bot_list"),
   get: (id: string) => invoke<Bot>("bot_get", { id }),
   templates: () => invoke<BotRoleTemplate[]>("bot_templates"),
-  /** Hire a bot: a role and a name, everything else on its default. */
-  create: (roleTemplateId: string, name: string) => invoke<Bot>("bot_create", { roleTemplateId, name }),
+  /** Hire a bot: a role and a name, with optional initial overrides. */
+  create: (roleTemplateId: string, name: string, options?: import("@/types/bots").BotCreateOptions) =>
+    invoke<Bot>("bot_create", options ? { roleTemplateId, name, options } : { roleTemplateId, name }),
   update: (id: string, patch: BotPatch) => invoke<Bot>("bot_update", { id, patch }),
   /** The bot's home folder goes to the app's trash. */
   remove: (id: string) => invoke<void>("bot_delete", { id }),
@@ -3611,6 +3612,8 @@ export const gh = {
   replyReview: (url: string, threadId: string, body: string) => invoke<void>("pr_review_reply", { url, threadId, body }),
   landed: (cwd: string) => invoke<import("@/types/session").Landed>("pr_landed", { cwd }),
   available: () => invoke<boolean>("gh_available"),
+  overview: (cwd: string, urls: string[]) =>
+    invoke<Array<Pick<PullRequest, "number" | "url" | "title" | "state"> & { draft: boolean }>>("pr_overview", { cwd, urls }),
   associationsBatch: (sessionIds: string[]) => invoke<Record<string, PrAssociation[]>>("pr_associations_batch", { sessionKeys: sessionIds }),
   associations: (sessionId: string, additions: PrAssociation[] = []) => invoke<PrAssociation[]>("pr_associations", { sessionKey: sessionId, additions }),
   linkCandidates: (cwd: string, sessionId: string) => invoke<PrLinkCandidates>("pr_link_candidates", { cwd, sessionKey: sessionId }),
@@ -4312,6 +4315,8 @@ export interface ExperimentalSettings {
   computerUseOwnApp?: boolean;
   /** Fetch and branch new worktrees from the latest remote default branch (such as origin/main). Default ON. */
   worktreeFromRemoteMain?: boolean;
+  /** Show Claude and GPT usage limits reported by Antigravity. Default OFF. */
+  antigravityClaudeGptLimits?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4374,11 +4379,18 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { computerUseOwnApp }),
   setWorktreeFromRemoteMain: (worktreeFromRemoteMain: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { worktreeFromRemoteMain }),
+  setAntigravityClaudeGptLimits: (antigravityClaudeGptLimits: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { antigravityClaudeGptLimits }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
     try {
-      return (await invoke<ExperimentalSettings>("experimental_settings"))?.nativeCodex === true;
+      const settings = await invoke<ExperimentalSettings>("experimental_settings");
+      if (!settings) return false;
+      if (settings.nativeCodex === true) return true;
+      // PRO-606: when structured stdio is the default (Legacy PTY agent mode is explicitly off),
+      // request native Codex on remote/cloud runtimes so older runtimes avoid legacy PTY Codex too.
+      return settings.experimentalLegacyPtyAgent === false;
     } catch {
       return false;
     }

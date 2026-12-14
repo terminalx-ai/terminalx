@@ -72,15 +72,17 @@ export function revealSearchRange(range: Range, chat: HTMLElement, footerHeight:
     for (const { element } of deferred) element.style.setProperty("content-visibility", "visible");
     let element = range.startContainer.parentElement;
     while (element && chat.contains(element)) {
-      const { overflowY, overflowX } = getComputedStyle(element);
+      const { overflowY, overflowX, scrollPaddingTop } = getComputedStyle(element);
       // Hidden overflow still scrolls programmatically (unlike clip). Skipping
       // it can place a result inside the chat while an inner wrapper hides it.
       if (element === chat || /auto|scroll|hidden/.test(overflowY + overflowX)) {
         const rect = range.getBoundingClientRect();
         const box = element.getBoundingClientRect();
         const bottom = box.bottom - (element === chat ? footerHeight : 0);
-        if (rect.top < box.top + 8) element.scrollTop += rect.top - box.top - 8;
-        else if (rect.bottom > bottom - 8) element.scrollTop += Math.min(rect.bottom - bottom + 8, rect.top - box.top - 8);
+        // Leave room for sticky activity group headings.
+        const top = box.top + (parseFloat(scrollPaddingTop) || 0);
+        if (rect.top < top + 8) element.scrollTop += rect.top - top - 8;
+        else if (rect.bottom > bottom - 8) element.scrollTop += Math.min(rect.bottom - bottom + 8, rect.top - top - 8);
         if (rect.left < box.left) element.scrollLeft += rect.left - box.left;
         else if (rect.right > box.right) element.scrollLeft += rect.right - box.right;
       }

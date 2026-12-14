@@ -169,7 +169,7 @@ describe("a finished turn with tool calls folded", () => {
       expect(text.indexOf("held for the next turn")).toBeLessThan(text.indexOf("use the staging config"));
       expect(text.indexOf("use the staging config")).toBeLessThan(text.indexOf("Switched to staging."));
       // Folded, the tool calls are behind the summary line and the reader's words are not.
-      expect(screen.queryByText("run build") === null).toBe(foldToolCalls);
+      expect(screen.queryByText("build") === null).toBe(foldToolCalls);
       cleanup();
     }
   });
@@ -375,7 +375,7 @@ describe("a settled turn's header and footer", () => {
     // Clicking expands the turn's tool/thinking steps above the final reply.
     fireEvent.click(header);
     expect(header.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTestId("turn-fold-body").textContent).toContain("run build");
+    expect(screen.getByTestId("turn-fold-body").textContent).toContain("build");
     fireEvent.click(header);
     expect(header.getAttribute("aria-expanded")).toBe("false");
 
@@ -520,7 +520,8 @@ describe("a turn's order and its failure", () => {
     expect(inside.indexOf("Thought for 9s")).toBeLessThan(inside.indexOf("Ran"));
     expect(inside).not.toContain("Done, all pass.");
     const all = container.textContent ?? "";
-    expect(all.indexOf("run tests")).toBeLessThan(all.indexOf("Done, all pass."));
+    expect(inside).toContain("tests");
+    expect(all.indexOf("tests")).toBeLessThan(all.indexOf("Done, all pass."));
   });
 
   it("shows one error card with its time, Retry and Retry in a new chat", () => {
@@ -648,7 +649,7 @@ describe("a turn's order and its failure", () => {
     expect(screen.getByText("Inspecting the workspace first.")).toBeDefined();
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Loading swarm tools 13s");
+    expect(fold.textContent).toBe("Working 13s");
     expect(fold.querySelectorAll("svg.animate-spin")).toHaveLength(0);
     expect(screen.queryByTestId("working-line")).toBeNull();
     // The fold button is no live region, so a screen reader still gets a status while the turn runs.
@@ -1127,7 +1128,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(screen.getByTestId("working-line").textContent).toBe("Working 0s");
     expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 
-    // Stage 2: Command actively running (collapsed by default) -> "Running fetch repository updates >", no duplicate Working row or header spinner.
+    // Stage 2: Command actively running (collapsed by default) -> stable "Working" header, no duplicate Working row or header spinner.
     const stage2Turn: Turn = {
       ...baseTurn,
       toolCount: 1,
@@ -1136,12 +1137,12 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     view.rerender(<TurnBlock turn={stage2Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now()} />);
     const foldBtn = screen.getByTestId("turn-fold");
     expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(foldBtn.textContent).toBe("Running fetch repository updates");
+    expect(foldBtn.textContent).toBe("Working");
     expect(screen.queryByTestId("working-line")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Working");
     expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 
-    // Stage 3: Expanded while running -> "Running git status check 8s ⌄" with indented child rows and only 1 active spinner.
+    // Stage 3: Expanded while running -> "Working 8s ⌄" with indented child rows without leading spinners.
     const stage3Turn: Turn = {
       ...baseTurn,
       toolCount: 2,
@@ -1153,10 +1154,10 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     view.rerender(<TurnBlock turn={stage3Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 8_000} />);
     fireEvent.click(foldBtn);
     expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(foldBtn.textContent).toMatch(/^Running git status check [89]s$/);
+    expect(foldBtn.textContent).toMatch(/^Working [89]s$/);
     expect(foldBtn.querySelectorAll("svg.animate-spin")).toHaveLength(0);
     const body = screen.getByTestId("turn-fold-body");
-    expect(within(body).queryByTestId("activity-group-toggle")).toBeNull();
+    expect(within(body).getByTestId("activity-group-toggle").textContent).toBe("Ran commands");
     const rows = within(body).getAllByTestId("tool-row");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Ran");
@@ -1164,7 +1165,8 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(rows[0].textContent).toContain("· Exited with code 1");
     expect(rows[1].textContent).toContain("Running");
     expect(rows[1].textContent).toContain("git status check");
-    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+    expect(rows[1].getAttribute("aria-busy")).toBe("true");
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 
     // Intermediate gap: commands finish while the model is still preparing the first reply token (no streamText yet).
     const stage4Turn: Turn = {
@@ -1180,13 +1182,13 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(foldBtn.textContent).toMatch(/^Working (?:9|10)s$/);
     expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 
-    // Stage 4: Assistant text begins streaming after the gap -> auto-collapses into "Ran commands >" above streaming reply.
+    // Stage 4: Assistant text begins streaming after the gap -> auto-collapse preserves the turn label and timer.
     const streamReply = [
       { kind: "text" as const, ref: { messageId: "m1", index: 0 }, text: "git pull exited with code 1 because the worktree is detached.", partialJson: "", done: false },
     ];
     view.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={streamReply} working workingSince={Date.now() - 10_000} />);
     expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(foldBtn.textContent).toBe("Ran commands");
+    expect(foldBtn.textContent).toMatch(/^Working 1[01]s$/);
     expect(screen.queryByTestId("turn-fold-body")).toBeNull();
     expect(screen.queryByTestId("working-line")).toBeNull();
     expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
@@ -1217,16 +1219,16 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(screen.getByTestId("shell-leaf-card").textContent).toContain("git pull");
     view.unmount();
 
-    // Verbose mode (foldToolCalls: false): active command owns the single spinner; Working line is suppressed until tool completes.
+    // Verbose mode (foldToolCalls: false): the active command suppresses the Working line until it completes.
     setPrefs({ foldToolCalls: false });
     const verbose = render(<TurnBlock turn={stage2Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
-    expect(screen.getByTestId("tool-running")).toBeDefined();
+    expect(verbose.container.querySelector('[data-testid="tool-row"][aria-busy="true"]')).not.toBeNull();
     expect(screen.queryByTestId("working-line")).toBeNull();
-    expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+    expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
     expect(screen.getByRole("status").textContent).toBe("Working");
 
     verbose.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
-    expect(screen.queryByTestId("tool-running")).toBeNull();
+    expect(verbose.container.querySelector('[data-testid="tool-row"][aria-busy="true"]')).toBeNull();
     expect(screen.getByTestId("working-line")).toBeDefined();
     expect(screen.getByTestId("working-line").textContent).toBe("Working 12s");
     expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
@@ -1330,8 +1332,8 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     const foldedRows = within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row");
     expect(foldedRows).toHaveLength(4);
     expect(foldedRows[0].textContent).toContain("backend-ci.yml");
-    expect(foldedRows[1].textContent).toContain("run dotnet");
-    expect(foldedRows[2].textContent).toContain("run dotnet");
+    expect(foldedRows[1].textContent).toContain("dotnet");
+    expect(foldedRows[2].textContent).toContain("dotnet");
     expect(foldedRows[3].textContent).toContain("Running");
     expect(foldedRows[3].textContent).toContain("check pull request #276");
     folded.unmount();
@@ -1343,6 +1345,47 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(verboseRows[0].textContent).toContain("backend-ci.yml");
     expect(verboseRows[3].textContent).toContain("check pull request #276");
     verbose.unmount();
+  });
+
+  it("nests Codex command strings under the elapsed turn and reveals each command and result independently", () => {
+    setPrefs({ foldToolCalls: true });
+    const commands = [
+      "/bin/zsh -lc 'gh pr checks 1908 --watch'",
+      '/bin/zsh -lc "gh pr merge 1908 --merge"',
+      "/bin/zsh -lc 'git status --short'",
+    ];
+    const value: Turn = {
+      ...turn([]), live: false, toolCount: 3,
+      completed: { status: "ok", ts: "2026-10-03T00:05:00Z", durationMs: 300_000 },
+      work: commands.map((input, index) => ({
+        kind: "tool", key: `cmd-${index}`,
+        call: {
+          name: "commandExecution", toolType: "other", callId: `c-${index}`, seq: index + 1, input,
+          result: { text: index === 0 ? "Check failed" : "ok", isError: !index, exitCode: index === 0 ? 1 : 0 },
+        },
+      })),
+    };
+    render(<TurnBlock turn={value} sessionId="session" cwd="/repo" stream={[]} working={false} />);
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.textContent).toBe("Worked for 5m");
+    fireEvent.click(fold);
+    const body = screen.getByTestId("turn-fold-body");
+    expect(body.classList.contains("pl-4")).toBe(true);
+    const group = within(body).getByRole("button", { name: "Ran commands" });
+    const children = within(body).getByTestId("activity-group-body");
+    expect(children.classList.contains("pl-4")).toBe(true);
+    const rows = within(children).getAllByTestId("tool-row");
+    expect(rows[0].textContent).toContain("check pull request #1908 CI status");
+    expect(rows[0].textContent).toContain("Exited with code 1");
+    expect(rows[1].textContent).toContain("merge pull request #1908");
+    expect(rows[2].textContent).toContain("check git status");
+    expect(children.textContent).not.toContain("/bin/zsh");
+    fireEvent.click(rows[0]);
+    expect(within(children).getByTestId("shell-leaf-command").textContent).toContain(commands[0]);
+    expect(within(children).getByTestId("shell-leaf-output").textContent).toContain("Check failed");
+    fireEvent.click(group);
+    expect(within(body).queryByTestId("tool-row")).toBeNull();
+    expect(fold.textContent).toBe("Worked for 5m");
   });
 
   it("keeps the live fold header elapsed timer monotonic from Working through Thinking into active tool steps", () => {
@@ -1414,7 +1457,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
         workingSince={now - 14_000}
       />,
     );
-    expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Running run tests 1[45]s$/);
+    expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Working 1[45]s$/);
 
     // 4. Fallback when workingSince is absent: uses streamThinking[0].startedAt cleanly.
     view.rerender(
@@ -1498,7 +1541,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(screen.getByTestId("turn-fold").textContent).toBe("Worked for 12s");
   });
 
-  it("keeps turn-fold hover-only without a resting background card, aligns expanded checklist flush, and renders queued follow-ups below streaming text", () => {
+  it("keeps turn-fold hover-only without a resting background card, indents the finished checklist, and renders queued follow-ups below streaming text", () => {
     const liveTurnWithQueued: Turn = {
       key: "live-queued-order",
       seq: 50,
@@ -1554,7 +1597,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(Boolean(streamEl.compareDocumentPosition(queuedEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     view.unmount();
 
-    // Completed turn expanded checklist sits flush inside turn-fold-body without pl-3 indent.
+    // A finished checklist can be expanded separately from the turn.
     const completedStepsTurn: Turn = {
       key: "done-steps-flush",
       seq: 60,
@@ -1598,7 +1641,9 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     fireEvent.click(doneFold);
     expect(doneFold.className).not.toContain("bg-surface-subtle");
     const foldBody = screen.getByTestId("turn-fold-body");
-    expect(foldBody.className).not.toContain("pl-3");
+    expect(foldBody.className).toContain("pl-4");
+    expect(within(foldBody).queryByTestId("running-steps-box")).toBeNull();
+    fireEvent.click(within(foldBody).getByRole("button", { name: "Inspect package.json finished" }));
     expect(within(foldBody).getByTestId("running-steps-box")).toBeTruthy();
   });
 });
@@ -1606,13 +1651,13 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
 describe("the status pinwheel in a turn", () => {
   const pinwheelIn = (el: Element) => el.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel") ?? null;
 
-  it("leads the live fold header: thinking while only thinking, working once a tool runs", () => {
+  it("starts the Thinking and Working rows with their labels", () => {
     setPrefs({ foldToolCalls: true });
     const now = Date.now();
     const baseTurn = { ...turn([]), live: true, toolCount: 0, work: [] } as unknown as Turn;
     const thinking = [{ kind: "thinking" as const, ref: { messageId: "m1", index: 0 }, text: "Planning", partialJson: "", done: false, startedAt: now - 3_000 }];
     const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={thinking} working progressing workingSince={now - 3_000} />);
-    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("thinking");
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBeNull();
     expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Thinking for [34]s$/);
     const toolTurn = {
       ...baseTurn,
@@ -1620,8 +1665,11 @@ describe("the status pinwheel in a turn", () => {
       work: [{ kind: "tool", key: "c1", call: { callId: "c1", name: "Bash", toolType: "shell", seq: 2, input: { command: "pnpm test", description: "run tests" } } }],
     } as unknown as Turn;
     view.rerender(<TurnBlock turn={toolTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={now - 14_000} />);
-    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("working");
-    expect(screen.getByTestId("turn-fold").querySelector("[data-status-pinwheel]")?.getAttribute("aria-hidden")).toBe("true");
+    const fold = screen.getByTestId("turn-fold");
+    expect(pinwheelIn(fold)).toBeNull();
+    expect(fold.firstElementChild?.textContent).toBe("Working");
+    fireEvent.click(fold);
+    expect(fold.firstElementChild?.textContent).toBe("Working");
   });
 
   it("marks a subagent as waiting while it runs and done once it returns, keeping its name", () => {
@@ -1629,11 +1677,11 @@ describe("the status pinwheel in a turn", () => {
     const withSubagent = (done: boolean) => ({ ...turn([]), toolCount: 0, editedFiles: 0, completed: { status: "ok", ts: "2026-10-03T00:01:00Z" }, work: [{ kind: "subagent", key: "sa1", seq: 2, label: "Review the docs", done }] }) as unknown as Turn;
     const { container, rerender } = render(<TurnBlock turn={withSubagent(false)} sessionId="s" stream={[]} working={false} />);
     expect(container.textContent).toContain("Review the docs");
-    expect(container.querySelector('[data-status-pinwheel="subagent"]')).not.toBeNull();
+    expect(screen.getByText("Subagent running").classList.contains("sr-only")).toBe(true);
     rerender(<TurnBlock turn={withSubagent(true)} sessionId="s" stream={[]} working={false} />);
     expect(container.textContent).toContain("Review the docs");
-    expect(container.querySelector('[data-status-pinwheel="done"]')).not.toBeNull();
-    expect(container.querySelector('[data-status-pinwheel="subagent"]')).toBeNull();
+    expect(screen.getByText("Subagent done").classList.contains("sr-only")).toBe(true);
+    expect(pinwheelIn(container)).toBeNull();
   });
 
   it("shows a stopped or failed turn's footer with the pinwheel, and a finished one with its check", () => {

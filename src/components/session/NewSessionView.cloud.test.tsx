@@ -174,7 +174,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByRole("switch", { name: "New worktree on the cloud workspace" }).getAttribute("aria-checked")).toBe("true");
     // An agent not installed here still runs there.
     expect(screen.queryByText(/isn't installed/)).toBeNull();
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["transcription_personalization_load"]);
+    expect(invoke.mock.calls.map(([command]) => command).filter((command) => command !== "marketplace_plugins_get")).toEqual(["transcription_personalization_load"]);
     expect(flow.cloudPlacementOffers).not.toHaveBeenCalled();
     expect(flow.checkCloudPlacement).not.toHaveBeenCalled();
   });
@@ -193,7 +193,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
     expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true });
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["transcription_personalization_load"]);
+    expect(invoke.mock.calls.map(([command]) => command).filter((command) => command !== "marketplace_plugins_get")).toEqual(["transcription_personalization_load"]);
   });
 
   it("uses the existing workspace's versions, and falls back to aliases when it stops", async () => {

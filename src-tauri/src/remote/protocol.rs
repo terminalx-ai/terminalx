@@ -21,6 +21,10 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   the `session.sessions` notification.
 /// - `session/3` (#427): `session.interrupt`, Escape for an agent tab's
 ///   running turn. Live only: it is never queued, receipted or resent.
+/// - `session/4` (PRO-632): `session.setModel`, `session.setEffort` and
+///   `session.setMode`, live model/effort/permission-mode switching for an
+///   agent tab. Participate attachments require driver access, approval rights,
+///   and the tab's driver lease, and are strictly refused Bypass mode.
 /// - `session-repository/1`: `session.create.repository` carries the selected
 ///   identity and advertised directory; mismatch/missing checkout fails closed.
 /// - `session-base/1` (PRO-348): `session.create.baseRef` names the branch a
@@ -114,7 +118,7 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
-    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
+    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
     "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
 
@@ -244,6 +248,13 @@ pub const METHODS: &[Method] = &[
     // to the same per-call rules. Only a runtime that makes native tabs has
     // any to move, so no newer version was needed. A resend changes nothing.
     method("session.toTerminal", "session/3", Participate, true, Served),
+    // PRO-632: live model, effort and permission-mode switching for an agent
+    // tab. Participate attachments need driver + configuration rights and the
+    // tab's driver lease; phones and participate connections are strictly
+    // refused Bypass mode.
+    method("session.setModel", "session/4", Participate, true, Served),
+    method("session.setEffort", "session/4", Participate, true, Served),
+    method("session.setMode", "session/4", Participate, true, Served),
     // #1326: what a finished turn changed is the conversation's to read;
     // reviewing it, resetting the chat or forking it changes the workspace's
     // files and sessions, which is a manager's, as `session.configure` is.
@@ -310,6 +321,8 @@ pub const METHODS: &[Method] = &[
     method("fs.rename", "fs/1", Manage, true, NeedsProject),
     method("fs.delete", "fs/1", Manage, true, NeedsProject),
     method("fs.mkdir", "fs/1", Manage, true, NeedsProject),
+    // Desktop viewers may watch a shared workspace; phone (`terminalx-mobile`)
+    // participate connections are refused in `authorize_participant` (PRO-626).
     method("fs.watch", "fs/1", Participate, false, NeedsProject),
     method("fs.unwatch", "fs/1", Participate, false, Served),
     // PRO-25: the file set of a local mirror. It lists what `fs.read`
@@ -487,7 +500,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "pty/1" | "pty/2" => &["pty."],
         "fs/1" => &["fs."],
         "git/1" | GIT_PR_TARGET => &["git."],
-        "session/1" | "session/2" | "session/3" | "session-repository/1" | "session-base/1" => &["session."],
+        "session/1" | "session/2" | "session/3" | "session/4" | "session-repository/1" | "session-base/1" => &["session."],
         // `agents/1` describes the runtime's agents: `runtime.agents`.
         "agents/1" => &["runtime.agents"],
         "environment/1" => &["environment."],
@@ -1085,5 +1098,93 @@ mod tests {
         assert!(Activation::CacheOnly < Activation::Sync);
         assert!(Activation::Sync < Activation::Connect);
         assert!(Activation::Connect < Activation::Wake);
+    }
+
+    /// PRO-626: read-only `fs/1` and `git/1` methods are `participate` so a
+    /// phone attachment may inspect files and diffs, while every filesystem
+    /// write and git write/network operation stays `manage`.
+    #[test]
+    fn phone_read_only_fs_and_git_methods_stay_separated_from_writes() {
+        for name in [
+            "fs.list",
+            "fs.read",
+            "fs.stat",
+            "fs.search",
+            "fs.cancel",
+            "git.repositories",
+            "git.status",
+            "git.workingChanges",
+            "git.diff",
+            "git.fileContents",
+            "git.mediaContent",
+            "git.reviewRange",
+            "git.changesBetween",
+            "git.log",
+            "git.branches",
+            "git.branchBase",
+            "git.branchDiffSize",
+        ] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!(method.authority, Participate, "{name} should be readable by participate attachments");
+            assert!(matches!(method.capability, "fs/1" | "git/1"), "{name}");
+        }
+        for name in [
+            "fs.write",
+            "fs.writePart",
+            "fs.delete",
+            "fs.rename",
+            "fs.mkdir",
+            "git.stage",
+            "git.unstage",
+            "git.commit",
+            "git.commitForPush",
+            "git.push",
+            "git.pushHead",
+            "git.fetch",
+            "git.pull",
+            "git.checkout",
+        ] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!(method.authority, Manage, "{name} must require manage authority");
+            assert!(!MANAGER_START.contains(&name), "{name} must not bypass manage authority");
+        }
+    }
+
+    /// PRO-632: phone cloud parity methods (`session/4`, `pty/1–2`, `agent-pty/1`,
+    /// `composer/3–4`) are negotiated explicitly while PTY creation/kill stay `manage`.
+    #[test]
+    fn phone_session_controls_pty_and_attachment_methods_are_classified_and_negotiated() {
+        let workspace = served(false);
+        let machine = served(true);
+        for cap in ["session/4", "pty/1", "pty/2", AGENT_PTY, "composer/3", "composer/4"] {
+            assert!(workspace.contains(&cap), "workspace must offer {cap}");
+            assert!(machine.contains(&cap), "machine must offer {cap}");
+        }
+        for name in ["session.setModel", "session.setEffort", "session.setMode"] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!((method.capability, method.authority, method.idempotent, method.machine), ("session/4", Participate, true, Served), "{name}");
+        }
+        for name in ["pty.list", "pty.attach", "pty.detach", "pty.write", "pty.resize", "pty.control"] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!((method.capability, method.authority), ("pty/1", Participate), "{name}");
+        }
+        for name in ["pty.create", "pty.kill"] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!(method.authority, Manage, "{name} must stay manage");
+        }
+        let attach = find_method("session.attach").unwrap();
+        assert_eq!((attach.capability, attach.authority, attach.idempotent), ("composer/3", Participate, true));
+
+        // Older phone client not requesting session/4 does not receive it.
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", "session/2", "session/3"]}), &workspace).unwrap();
+        assert!(!older.iter().any(|cap| cap == "session/4"));
+        let current = negotiate(
+            &json!({"protocol": PROTOCOL, "want": ["session/1", "session/4", "pty/1", "pty/2", AGENT_PTY, "composer/3", "composer/4"]}),
+            &workspace,
+        )
+        .unwrap();
+        for cap in ["session/4", "pty/1", "pty/2", AGENT_PTY, "composer/3", "composer/4"] {
+            assert!(current.iter().any(|granted| granted == cap), "expected {cap} in {current:?}");
+        }
     }
 }

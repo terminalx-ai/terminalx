@@ -27,10 +27,33 @@ export function reportsToLabel(reportsTo: string, bots: Bot[], unreadable = 0): 
   return bots.find((bot) => bot.id === reportsTo)?.name ?? (unreadable > 0 ? "A bot this version can't read" : "A removed bot");
 }
 
-/** Where it works: `personal` is you alone; an empty list means wherever it is given work. */
-export function worksInLabel(worksIn: string[]): string {
+/** Where it works: `personal` is you alone; an empty list means wherever it is given work. Resolves organisation names when provided. */
+export function worksInLabel(
+  worksIn: string[],
+  orgs?: readonly { id: string; name: string }[] | ReadonlyMap<string, string>,
+): string {
   if (!worksIn.length) return "Wherever you give it work";
-  return worksIn.map((place) => (place === "personal" ? "Personal" : place)).join(", ");
+  const lookup = (id: string): string => {
+    if (!orgs) return id;
+    if (orgs instanceof Map) return orgs.get(id) ?? id;
+    return (orgs as readonly { id: string; name: string }[]).find((org) => org.id === id)?.name ?? id;
+  };
+  return worksIn.map((place) => (place === "personal" ? "Personal" : lookup(place))).join(", ");
+}
+
+/** `Atlas Prime` → `atlas-prime`, matching the runtime's `slugify` rule. */
+export function botSlugPreview(name: string, maxChars = 40): string {
+  let slug = "";
+  for (const ch of name) {
+    if (/[a-zA-Z0-9]/.test(ch)) {
+      slug += ch.toLowerCase();
+    } else if (slug.length > 0 && !slug.endsWith("-")) {
+      slug += "-";
+    }
+    if (slug.length >= maxChars) break;
+  }
+  const trimmed = slug.replace(/-+$/, "");
+  return trimmed || "bot";
 }
 
 /** The access level as the page names it. A level a newer app wrote is shown as itself, and acted on as read and report. */

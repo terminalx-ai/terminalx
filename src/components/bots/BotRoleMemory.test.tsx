@@ -33,7 +33,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/experimentalSettings", () => ({ useExperimentalSettings: () => ({ bots: true }), getExperimentalSettings: () => ({ bots: true }) }));
 
 const { bootBots, resetBotsForTests } = await import("@/lib/bots");
-const { resetBotsPageForTests, showBotsTeam } = await import("@/lib/botsPage");
+const { resetBotsPageForTests, showBotRoleMemory, showBotsTeam } = await import("@/lib/botsPage");
 const { BotsView } = await import("./BotsView");
 const { BotRoleMemory: Screen, changeTime } = await import("./BotRoleMemory");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
@@ -299,8 +299,7 @@ describe("Role and memory (PRO-470)", () => {
     showBotsTeam();
     render(<TooltipProvider><BotsView /></TooltipProvider>);
     await waitFor(() => expect(asked("memoryLook")).toEqual([{}]));
-    const row = (await screen.findAllByTestId("bots-table-row")).find((value) => value.dataset.bot === "atlas-id")!;
-    fireEvent.click(within(row).getByTestId("bot-role-memory-open"));
+    act(() => showBotRoleMemory("atlas-id"));
     fireEvent.change(await screen.findByTestId("bot-role-text"), { target: { value: "Half written\n" } });
 
     fireEvent.click(screen.getByTestId("bot-role-memory-back"));
@@ -476,13 +475,12 @@ describe("Role and memory (PRO-470)", () => {
     expect(await screen.findByTestId("bot-role-text")).toBeTruthy();
   });
 
-  it("opens from a bot's row on the team page, and goes back", async () => {
+  it("opens a bot's role and memory page and goes back to the team", async () => {
     serve(view());
     await boot({ revision: 1, bots: [ATLAS, IRIS], unreadable: 0 });
     showBotsTeam();
     render(<TooltipProvider><BotsView /></TooltipProvider>);
-    const row = (await screen.findAllByTestId("bots-table-row")).find((value) => value.dataset.bot === "atlas-id")!;
-    fireEvent.click(within(row).getByTestId("bot-role-memory-open"));
+    act(() => showBotRoleMemory("atlas-id"));
     expect(await screen.findByText("Atlas · Role and memory")).toBeTruthy();
     expect(await screen.findByTestId("bot-role-text")).toBeTruthy();
     fireEvent.click(screen.getByTestId("bot-role-memory-back"));

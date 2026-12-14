@@ -26,6 +26,8 @@ import {
 } from "@/lib/status";
 import { selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
+import { isAntigravityClaudeGptLimit } from "@/lib/antigravityUsage";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useResourceSampling } from "@/lib/statusPolling";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
 import { useKeepAwake } from "@/lib/keepAwake";
@@ -56,6 +58,7 @@ export function StatusBar({
   onOpenUsageDetails?: () => void;
 } = {}) {
   const { settings, usage, usageError, resources, resourcesAvailable } = useStatus();
+  const showAntigravityClaudeGpt = useExperimentalSettings()?.antigravityClaudeGptLimits === true;
   const harnesses = useSessionStore().harnesses;
   const runtime = useRuntimeSwitch();
   const keepAwake = useKeepAwake();
@@ -86,7 +89,8 @@ export function StatusBar({
         (window) =>
           (providerProbePending || available.has(window.agent)) &&
           hasUsageData(window) &&
-          !isCodexSubLimit(window),
+          !isCodexSubLimit(window) &&
+          (showAntigravityClaudeGpt || window.agent !== "antigravity" || !isAntigravityClaudeGptLimit(window)),
       ));
   const hasActiveResources =
     settings.visible &&
@@ -495,13 +499,22 @@ function rowResetText(window: UsageWindow, now: number): string {
 const DETAIL_PANEL_SPACE = 300 + 6 + 8;
 
 /**
- * What follows "N% used" in the bar. Account windows are told apart by their
- * reset countdown alone; a scoped window shows its name instead, so Fable
- * reads "2% used Fable".
+ * What follows "N% used" in the bar. Account windows (including Antigravity's
+ * Gemini 5h/weekly buckets) show their reset countdown; when Antigravity also
+ * displays Claude & GPT buckets, keep the bucket label alongside the countdown
+ * so the two groups stay distinct. A scoped window like Fable shows its name.
  */
-function windowTrailer(window: UsageWindow, now: number): string | null {
+function windowTrailer(window: UsageWindow, now: number, qualifyAntigravity = false): string | null {
   if (usageExpired(window, now)) return `${windowLabel(window)} expired`;
   if (usageStale(window, now)) return `${windowLabel(window)} stale`;
+  if (window.agent === "antigravity") {
+    const reset = effectiveReset(window, now);
+    if (reset != null) {
+      const countdown = formatResetCountdown(reset, now, "");
+      return qualifyAntigravity ? `${windowLabel(window)} ${countdown}` : countdown;
+    }
+    return windowLabel(window);
+  }
   if (!isAccountWindow(window)) return windowLabel(window);
   const reset = effectiveReset(window, now);
   return reset == null ? null : formatResetCountdown(reset, now, "");
@@ -533,8 +546,8 @@ function windowOrder(window: UsageWindow): number {
   if (window.key === "fable_weekly") return 2;
   if (window.key === "gemini-5h") return 3;
   if (window.key === "gemini-weekly") return 4;
-  if (window.key === "claude-gpt-5h") return 5;
-  if (window.key === "claude-gpt-weekly") return 6;
+  if (window.key === "claude-gpt-5h" || window.key === "3p-5h") return 5;
+  if (window.key === "claude-gpt-weekly" || window.key === "3p-weekly") return 6;
   return 7;
 }
 
@@ -694,6 +707,7 @@ export function SidebarUsageButton({
 
 function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpenUsageDetails }: UsageClusterProps) {
   const { settings, usage, usageRefreshing, usageError } = useStatus();
+  const showAntigravityClaudeGpt = useExperimentalSettings()?.antigravityClaudeGptLimits === true;
   const keymap = useKeymap();
   const [open, setOpen] = useState(false);
   const [detailAgent, setDetailAgent] = useState<UsageAgent | null>(null);
@@ -708,6 +722,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
   const windows = usage.windows
     .filter((window) => providerProbePending || available.has(window.agent))
     .filter((window) => hasUsageData(window) && !isCodexSubLimit(window))
+    .filter((window) => showAntigravityClaudeGpt || window.agent !== "antigravity" || !isAntigravityClaudeGptLimit(window))
     .sort((a, b) => b.usedPercent - a.usedPercent);
   const compactMode = settings.usageMode === "compact";
   const now = useCountdownNow([
@@ -840,6 +855,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               {groups.map(({ agent, windows: agentWindows, tightest }, index) => {
                 // Width can force fewer windows; a Compact preference can too. Neither ever adds more.
                 const shown = tier === "full" && !compactMode ? orderedWindows(agentWindows) : [tightest];
+                const qualifyAntigravity = agent === "antigravity" && showAntigravityClaudeGpt && agentWindows.some(isAntigravityClaudeGptLimit);
                 return (
                   <span
                     key={agent}
@@ -861,7 +877,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                       />
                     </span>
                     {tier !== "icon" ? shown.map((window, windowIndex) => {
-                      const trailer = windowTrailer(window, now);
+                      const trailer = windowTrailer(window, now, qualifyAntigravity);
                       return (
                         <span
                           key={window.key}

@@ -18,6 +18,8 @@ export type AgentTurnStatus =
   | "failed"
   | "stale";
 
+export type LiveActivityPrivacyMode = "everything" | "sessionName" | "nothing";
+
 export interface AgentLiveActivityPayload {
   sessionId: string;
   hostName: string;
@@ -29,6 +31,16 @@ export interface AgentLiveActivityPayload {
   /** Optional 0..1 progress indicator. */
   progress?: number | null;
   updatedAtMs?: number;
+  /** Lock-screen redaction mode aligned with Settings -> Notifications -> Lock screen -> Show (28.04). */
+  privacyMode?: LiveActivityPrivacyMode;
+  /** True when prompt/tool/file detail or session/host identity is redacted on lock screen. */
+  redacted?: boolean;
+  /** Inline Allow/Deny or answer buttons are only permitted when privacyMode === "everything". */
+  allowInlineActions?: boolean;
+  /** Semantic status accent color matching TerminalX mobile Superdesign tokens (28.01-28.04). */
+  accentColorHex?: string;
+  /** Optional project name (omitted outside "everything" mode). */
+  projectName?: string;
 }
 
 export type LiveActivityDismissalPolicy = "default" | "immediate";
@@ -51,8 +63,14 @@ export function getTxLiveActivitiesModule(): TxLiveActivitiesNativeModule | null
   }
 }
 
-/** Returns a concise status chip label for Dynamic Island & Android 16 Live Updates. */
-export function shortChipForStatus(status: AgentTurnStatus): string {
+/** Returns a concise status chip label for Dynamic Island & Android 16 Live Updates (28.01-28.04). */
+export function shortChipForStatus(
+  status: AgentTurnStatus,
+  privacyMode: LiveActivityPrivacyMode = "everything",
+): string {
+  if (privacyMode === "nothing") {
+    return status === "completed" ? "Done" : "Active";
+  }
   switch (status) {
     case "starting":
       return "Starting";
@@ -61,13 +79,35 @@ export function shortChipForStatus(status: AgentTurnStatus): string {
     case "waiting_for_approval":
       return "Approve";
     case "waiting_for_input":
-      return "Input";
+      return "Answer";
     case "completed":
       return "Done";
     case "failed":
       return "Failed";
     case "stale":
       return "Idle";
+  }
+}
+
+/** Returns the semantic accent color token for iOS Live Activities & Android 16 Live Updates (28.01-28.04). */
+export function accentColorForStatus(
+  status: AgentTurnStatus,
+  privacyMode: LiveActivityPrivacyMode = "everything",
+): string {
+  if (privacyMode === "nothing") return "#a0a0a6";
+  switch (status) {
+    case "starting":
+    case "running":
+      return "#5b8def";
+    case "waiting_for_approval":
+    case "waiting_for_input":
+      return "#d6a744";
+    case "completed":
+      return "#55b979";
+    case "failed":
+      return "#db695f";
+    case "stale":
+      return "#a0a0a6";
   }
 }
 
@@ -87,9 +127,19 @@ export async function startAgentLiveActivity(
 ): Promise<string | null> {
   const mod = nativeModule !== undefined ? nativeModule : getTxLiveActivitiesModule();
   if (!mod) return null;
+  const privacyMode = payload.privacyMode ?? "everything";
+  const redacted = payload.redacted ?? privacyMode !== "everything";
+  const allowInlineActions =
+    payload.allowInlineActions ??
+    (privacyMode === "everything" &&
+      (payload.status === "waiting_for_approval" || payload.status === "waiting_for_input"));
   return mod.startActivity({
     ...payload,
-    shortChip: payload.shortChip ?? shortChipForStatus(payload.status),
+    privacyMode,
+    redacted,
+    allowInlineActions,
+    accentColorHex: payload.accentColorHex ?? accentColorForStatus(payload.status, privacyMode),
+    shortChip: payload.shortChip ?? shortChipForStatus(payload.status, privacyMode),
     updatedAtMs: payload.updatedAtMs ?? Date.now(),
   });
 }
@@ -101,9 +151,19 @@ export async function updateAgentLiveActivity(
 ): Promise<boolean> {
   const mod = nativeModule !== undefined ? nativeModule : getTxLiveActivitiesModule();
   if (!mod) return false;
+  const privacyMode = payload.privacyMode ?? "everything";
+  const redacted = payload.redacted ?? privacyMode !== "everything";
+  const allowInlineActions =
+    payload.allowInlineActions ??
+    (privacyMode === "everything" &&
+      (payload.status === "waiting_for_approval" || payload.status === "waiting_for_input"));
   return mod.updateActivity(activityId, {
     ...payload,
-    shortChip: payload.shortChip ?? shortChipForStatus(payload.status),
+    privacyMode,
+    redacted,
+    allowInlineActions,
+    accentColorHex: payload.accentColorHex ?? accentColorForStatus(payload.status, privacyMode),
+    shortChip: payload.shortChip ?? shortChipForStatus(payload.status, privacyMode),
     updatedAtMs: payload.updatedAtMs ?? Date.now(),
   });
 }

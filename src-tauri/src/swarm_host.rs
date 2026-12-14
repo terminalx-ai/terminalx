@@ -848,6 +848,16 @@ impl SwarmHost {
                 let stats: SwarmHostStats = self.manager.get_host_stats(swarm_id)?;
                 Ok(to_value(stats)?)
             }
+            "setTitle" => {
+                let swarm_id = params["swarmId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("swarmId is required"))?;
+                let title = params["title"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("title is required"))?;
+                let plan: SwarmPlan = self.manager.set_title(swarm_id, title)?;
+                Ok(to_value(plan)?)
+            }
             other => bail!("unknown swarm operation '{other}'"),
         }
     }

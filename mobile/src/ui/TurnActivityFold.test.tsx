@@ -1,0 +1,376 @@
+// @vitest-environment jsdom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
+import { ComposerStepsPanel, extractTurnSteps, latestTurnSteps } from "./RunningStepsBox";
+import { MOBILE_ACTIVITY_MAX_HEIGHT, TurnActivityFold } from "./TurnActivityFold";
+import { richTurnRows } from "./transcript-rows";
+import { hasLocalTtsSupport } from "@mobile/voice/read-aloud";
+
+vi.mock("react-native", () => {
+  const flatten = (style: unknown): Record<string, unknown> =>
+    Array.isArray(style) ? Object.assign({}, ...style.map(flatten)) : style && typeof style === "object" ? (style as Record<string, unknown>) : {};
+  const Box = ({ children, testID, accessibilityLabel, style }: any) => {
+    const flat = flatten(style);
+    return (
+      <div
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        data-max-height={flat.maxHeight !== undefined ? String(flat.maxHeight) : undefined}
+      >
+        {children}
+      </div>
+    );
+  };
+  return {
+    useColorScheme: () => "dark",
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove: () => undefined }) },
+    Animated: { View: Box, Value: class { setValue() {} interpolate() { return "0deg"; } }, loop: () => ({ start: () => undefined, stop: () => undefined }), timing: () => ({}) },
+    Easing: { linear: (v: number) => v },
+    Platform: { OS: "ios", select: ({ ios, default: d }: any) => ios ?? d },
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    View: Box,
+    Text: Box,
+    ScrollView: Box,
+    Pressable: ({ children, onPress, disabled, testID, accessibilityLabel, accessibilityState }: any) => (
+      <button
+        type="button"
+        data-testid={testID}
+        disabled={disabled}
+        aria-label={accessibilityLabel}
+        aria-expanded={accessibilityState?.expanded}
+        onClick={disabled ? undefined : onPress}
+      >
+        {typeof children === "function" ? children({ pressed: false }) : children}
+      </button>
+    ),
+  };
+});
+
+vi.mock("./theme", async (actual) => {
+  const real = await actual<typeof import("./theme")>();
+  return {
+    ...real,
+    useTheme: () => ({ name: "Den" as const, palette: real.themePalette("Den", "dark"), setName: vi.fn() }),
+  };
+});
+
+const makeCall = (overrides: Partial<ToolCall>): ToolCall => ({
+  callId: "c1",
+  name: "Bash",
+  toolType: "shell",
+  input: { command: "pnpm test" },
+  seq: 2,
+  result: { text: "All 12 tests passed", isError: false },
+  ...overrides,
+});
+
+describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read Aloud gating", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => { root.unmount(); });
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+  const tap = async (el: HTMLElement | null) => {
+    expect(el).not.toBeNull();
+    await act(async () => { el!.click(); });
+  };
+
+  it("extracts steps from update_steps, TodoWrite, and Claude TaskCreate/TaskUpdate", () => {
+    const work: WorkItem[] = [
+      {
+        kind: "tool",
+        key: "t-steps",
+        call: makeCall({
+          callId: "u1",
+          name: "update_steps",
+          toolType: "plan",
+          input: {
+            steps: [
+              { title: "Inspect Rust steering", status: "done" },
+              { title: "Implement mobile fold", status: "in_progress" },
+              { title: "Record simulator video", status: "pending" },
+            ],
+          },
+          result: { text: "OK", isError: false },
+        }),
+      },
+    ];
+    const extracted = extractTurnSteps(work);
+    expect(extracted?.items).toEqual([
+      { title: "Inspect Rust steering", activeTitle: undefined, status: "done" },
+      { title: "Implement mobile fold", activeTitle: undefined, status: "in_progress" },
+      { title: "Record simulator video", activeTitle: undefined, status: "pending" },
+    ]);
+
+    const turn: Turn = {
+      key: "turn-1",
+      seq: 1,
+      ts: "2026-12-13T10:00:00.000Z",
+      work,
+      toolCount: 1,
+      editedFiles: 0,
+      live: true,
+    };
+    expect(latestTurnSteps([turn])?.steps).toHaveLength(3);
+  });
+
+  it("renders ComposerStepsPanel with done/working/pending counts and toggles open/closed", async () => {
+    const steps = [
+      { title: "Audit desktop CSS", status: "done" as const },
+      { title: "Build mobile work fold", activeTitle: "Building mobile work fold", status: "in_progress" as const },
+      { title: "Publish v0.2.63", status: "pending" as const },
+    ];
+    await act(async () => {
+      root.render(<ComposerStepsPanel turnKey="t1" steps={steps} active={true} />);
+    });
+
+    expect(byId("composer-steps-panel")).not.toBeNull();
+    expect(byId("composer-steps-counts")?.textContent).toContain("1/3");
+    expect(byId("composer-steps-counts")?.textContent).toContain("1 done");
+    expect(byId("composer-steps-counts")?.textContent).toContain("1 working");
+    expect(byId("composer-steps-counts")?.textContent).toContain("1 pending");
+    // Open by default while live with incomplete tasks
+    expect(byId("composer-steps-list")).not.toBeNull();
+    expect(container.textContent).toContain("Building mobile work fold");
+
+    await tap(byId("composer-steps-toggle"));
+    expect(byId("composer-steps-list")).toBeNull();
+
+    await tap(byId("composer-steps-toggle"));
+    expect(byId("composer-steps-list")).not.toBeNull();
+  });
+
+  it("ticks live Working for Xs and expands 2 levels (steps -> actual command & output) with bounded 240px maxHeight", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-13T10:00:02.000Z"));
+
+    const liveTurn: Turn = {
+      key: "turn-live",
+      seq: 10,
+      ts: "2026-12-13T10:00:00.000Z",
+      work: [
+        {
+          kind: "tool",
+          key: "k-cmd",
+          call: makeCall({
+            callId: "cmd-1",
+            name: "Bash",
+            toolType: "shell",
+            input: { command: "git status --short" },
+            result: { text: "M src/styles/app.css", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-ls",
+          call: makeCall({
+            callId: "ls-1",
+            name: "list_dir",
+            toolType: "file_read",
+            input: { path: "mobile/src/ui" },
+            result: { text: "RunningStepsBox.tsx\nTurnActivityFold.tsx", isError: false },
+          }),
+        },
+      ],
+      toolCount: 2,
+      editedFiles: 0,
+      live: true,
+    };
+
+    const rich = richTurnRows(liveTurn);
+    const foldRow = rich.find((row) => row.kind === "activity_fold");
+    expect(foldRow?.kind).toBe("activity_fold");
+
+    await act(async () => {
+      root.render(
+        <TurnActivityFold
+          turn={liveTurn}
+          items={liveTurn.work}
+          steps={[{ title: "Check git status", status: "in_progress" }]}
+          focus="Inspecting changed files"
+          showLiveSteps={true}
+        />,
+      );
+    });
+
+    // Live pinned RunningStepsBox + ticking Working for 2s -> 4s
+    expect(byId("running-steps-box")).not.toBeNull();
+    expect(byId("turn-activity-fold-header")?.textContent).toContain("Working for 2s");
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    expect(byId("turn-activity-fold-header")?.textContent).toContain("Working for 4s");
+
+    // Level 1 expand -> shows bounded scroll box (240px < desktop 360px) and readable step labels
+    await tap(byId("turn-activity-fold-header"));
+    const body = byId("turn-activity-fold-body");
+    expect(body).not.toBeNull();
+    expect(body?.getAttribute("data-max-height")).toBe(String(MOBILE_ACTIVITY_MAX_HEIGHT));
+    expect(MOBILE_ACTIVITY_MAX_HEIGHT).toBeLessThan(360);
+    expect(body?.textContent).toContain("Ran command");
+    expect(body?.textContent).toContain("Listed directory");
+
+    // Level 2 expand -> tapping a step shows actual command & output
+    await tap(byId("activity-step-cmd-1"));
+    expect(byId("activity-step-command")?.textContent).toContain("git status --short");
+    expect(byId("activity-step-output")?.textContent).toContain("M src/styles/app.css");
+  });
+
+  it("renders completed Worked for Xs header with steps summary pill", async () => {
+    const doneTurn: Turn = {
+      key: "turn-done",
+      seq: 20,
+      ts: "2026-12-13T10:00:00.000Z",
+      completed: { status: "ok", ts: "2026-12-13T10:00:13.000Z", seq: 25 },
+      work: [
+        {
+          kind: "tool",
+          key: "k1",
+          call: makeCall({ callId: "r1", name: "read_file", toolType: "file_read", input: { path: "src/styles/app.css" } }),
+        },
+      ],
+      toolCount: 1,
+      editedFiles: 0,
+      live: false,
+    };
+
+    await act(async () => {
+      root.render(
+        <TurnActivityFold
+          turn={doneTurn}
+          items={doneTurn.work}
+          steps={[
+            { title: "Step A", status: "done" },
+            { title: "Step B", status: "done" },
+          ]}
+          focus={null}
+        />,
+      );
+    });
+
+    expect(byId("turn-activity-fold-header")?.textContent).toContain("Worked for 13s");
+    expect(byId("turn-fold-steps-summary")?.textContent).toContain("2/2 steps");
+    // Completed RunningStepsBox stays collapsed inside fold body until opened
+    expect(byId("running-steps-box")).toBeNull();
+    await tap(byId("turn-activity-fold-header"));
+    expect(byId("running-steps-box")).not.toBeNull();
+  });
+
+  it("hides Read Aloud when local TTS support is unavailable and enables it when available", () => {
+    const prevSynth = (globalThis as any).speechSynthesis;
+    const prevUtterance = (globalThis as any).SpeechSynthesisUtterance;
+    try {
+      delete (globalThis as any).speechSynthesis;
+      delete (globalThis as any).SpeechSynthesisUtterance;
+      expect(hasLocalTtsSupport()).toBe(false);
+      expect(hasLocalTtsSupport({ speechAdapter: null })).toBe(false);
+      expect(
+        hasLocalTtsSupport({
+          speechAdapter: { speak: () => undefined, stop: () => undefined },
+        }),
+      ).toBe(true);
+    } finally {
+      (globalThis as any).speechSynthesis = prevSynth;
+      (globalThis as any).SpeechSynthesisUtterance = prevUtterance;
+    }
+  });
+
+  it("renders human-readable verbs and summaries for ACP/Antigravity tools instead of Used tool / Used a tool", async () => {
+    const turn: Turn = {
+      key: "turn-acp",
+      seq: 30,
+      ts: "2026-12-13T10:00:00.000Z",
+      completed: { status: "ok", ts: "2026-12-13T10:00:08.000Z", seq: 35 },
+      work: [
+        {
+          kind: "tool",
+          key: "k-exec",
+          call: makeCall({
+            callId: "acp-1",
+            name: "default_api:run_command",
+            toolType: "other",
+            input: { CommandLine: "xcrun devicectl list devices", toolSummary: "List physical devices" },
+            result: { text: "iPhone 17 Pro Max", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-exec2",
+          call: makeCall({
+            callId: "acp-2",
+            name: "execute",
+            toolType: "other",
+            input: { command: 'git grep -n "Steering" src/' },
+            result: { text: "src/components/session/TabView.tsx:1829", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-read",
+          call: makeCall({
+            callId: "acp-3",
+            name: "default_api:read_file",
+            toolType: "other",
+            input: { Path: "/workspace/app/mobile/src/ui/TurnActivityFold.tsx" },
+            result: { text: "export function TurnActivityFold", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-task",
+          call: makeCall({
+            callId: "acp-4",
+            name: "default_api:manage_task",
+            toolType: "other",
+            input: { Action: "status", TaskId: "task-3075" },
+            result: { text: "RUNNING", isError: false },
+          }),
+        },
+        {
+          kind: "tool",
+          key: "k-custom",
+          call: makeCall({
+            callId: "acp-5",
+            name: "mcp__terminalx__workspace_diff",
+            toolType: "other",
+            input: {},
+            result: { text: "0 files changed", isError: false },
+          }),
+        },
+      ],
+      toolCount: 5,
+      editedFiles: 0,
+      live: false,
+    };
+
+    await act(async () => {
+      root.render(<TurnActivityFold turn={turn} items={turn.work} steps={[]} focus={null} />);
+    });
+
+    await tap(byId("turn-activity-fold-header"));
+    const body = byId("turn-activity-fold-body");
+    expect(body).not.toBeNull();
+    const text = body!.textContent ?? "";
+    expect(text).not.toContain("Used tool");
+    expect(text).not.toContain("Used a tool");
+    expect(text).toContain("Ran command");
+    expect(text).toContain("List physical devices");
+    expect(text).toContain('git grep -n "Steering" src/');
+    expect(text).toContain("Read file");
+    expect(text).toContain("ui/TurnActivityFold.tsx");
+    expect(text).toContain("Checked task");
+    expect(text).toContain("Workspace diff");
+  });
+});

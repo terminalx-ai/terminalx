@@ -49,6 +49,7 @@ const { BotsView } = await import("./BotsView");
 const { getSessionStore, openAgents } = await import("@/lib/sessions");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { resetChatAppsForTests } = await import("@/lib/botChatApps");
+const { resetBotChannelsForTests } = await import("@/lib/botChannels");
 
 const bot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({
   id, slug: name.toLowerCase(), name, roleTitle: "Security auditor", roleTemplateId: "security-auditor", harness: "claude", model: "", access: "full", runsOn: "thisMac",
@@ -97,6 +98,7 @@ afterEach(() => {
   cleanup();
   resetBotsForTests();
   resetChatAppsForTests();
+  resetBotChannelsForTests();
 });
 
 describe("Bot settings (PRO-478, design 23.07)", () => {
@@ -329,14 +331,15 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     await act(async () => finish(bot("b1", "Sentry", { access: "readReport", worksIn: ["personal", "org-gone"] })));
   });
 
-  it("is reached from the team table, goes back to it, and the header menu renames and deletes", async () => {
+  it("opens settings, goes back to the team, and the header menu renames and deletes", async () => {
     serve([bot("b1", "Sentry")]);
     await act(async () => {
       await bootBots();
     });
     render(<TooltipProvider><main><BotsView /></main></TooltipProvider>);
     act(() => showBotsTeam());
-    fireEvent.click(await screen.findByRole("button", { name: "Sentry's settings" }));
+    expect(await screen.findByTestId("bot-setup-open")).toBeTruthy();
+    act(() => showBotSettings("b1"));
     expect(getBotsPage()).toEqual({ page: "settings", botId: "b1" });
     expect(await screen.findByTestId("bot-settings")).toBeTruthy();
 
@@ -494,8 +497,8 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     expect(page.getByTestId("bot-channel-slack").textContent).toContain("#security, #eng · replies in the thread it was asked in");
     expect(page.getByTestId("bot-channel-chat-app-state").textContent).toBe("Not connected");
     expect(page.getByTestId("bot-channel-chat-app").textContent).toContain("Message Sentry from your phone's chat app");
-    // WhatsApp needs a relay: its row stays off.
-    expect((within(page.getByTestId("bot-channel-whatsapp")).getByRole("button", { name: /Connect/ }) as HTMLButtonElement).disabled).toBe(true);
+    // Disabled WhatsApp placeholder row is removed.
+    expect(page.queryByTestId("bot-channel-whatsapp")).toBeNull();
 
     fireEvent.click(within(page.getByTestId("bot-channel-chat-app")).getByRole("button", { name: "Connect Telegram" }));
     const dialog = within(await screen.findByTestId("bot-chat-app-dialog-telegram"));

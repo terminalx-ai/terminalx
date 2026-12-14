@@ -3,14 +3,14 @@ import { BookOpen, Bot as BotIcon, ClipboardList, Cloud, Compass, Eye, FlaskConi
 import { runsOnPlace, type BotRunsOn } from "@/types/bots";
 import { cn } from "@/lib/cn";
 
-/** A role's mark: its icon and colour. A role this build does not know gets the plain bot mark. */
+/** A role's mark: its icon and colour. Each of the 8 built-in roles has its own subtle tinted palette. */
 const ROLE_MARKS: Record<string, { icon: ComponentType<{ className?: string }>; tone: string }> = {
   cto: { icon: Compass, tone: "bg-accent/15 text-accent" },
-  "chief-of-staff": { icon: ClipboardList, tone: "bg-muted-foreground/15 text-muted-foreground" },
-  "ux-designer": { icon: PenTool, tone: "bg-merge/15 text-merge" },
-  "qa-engineer": { icon: FlaskConical, tone: "bg-muted-foreground/15 text-muted-foreground" },
-  "release-manager": { icon: Rocket, tone: "bg-muted-foreground/15 text-muted-foreground" },
-  "docs-writer": { icon: BookOpen, tone: "bg-muted-foreground/15 text-muted-foreground" },
+  "chief-of-staff": { icon: ClipboardList, tone: "bg-warning/15 text-warning" },
+  "ux-designer": { icon: PenTool, tone: "bg-thinking/15 text-thinking" },
+  "qa-engineer": { icon: FlaskConical, tone: "bg-teal-500/15 text-teal-600 dark:text-teal-400" },
+  "release-manager": { icon: Rocket, tone: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
+  "docs-writer": { icon: BookOpen, tone: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400" },
   "security-auditor": { icon: ShieldCheck, tone: "bg-add/15 text-add" },
   watcher: { icon: Eye, tone: "bg-info/15 text-info" },
 };

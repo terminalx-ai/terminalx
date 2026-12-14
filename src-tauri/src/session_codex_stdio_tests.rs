@@ -1065,17 +1065,22 @@ fn cloud_launch_fixture(local: bool) {
         assert!(Instant::now() < until, "no turn: {:?}", events().iter().map(|event| &event.payload).collect::<Vec<_>>());
         std::thread::sleep(Duration::from_millis(20));
     }
-    let argv: Vec<String> = std::fs::read_to_string(bin.join("argv")).unwrap().lines().map(str::to_owned).collect();
+    let argv_raw = std::fs::read_to_string(bin.join("argv")).unwrap();
     if local {
-        // Outside a workspace: the app server alone, and no browser hook socket.
-        assert_eq!(argv, ["app-server", "--listen", "stdio://"]);
+        // Outside a workspace: step guidance + the app server alone, and no browser hook socket.
+        let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE)]);
+        expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
+        assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
         let env = std::fs::read_to_string(bin.join("env")).unwrap();
         assert!(env.lines().any(|line| line == "RACCOON_HOOK_SOCKET=unset"), "{env}");
         assert!(!env.contains("cloud_browser"));
         manager.stop("stdio-owner", "tab").unwrap();
         return;
     }
-    assert_eq!(argv, ["-c", "model_provider=\"route\"", "-c", "developer_instructions=\"brief\"", "app-server", "--listen", "stdio://"]);
+    let mut expected = vec!["-c".to_string(), "model_provider=\"route\"".to_string()];
+    expected.extend(crate::cloud_config::prompt_argv("codex", &[Some("brief"), Some(STEP_GUIDANCE)]));
+    expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
+    assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
     let native = root.join("codex-native");
     let env = std::fs::read_to_string(bin.join("env")).unwrap();
     assert_eq!(env.lines().collect::<Vec<_>>(), [format!("CODEX_HOME={}", native.display()).as_str(), "CODEX_API_KEY=grant-secret", "NODE_ENV=test", "OPENAI_API_KEY=unset", "RACCOON_HOOK_SOCKET=unset"]);
@@ -1116,6 +1121,7 @@ fn cloud_launch_fixture(local: bool) {
 const FIRST_LAUNCH_CODEX: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 printf '%s\n' "$*" >> "$here/launches"
+while [ "$1" = "-c" ]; do shift 2; done
 case "$1" in
   --version) printf '%s\n' "${CODEX_HOME-}" >> "$here/probes"; cat "$here/version"; exit 0 ;;
   --help) printf '%s\n' "Usage: codex [OPTIONS]" "      --no-daemon  Keep this session to itself"; exit 0 ;;
