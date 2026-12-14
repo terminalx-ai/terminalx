@@ -59,6 +59,11 @@ describe("Codex file citations (#776)", () => {
     expect(isCodexFileOutput({ path: "/a", purpose: "source" })).toBe(false);
   });
 
+  it("stops a file name at the first query or fragment even with multiline metadata", () => {
+    expect(codexFileCitationName("file:///reports/Q%231.pdf?download=/other#page=2")).toBe("Q#1.pdf");
+    expect(codexFileCitationName("file:///reports/result.csv#summary\n/other?view")).toBe("result.csv");
+  });
+
   it("splits plain text into prose and markers without losing a character", () => {
     const text = `The review of :codex-file-citation{path="/abs/review.pdf" purpose="source"} is due. :codex-file-citation{broken} ${OUTPUT}`;
     const parts = codexFileCitationParts(text);
