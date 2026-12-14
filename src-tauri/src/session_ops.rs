@@ -1997,7 +1997,7 @@ mod tests {
             assert_eq!(chosen(tab("codex", mode), false), index::AgentTransport::ExperimentalCodexStdio, "{mode:?}");
         }
         assert_eq!(chosen(tab("codex", Some("manual")), false), index::AgentTransport::Pty, "Ask every time stays on the terminal");
-        assert_eq!(chosen(tab("codex", None), true), index::AgentTransport::Pty, "issues and automations stay on the terminal");
+        assert_eq!(chosen(tab("codex", None), true), index::AgentTransport::Pty, "the Native Codex setting leaves background transport selection alone");
         assert_eq!(chosen(tab("claude", None), false), index::AgentTransport::Pty);
 
         let _home = store::temp_home();

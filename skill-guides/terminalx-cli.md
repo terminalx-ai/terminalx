@@ -385,12 +385,17 @@ production-supported replacement.
 Without the flag, creation follows the app's Settings → Experimental → **Native
 Codex** switch (off by default): when it is on, a new Codex session or tab started
 from the app or with `terminalx sessions create --agent codex` uses this connection,
-except sessions started from an issue, automations, and the Ask every time mode,
+except sessions started from an issue and the Ask every time mode,
 which keep the PTY engine. Otherwise ordinary creation uses the PTY engine.
 The app also applies the setting to sessions and tabs it starts in an existing
 cloud workspace, under the same rules: there Codex signs in with the workspace's
 credential and takes its route and configuration, and opening the terminal view
 moves the tab as on a Mac. A new workspace's first session keeps the PTY engine.
+
+New local Codex automation runs select their transport separately. They use
+structured stdio so an interactive folder prompt cannot stall the first message.
+Enabling **Legacy PTY agent mode** keeps these runs on the terminal, where a
+fresh worktree may require a folder choice.
 
 The transport choice is persisted. Opening the view never starts or resumes it;
 existing PTY sessions cannot be migrated into this mode. After the app restarts,
