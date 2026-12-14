@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
+import { BotsSidebarSection, botSourceLabel } from "@/components/bots/BotsSidebarSection";
 import { LocalSidebarSections } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { SquarePen } from "@/icons";
@@ -10,6 +10,7 @@ import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
+import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
 import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useSidebarQuickJump, useSidebarScrollRestore } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
@@ -18,7 +19,7 @@ import { MachinesSection } from "@/components/machines/MachinesSection";
 import { CloudOrganizations } from "./CloudOrganizations";
 import { useSidebarOrder } from "@/lib/sidebarOrder";
 import { SortableStatusGroups, SidebarDragScope, SidebarSortList, SidebarOrderError } from "./SidebarSort";
-import { listedUnderBot } from "@/lib/botChats";
+import { actingBotOf, botSessionSource, listedUnderBot } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 
 const canon = (path: string) => path.replace(/\/+$/, "");
@@ -43,23 +44,25 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const [error, setError] = useState<string | null>(null);
   const chatsPath = store.chatsPath ? canon(store.chatsPath) : null;
   const filter = useSidebarFilter();
-  // Archived conversations never pass a filter, so Show archived shows nothing more while one is on.
-  const showArchived = store.showArchived && filter.filter === "all";
+  // Archived conversations never pass a filter; remote project filters render their archived sessions inside their own sections.
+  const showArchived = showLocal && (!prefs.sidebarProject || isLocalKey(prefs.sidebarProject)) && store.showArchived && filter.filter === "all";
   // One row per session: a pipeline's reviewer that was opened as a session of its own folds under its author's (PRO-331).
   const pipelines = useIssuePipelines();
   const folded = useMemo(() => legacyReviewerSessions(pipelines, store.sessions), [pipelines, store.sessions]);
-  // A bot's chats are listed under their bot (PRO-468), and swarm/run worker sessions stay hidden from the top-level list.
+  // In By-status mode (SuperDesign 45.09), active bot sessions join the unified live status groups
+  // alongside project sessions. In flat list mode, bot sessions stay under BotsSidebarSection so they never duplicate.
   const { bots } = useBotStore();
+  const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
   const rows = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
           !folded.has(session.id) &&
-          !listedUnderBot(session, bots) &&
+          ((byStatus && !session.archived) || !listedUnderBot(session, bots)) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           passesSidebarViewFilters(session, prefs, store.selectedSessionId),
       ),
-    [folded, bots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
+    [folded, byStatus, bots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   const conversations = useMemo(
@@ -91,13 +94,23 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const removed = ungroupedConversations.filter((session) => session.worktreeRemoved);
   const row = (session: SessionEntry, inArchive = false, inPinned = false) => {
     const link = conversationLink(session, store.projects, chatsPath, store.workspaces);
+    const botId = actingBotOf(session);
+    const bot = botId ? botsById.get(botId) ?? null : null;
+    const source = bot ? botSessionSource(session) : null;
     return (
       <ConversationRow
         key={session.id}
         session={session}
         selected={selectedRow === session.id}
         branch={link?.branch ?? null}
-        locationLabel={link ? locationOf(link) : undefined}
+        locationLabel={
+          bot && source
+            ? `${bot.name} · ${botSourceLabel(source)}`
+            : link
+              ? locationOf(link)
+              : undefined
+        }
+        botBadge={byStatus && bot && source ? { name: bot.name, roleTemplateId: bot.roleTemplateId, source } : null}
         linkTo={null}
         inArchive={inArchive}
         inPinned={inPinned}
@@ -177,15 +190,13 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             chatsPath={chatsPath}
             workspaces={store.workspaces}
             selectedId={selectedRow}
-            showRemote={showRemote}
             groupByStatus={byStatus}
-            onOpenOrganizations={() => onOpenSettings("organizations")}
             onBack={() => setShowArchived(false)}
           />
         ) : (
         <>
-        {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
-        {visibility.showBots && showLocal && <BotsSidebarSection />}
+        {/* In flat list mode, show the Bots tree above Sessions; in By-status mode, bot sessions join the unified status groups. */}
+        {!byStatus && visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading label="Sessions" note={byStatus ? "by status" : hasSections ? "sections" : undefined} actions={<ViewMenu />} />
         {/* One drag scope: sessions move between the sections and the main list (PRO-174). */}
         {showLocal && (

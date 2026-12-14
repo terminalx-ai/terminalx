@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HostConnection } from "../transport/connection";
 import { HostApi, type NewSessionOptions } from "./host-api";
-import { agentDefaults, blocked, chooseModel, initialChoices, request } from "./new-session";
+import { agentDefaults, blocked, chooseModel, chooseStartTarget, estimatedBase64Bytes, initialChoices, MAX_NEW_SESSION_IMAGES, request, selectedStartTarget, validateInitialImages } from "./new-session";
 
 vi.mock("expo-crypto", () => ({ randomUUID: () => "client-id" }));
 vi.mock("expo-secure-store", () => {
@@ -33,6 +33,26 @@ describe("the phone's new-session form", () => {
     expect(initialChoices(options)).toEqual({ where: { projectId: "p-repo", useWorktree: true }, agent: "codex", model: "gpt-5.6", effort: "medium", mode: "bypassPermissions", account: null, title: "", text: "" });
     expect(initialChoices({ ...options, projects: [] }).where).toEqual({ quick: true });
     expect(agentDefaults(null)).toEqual({ agent: null, model: "", effort: null, account: null });
+  });
+
+  it("honors the desktop's default agent, model and effort when offered", () => {
+    const withClaude: NewSessionOptions = {
+      ...options,
+      agents: [
+        { id: "claude", name: "Claude Code", available: true, installHint: "", effort: true, permissionModes: true, models: [
+          { id: "opus", label: "Opus", isDefault: true, efforts: ["high"], defaultEffort: "high" },
+        ] },
+        ...options.agents,
+      ],
+      defaultAgent: "codex",
+      defaultModel: "gpt-5",
+      defaultEffort: "high",
+    };
+    expect(initialChoices(withClaude)).toMatchObject({ agent: "codex", model: "gpt-5", effort: "high" });
+    // Unsupported effort falls back to the chosen model's default effort.
+    expect(initialChoices({ ...withClaude, defaultEffort: "xhigh" })).toMatchObject({ agent: "codex", model: "gpt-5", effort: "low" });
+    // Unavailable default agent falls back to the first available agent.
+    expect(initialChoices({ ...withClaude, defaultAgent: "opencode", defaultModel: "x" })).toMatchObject({ agent: "claude", model: "opus", effort: "high" });
   });
 
   it("keeps an effort across models only when the new model offers it", () => {
@@ -124,4 +144,70 @@ it("reads source and lock metadata only from a runtime advertising layered confi
   const old = vi.fn(async () => ({ ok: true, value: {} }));
   await expect(new HostApi({ request: old, onEvent: () => () => {} } as unknown as HostConnection).configuration()).resolves.toBeNull();
   expect(old).toHaveBeenCalledTimes(1);
+});
+
+describe("extended new-session start targets and initial images (PRO-629)", () => {
+  const ready = { ...initialChoices(options), text: "Investigate flaky test" };
+  const smallPng = { mediaType: "image/png", data: "iVBORw0KGgo=", name: "screen.png" };
+
+  it("switches mutually exclusive Git start targets via chooseStartTarget and serializes only set fields", () => {
+    const withBase = chooseStartTarget(ready, { kind: "baseRef", baseRef: " origin/main " });
+    expect(selectedStartTarget(withBase)).toEqual({ kind: "baseRef", baseRef: "origin/main" });
+    expect(request(withBase)).toMatchObject({ baseRef: "origin/main" });
+    expect("checkoutBranch" in request(withBase)).toBe(false);
+    expect("checkoutPr" in request(withBase)).toBe(false);
+
+    const withBranch = chooseStartTarget(withBase, { kind: "branch", checkoutBranch: "feat/mobile" });
+    expect(selectedStartTarget(withBranch)).toEqual({ kind: "branch", checkoutBranch: "feat/mobile" });
+    expect(withBranch.baseRef).toBeUndefined();
+
+    const withPr = chooseStartTarget(withBranch, { kind: "pr", checkoutPr: 422 });
+    expect(selectedStartTarget(withPr)).toEqual({ kind: "pr", checkoutPr: 422 });
+    expect(withPr.checkoutBranch).toBeUndefined();
+    expect(request(withPr)).toMatchObject({ checkoutPr: 422 });
+
+    const backToDefault = chooseStartTarget(withPr, { kind: "default" });
+    expect(selectedStartTarget(backToDefault)).toEqual({ kind: "default" });
+    expect(blocked(backToDefault, options)).toBeNull();
+  });
+
+  it("blocks conflicting targets, non-git targets, invalid image types, and >8 / >5 MiB images", () => {
+    expect(blocked({ ...ready, baseRef: "main", checkoutBranch: "feat/a" }, options)).toContain("only one");
+    expect(blocked({ ...ready, checkoutPr: 0 }, options)).toContain("valid pull request");
+    expect(blocked({ ...ready, where: { quick: true }, baseRef: "main" }, options)).toContain("Quick chats cannot");
+    expect(blocked({ ...ready, where: { projectId: "p-notes", useWorktree: false }, checkoutBranch: "main" }, options)).toContain("not a Git repository");
+
+    expect(blocked({ ...ready, images: [smallPng] }, options)).toBeNull();
+    expect(blocked({ ...ready, images: [{ mediaType: "image/svg+xml", data: "PHN2Zz4=" }] }, options)).toContain("Unsupported image format");
+    expect(blocked({ ...ready, images: Array.from({ length: MAX_NEW_SESSION_IMAGES + 1 }, () => smallPng) }, options)).toContain("at most 8");
+
+    const hugeBase64 = "A".repeat(7_000_000); // ~5.25 MiB decoded
+    expect(estimatedBase64Bytes(hugeBase64)).toBeGreaterThan(5 * 1024 * 1024);
+    expect(validateInitialImages([{ mediaType: "image/jpeg", data: hugeBase64 }])).toContain("5 MB");
+  });
+
+  it("forwards baseRef, checkoutBranch, checkoutPr, and images cleanly to sessions.create", async () => {
+    const calls: [string, unknown][] = [];
+    const host = vi.fn(async (method: string, params?: unknown) => {
+      calls.push([method, params]);
+      if (method === "sync.capabilities") return { ok: true, value: { sessionCreate: 1, sessionLifecycle: 1 } };
+      return { ok: true, value: { sessionId: "s-2", tabId: "t-2", title: "PR #422", native: true, sent: { status: "sent", queued: false } } };
+    });
+    const api = new HostApi({ request: host, onEvent: () => () => {} } as unknown as HostConnection);
+    const req = request({ ...chooseStartTarget(ready, { kind: "pr", checkoutPr: 422 }), images: [smallPng] });
+    const res = await api.createSession(req, "draft-422");
+    expect(res).toEqual({ created: true, sessionId: "s-2", tabId: "t-2", title: "PR #422", native: true, queued: false });
+    expect(calls.find(([m]) => m === "sessions.create")?.[1]).toEqual({
+      projectId: "p-repo",
+      useWorktree: true,
+      agent: "codex",
+      model: "gpt-5.6",
+      effort: "medium",
+      mode: "bypassPermissions",
+      checkoutPr: 422,
+      text: "Investigate flaky test",
+      images: [smallPng],
+      clientMessageId: "draft-422",
+    });
+  });
 });

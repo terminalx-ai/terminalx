@@ -138,8 +138,13 @@ try {
     if (await liveFold.getAttribute('aria-expanded') === 'false') await liveFold.click();
     assert.match(await chat.innerText(), /Committed\s+ede0b4d Make slugify collapse punctuation and trim dashes/);
     const pushing = chat.getByTestId('tool-row').filter({ hasText: 'Pushing' });
-    const amber = await pushing.getByText('Pushing').evaluate((el) => getComputedStyle(el).color);
-    assert.equal(amber, await pushing.getByTestId('tool-running').evaluate((el) => getComputedStyle(el).color), 'spinner and verb share the amber');
+    assert.ok(await pushing.getByText('Pushing').evaluate((el) => el.classList.contains('text-warning')), 'running verb stays amber');
+    assert.equal(await pushing.locator('.animate-spin').count(), 0, 'no spinner before a running verb');
+    const commandStarts = await chat.getByTestId('turn-fold-body').last().getByTestId('tool-row').evaluateAll(
+      (rows) => rows.map((row) => row.querySelector('button > span').getBoundingClientRect().left),
+    );
+    assert.equal(commandStarts.length, 3);
+    assert.ok(Math.max(...commandStarts) - Math.min(...commandStarts) < 1, 'Ran, Committed and Pushing labels line up');
     assert.match(await chat.getByTestId('tool-exit').first().innerText(), /^exit 0 · 1\.0s$/);
     await page.screenshot({ path: join(shots, `${theme}-folded.png`), fullPage: false });
 
@@ -208,12 +213,12 @@ try {
     await failure.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(shots, `${theme}-failed.png`), fullPage: false });
 
-    // The reset dialog names the turn, the turns that go and the files.
+    // The reset dialog confirms undo and offers to revert file changes.
     await page.evaluate(() => window.draw({ reset: true }));
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('heading', { name: 'Reset the chat to turn 2?' }).waitFor();
-    assert.match(await dialog.innerText(), /Turns 3 and 4 are removed from this chat and from what Claude Code remembers/);
-    assert.match(await dialog.innerText(), /3 files changed since turn 2 go back to how they were then/);
+    await dialog.getByRole('heading', { name: 'Confirm Undo' }).waitFor();
+    assert.match(await dialog.innerText(), /Confirming this undo action will make the following changes:/);
+    assert.match(await dialog.innerText(), /Revert file changes/);
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(shots, `${theme}-reset.png`), fullPage: false });
 

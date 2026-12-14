@@ -19,10 +19,12 @@ import type { RowAction } from "./row-actions";
  * start agents (25.10), New conversation and Add agent tab come first: each
  * is given only where it can be done (`start`).
  */
-export function workspaceActions({ catalog, item, openDelete, start }: {
+export function workspaceActions({ catalog, item, openDelete, openSettings, start }: {
   catalog: CloudCatalog | null;
   item: CloudWorkspaceItem | null | undefined;
   openDelete(): void;
+  /** Opens Workspace Settings & Snapshots sheet when the server supports settings or snapshots (PRO-632). */
+  openSettings?(): void;
   start?: { newConversation?(): void; addTab?(): void };
 }): RowAction[] {
   if (!catalog || !item || !mayManage(item.workspace)) return [];
@@ -32,6 +34,11 @@ export function workspaceActions({ catalog, item, openDelete, start }: {
   const actions: RowAction[] = [];
   if (start?.newConversation) actions.push({ name: "new-conversation", label: "New conversation", run: start.newConversation });
   if (start?.addTab) actions.push({ name: "add-tab", label: "Add agent tab", run: start.addTab });
+
+  const canSettings = catalog.api?.updatesWorkspaceSettings?.() === true || catalog.api?.listsWorkspaceSnapshots?.() === true;
+  if (openSettings && canSettings && workspace.state !== "deleting") {
+    actions.push({ name: "settings", label: "Workspace settings", run: openSettings });
+  }
 
   const refused = (title: string, error: unknown) => {
     const busy = error instanceof CloudApiError && error.refusal === "workspace-busy";
@@ -55,6 +62,39 @@ export function workspaceActions({ catalog, item, openDelete, start }: {
   if (stopping === "failed") actions.push({ name: "stop", label: "Retry stop", run: stop });
   else if (workspace.state === "ready" && !stopping) actions.push({ name: "stop", label: "Stop workspace", run: () => void askStop() });
   else if (workspace.state === "suspended") actions.push({ name: "start", label: "Start workspace", run: askStart });
+
+  // PRO-632: Archive / Unarchive lifecycle action gated on server capability flag.
+  const canArchive = catalog.api?.archivesWorkspaces?.() === true;
+  if (canArchive && workspace.state !== "deleting") {
+    if (workspace.state === "archived") {
+      const unarchive = () =>
+        void catalog.api
+          .unarchiveWorkspace(orgId, id)
+          .then((lifecycle) => catalog.adopt(orgId, lifecycle))
+          .catch((error: unknown) => refused("The workspace was not unarchived", error));
+      const askUnarchive = () =>
+        Alert.alert(
+          "Unarchive this workspace?",
+          "Restores this workspace to the active list in a stopped state until you explicitly start it.",
+          [{ text: "Cancel", style: "cancel" }, { text: "Unarchive", onPress: unarchive }],
+        );
+      actions.push({ name: "unarchive", label: "Unarchive workspace", run: askUnarchive });
+    } else {
+      const archive = () =>
+        void catalog.api
+          .archiveWorkspace(orgId, id)
+          .then((lifecycle) => catalog.adopt(orgId, lifecycle))
+          .catch((error: unknown) => refused("The workspace was not archived", error));
+      const askArchive = () =>
+        Alert.alert(
+          "Archive this workspace?",
+          "Stops compute and moves this workspace out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime.",
+          [{ text: "Cancel", style: "cancel" }, { text: "Archive", style: "destructive", onPress: archive }],
+        );
+      actions.push({ name: "archive", label: "Archive workspace", run: askArchive });
+    }
+  }
+
   if (workspace.state !== "deleting") actions.push({ name: "delete", label: "Delete workspace…", destructive: true, run: openDelete });
   return actions;
 }

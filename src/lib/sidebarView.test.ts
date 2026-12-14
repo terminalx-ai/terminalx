@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { compareSidebarSessions, groupSessionsByStatus, sidebarProjectOf } from "./sidebarView";
+import { compareSidebarSessions, groupSessionsByStatus, sidebarProjectOf, sidebarStatusOf } from "./sidebarView";
 import { sessionPassesFilter } from "./sidebarFilter";
-import type { SessionEntry } from "@/types/session";
+import type { SessionEntry, TabStatus } from "@/types/session";
+
+const tab = (status: TabStatus, extra: Partial<SessionEntry["tabs"][number]> = {}) => ({
+  id: `${status}-tab`, harness: "claude", model: "", permissionMode: "auto", created: "", modified: "", status, ...extra,
+});
 
 const session = (id: string, extra: Partial<SessionEntry> = {}): SessionEntry => ({
   id, title: id, projectPath: "/a", cwd: "/a", created: "2026-01-01", modified: "2026-01-01",
@@ -9,19 +13,74 @@ const session = (id: string, extra: Partial<SessionEntry> = {}): SessionEntry =>
 });
 
 describe("sidebar view choices", () => {
-  it("keeps unknown, null and absent runtime statuses in Backlog", () => {
-    const rows = [{ id: "future", manualStatus: "triage" }, { id: "null", manualStatus: null }, { id: "absent" }, { id: "known", manualStatus: "done" }];
+  it("groups sessions by live runtime status in priority order and omits empty groups", () => {
+    const rows = [
+      session("idle-legacy", { manualStatus: "in_review", tabs: [tab("idle")] }),
+      session("unread-completed", { tabs: [tab("completed")] }),
+      session("running-active", { tabs: [tab("in_progress")] }),
+      session("needs-waiting", { tabs: [tab("waiting")] }),
+      session("unread-marked", { tabs: [tab("idle", { markedUnread: true })] }),
+      session("idle-empty"),
+    ];
     expect(groupSessionsByStatus(rows).map((group) => [group.status, group.sessions.map((row) => row.id)])).toEqual([
-      ["backlog", ["future", "null", "absent"]], ["done", ["known"]],
-    ]);
-  });
-
-  it("orders statuses, omits empty groups and treats legacy sessions as Backlog", () => {
-    const rows = [session("done", { manualStatus: "done" }), session("legacy"), session("review", { manualStatus: "in_review" }), session("backlog", { manualStatus: "backlog" })];
-    expect(groupSessionsByStatus(rows).map((group) => [group.status, group.sessions.map((entry) => entry.id)])).toEqual([
-      ["backlog", ["legacy", "backlog"]], ["in_review", ["review"]], ["done", ["done"]],
+      ["needs_attention", ["needs-waiting"]],
+      ["running", ["running-active"]],
+      ["unread", ["unread-completed", "unread-marked"]],
+      ["idle", ["idle-legacy", "idle-empty"]],
     ]);
     expect(groupSessionsByStatus([])).toEqual([]);
+  });
+
+  it("classifies all live runtime activities into Needs attention or Running with priority over Unread", () => {
+    for (const activity of ["needs_permission", "needs_answer", "review_plan", "setup_failed"] as const) {
+      expect(
+        sidebarStatusOf(
+          session(activity, {
+            tabs: [tab("in_progress", { markedUnread: true })],
+            rowStatus: { tabs: [{ status: "idle", activity }] },
+          }),
+        ),
+        activity,
+      ).toBe("needs_attention");
+    }
+
+    for (const activity of ["setting_up", "stopping", "background"] as const) {
+      expect(
+        sidebarStatusOf(
+          session(activity, {
+            tabs: [tab("completed", { markedUnread: true })],
+            rowStatus: { tabs: [{ status: "idle", activity }] },
+          }),
+        ),
+        activity,
+      ).toBe("running");
+    }
+
+    // Live polled facts supply activities while fresh session.tabs status wins over stale polled coarse status and activities.
+    const finished = session("s1", { tabs: [tab("completed")] });
+    expect(sidebarStatusOf(finished, { tabs: [{ status: "in_progress", activity: null }] })).toBe("unread");
+    expect(sidebarStatusOf(finished, { tabs: [{ status: "in_progress", activity: "stopping" }] })).toBe("unread");
+    expect(sidebarStatusOf(finished, { tabs: [{ status: "waiting", activity: "needs_permission" }] })).toBe("unread");
+    expect(sidebarStatusOf(session("s2", { tabs: [tab("in_progress")] }), { tabs: [{ status: "waiting", activity: "needs_permission" }] })).toBe("running");
+    expect(sidebarStatusOf(finished, { tabs: [{ status: "idle", activity: "background" }] })).toBe("running");
+    expect(sidebarStatusOf(finished, { tabs: [{ status: "idle", activity: "needs_permission" }] })).toBe("needs_attention");
+    // Stale coarse status on session.rowStatus does not override fresh non-empty session.tabs.
+    expect(sidebarStatusOf(session("s3", { tabs: [tab("idle")], rowStatus: { tabs: [{ status: "waiting" }] } }))).toBe("idle");
+  });
+
+  it("classifies cloud rows using unread and pendingApprovals fields", () => {
+    const cloudRows = [
+      { id: "c-idle-read", tabs: [{ status: "completed" as const, unread: false, pendingApprovals: 0 }] },
+      { id: "c-unread", tabs: [{ status: "completed" as const, unread: true, pendingApprovals: 0 }] },
+      { id: "c-approval", tabs: [{ status: "idle" as const, unread: false, pendingApprovals: 1 }] },
+      { id: "c-running", tabs: [{ status: "in_progress" as const, unread: false, pendingApprovals: 0 }] },
+    ];
+    expect(groupSessionsByStatus(cloudRows).map((group) => [group.status, group.sessions.map((row) => row.id)])).toEqual([
+      ["needs_attention", ["c-approval"]],
+      ["running", ["c-running"]],
+      ["unread", ["c-unread"]],
+      ["idle", ["c-idle-read"]],
+    ]);
   });
 
   it("sorts by creation or message update, keeping pins first without mutating the list", () => {
@@ -33,8 +92,7 @@ describe("sidebar view choices", () => {
   });
 
   it.each(["all", "unread", "needs"] as const)("combines %s with project, sort and status groups", (filter) => {
-    const tab = (status: "idle" | "completed" | "waiting") => ({ id: status, harness: "claude", model: "", permissionMode: "auto", created: "", modified: "", status });
-    const rows = [session("read", { tabs: [tab("idle")] }), session("unread", { tabs: [tab("completed")], created: "2026-02-01", manualStatus: "in_review" }), session("needs", { tabs: [tab("waiting")], created: "2026-03-01" }), session("other", { projectPath: "/b", tabs: [tab("waiting")] })];
+    const rows = [session("read", { tabs: [tab("idle")] }), session("unread", { tabs: [tab("completed")], created: "2026-02-01" }), session("needs", { tabs: [tab("waiting")], created: "2026-03-01" }), session("other", { projectPath: "/b", tabs: [tab("waiting")] })];
     const listed = rows.filter((row) => sidebarProjectOf(row, null) === "/a" && sessionPassesFilter(filter, row)).sort((a, b) => compareSidebarSessions(a, b, "created"));
     expect(listed.map((row) => row.id)).toEqual(filter === "all" ? ["needs", "unread", "read"] : [filter]);
     expect(groupSessionsByStatus(listed).reduce((count, group) => count + group.sessions.length, 0)).toBe(listed.length);

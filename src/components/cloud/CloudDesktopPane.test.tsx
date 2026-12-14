@@ -158,3 +158,64 @@ it("offers a watcher no control over the agent", () => {
   expect(screen.getByTestId("cloud-desktop-agent").textContent).toContain("Claude Code is driving");
   expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
 });
+
+it("renders the live desktop control bar, toggles interactive input without reopening VNC, and supports expand toggle", () => {
+  const onToggleExpand = vi.fn();
+  const { rerender } = render(
+    <CloudDesktopPane
+      client={client}
+      asleep={false}
+      control
+      workspaceName="dev-box"
+      expanded={false}
+      onToggleExpand={onToggleExpand}
+      onReconnect={vi.fn()}
+    />,
+  );
+
+  const bar = screen.getByTestId("cloud-desktop-control-bar");
+  expect(bar.textContent).toContain("Connecting · dev-box");
+  expect(screen.getByTestId("cloud-desktop-status-dot").className).toContain("bg-info");
+  expect(screen.queryByTestId("cloud-desktop-interactive-ring")).toBeNull();
+
+  // Connect the VNC stream -> live dot turns green, interactive focus ring appears, interactive is ON by default.
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  expect(bar.textContent).toContain("Live · dev-box");
+  expect(bar.textContent).toContain("Click or type to interact with Chrome & desktop apps");
+  expect(screen.getByTestId("cloud-desktop-status-dot").className).toContain("bg-add");
+  expect(screen.getByTestId("cloud-desktop-interactive-ring")).toBeTruthy();
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+  expect(fixture.opens).toEqual([true]);
+
+  // Pause input switches VncView to watch-only without reopening the desktop channel.
+  fireEvent.click(screen.getByTestId("cloud-desktop-input-toggle"));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("false");
+  expect(screen.queryByTestId("cloud-desktop-interactive-ring")).toBeNull();
+  expect(bar.textContent).toContain("Watch-only");
+  expect(screen.getByTestId("cloud-desktop-input-toggle").textContent).toContain("Interact");
+  expect(fixture.opens).toEqual([true]);
+
+  // Resume interactive input.
+  fireEvent.click(screen.getByTestId("cloud-desktop-input-toggle"));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+  expect(screen.getByTestId("cloud-desktop-interactive-ring")).toBeTruthy();
+
+  // Expand / Side-by-side button invokes onToggleExpand.
+  const expandBtn = screen.getByTestId("cloud-desktop-expand-toggle");
+  expect(expandBtn.textContent).toContain("Expand");
+  fireEvent.click(expandBtn);
+  expect(onToggleExpand).toHaveBeenCalledTimes(1);
+
+  rerender(
+    <CloudDesktopPane
+      client={client}
+      asleep={false}
+      control
+      workspaceName="dev-box"
+      expanded
+      onToggleExpand={onToggleExpand}
+      onReconnect={vi.fn()}
+    />,
+  );
+  expect(screen.getByTestId("cloud-desktop-expand-toggle").textContent).toContain("Side-by-side");
+});

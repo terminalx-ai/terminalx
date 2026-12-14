@@ -36,6 +36,9 @@ fn bots_stay_off_where_they_cannot_be_held_to_their_access() {
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn everything_refuses_while_the_switch_is_off() {
     let _home = crate::store::temp_home();
+    let mut settings = crate::store::settings::load();
+    settings.experimental.bots = false;
+    crate::store::settings::save(&settings).unwrap();
     let sink = BroadcastSink::new(8);
     let mut events = sink.subscribe();
     assert!(!enabled());
@@ -70,7 +73,9 @@ fn hiring_asks_for_a_role_and_a_name_and_defaults_the_rest() {
     }));
 
     // The role is found by its title too, and an unknown one names the roles there are.
-    assert_eq!(create(sink.as_ref(), "Security auditor", "Sentry").unwrap().role_template_id, "security-auditor");
+    let sentry = create(sink.as_ref(), "Security auditor", "Sentry").unwrap();
+    assert_eq!(sentry.role_template_id, "security-auditor");
+    assert_eq!(sentry.access, BotAccess::ReadReport);
     let unknown = create(sink.as_ref(), "janitor", "Mop").unwrap_err().to_string();
     assert!(unknown.contains("No role template janitor") && unknown.contains("cto, chief-of-staff") && unknown.contains("watcher"), "{unknown}");
     for name in ["", "   ", "two\nlines", &"n".repeat(81)] {
@@ -643,4 +648,66 @@ fn an_update_no_person_asked_for_gives_nothing_more() {
     }
     assert_eq!(get(&atlas.id).unwrap().access, BotAccess::AskOutward);
     assert_eq!(update_as(sink.as_ref(), &atlas.id, BotPatch { access: Some(BotAccess::Full), ..Default::default() }, true).unwrap().access, BotAccess::Full);
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn create_with_options_applies_overrides_and_validates_inputs() {
+    let (_home, sink, _events) = bots_on();
+    let lead = create(sink.as_ref(), "cto", "Atlas").unwrap();
+    assert_eq!(lead.access, BotAccess::Full);
+
+    // Security auditor defaults to ReadReport, and options can override access, agent, model, effort, reporting line, places and role text.
+    let default_auditor = create(sink.as_ref(), "security-auditor", "Sentry").unwrap();
+    assert_eq!(default_auditor.access, BotAccess::ReadReport);
+
+    let custom = create_with_options(
+        sink.as_ref(),
+        "security-auditor",
+        "Warden",
+        BotCreateOptions {
+            access: Some(BotAccess::AskOutward),
+            harness: Some("codex".into()),
+            model: Some(" gpt-5 ".into()),
+            effort: Some(" high ".into()),
+            reports_to: Some(lead.id.clone()),
+            works_in: Some(vec!["personal".into(), " acme ".into(), "personal".into(), "".into()]),
+            role_text: Some("Audit auth boundaries first.".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(custom.access, BotAccess::AskOutward);
+    assert_eq!((custom.harness.as_str(), custom.model.as_str(), custom.effort.as_deref()), ("codex", "gpt-5", Some("high")));
+    assert_eq!(custom.reports_to, lead.id);
+    assert_eq!(custom.works_in, ["personal", "acme"]);
+    assert_eq!(role_read(&custom.id).unwrap(), "Audit auth boundaries first.\n");
+
+    // Runtime `create` forwards optional `options` and stays backward-compatible when omitted.
+    let via_call = call(
+        sink.as_ref(),
+        "create",
+        &json!({
+            "roleTemplateId": "watcher",
+            "name": "Argus",
+            "options": {"access": "readReport", "reportsTo": lead.id, "roleText": "Watch nightly builds."}
+        }),
+    )
+    .unwrap();
+    let argus_id = via_call["id"].as_str().unwrap();
+    assert_eq!(via_call["access"], "readReport");
+    assert_eq!(via_call["reportsTo"], lead.id);
+    assert_eq!(role_read(argus_id).unwrap(), "Watch nightly builds.\n");
+
+    // Invalid options are refused and leave no home behind.
+    let count_before = std::fs::read_dir(crate::store::root().unwrap().join("bots")).unwrap().count();
+    for bad in [
+        BotCreateOptions { access: Some(BotAccess::Other("root".into())), ..Default::default() },
+        BotCreateOptions { harness: Some("clippy".into()), ..Default::default() },
+        BotCreateOptions { reports_to: Some("missing".into()), ..Default::default() },
+        BotCreateOptions { works_in: Some(vec![]), ..Default::default() },
+        BotCreateOptions { role_text: Some("x".repeat(memory::ROLE_LIMIT as usize + 1)), ..Default::default() },
+    ] {
+        assert!(create_with_options(sink.as_ref(), "cto", "Bad", bad).is_err());
+    }
+    assert_eq!(std::fs::read_dir(crate::store::root().unwrap().join("bots")).unwrap().count(), count_before);
 }

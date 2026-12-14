@@ -439,6 +439,11 @@ impl Stdio {
                     out.push(Action::Emit(Payload::TurnCompleted { status, final_text: error["message"].as_str().map(str::to_owned), usage: None, duration_ms: None, head: None, auth_failed, detail: None }));
                 }
             }
+            "turn/plan/updated" => {
+                if let Some(events) = super::plan::notification(p, self.turn.as_deref()) {
+                    out.extend(events.iter().flat_map(crate::structured_chat::structured_event_to_payloads).map(Action::Emit));
+                }
+            }
             "item/agentMessage/delta" => out.extend(self.stream(required(p, "itemId")?, false, 0, p["delta"].as_str().unwrap_or_default())),
             "item/reasoning/summaryTextDelta" => out.extend(self.stream(required(p, "itemId")?, true, p["summaryIndex"].as_i64().unwrap_or(0), p["delta"].as_str().unwrap_or_default())),
             "item/started" | "item/completed" => {
@@ -452,6 +457,12 @@ impl Stdio {
                     Some("reasoning") if completed => {
                         let summary: Vec<&str> = item["summary"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|part| !part.is_empty()).collect();
                         out.extend(self.commit(&id, true, &summary.join(SUMMARY_BREAK)));
+                    }
+                    Some("mcpToolCall") if item["server"] == "terminalx" && item["tool"] == "update_steps" && !completed => {
+                        out.push(Action::Emit(Payload::ToolCallStarted {
+                            call_id: id, name: "mcp__terminalx__update_steps".into(),
+                            tool_type: ToolType::Plan, input: item["arguments"].clone(), title: None,
+                        }));
                     }
                     Some(kind @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch")) => {
                         if completed {

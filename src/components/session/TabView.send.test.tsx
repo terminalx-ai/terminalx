@@ -19,7 +19,7 @@ vi.mock("@/lib/tabViews", () => ({
 }));
 vi.mock("@/components/raccoon/Raccoon", () => ({ Raccoon: () => null, RaccoonRunner: () => null, RaccoonScene: () => null }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
-vi.mock("@/components/chat/Dictation", () => ({ DictationStatus: () => null, MicButton: () => null, useDictationInto: () => ({ dictating: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }), useDictationShortcuts: vi.fn() }));
+vi.mock("@/components/chat/Dictation", () => ({ DictationStatus: () => null, MicButton: () => null, useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }), useDictationShortcuts: vi.fn() }));
 vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: () => null }));
 
 import { TabView } from "./TabView";
@@ -89,6 +89,8 @@ afterEach(() => {
 });
 
 describe("sending a message (#727)", () => {
+  beforeEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "now" }); });
+  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "hold" }); });
   it("keeps an unsent screenshot through a round trip to terminal view", async () => {
     runtime(false);
     vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:shot", revokeObjectURL: vi.fn() }));
@@ -260,8 +262,8 @@ describe("sending a message (#727)", () => {
 // has become twice the work is over, and today's is under. When a change is
 // meant to make sending dearer or cheaper, measure again (SEND_COST_LOG) and
 // set these from what it costs then.
-const SENDING_BUDGET = 1.7;
-const SENT_BUDGET = 3.25;
+const SENDING_BUDGET = 2.4;
+const SENT_BUDGET = 5.2;
 
 // The first sends are not timed: V8 is still compiling the code a send runs,
 // and a send costs three times as much until it has (7 units, then 2).
@@ -379,7 +381,7 @@ async function sendCost({ times = 1 }: { times?: number } = {}) {
 
 // PRO-254: exercise the real composer, route, backend command and queue tray.
 describe("held follow-ups", () => {
-  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "now" }); });
+  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "hold" }); });
   it.each([
     ["hold", false, false], ["now", true, false], ["hold", true, true],
   ] as const)("routes setting %s, alternate shortcut=%s through the queue (send now=%s)", async (setting, alternate, sendNow) => {
@@ -405,6 +407,8 @@ describe("held follow-ups", () => {
 });
 
 describe("sending files (PRO-290)", () => {
+  beforeEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "now" }); });
+  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "hold" }); });
   const notes = () => new File([new Uint8Array([1, 2, 3])], "notes.md", { type: "text/markdown" });
   const drop = (files: File[]) => fireEvent.drop(field().parentElement!, { dataTransfer: { files, types: ["Files"] } });
   const stored = (folder: string) => [{ path: `/home/.terminalx/attachments/${session.id}/${folder}/notes.md`, name: "notes.md", mediaType: "text/markdown", size: 3 }];

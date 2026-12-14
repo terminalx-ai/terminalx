@@ -8,7 +8,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { bindingKind, joinKeycaps, keycaps, useKeymap } from "@/lib/shortcuts";
 import { useHeldShortcut, useShortcut, useShortcutKeys } from "@/lib/hotkeys";
-import { clearDictationError, dictationAvailable, startDictation, stopDictation, useDictation, type DictationState } from "@/lib/dictation";
+import { clearDictationError, dictationAvailable, formatDictationElapsed, startDictation, stopDictation, useDictation, type DictationState } from "@/lib/dictation";
 import { anchorAt, insertSpoken, spokenSince, formattedSince, joinSpoken, correctedSegment, type DictationPart, type DictationAnchor } from "@/lib/dictationText";
 import { useTranscriptionInput } from "@/lib/transcriptionInput";
 
@@ -44,6 +44,81 @@ export interface Dictation {
 
 /** How many drafts on their way back to the composer are remembered, so that a draft which lags cannot grow the list for ever. */
 const EXPECTED_DRAFTS = 8;
+
+/**
+ * Measure the bottom Y offset (in px from the top of the textarea's content)
+ * of the text before the caret when dictating into the middle of an overflowing
+ * `<textarea>`. Returns `null` in environments without layout (e.g. jsdom).
+ */
+function measureTextareaCaretBottom(el: HTMLTextAreaElement, beforeCaret: string): number | null {
+  if (typeof document === "undefined" || !document.body || typeof getComputedStyle !== "function") return null;
+  const width = el.clientWidth;
+  if (width <= 0) return null;
+  const style = getComputedStyle(el);
+  const mirror = document.createElement("div");
+  mirror.setAttribute("aria-hidden", "true");
+  mirror.style.position = "fixed";
+  mirror.style.top = "-99999px";
+  mirror.style.left = "-99999px";
+  mirror.style.visibility = "hidden";
+  mirror.style.pointerEvents = "none";
+  mirror.style.boxSizing = "border-box";
+  mirror.style.width = `${width}px`;
+  mirror.style.paddingTop = style.paddingTop;
+  mirror.style.paddingRight = style.paddingRight;
+  mirror.style.paddingBottom = "0px";
+  mirror.style.paddingLeft = style.paddingLeft;
+  mirror.style.font = style.font;
+  mirror.style.fontFamily = style.fontFamily;
+  mirror.style.fontSize = style.fontSize;
+  mirror.style.fontWeight = style.fontWeight;
+  mirror.style.lineHeight = style.lineHeight;
+  mirror.style.letterSpacing = style.letterSpacing;
+  mirror.style.textIndent = style.textIndent;
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.overflowWrap = "break-word";
+  mirror.style.wordBreak = style.wordBreak;
+  mirror.textContent = beforeCaret + "\u200b";
+  document.body.appendChild(mirror);
+  try {
+    const height = mirror.scrollHeight;
+    return height > 0 ? height : null;
+  } finally {
+    mirror.remove();
+  }
+}
+
+/**
+ * Keep the dictated caret visible inside a scrollable `<textarea>`.
+ * Programmatic `.value` updates + `setSelectionRange` do not auto-scroll a
+ * textarea in WebKit (especially when unfocused after clicking the mic), so
+ * long dictations in fixed-height fields like New Session otherwise disappear
+ * below the fold.
+ */
+function scrollFieldToCaret(el: HTMLTextAreaElement, pos: number, value: string): void {
+  // RichComposerEditor exposes a textarea-compatible facade without scrollTop/scrollHeight;
+  // its `setSelectionRange` scrolls CodeMirror via `scrollIntoView: true`.
+  if (typeof el.scrollTop !== "number" || typeof el.scrollHeight !== "number") return;
+  if (pos >= value.length) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  const clientHeight = el.clientHeight;
+  if (clientHeight <= 0 || el.scrollHeight <= clientHeight) return;
+  const caretBottom = measureTextareaCaretBottom(el, value.slice(0, pos));
+  if (caretBottom == null) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+  const lineHeight = parseFloat(style?.lineHeight ?? "") || 24;
+  const caretTop = Math.max(0, caretBottom - lineHeight);
+  if (caretBottom > el.scrollTop + clientHeight) {
+    el.scrollTop = caretBottom - clientHeight + Math.round(lineHeight * 0.25);
+  } else if (caretTop < el.scrollTop) {
+    el.scrollTop = caretTop;
+  }
+}
 
 /**
  * Dictate into a draft. Where the caret sits when the mic opens is where the
@@ -244,7 +319,8 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     if (state.phase === "idle") over.current = true;
   }, [state.text, state.raw, state.parts, state.session, state.phase, draft, dictating, reanchor, write]);
 
-  // Put the caret back after the words, once the draft has come round again.
+  // Put the caret back after the words once the draft has come round again,
+  // and scroll the field so newly dictated text stays visible.
   useLayoutEffect(() => {
     const el = field?.current;
     const pos = caret.current;
@@ -255,6 +331,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     } catch {
       /* the field would not take the caret; the text is what matters */
     }
+    scrollFieldToCaret(el, pos, draft);
   }, [draft, field]);
 
   // Clicking the mic took the focus out of the field; give it back at the end.
@@ -341,91 +418,72 @@ export function useDictationShortcuts(dictation: Dictation, enabled = true) {
  * What the listening row says. A model that gives no live words says so, so
  * an empty composer reads as "not yet" rather than "not heard".
  */
-function listeningLabel(state: DictationState, held: boolean): string {
-  if (state.phase === "starting") return "Opening the microphone…";
-  if (state.phase === "finishing") return "Finishing…";
-  if (state.live === false) return held ? "Listening. Words appear when you release the key." : "Listening. Words appear when you stop.";
-  return held ? "Listening. Speak, then release the key." : "Listening. Speak, then press the mic again.";
-}
-
 /** What the Rust side says in place of the key, which only this side knows (it can be rebound). */
 const DICTATION_SHORTCUT = "the dictation shortcut";
 
-/** The error row and the listening row, above the composer box. */
+/** Error banner above the composer box, rendered on an opaque surface so it never interferes with the chat behind it. */
 export function DictationStatus({ dictation }: { dictation: Dictation }) {
-  const { state, dictating } = dictation;
+  const { state } = dictation;
   // A key to press again, so the chord rather than a key held to talk.
   const chord = useKeymap()["composer.dictate"].find((binding) => bindingKind(binding) !== "hold");
   const shortcut = chord ? joinKeycaps(keycaps(chord)) : "";
   const message = state.error && shortcut ? state.error.replace(DICTATION_SHORTCUT, shortcut) : state.error;
-  return (
-    <>
-      {state.error && state.target === null && state.settings === "microphone" && (
-        // A narrow composer puts the actions under the words rather than squeezing them into a column. Neither asks for
-        // more than the row has: in a composer under about 200px (760px window at 150% zoom) the words take the row's
-        // width and the button's label shortens, where a fixed minimum pushed both through the row's edge.
-        // In a composer under 24rem, where the actions always stand under the words, the row is a column instead, and in
-        // a chat too short for it and the composer (760×600 at 150% zoom) it shrinks: the words scroll, the actions stay.
-        <div role="alert" data-dictation-error className="mb-2 flex min-h-0 flex-wrap items-start gap-x-2.5 gap-y-2 rounded-lg border border-destructive/35 bg-destructive/[0.07] px-3 py-2.5 @max-[24rem]:flex-col @max-[24rem]:flex-nowrap @max-[24rem]:items-stretch @max-[24rem]:gap-y-1.5 @max-[24rem]:py-2">
-          {/* The icon and the words, as one: where they meet the actions on one row is where they did when they were apart. */}
-          <div className="flex min-w-[min(13.625rem,100%)] flex-1 items-start gap-x-2.5 @max-[24rem]:min-h-[2.75rem] @max-[24rem]:flex-[0_1_auto] @max-[24rem]:overflow-y-auto overscroll-contain scrollbar-thin" data-dictation-error-words>
-            <MicOff className="mt-0.5 size-4 shrink-0 text-destructive" />
-            <div className="min-w-[min(12rem,100%)] flex-1 @max-[24rem]:min-w-0">
-              <div className="text-xs font-medium">Microphone access is off for TerminalX</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{message}</div>
-            </div>
-          </div>
-          <div className="ml-auto flex max-w-full min-w-0 items-center gap-2 @max-[24rem]:shrink-0">
-            <Button size="sm" className="min-w-0 shrink" onClick={() => void openUrl(PRIVACY_SETTINGS_URLS.microphone)}><span className="truncate">Open System Settings</span></Button>
-            <button type="button" aria-label="Dismiss" className="shrink-0 rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground" onClick={clearDictationError}>
-              <X className="size-3.5" />
-            </button>
+  if (!state.error || state.target !== null) return null;
+  if (state.settings === "microphone") {
+    return (
+      // A narrow composer puts the actions under the words rather than squeezing them into a column. Neither asks for
+      // more than the row has: in a composer under about 200px (760px window at 150% zoom) the words take the row's
+      // width and the button's label shortens, where a fixed minimum pushed both through the row's edge.
+      // In a composer under 24rem, where the actions always stand under the words, the row is a column instead, and in
+      // a chat too short for it and the composer (760×600 at 150% zoom) it shrinks: the words scroll, the actions stay.
+      <div role="alert" data-dictation-error className="relative z-10 mb-2 flex min-h-0 flex-wrap items-start gap-x-2.5 gap-y-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2.5 shadow-surface @max-[24rem]:flex-col @max-[24rem]:flex-nowrap @max-[24rem]:items-stretch @max-[24rem]:gap-y-1.5 @max-[24rem]:py-2">
+        {/* The icon and the words, as one: where they meet the actions on one row is where they did when they were apart. */}
+        <div className="flex min-w-[min(13.625rem,100%)] flex-1 items-start gap-x-2.5 @max-[24rem]:min-h-[2.75rem] @max-[24rem]:flex-[0_1_auto] @max-[24rem]:overflow-y-auto overscroll-contain scrollbar-thin" data-dictation-error-words>
+          <MicOff className="mt-0.5 size-4 shrink-0 text-destructive" />
+          <div className="min-w-[min(12rem,100%)] flex-1 @max-[24rem]:min-w-0">
+            <div className="text-xs font-medium text-foreground">Microphone access is off for TerminalX</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">{message}</div>
           </div>
         </div>
-      )}
-      {state.error && state.target === null && state.settings !== "microphone" && (
-        <div className="mb-2 flex items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <span className="flex-1">{state.error}</span>
-          {state.settings && (
-            <button
-              type="button"
-              className="inline-flex shrink-0 items-center gap-1 underline-offset-2 hover:underline"
-              onClick={() => void openUrl(PRIVACY_SETTINGS_URLS[state.settings!])}
-            >
-              Open System Settings
-              <ExternalLink className="size-3" />
-            </button>
-          )}
-          <button type="button" className="underline-offset-2 hover:underline" onClick={clearDictationError}>
-            Dismiss
+        <div className="ml-auto flex max-w-full min-w-0 items-center gap-2 @max-[24rem]:shrink-0">
+          <Button size="sm" className="min-w-0 shrink" onClick={() => void openUrl(PRIVACY_SETTINGS_URLS.microphone)}><span className="truncate">Open System Settings</span></Button>
+          <button type="button" aria-label="Dismiss" className="shrink-0 rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground" onClick={clearDictationError}>
+            <X className="size-3.5" />
           </button>
         </div>
-      )}
-      {dictating && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="dictation-status"
-          data-dictation-phase={state.phase}
-          className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground"
+      </div>
+    );
+  }
+  return (
+    <div role="alert" data-dictation-error className="relative z-10 mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-popover px-3 py-2 text-xs text-destructive shadow-surface">
+      <span className="flex-1">{state.error}</span>
+      {state.settings && (
+        <button
+          type="button"
+          className="inline-flex shrink-0 items-center gap-1 underline-offset-2 hover:underline"
+          onClick={() => void openUrl(PRIVACY_SETTINGS_URLS[state.settings!])}
         >
-          <span
-            aria-hidden
-            className={cn("size-2 shrink-0 rounded-full", state.phase === "listening" ? "bg-destructive animate-pulse-soft" : "bg-faint")}
-          />
-          <span>{listeningLabel(state, dictation.held)}</span>
-        </div>
+          Open System Settings
+          <ExternalLink className="size-3" />
+        </button>
       )}
-    </>
+      <button type="button" className="underline-offset-2 hover:underline" onClick={clearDictationError}>
+        Dismiss
+      </button>
+    </div>
   );
 }
 
-/** Nothing when dictation is unsupported; calm ghost mic button beside Send when supported. */
+const WAVEFORM_WEIGHTS = [0.65, 1, 0.72] as const;
+
+/** Nothing when dictation is unsupported; calm ghost mic button or subtle recording pill beside Send when supported. */
 export function MicButton({ dictation, disabled = false }: { dictation: Dictation; disabled?: boolean }) {
   const { state, dictating, available, toggle } = dictation;
   const input = useTranscriptionInput();
   const keys = useShortcutKeys("composer.dictate");
   if (available === false) return null;
+  const listening = dictating && state.phase === "listening";
+  const elapsedLabel = formatDictationElapsed(state.elapsedSec);
   return (
     // The input it records from is chosen in the composer's options menu (and in Settings), not beside it.
     <div className="flex shrink-0 items-center">
@@ -433,7 +491,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size={dictating ? "sm" : "icon-sm"}
           aria-label={dictating ? "Stop dictating" : "Dictate"}
           aria-pressed={dictating}
           aria-busy={dictating && (state.phase === "starting" || state.phase === "finishing")}
@@ -442,13 +500,57 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
           data-testid="composer-mic-button"
           data-dictation-phase={dictating ? state.phase : "idle"}
           className={cn(
-            "size-7 shrink-0 rounded-full transition-colors",
+            "h-7 shrink-0 rounded-full transition-colors",
             dictating
-              ? "bg-destructive/15 text-destructive ring-1 ring-destructive/30 hover:bg-destructive/25 hover:text-destructive"
-              : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+              ? "gap-1.5 border border-hairline-strong bg-surface-raised/90 px-2.5 text-foreground hover:bg-surface-hover"
+              : "w-7 text-muted-foreground hover:bg-veil-raised hover:text-foreground",
           )}
         >
-          <Mic className={cn("size-3.5", dictating && state.phase === "listening" && "animate-pulse-soft")} aria-hidden />
+          {dictating ? (
+            <>
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  listening ? "bg-destructive/80" : "bg-muted-foreground/60",
+                )}
+              />
+              <span
+                aria-hidden
+                data-testid="dictation-waveform"
+                className="inline-flex h-3 items-center gap-[2px] motion-reduce:hidden"
+              >
+                {WAVEFORM_WEIGHTS.map((weight, index) => {
+                  const activeLevel = state.level > 0 ? Math.max(0.25, Math.min(1, state.level * weight)) : 0;
+                  const heightPx = activeLevel > 0 ? Math.round(4 + activeLevel * 8) : undefined;
+                  return (
+                    <span
+                      key={index}
+                      style={heightPx != null ? { height: `${heightPx}px` } : undefined}
+                      className={cn(
+                        "w-[2px] rounded-full bg-foreground/65 transition-[height] duration-75",
+                        heightPx == null && (
+                          listening
+                            ? index === 1
+                              ? "h-3 animate-pulse-soft"
+                              : "h-2 animate-pulse-soft"
+                            : "h-1.5 opacity-55"
+                        ),
+                      )}
+                    />
+                  );
+                })}
+              </span>
+              <span
+                data-testid="dictation-elapsed"
+                className="text-xs font-medium tabular-nums text-muted-foreground"
+              >
+                {elapsedLabel}
+              </span>
+            </>
+          ) : (
+            <Mic className="size-3.5" aria-hidden />
+          )}
         </Button>
       </WithTooltip>
     </div>

@@ -200,7 +200,7 @@ describe("NewSessionView voice dictation and Bypass mode controls", () => {
     await emitDictation({ kind: "listening" });
     expect(mic.getAttribute("aria-pressed")).toBe("true");
     expect(mic.getAttribute("aria-label")).toBe("Stop dictating");
-    expect(screen.getByTestId("dictation-status").textContent).toContain("Listening. Speak, then press the mic again.");
+    expect(screen.queryByTestId("dictation-status")).toBeNull();
 
     await emitDictation({ kind: "partial", text: "add unit tests", raw: "add unit tests", segment: 0 });
     expect(textarea.value).toBe("Plan: add unit tests");

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Loader2, Sparkles } from "@/icons";
+import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Sparkles } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { cn } from "@/lib/cn";
@@ -89,9 +89,7 @@ export function GrepCard({ call, cwd, defaultOpen, linkContext }: ToolCardProps)
 
   const headerContent = (
     <>
-      {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-      ) : failed ? (
+      {!done ? null : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
         <FolderSearch className="size-3.5 shrink-0 text-merged" />
@@ -177,9 +175,7 @@ export function ImageReadCard({ call, cwd }: ToolCardProps) {
   return (
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-read-card">
       <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
-        {!done ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
+        {!done ? null : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
           <ImageIcon className="size-3.5 shrink-0 text-info" />
@@ -222,9 +218,7 @@ export function ImageGenCard({ call }: ToolCardProps) {
   return (
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-gen-card">
       <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
-        {!done ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
+        {!done ? null : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
           <Sparkles className="size-3.5 shrink-0 text-accent" />

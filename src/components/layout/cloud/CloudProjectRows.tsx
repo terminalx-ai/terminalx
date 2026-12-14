@@ -4,14 +4,11 @@ import { useMentionMarked } from "@/lib/mentionMarks";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
-import { UserRound } from "@/icons";
 import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttention";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
-import { ManualStatusMenu } from "@/components/session/ManualStatus";
-import { manualStatusLabel } from "@terminalx/portable/manualStatus";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -44,7 +41,9 @@ import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
 import { useCloudConnection } from "@/lib/cloudConnections";
 import { cloudSessionMark, openCloudSession, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
 import { cloudTabRows } from "@/lib/cloudSessionTabs";
-import { archiving, checkpointText, deletion, lifecycleErrorMessage, operationFailureText } from "@/lib/cloudLifecycle";
+import { archiving, checkpointText, deletion, lifecycleErrorMessage, machineRunning, operationFailureText } from "@/lib/cloudLifecycle";
+import { openCloudDesktop } from "@/lib/cloudBrowser";
+import { showPanelTab } from "@/lib/panelTab";
 import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
 import {
   cloudAgentRan,
@@ -172,6 +171,33 @@ function startNewCloudSession(projectKey: string) {
   setTimeout(() => document.querySelector<HTMLTextAreaElement>("textarea[data-new-session-prompt]")?.focus(), 0);
 }
 
+/** Jump straight from a running Cloud VM row to its latest session (or workspace) with its interactive Desktop open. */
+function openWorkspaceDesktop(
+  node: CloudWorkspaceNode,
+  sessions: readonly { key: string; archived?: boolean; modified?: string }[],
+) {
+  const latest = [...sessions]
+    .filter((session) => !session.archived)
+    .sort((a, b) => (Date.parse(b.modified ?? "") || 0) - (Date.parse(a.modified ?? "") || 0))[0];
+  if (latest) {
+    selectCloudSession(latest.key);
+  } else {
+    selectCloudWorkspace(node.key);
+  }
+  setPrefs({ panelOpen: true });
+  showPanelTab("computer");
+  openCloudDesktop({ sideBySide: true });
+}
+
+function OpenDesktopItem({ node, onOpen }: { node: CloudWorkspaceNode; onOpen: () => void }) {
+  if (!machineRunning(node.item) || node.item.workspace.you?.role === "none") return null;
+  return (
+    <DropdownMenuItem onSelect={onOpen} data-testid="cloud-open-desktop-menu-item">
+      <Monitor /> Open desktop
+    </DropdownMenuItem>
+  );
+}
+
 // ---- projects --------------------------------------------------------------
 
 /** A cloud project, then its sessions under it, as a local project's are (02.04). */
@@ -212,6 +238,13 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
   const onlyConnection = useCloudConnection(only?.key ?? "");
   const onlyState = only ? deriveCloudActivity(only.item, { agentRan: onlyAgentRan, connection: onlyConnection.state }) : null;
   const extra = only ? extraRepositories(only.item) : null;
+  const dashboard = useCloudDashboard();
+  const onlyRunning = !!only && machineRunning(only.item) && only.item.workspace.you?.role !== "none";
+  const openDesktopFor = (node: CloudWorkspaceNode) =>
+    openWorkspaceDesktop(
+      node,
+      dashboard.filter((session) => session.orgId === node.item.workspace.orgId && session.workspaceId === node.item.workspace.id),
+    );
 
   return (
     <div role="group" aria-label={project.fullName} className="mb-2" data-testid="cloud-project-group" data-project={project.key}>
@@ -251,6 +284,18 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         {only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
         {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet />}
         <RowActions persistent open={menu.open} trailingInset="chevron">
+          {onlyRunning && only && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={`Open desktop for ${only.item.workspace.name}`}
+              aria-label={`Open desktop for ${only.item.workspace.name}`}
+              data-testid="cloud-open-desktop"
+              onClick={() => openDesktopFor(only)}
+            >
+              <Monitor />
+            </Button>
+          )}
           {/* A member is not shown a + that could only be refused; the menu's "New session" says why. */}
           {mayStart === true && (
             <WithTooltip label={`New session in ${project.fullName}`}>
@@ -291,6 +336,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel className="truncate">Workspace · {only.item.workspace.name}</DropdownMenuLabel>
+                  <OpenDesktopItem node={only} onOpen={() => openDesktopFor(only)} />
                   <OpenWorkspaceItem node={only} />
                   <WorkspaceActionItems item={only.item} onLifecycle={onLifecycle} run={run} />
                 </>
@@ -305,6 +351,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
                         <Cloud /> <span className="truncate">{node.item.workspace.name}</span>
                       </DropdownMenuSubTrigger>
                       <DropdownMenuSubContent className="w-[17rem]">
+                        <OpenDesktopItem node={node} onOpen={() => openDesktopFor(node)} />
                         <OpenWorkspaceItem node={node} />
                         <WorkspaceActionItems item={node.item} onLifecycle={onLifecycle} run={run} />
                       </DropdownMenuSubContent>
@@ -445,6 +492,31 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   // The tab rows under a session read their statuses from the same projection (#1172).
   const projected = useMemo(() => new Map(dashboard.filter((session) => session.orgId === node.item.workspace.orgId && session.workspaceId === node.item.workspace.id).map((session) => [session.key, session])), [dashboard, node.item.workspace.orgId, node.item.workspace.id]);
   const marks = useMemo(() => new Map([...projected].map(([key, session]) => [key, cloudSessionMark(session)])), [projected]);
+  // Group cloud sessions using the same dashboard projection that drives each row's status mark.
+  const statusSessions = useMemo(
+    () =>
+      sessions.map((row) => {
+        const proj = projected.get(row.key);
+        if (!proj) return { ...row, row };
+        const byId = new Map(row.tabs.map((tab) => [tab.tabId, tab]));
+        return {
+          ...row,
+          rowStatus: proj.rowStatus,
+          tabs: proj.tabs.map((tab) => ({
+            ...byId.get(tab.tabId),
+            tabId: tab.tabId,
+            harness: tab.harness,
+            title: tab.title,
+            status: tab.status,
+            unread: byId.get(tab.tabId)?.unread ?? tab.status === "completed",
+            pendingApprovals: tab.status === "waiting" ? Math.max(byId.get(tab.tabId)?.pendingApprovals ?? 0, 1) : 0,
+            live: tab.from === "live",
+          })),
+          row,
+        };
+      }),
+    [sessions, projected],
+  );
   const connection = useCloudConnection(node.key);
   // What this desktop may do here: the attach result's authority once it has
   // connected, else what the list says opening would grant. A participant is
@@ -457,10 +529,10 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   const openable = workspaceOpenable(node.item, activity.tone);
   // Filtered: a workspace with no such session has no rows, unless the server's list alone says it waits for a person.
   if (filter.active && !sessions.length && !filter.showsWorkspace(node.key)) return null;
-  const sessionRow = (row: CloudSessionRow) => <CloudSessionItem key={row.key} row={row} node={node} activity={activity} status={marks.get(row.key) ?? cloudSessionStatus(row)} projectedTabs={projected.get(row.key)?.tabs ?? null} manage={manage} canSetStatus={!!capabilities?.includes("session-status/1")} selected={store.selectedSessionId === row.key} />;
+  const sessionRow = (row: CloudSessionRow) => <CloudSessionItem key={row.key} row={row} node={node} activity={activity} status={marks.get(row.key) ?? cloudSessionStatus(row)} projectedTabs={projected.get(row.key)?.tabs ?? null} manage={manage} selected={store.selectedSessionId === row.key} />;
   const rows = (
     <>
-      {sidebarLayout === "status" ? <StatusGroups sessions={sessions} scope={node.key}>{sessionRow}</StatusGroups> : sessions.map(sessionRow)}
+      {sidebarLayout === "status" ? <StatusGroups sessions={statusSessions} scope={node.key}>{(entry) => sessionRow(entry.row)}</StatusGroups> : sessions.map(sessionRow)}
       {sessions.length === 0 && (
         <li className="truncate py-1 pl-[calc(1rem+var(--indent,0px))] pr-2 text-xs text-faint" data-testid="cloud-workspace-empty" data-workspace={workspace.id} title={workspaceCard(node.item, activity)}>
           {known ? (
@@ -487,6 +559,14 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   if (!named) return rows;
   const selected = store.selectedCloudWorkspace === node.key;
   const extra = extraRepositories(node.item);
+  const running = machineRunning(node.item) && workspace.you?.role !== "none";
+  const openDesktop = () =>
+    openWorkspaceDesktop(
+      node,
+      every.length
+        ? every
+        : dashboard.filter((session) => session.orgId === workspace.orgId && session.workspaceId === workspace.id),
+    );
   return (
     <li data-testid="cloud-workspace-group" data-workspace={workspace.id}>
       <div
@@ -514,6 +594,18 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
         <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact quiet />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
         <RowActions persistent open={menu.open}>
+          {running && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={`Open desktop for ${workspace.name}`}
+              aria-label={`Open desktop for ${workspace.name}`}
+              data-testid="cloud-open-desktop"
+              onClick={openDesktop}
+            >
+              <Monitor />
+            </Button>
+          )}
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${workspace.name}`}>
@@ -522,6 +614,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[17rem]">
               {extraActions}
+              <OpenDesktopItem node={node} onOpen={openDesktop} />
               <WorkspaceActionItems item={node.item} onLifecycle={onLifecycle} run={run} />
             </DropdownMenuContent>
           </DropdownMenu>
@@ -550,9 +643,8 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
     if (enabled) void readOrganizationRoster(workspace.orgId).catch(() => {});
   }, [enabled, workspace.orgId]);
   const owner = enabled && !error ? roster?.members.find((member) => member.userId === workspace.createdBy) : null;
-  return owner ? <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className="size-5" /> : (
-    <span role="img" aria-label="Workspace owner unavailable" title="Workspace owner unavailable" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-well text-faint"><UserRound className="size-3" /></span>
-  );
+  if (!owner) return null;
+  return <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className="size-5" />;
 }
 
 // ---- sessions --------------------------------------------------------------
@@ -563,7 +655,7 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
  * manages the workspace, on a runtime with session/2) renames, pins, archives
  * and deletes it, as a local conversation's does.
  */
-function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, canSetStatus, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; canSetStatus: boolean; selected: boolean }) {
+function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; selected: boolean }) {
   const statusDescriptionId = useId();
   // Every agent tab of the session, listed under its row when it holds two or more (#1172).
   const shown = useVisibleSessionTab(row.key);
@@ -654,7 +746,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
           >
             {/* As local rows (02.04): the status mark leads; the PR number or the time follows the title. */}
-            <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(row.manualStatus)}</span>
+            <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}</span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", mentioned && "font-semibold text-foreground")}>{row.title}</span>
             {mentioned && (
@@ -689,7 +781,6 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
                 >
                   <Pencil /> Rename
                 </DropdownMenuItem>
-                {canSetStatus && <ManualStatusMenu sessionId={row.sessionId} status={row.manualStatus} onChange={(manualStatus) => updateCloudSession(row, { manualStatus })} />}
                 <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
                   <Pin /> {row.pinned ? "Unpin" : "Pin"}
                 </DropdownMenuItem>

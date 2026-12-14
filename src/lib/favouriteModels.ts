@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, subscribePrefs, type FavouriteSlot } from "@/lib/prefs";
 
 export const FAVOURITE_SLOT_COUNT = 5;
 
@@ -46,14 +46,15 @@ export const FAVOURITE_SHORTCUT_IDS = [
 export type FavouriteShortcutId = (typeof FAVOURITE_SHORTCUT_IDS)[number];
 
 export function emptyFavouriteSlots(): (FavouriteModelSlot | null)[] {
-  return Array.from({ length: FAVOURITE_SLOT_COUNT }, () => null);
+  // Literal 5 avoids TDZ when `prefs.ts` initializes `DEFAULTS` during a circular import.
+  return Array.from({ length: 5 }, () => null);
 }
 
 /** Sanitize persisted slots into a fixed 5-slot array. */
 export function normalizeFavouriteSlots(raw: unknown): (FavouriteModelSlot | null)[] {
   const out = emptyFavouriteSlots();
   if (!Array.isArray(raw)) return out;
-  for (let i = 0; i < FAVOURITE_SLOT_COUNT; i++) {
+  for (let i = 0; i < out.length; i++) {
     const item = raw[i];
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const record = item as Record<string, unknown>;
@@ -80,25 +81,41 @@ export function useFavouriteSlots(): (FavouriteModelSlot | null)[] {
 }
 
 /** Keep Slot 1 mirrored to new-chat defaults when Slot 1 is set or changed. */
-function syncDefaultFromSlotOne(slots: (FavouriteModelSlot | null)[]) {
+function syncDefaultFromSlotOne(slots: (FavouriteModelSlot | null)[], sharedSlots?: (FavouriteSlot | null)[]) {
   const first = slots[0];
+  const sharedPatch = sharedSlots !== undefined ? { favouriteSlots: sharedSlots } : {};
   if (!first) {
-    setPrefs({ favouriteModelSlots: slots });
+    setPrefs({ favouriteModelSlots: slots, ...sharedPatch });
     return;
   }
   const prefs = getPrefs();
+  const nextEffort = { ...prefs.lastEffort };
+  if (first.effort) nextEffort[first.agent] = first.effort;
+  else delete nextEffort[first.agent];
   setPrefs({
     favouriteModelSlots: slots,
+    ...sharedPatch,
     lastAgent: first.agent,
+    lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [first.agent]: first.model },
-    ...(first.effort ? { lastEffort: { ...prefs.lastEffort, [first.agent]: first.effort } } : {}),
+    lastEffort: nextEffort,
   });
+}
+
+function mirrorSharedSlotAt(index: number, slot: FavouriteModelSlot | null): (FavouriteSlot | null)[] | undefined {
+  const current = getPrefs().favouriteSlots;
+  if (!current.length) return undefined;
+  const next = Array.from({ length: FAVOURITE_SLOT_COUNT }, (_, idx) => current[idx] ?? null);
+  next[index] = slot
+    ? { agent: slot.agent, model: slot.model, effort: slot.effort ?? null, mode: null, fast: slot.agent === "claude" && slot.fast === true }
+    : null;
+  return next;
 }
 
 export function setFavouriteSlot(index: number, slot: FavouriteModelSlot | null): void {
   if (index < 0 || index >= FAVOURITE_SLOT_COUNT) return;
   const next = [...readSlots()];
-  next[index] = slot
+  const normalized = slot
     ? {
         agent: slot.agent,
         model: slot.model,
@@ -106,8 +123,10 @@ export function setFavouriteSlot(index: number, slot: FavouriteModelSlot | null)
         fast: slot.agent === "claude" && slot.fast === true,
       }
     : null;
-  if (index === 0) syncDefaultFromSlotOne(next);
-  else setPrefs({ favouriteModelSlots: next });
+  next[index] = normalized;
+  const sharedNext = mirrorSharedSlotAt(index, normalized);
+  if (index === 0) syncDefaultFromSlotOne(next, sharedNext);
+  else setPrefs({ favouriteModelSlots: next, ...(sharedNext !== undefined ? { favouriteSlots: sharedNext } : {}) });
 }
 
 export function clearFavouriteSlot(index: number): void {
@@ -137,8 +156,15 @@ export function reorderFavouriteSlots(fromIndex: number, toIndex: number): void 
   const next = [...readSlots()];
   const [moved] = next.splice(fromIndex, 1);
   next.splice(toIndex, 0, moved);
-  if (fromIndex === 0 || toIndex === 0) syncDefaultFromSlotOne(next);
-  else setPrefs({ favouriteModelSlots: next });
+  const currentShared = getPrefs().favouriteSlots;
+  let sharedNext: (FavouriteSlot | null)[] | undefined;
+  if (currentShared.length) {
+    sharedNext = Array.from({ length: FAVOURITE_SLOT_COUNT }, (_, idx) => currentShared[idx] ?? null);
+    const [movedShared] = sharedNext.splice(fromIndex, 1);
+    sharedNext.splice(toIndex, 0, movedShared);
+  }
+  if (fromIndex === 0 || toIndex === 0) syncDefaultFromSlotOne(next, sharedNext);
+  else setPrefs({ favouriteModelSlots: next, ...(sharedNext !== undefined ? { favouriteSlots: sharedNext } : {}) });
 }
 
 /** Promote `index` to Slot 1 (the default for new chats). */

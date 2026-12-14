@@ -394,13 +394,33 @@ describe("connecting a provider", () => {
     });
   });
 
-  it("offers no form for a provider that asks for more than the server takes in one connect", async () => {
+  it("builds a dynamic multi-field form for a provider that asks for multiple credential values", async () => {
     const TWO = descriptor("vault", "Vault", "box", 5, "Machines behind an account id.", "Billed by Vault", [{ name: "account", kind: "text", label: "Account id" }, { name: "credential", kind: "secret", label: "Vault token" }]);
-    serve({ "GET /cloud-providers": listing(provider(TWO, "not-connected")) });
+    serve({
+      "GET /cloud-providers": listing(provider(TWO, "not-connected")),
+      "POST /cloud-providers/vault/connect": () => ({ body: answer("vault") }),
+    });
     await show("provider", "vault");
-    expect(page.byId("provider-several-fields")!.textContent).toBe("Vault asks for more than one value, which this app cannot send yet. Connect it from the TerminalX desktop app or the web console.");
-    expect(page.container.querySelector("input")).toBeNull();
-    expect(page.byId("provider-connect")).toBeNull();
+    expect(page.byId("provider-multifield-badge")!.textContent).toBe("2 fields");
+    expect(keyField("Account id")!.type).toBe("text");
+    expect(keyField("Vault token")!.type).toBe("password");
+    expect(off(connectButton())).toBe(true);
+    await page.type(keyField("Account id"), "acct_42");
+    expect(off(connectButton())).toBe(true);
+    await page.type(keyField("Vault token"), "vault_tok_999");
+    await page.press(consent());
+    expect(off(connectButton())).toBe(false);
+    await page.press(connectButton());
+    await settle();
+    expect(requests("POST", "/cloud-providers/vault/connect")).toEqual([
+      expect.objectContaining({
+        body: {
+          credentials: { account: "acct_42", credential: "vault_tok_999" },
+          disclosure: { version: PROVIDER_DISCLOSURE_VERSION, providerBillingAccepted: true, organizationUseAccepted: true },
+        },
+      }),
+    ]);
+    expect(page.container.innerHTML).not.toContain("vault_tok_999");
   });
 
   it("shows a provider with nothing to connect as ready, with no form and nothing to disconnect", async () => {

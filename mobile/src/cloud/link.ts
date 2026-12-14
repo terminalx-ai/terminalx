@@ -29,10 +29,67 @@ import { resumeLogDetail } from "./resume";
 
 export const WORKSPACE_PROTOCOL = "terminalx-workspace-rpc/1";
 /**
- * What a phone asks for: agent sessions (`session/3` is Stop as an interrupt, #427), the content key, sharing, and the
- * person's own bots that live there (`bots/1`, PRO-482: their questions and the answers to them). No terminals, files or Git.
+ * What a phone asks for: agent sessions (`session/3` is Stop as an interrupt, #427;
+ * `session/4` is live model/effort/non-Bypass mode switching, PRO-632), terminals
+ * (`pty/1`, `pty/2`, `agent-pty/1`, PRO-632), read-only files and Git (`fs/1`,
+ * `git/1`, PRO-626), prompt attachments (`composer/3`, `composer/4`, PRO-632),
+ * the content key, sharing, and the person's own bots that live there (`bots/1`,
+ * PRO-482: their questions and the answers to them).
  */
-export const PHONE_CAPABILITIES = ["session/1", "session/2", "session/3", "keys/1", "collab/1", "agents/1", "bots/1"] as const;
+export const PHONE_CAPABILITIES = [
+  "session/1",
+  "session/2",
+  "session/3",
+  "session/4",
+  "pty/1",
+  "pty/2",
+  "agent-pty/1",
+  "fs/1",
+  "git/1",
+  "composer/3",
+  "composer/4",
+  "keys/1",
+  "collab/1",
+  "agents/1",
+  "bots/1",
+] as const;
+
+/** Negotiated workspace capabilities granted by the runtime in `rpc.hello` (PRO-626, PRO-632). */
+export interface CloudCapabilities {
+  hasFiles: boolean;
+  hasGit: boolean;
+  hasTerminal: boolean;
+  hasAgentTerminal: boolean;
+  hasSessionControls: boolean;
+  hasAttachments: boolean;
+  hasFileAttachments: boolean;
+}
+
+const NO_CAPABILITIES: CloudCapabilities = {
+  hasFiles: false,
+  hasGit: false,
+  hasTerminal: false,
+  hasAgentTerminal: false,
+  hasSessionControls: false,
+  hasAttachments: false,
+  hasFileAttachments: false,
+};
+
+/** Whether the connected runtime granted workspace inspection, terminal, session-control, and attachment capabilities during `rpc.hello`. */
+export function cloudCapabilities(connection: WorkspaceConnectionState): CloudCapabilities {
+  if (connection.state !== "connected") return { ...NO_CAPABILITIES };
+  const granted = Array.isArray(connection.capabilities) ? connection.capabilities : [];
+  const has = (capability: string) => granted.includes(capability);
+  return {
+    hasFiles: has("fs/1"),
+    hasGit: has("git/1"),
+    hasTerminal: has("pty/1"),
+    hasAgentTerminal: has("pty/1") && has("agent-pty/1"),
+    hasSessionControls: has("session/4"),
+    hasAttachments: has("composer/3"),
+    hasFileAttachments: has("composer/3") && has("composer/4"),
+  };
+}
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 const BACKOFF_FIRST_MS = 250;

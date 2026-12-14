@@ -89,6 +89,25 @@ describe("before you can delete", () => {
       .toBe("You are its only owner and it has 1 other member. Make that member the owner, or remove them. The phone cannot change owners yet. Open the web console to do it.");
   });
 
+  it("offers in-app ownership transfer metadata when the server advertises transfersOrgOwnership (PRO-643)", () => {
+    expect(
+      blockerRows(
+        [{ code: "sole_owner_with_members", organizationId: "org-99", organizationName: "Northwind", otherMembers: 3 }],
+        { canTransferOwnership: true },
+      ),
+    ).toEqual([
+      {
+        key: "sole_owner_with_members:org-99",
+        title: "Hand over Northwind",
+        detail: "You are its only owner and it has 3 other members. Make another member the owner, or remove the members. Open this organization in the app to transfer ownership or remove members.",
+        consoleUrl: "https://console.terminalx.ai/organizations/org-99",
+        organizationId: "org-99",
+        canTransferInApp: true,
+        actionLabel: "Manage organization",
+      },
+    ]);
+  });
+
   it("names the only admin account", () => {
     expect(blockerRows([{ code: "last_admin" }])).toEqual([{ key: "last_admin:0", title: "The only admin account", detail: "This is the only admin account, so it cannot be deleted.", consoleUrl: null }]);
   });

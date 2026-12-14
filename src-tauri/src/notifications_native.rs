@@ -400,7 +400,8 @@ pub async fn show_native(
 /// there (`None`), as the notification plugin does.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn windows_toast_app_id(exe_dir: &Path, identifier: &str) -> Option<String> {
-    let mut parts = exe_dir.components().rev().filter_map(|part| part.as_os_str().to_str());
+    let path = exe_dir.to_string_lossy();
+    let mut parts = path.rsplit(['\\', '/']).filter(|part| !part.is_empty());
     let leaf = parts.next().unwrap_or_default();
     let parent = parts.next().unwrap_or_default();
     let dev_build = parent.eq_ignore_ascii_case("target")

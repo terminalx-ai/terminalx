@@ -92,7 +92,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
             <SimulatorScreen
               target={panelTarget}
               variant="panel"
-              className="max-h-full w-auto max-w-full"
+              className="h-full w-full"
               onFloat={() => {
                 openFloatingSimulator(panelTarget, "primary");
                 setPanelSimulatorTarget(null);

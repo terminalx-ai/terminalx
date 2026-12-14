@@ -13,6 +13,7 @@
 //   replacement nothing is sent to them and their views are told they ended;
 // - subscriptions resume from their last offset or cursor after a
 //   reconnect, and resync from a snapshot when the runtime generation moved.
+import { randomUuid } from "./randomId";
 import { PortableRpcClient, type RpcCallResult, type RpcErrorData, type RpcResponse, type RpcWireRequest } from "./rpc";
 
 export const WORKSPACE_PROTOCOL = "terminalx-workspace-rpc/1";
@@ -89,7 +90,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -149,10 +150,14 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.delete": "session/2",
   "session.interrupt": "session/3",
   "session.toTerminal": "session/3",
+  "session.setModel": "session/4",
+  "session.setEffort": "session/4",
+  "session.setMode": "session/4",
   "session.turnCheckpoint": "checkpoints/1",
   "session.keepTurn": "checkpoints/1",
   "session.undoTurn": "checkpoints/1",
   "session.restoreUndo": "checkpoints/1",
+  "session.previewReset": "checkpoints/1",
   "session.reset": "checkpoints/1",
   "session.fork": "checkpoints/1",
   "session.handoff": "handoff/1",
@@ -458,7 +463,7 @@ export interface AgentTabInfo {
   title: string | null;
   harness: string;
   /** Native Codex (#644): absent for an agent run in the tab's terminal. Its terminal view moves it there (`moveAgentTabToTerminal`). */
-  transport?: "experimentalCodexStdio";
+  transport?: "experimentalCodexStdio" | "structuredStdio";
   /** What the agent is running. */
   model: string;
   effort: string | null;
@@ -535,6 +540,30 @@ export interface RemoteTurnUndo {
   token: string;
   undone: boolean;
   backupRef?: string | null;
+}
+
+/** Which edge of a turn a chat reset/undo targets (`checkpoints/1`). */
+export type ResetBoundary = "beforeTurn" | "afterTurn";
+
+/** One file affected by a chat reset/undo preview (diff direction: current -> target). */
+export interface ResetPreviewFile {
+  path: string;
+  oldPath?: string | null;
+  status: "added" | "modified" | "deleted" | "renamed";
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+}
+
+/** Dry-run preview of resetting/undoing a chat to `endSeq` (`checkpoints/1`). */
+export interface ResetChatPreview {
+  canRevertFiles: boolean;
+  unavailableReason: string | null;
+  files: ResetPreviewFile[];
+  overlap: string[];
+  overlapToken: string | null;
+  isRunning: boolean;
+  rewindStrategy: "nativeJsonl" | "freshSession" | "contextHandoff" | "none";
 }
 
 /** An agent tab as the runtime's session index stores it. */
@@ -1743,15 +1772,30 @@ export class WorkspaceRpcClient {
     return this.mutate("session.restoreUndo", { sessionId, tabId, seq, confirmed });
   }
 
+  /** Dry-run preview of resetting/undoing a tab's chat (`checkpoints/1`). */
+  previewResetAgentTab(params: { sessionId: string; tabId: string; endSeq: number; boundary?: ResetBoundary }): Promise<ResetChatPreview> {
+    return this.call<ResetChatPreview>("session.previewReset", {
+      sessionId: params.sessionId,
+      tabId: params.tabId,
+      endSeq: params.endSeq,
+      ...(params.boundary ? { boundary: params.boundary } : {}),
+    });
+  }
+
   /**
-   * Reset a tab's chat to the end of the turn `endSeq`, or with `endSeq` null
-   * undo its last reset (`checkpoints/1`). `resetFiles` also puts the
+   * Reset a tab's chat to the end of the turn `endSeq` (or before it when `boundary === "beforeTurn"`),
+   * or with `endSeq` null undo its last reset (`checkpoints/1`). `resetFiles` also puts the
    * checkout's files back; a reset that would overwrite other changes is
    * refused with a message listing them and a token to pass as `confirm`.
    * `warning`: the chat was reset, and something after it went wrong.
    */
-  async resetAgentTab(params: { sessionId: string; tabId: string; endSeq: number | null; resetFiles: boolean; confirm?: string | null }): Promise<{ warning: string | null; tab: AgentTabInfo | null }> {
-    const result = await this.mutate<{ warning?: string | null; tab?: AgentTabInfo | null }>("session.reset", { ...params, confirm: params.confirm ?? null });
+  async resetAgentTab(params: { sessionId: string; tabId: string; endSeq: number | null; resetFiles: boolean; confirm?: string | null; boundary?: ResetBoundary }): Promise<{ warning: string | null; tab: AgentTabInfo | null }> {
+    const { boundary, ...rest } = params;
+    const result = await this.mutate<{ warning?: string | null; tab?: AgentTabInfo | null }>("session.reset", {
+      ...rest,
+      confirm: params.confirm ?? null,
+      ...(boundary ? { boundary } : {}),
+    });
     return { warning: result.warning ?? null, tab: result.tab ?? null };
   }
 
@@ -2458,7 +2502,7 @@ function refusalError(method: string, refusal: RpcErrorData): WorkspaceRpcError 
 }
 
 function randomRequestId(): string {
-  return `req-${crypto.randomUUID().replace(/-/g, "")}`;
+  return `req-${randomUuid().replace(/-/g, "")}`;
 }
 
 function outputSize(value: unknown): { cols: number; rows: number } | undefined {

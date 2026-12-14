@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { ChevronDown, CircleAlert } from "@/icons";
 import type { Bot } from "@/types/bots";
 import type { NeedsYou } from "@/types/botItems";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { olderRuntime, refreshNeedsYou } from "@/lib/botItems";
+import { olderRuntime, refreshNeedsYou, useNeedsYou } from "@/lib/botItems";
+import { cn } from "@/lib/cn";
 import { useLocalRuntime } from "@/lib/localRuntime";
 import { NeedsYouRow, UndeliveredNotes } from "./NeedsYou";
 
@@ -44,20 +46,66 @@ function NeedsYouError({ error }: { error: string }) {
 }
 
 /**
- * The Bots page's Needs you queue (PRO-469, design 23.02): every bot's open question, newest first, each with its
- * recommended answer and Open. Questions from a bot that is not listed (gone, or saved by a newer app) are left out.
+ * The Bots page's Needs you queue (V2.1 Inbox-Zero bar, SuperDesign 45.04): hidden completely when nothing needs
+ * attention and there are no errors or undelivered notes. In `slim` mode, shows the top pending question with
+ * 1-click recommended answer + `Open chat →` and an expandable overflow toggle when more than one question waits.
  */
-export function NeedsYouQueue({ bots, needs, error = null }: { bots: Bot[]; needs: NeedsYou | null; error?: string | null }) {
+export function NeedsYouQueue({
+  bots,
+  needs,
+  error = null,
+  slim = false,
+}: {
+  bots: Bot[];
+  needs: NeedsYou | null;
+  error?: string | null;
+  slim?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const storeNeeds = useNeedsYou();
   const entries = (needs?.entries ?? []).filter((entry) => bots.some((bot) => bot.id === entry.botId));
   // A bot whose list cannot be read: its questions are not known, and it says so.
-  const unread = (needs?.counts ?? []).filter((count) => count.error).map((count) => ({ bot: bots.find((bot) => bot.id === count.botId), error: count.error! })).filter((value) => value.bot);
+  const unread = (needs?.counts ?? [])
+    .filter((count) => count.error)
+    .map((count) => ({ bot: bots.find((bot) => bot.id === count.botId), error: count.error! }))
+    .filter((value) => value.bot);
+  const undelivered = (needs?.undelivered ?? storeNeeds?.undelivered ?? []).filter((entry) => bots.some((bot) => bot.id === entry.botId));
+
+  // Inbox-zero: render nothing when 0 questions, 0 errors, 0 unread, and 0 undelivered notes.
+  if (entries.length === 0 && !error && unread.length === 0 && undelivered.length === 0) {
+    return null;
+  }
+
+  const visibleEntries = slim && !expanded ? entries.slice(0, 1) : entries;
+  const hiddenCount = entries.length - visibleEntries.length;
+
   return (
     <section aria-labelledby="bots-needs-you" data-testid="bots-needs-you">
-      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="bots-needs-you" className="text-2xs font-medium uppercase tracking-[.08em] text-accent">
-          Needs you <span className="ml-1">{entries.length}</span>
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <h2 id="bots-needs-you" className="inline-flex items-center gap-1.5 text-2xs font-medium uppercase tracking-[.08em] text-warning">
+          <CircleAlert className="size-3.5 shrink-0" />
+          Needs you
+          {entries.length > 0 && (
+            <span className="rounded-full bg-warning/15 px-1.5 py-px font-mono text-2xs font-semibold tabular-nums text-warning">
+              {entries.length}
+            </span>
+          )}
         </h2>
-        {entries.length > 0 && <p className="text-xs text-faint">Answer here, or open the item to read it first.</p>}
+        <div className="flex items-center gap-3">
+          {entries.length > 0 && <p className="text-xs text-faint">Answer here, or open to read first.</p>}
+          {slim && entries.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+              className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+              data-testid="bots-needs-you-expand"
+            >
+              {expanded ? "Show less" : `+${hiddenCount} more`}
+              <ChevronDown className={cn("size-3 transition-transform", expanded && "rotate-180")} />
+            </button>
+          )}
+        </div>
       </div>
       {error && <NeedsYouError error={error} />}
       {unread.map(({ bot, error }) => (
@@ -66,15 +114,18 @@ export function NeedsYouQueue({ bots, needs, error = null }: { bots: Bot[]; need
         </p>
       ))}
       <div className="mb-2 empty:hidden"><UndeliveredNotes bots={bots} botId={null} /></div>
-      {error ? null : entries.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">
-          Nothing needs you. A bot's questions and approvals wait here.
-        </p>
-      ) : (
-        <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-accent/40 bg-card">
-          {entries.map((entry) => {
+      {!error && visibleEntries.length > 0 && (
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-warning/35 bg-card">
+          {visibleEntries.map((entry) => {
             const bot = bots.find((value) => value.id === entry.botId)!;
-            return <NeedsYouRow key={entry.kind === "item" ? `${entry.botId}#${entry.item.number}` : entry.requestId} bot={bot} entry={entry} />;
+            return (
+              <NeedsYouRow
+                key={entry.kind === "item" ? `${entry.botId}#${entry.item.number}` : entry.requestId}
+                bot={bot}
+                entry={entry}
+                openLabel={slim ? "Open chat →" : "Open"}
+              />
+            );
           })}
         </div>
       )}

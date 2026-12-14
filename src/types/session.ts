@@ -48,7 +48,7 @@ export interface TabEntry {
    * An experimental Codex connection has no terminal: opening the terminal
    * view moves the tab to Codex's own, on the same thread, for good.
    */
-  transport?: "experimentalCodexStdio";
+  transport?: "experimentalCodexStdio" | "structuredStdio";
   status: TabStatus;
   /** A persisted reminder, independent of the agent status. */
   markedUnread?: boolean;

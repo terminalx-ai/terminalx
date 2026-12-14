@@ -11,13 +11,37 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
     public var status: String
     public var title: String
     public var detail: String
+    public var shortChip: String
+    public var hostLabel: String
+    public var privacyMode: String
+    public var redacted: Bool
+    public var allowInlineActions: Bool
+    public var accentColorHex: String
     public var progress: Double?
     public var updatedAtMs: Double
 
-    public init(status: String, title: String, detail: String, progress: Double?, updatedAtMs: Double) {
+    public init(
+      status: String,
+      title: String,
+      detail: String,
+      shortChip: String = "Working",
+      hostLabel: String = "TerminalX",
+      privacyMode: String = "everything",
+      redacted: Bool = false,
+      allowInlineActions: Bool = false,
+      accentColorHex: String = "#5b8def",
+      progress: Double?,
+      updatedAtMs: Double
+    ) {
       self.status = status
       self.title = title
       self.detail = detail
+      self.shortChip = shortChip
+      self.hostLabel = hostLabel
+      self.privacyMode = privacyMode
+      self.redacted = redacted
+      self.allowInlineActions = allowInlineActions
+      self.accentColorHex = accentColorHex
       self.progress = progress
       self.updatedAtMs = updatedAtMs
     }
@@ -34,6 +58,8 @@ public struct TxAgentActivityAttributes: ActivityAttributes {
 #endif
 
 public final class TxLiveActivitiesModule: Module {
+  private var activeSessionOnScreen: String?
+
   public func definition() -> ModuleDefinition {
     Name("TxLiveActivities")
 
@@ -44,6 +70,10 @@ public final class TxLiveActivitiesModule: Module {
       }
       #endif
       return false
+    }
+
+    Function("setActiveSessionOnScreen") { (sessionId: String?) in
+      self.activeSessionOnScreen = sessionId
     }
 
     AsyncFunction("startActivity") { (payload: [String: Any]) -> String? in
@@ -57,13 +87,25 @@ public final class TxLiveActivitiesModule: Module {
         else { return nil }
 
         let detail = payload["detail"] as? String ?? ""
+        let shortChip = payload["shortChip"] as? String ?? "Working"
+        let privacyMode = payload["privacyMode"] as? String ?? "everything"
+        let redacted = payload["redacted"] as? Bool ?? (privacyMode != "everything")
+        let allowInlineActions = payload["allowInlineActions"] as? Bool ?? false
+        let accentColorHex = payload["accentColorHex"] as? String ?? "#5b8def"
         let progress = payload["progress"] as? Double
         let updatedAtMs = payload["updatedAtMs"] as? Double ?? (Date().timeIntervalSince1970 * 1000.0)
-        let attributes = TxAgentActivityAttributes(sessionId: sessionId, hostName: hostName)
+        let safeHostName = privacyMode == "everything" ? hostName : "TerminalX"
+        let attributes = TxAgentActivityAttributes(sessionId: sessionId, hostName: safeHostName)
         let state = TxAgentActivityAttributes.ContentState(
           status: status,
           title: title,
           detail: detail,
+          shortChip: shortChip,
+          hostLabel: safeHostName,
+          privacyMode: privacyMode,
+          redacted: redacted,
+          allowInlineActions: privacyMode == "everything" && allowInlineActions,
+          accentColorHex: accentColorHex,
           progress: progress,
           updatedAtMs: updatedAtMs
         )
@@ -87,12 +129,25 @@ public final class TxLiveActivitiesModule: Module {
         else { return false }
 
         let detail = payload["detail"] as? String ?? ""
+        let shortChip = payload["shortChip"] as? String ?? "Working"
+        let privacyMode = payload["privacyMode"] as? String ?? "everything"
+        let redacted = payload["redacted"] as? Bool ?? (privacyMode != "everything")
+        let allowInlineActions = payload["allowInlineActions"] as? Bool ?? false
+        let accentColorHex = payload["accentColorHex"] as? String ?? "#5b8def"
+        let rawHostName = payload["hostName"] as? String ?? activity.attributes.hostName
+        let safeHostName = privacyMode == "everything" ? rawHostName : "TerminalX"
         let progress = payload["progress"] as? Double
         let updatedAtMs = payload["updatedAtMs"] as? Double ?? (Date().timeIntervalSince1970 * 1000.0)
         let state = TxAgentActivityAttributes.ContentState(
           status: status,
           title: title,
           detail: detail,
+          shortChip: shortChip,
+          hostLabel: safeHostName,
+          privacyMode: privacyMode,
+          redacted: redacted,
+          allowInlineActions: privacyMode == "everything" && allowInlineActions,
+          accentColorHex: accentColorHex,
           progress: progress,
           updatedAtMs: updatedAtMs
         )

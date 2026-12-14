@@ -321,7 +321,7 @@ describe("cloud pipeline switches saved by a newer version", () => {
 });
 
 describe("follow-up delivery preferences", () => {
-  it("preserves today's default and persists Hold across restarts", async () => {
+  it("defaults to Now and persists Hold across restarts", async () => {
     const { getPrefs, setPrefs } = await import("./prefs");
     expect(getPrefs().followUps).toBe("now");
     setPrefs({ followUps: "hold" });
@@ -331,6 +331,13 @@ describe("follow-up delivery preferences", () => {
   it("uses the default for an unrecognized saved value", async () => {
     localStorage.setItem("raccoon.prefs", JSON.stringify({ followUps: "invalid" }));
     expect((await import("./prefs")).getPrefs().followUps).toBe("now");
+  });
+  it("migrates lastAgentChosen from legacy saved lastAgent values", async () => {
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ lastAgent: "codex" }));
+    expect((await import("./prefs")).getPrefs().lastAgentChosen).toBe(true);
+    vi.resetModules();
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ lastAgent: "claude" }));
+    expect((await import("./prefs")).getPrefs().lastAgentChosen).toBe(false);
   });
 });
 

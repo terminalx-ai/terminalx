@@ -351,14 +351,6 @@
   scroll-behavior: auto !important;
 }
 
-[data-screen-reader-mode="true"] .running-dot-1,
-[data-screen-reader-mode="true"] .running-dot-2,
-[data-screen-reader-mode="true"] .running-dot-3,
-[data-screen-reader-mode="true"] .running-dot-4 {
-  animation: none !important;
-  opacity: 0.75 !important;
-}
-
 /* The status pinwheel holds its state's still frame. */
 [data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-rotor,
 [data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-dot {

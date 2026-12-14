@@ -393,7 +393,6 @@ pub(crate) fn change_logins_with<T>(
     })
 }
 
-#[cfg(any(feature = "desktop", test))]
 /// Check `values` (the tokens) with `service` and save them as `bot_id`'s login there, as the window asks: Settings
 /// → a bot → Channels → Connect. The account they are, for the window to show.
 pub fn connect(bot_id: &str, service: &str, values: &Value) -> Result<Value> {
@@ -439,7 +438,6 @@ pub fn connect(bot_id: &str, service: &str, values: &Value) -> Result<Value> {
     Ok(json!({"service": service, "account": account}))
 }
 
-#[cfg(any(feature = "desktop", test))]
 /// Forget `bot_id`'s login on `service`. Its connector stops, and the chats linked with it are unlinked.
 pub fn disconnect(bot_id: &str, service: &str) -> Result<Value> {
     change_logins(|logins| {

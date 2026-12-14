@@ -360,6 +360,40 @@ describe("the cloud workspace view", () => {
     await screen.findByTestId("cloud-agents-stub");
     expect(agentViews.at(-1)).toMatchObject({ scope: { organizationId: "org-1", workspaceId: "ws-asleep" }, workspaceState: "suspended" });
   });
+
+  it("offers a Desktop tab on cloud workspaces, mounts it on demand, and keeps it alive across view switches", async () => {
+    await openReady();
+    act(() => emit(connectedState()));
+    const desktopTab = screen.getByRole("tab", { name: "Desktop" });
+    expect(desktopTab.getAttribute("aria-selected")).toBe("false");
+    expect(screen.queryByTestId("cloud-desktop")).toBeNull();
+
+    fireEvent.click(desktopTab);
+    expect(desktopTab.getAttribute("aria-selected")).toBe("true");
+    const desktopPane = await screen.findByTestId("cloud-desktop");
+    expect(desktopPane.parentElement?.className).not.toContain("hidden");
+
+    // Switching away hides the desktop pane without unmounting it.
+    fireEvent.click(screen.getByRole("tab", { name: "Agent" }));
+    expect(desktopTab.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByTestId("cloud-desktop")).toBe(desktopPane);
+    expect(desktopPane.parentElement?.className).toContain("hidden");
+
+    // Switching back shows the same mounted desktop pane.
+    fireEvent.click(desktopTab);
+    expect(screen.getByTestId("cloud-desktop")).toBe(desktopPane);
+    expect(desktopPane.parentElement?.className).not.toContain("hidden");
+  });
+
+  it("hides the Desktop tab on a paired machine view", () => {
+    const record = {
+      machineId: "m2", name: "Studio", os: { family: "macos", version: "26.1" }, version: "0.2.33", publicKeyB64: "a2V5",
+      directEndpoints: [], route: "relayAndNearby" as const, pairedAt: 1, lastSeenAt: 1,
+    };
+    const opened = { connection: fakeConnection("m2"), name: "Studio", provider: null, workspaceState: null, machine: { record, status: "Online", label: "Online" } };
+    render(<WorkspaceView onOpenSession={openSession} opened={opened} state={connectedState() as never} />);
+    expect(screen.queryByRole("tab", { name: "Desktop" })).toBeNull();
+  });
 });
 
 describe("the list's state line", () => {

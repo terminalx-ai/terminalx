@@ -1,7 +1,9 @@
-import { Children, isValidElement, memo, useMemo, type ReactNode } from "react";
+import { Children, isValidElement, memo, useContext, useMemo, type ReactNode } from "react";
 import { ActionSheetIOS, Alert, Linking, Platform, Text, type StyleProp, type TextProps, type TextStyle } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { isExternalChatUrl, textLinks } from "@terminalx/portable/textLinks";
+import { mediaLinkPath } from "../data/media-path";
+import { MediaLinkContext } from "./mediaLink";
 import { useTheme } from "./theme";
 
 function extractText(node: ReactNode): string {
@@ -50,12 +52,15 @@ export function linkConfirmationContent(href: string): { title: string; message:
 export function ChatLink({ href, children, label, style }: { href: string; children: ReactNode; label?: string; style?: StyleProp<TextStyle> }) {
   const { palette } = useTheme();
   const external = isExternalChatUrl(href);
+  const preview = useContext(MediaLinkContext);
+  const path = preview && !external ? mediaLinkPath(href) : null;
   const labelText = label ?? extractText(children);
   const confirmRequired = external && needsLinkConfirmation(href, labelText);
   const fail = (cause: unknown) => Alert.alert("Could not open link", cause instanceof Error ? cause.message : "Try again.");
   const open = () => { void Linking.openURL(href).catch(fail); };
   const copy = () => { void Clipboard.setStringAsync(href).catch((cause) => Alert.alert("Could not copy link", cause instanceof Error ? cause.message : "Try again.")); };
   const activate = () => {
+    if (preview && path) return preview(path);
     if (!external) return actions();
     if (!confirmRequired) return open();
     const { title, message, actionLabel } = linkConfirmationContent(href);
@@ -78,13 +83,17 @@ export function ChatLink({ href, children, label, style }: { href: string; child
   };
   // File references belong to the paired host. They still expose their full
   // destination for copying; executable URL schemes never reach Linking.
-  return <Text accessibilityRole="link" accessibilityHint={external ? (confirmRequired ? "Tap to confirm destination before opening. Hold to copy the link." : "Tap to open. Hold to copy the link.") : "Tap to copy this file reference."}
-    accessibilityActions={[{ name: "activate", label: external ? "Open link" : "Link actions" }, { name: "copy", label: "Copy link" }]}
+  return <Text accessibilityRole="link" accessibilityHint={path ? "Tap to preview. Hold to copy the link." : external ? (confirmRequired ? "Tap to confirm destination before opening. Hold to copy the link." : "Tap to open. Hold to copy the link.") : "Tap to copy this file reference."}
+    accessibilityActions={[{ name: "activate", label: path ? "Preview media" : external ? "Open link" : "Link actions" }, { name: "copy", label: "Copy link" }]}
     onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "copy") copy(); else if (nativeEvent.actionName === "activate") activate(); }}
     onPress={activate} onLongPress={actions} style={[{ color: palette.accent, textDecorationLine: "underline" }, style]}>{children}</Text>;
 }
 
 export function linkedText(text: string): ReactNode[] {
+  // A standalone file path (often in a code span) has no URL scheme to linkify.
+  if (!/\s/.test(text) && /^(?:\.?\/|[\w-]+\/)/.test(text) && mediaLinkPath(text)) {
+    return [<ChatLink key={0} href={text}>{text}</ChatLink>];
+  }
   return textLinks(text).map((part, index) => part.href ? <ChatLink key={index} href={part.href} label={part.text}>{part.text}</ChatLink> : part.text);
 }
 

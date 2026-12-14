@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Bookmark, Check, Copy, Link2, Loader2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -63,6 +63,72 @@ export function formatRelativePromptTime(ts?: string, now = Date.now()): string 
   return time.short;
 }
 
+const RELATIVE_TIME_TICK_MS = 30_000;
+const RELATIVE_TIME_WINDOW_MS = 60 * 60 * 1000;
+
+let sharedClockNow = Date.now();
+let sharedClockTimer: number | null = null;
+const sharedClockListeners = new Set<() => void>();
+
+function subscribeMinuteClock(listener: () => void): () => void {
+  sharedClockListeners.add(listener);
+  if (sharedClockTimer === null && typeof window !== "undefined") {
+    sharedClockNow = Date.now();
+    sharedClockTimer = window.setInterval(() => {
+      sharedClockNow = Date.now();
+      for (const notify of sharedClockListeners) notify();
+    }, RELATIVE_TIME_TICK_MS);
+  }
+  return () => {
+    sharedClockListeners.delete(listener);
+    if (sharedClockListeners.size === 0 && sharedClockTimer !== null && typeof window !== "undefined") {
+      window.clearInterval(sharedClockTimer);
+      sharedClockTimer = null;
+    }
+  };
+}
+
+function subscribeStaticClock(): () => void {
+  return () => {};
+}
+
+function getSharedClockSnapshot(): number {
+  return sharedClockNow;
+}
+
+function getStaticClockSnapshot(): number {
+  return 0;
+}
+
+/**
+ * Keeps recent relative prompt timestamps (`just now`, `1m ago`, …) advancing
+ * via a single shared minute-clock store. Timestamps >= 1 hour old never
+ * subscribe and return their formatted static time without creating timers.
+ */
+function useRelativePromptTime(ts?: string): string | null {
+  const time = ts ? messageTime(ts) : null;
+  const at = time ? Date.parse(time.iso) : Number.NaN;
+  const hasValidTime = time !== null && Number.isFinite(at);
+  const referenceNow = sharedClockTimer !== null ? sharedClockNow : Date.now();
+  const needsTick = hasValidTime && referenceNow - at < RELATIVE_TIME_WINDOW_MS;
+  if (needsTick && sharedClockTimer === null) sharedClockNow = referenceNow;
+
+  const now = useSyncExternalStore(
+    needsTick ? subscribeMinuteClock : subscribeStaticClock,
+    needsTick ? getSharedClockSnapshot : getStaticClockSnapshot,
+    getStaticClockSnapshot,
+  );
+
+  if (!time) return null;
+  if (!Number.isFinite(at)) return time.short;
+  if (!needsTick) return time.short;
+  const diffSec = Math.max(0, Math.floor((now - at) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  return time.short;
+}
+
 /** Hash fragment pointing to a specific turn in the current chat (`#turn=<key>`). */
 export function turnAnchorHash(turnKey: string): string {
   return `#turn=${encodeURIComponent(turnKey)}`;
@@ -99,26 +165,32 @@ export function buildTurnLink(turnKey: string, href?: string): string {
 
 /**
  * Hover actions for a user's prompt bubble (PRO-232, screen 03.06): quiet relative
- * timestamp, Copy exact markdown, Copy link to turn, Edit & resend in composer,
+ * timestamp, Copy exact markdown, Copy link to turn, Edit message,
  * Undo to this point (checkpoint rewind), Read aloud, and Save as snippet.
  */
 export function PromptHoverActions({
   text,
+  hasAttachments = false,
   ts,
   turnKey,
   speechKey,
   onEditPrompt,
+  editLabel = "Edit & resend",
   onUndo,
+  onUndoHoverChange,
   undoLabel = "Undo to this point",
   onSaveSnippet,
   align = "end",
 }: {
   text: string;
+  hasAttachments?: boolean;
   ts?: string;
   turnKey?: string;
   speechKey?: string;
   onEditPrompt?: (text: string) => void;
+  editLabel?: string;
   onUndo?: () => void;
+  onUndoHoverChange?: (hovering: boolean) => void;
   undoLabel?: string;
   onSaveSnippet?: (text: string) => void;
   align?: "start" | "end";
@@ -126,6 +198,7 @@ export function PromptHoverActions({
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const status = useReadingAloudStatus(speechKey ?? "");
+  const relativeTime = useRelativePromptTime(ts);
   useEffect(() => {
     if (!copied) return;
     const id = window.setTimeout(() => setCopied(false), 1500);
@@ -137,8 +210,8 @@ export function PromptHoverActions({
     return () => window.clearTimeout(id);
   }, [linkCopied]);
 
-  if (!text.trim()) return null;
-  const relativeTime = formatRelativePromptTime(ts);
+  const hasText = text.trim().length > 0;
+  if (!hasText && !hasAttachments) return null;
   const active = copied || linkCopied || status !== "idle";
   const btn = "flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
@@ -156,15 +229,17 @@ export function PromptHoverActions({
           {relativeTime}
         </span>
       )}
-      <button
-        type="button"
-        aria-label="Copy prompt"
-        title={copied ? "Copied" : "Copy"}
-        onClick={() => void copyText(text).then(() => setCopied(true))}
-        className={btn}
-      >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-      </button>
+      {hasText && (
+        <button
+          type="button"
+          aria-label="Copy prompt"
+          title={copied ? "Copied" : "Copy"}
+          onClick={() => void copyText(text).then(() => setCopied(true))}
+          className={btn}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </button>
+      )}
       {turnKey && (
         <button
           type="button"
@@ -180,8 +255,8 @@ export function PromptHoverActions({
       {onEditPrompt && (
         <button
           type="button"
-          aria-label="Edit & resend"
-          title="Edit & resend"
+          aria-label={editLabel}
+          title={editLabel}
           data-testid="prompt-edit-resend"
           onClick={() => onEditPrompt(text)}
           className={btn}
@@ -190,10 +265,16 @@ export function PromptHoverActions({
         </button>
       )}
       {onUndo && (
-        <UndoActionButton label={undoLabel} onClick={onUndo} align={align} className={btn} />
+        <UndoActionButton
+          label={undoLabel}
+          onClick={onUndo}
+          onHoverChange={onUndoHoverChange}
+          align={align}
+          className={btn}
+        />
       )}
-      {speechKey && <ReadAloudButton speechKey={speechKey} text={text} className={btn} subject="prompt" />}
-      {onSaveSnippet && (
+      {hasText && speechKey && <ReadAloudButton speechKey={speechKey} text={text} className={btn} subject="prompt" />}
+      {hasText && onSaveSnippet && (
         <button
           type="button"
           aria-label="Save as snippet"
@@ -217,11 +298,13 @@ export function PromptHoverActions({
 function UndoActionButton({
   label,
   onClick,
+  onHoverChange,
   align,
   className,
 }: {
   label: string;
   onClick: () => void;
+  onHoverChange?: (hovering: boolean) => void;
   align: "start" | "end";
   className: string;
 }) {
@@ -229,7 +312,16 @@ function UndoActionButton({
   const [pos, setPos] = useState<{ top: number; left: number; placement: "top" | "bottom" } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
+  const onHoverChangeRef = useRef(onHoverChange);
+  onHoverChangeRef.current = onHoverChange;
   const tooltipId = useId();
+
+  useEffect(() => {
+    onHoverChangeRef.current?.(open);
+    return () => {
+      if (open) onHoverChangeRef.current?.(false);
+    };
+  }, [open]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -275,7 +367,10 @@ function UndoActionButton({
         aria-label={label}
         aria-describedby={open ? tooltipId : undefined}
         data-testid="prompt-undo"
-        onClick={onClick}
+        onClick={() => {
+          setOpen(false);
+          onClick();
+        }}
         onMouseEnter={() => setOpen(true)}
         onMouseLeave={() => setOpen(false)}
         onFocus={() => setOpen(true)}

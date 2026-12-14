@@ -553,11 +553,20 @@ fn in_workspace(candidate: &str, cwd: &str) -> bool {
     crate::paths::canonicalize(candidate).is_ok_and(|p| p.starts_with(cwd)) && root(candidate).ok().as_deref() == Some(cwd)
 }
 fn idle(cwd: &str, allow_waiting: bool) -> Result<()> {
+    idle_except(cwd, allow_waiting, None)
+}
+
+fn idle_except(cwd: &str, allow_waiting: bool, ignore: Option<(&str, &str)>) -> Result<()> {
     for session in index::load()? {
         if session
             .tabs
             .iter()
-            .any(|t| t.status == index::TabStatus::InProgress || (!allow_waiting && t.status == index::TabStatus::Waiting))
+            .any(|t| {
+                let ignored = ignore.is_some_and(|(s, tab)| session.id == s && t.id == tab);
+                !ignored
+                    && (t.status == index::TabStatus::InProgress
+                        || (!allow_waiting && t.status == index::TabStatus::Waiting))
+            })
             && in_workspace(&session.cwd, cwd)
         {
             bail!("Wait for the agents in this workspace to finish before reverting files.");
@@ -832,10 +841,37 @@ struct ResetBackup {
     restored_kept: Option<String>,
 }
 
+/// Which edge of the target turn a chat reset cuts at.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ResetBoundary {
+    /// Cut strictly before the target turn (`seq < end_seq`, reverting files to `turn.start` + `turn.index`).
+    BeforeTurn,
+    /// Cut after the target turn completes (`seq <= end_seq`, reverting files to `turn.end` + `turn.end_index`).
+    #[default]
+    AfterTurn,
+}
+
+/// Per-file diff entry for a dry-run chat reset preview (`current -> target`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetPreviewFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: git::ChangeStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<bool>,
+}
+
 /// What restoring files for a chat reset (or its Undo) will change. Read-only.
 pub struct ResetPlan {
     pub cwd: String,
     pub paths: Vec<String>,
+    /// Per-file diff in `current -> target` direction for preview UIs.
+    pub files: Vec<ResetPreviewFile>,
     /// Paths that something other than this chat's later turns changed:
     /// other tabs or sessions in the checkout, or edits by hand.
     pub overlap: Vec<String>,
@@ -875,7 +911,40 @@ fn after_end(peer: &Checkpoint, turn: &Checkpoint) -> bool {
 
 /// Plan putting the checkout back to the END of the turn a chat reset cuts at
 /// (the last checkpoint that starts at or before `end_seq`).
+#[allow(dead_code)]
 pub fn plan_reset(session: &str, tab: &str, end_seq: u64) -> Result<ResetPlan> {
+    plan_reset_with_boundary(session, tab, end_seq, ResetBoundary::AfterTurn)
+}
+
+/// Plan putting the checkout back to either the START (`BeforeTurn`) or END
+/// (`AfterTurn`) of the target turn's checkpoint.
+pub fn plan_reset_with_boundary(
+    session: &str,
+    tab: &str,
+    end_seq: u64,
+    boundary: ResetBoundary,
+) -> Result<ResetPlan> {
+    plan_reset_internal(session, tab, end_seq, boundary, false)
+}
+
+/// Read-only preview plan that tolerates this tab currently running so a
+/// confirmation dialog can display the exact file diff before stopping it.
+pub fn plan_reset_for_preview(
+    session: &str,
+    tab: &str,
+    end_seq: u64,
+    boundary: ResetBoundary,
+) -> Result<ResetPlan> {
+    plan_reset_internal(session, tab, end_seq, boundary, true)
+}
+
+fn plan_reset_internal(
+    session: &str,
+    tab: &str,
+    end_seq: u64,
+    boundary: ResetBoundary,
+    allow_self_running: bool,
+) -> Result<ResetPlan> {
     locked(session, || {
         let entry_cwd = index::get(session)?.cwd;
         if !git::is_repo(Path::new(&entry_cwd)) {
@@ -883,38 +952,119 @@ pub fn plan_reset(session: &str, tab: &str, end_seq: u64) -> Result<ResetPlan> {
         }
         let state = load(session, tab)?;
         let missing = "This turn has no saved file checkpoint. Reset the chat without files.";
-        let at = state.turns.iter().rposition(|t| t.seq <= end_seq && !t.abandoned).ok_or_else(|| anyhow::anyhow!(missing))?;
+        let at = match boundary {
+            ResetBoundary::AfterTurn => state
+                .turns
+                .iter()
+                .rposition(|t| t.seq <= end_seq && !t.abandoned)
+                .ok_or_else(|| anyhow::anyhow!(missing))?,
+            ResetBoundary::BeforeTurn => state
+                .turns
+                .iter()
+                .position(|t| !t.abandoned && t.seq == end_seq)
+                .ok_or_else(|| anyhow::anyhow!(missing))?,
+        };
         let turn = &state.turns[at];
-        let Some(end) = turn.end_snapshot() else { bail!(missing) };
         if let Some(reason) = &turn.unavailable_reason {
             bail!("{reason} Reset the chat without files.");
         }
         if root(&entry_cwd)? != turn.cwd {
             bail!("This checkpoint belongs to a workspace that is no longer attached.");
         }
-        idle(&turn.cwd, false)?;
+        idle_except(&turn.cwd, false, allow_self_running.then_some((session, tab)))?;
         let cwd = Path::new(&turn.cwd);
-        if !trees::exists(cwd, session, &format!("{tab}-{}", turn.seq), "end")? {
-            bail!("This checkpoint has expired under the workspace retention limit. Reset the chat without files.");
-        }
-        let end_index = turn.end_index.clone().ok_or_else(|| {
-            anyhow::anyhow!("This turn ended with unresolved Git conflicts, so its files can't be reset automatically. Reset the chat without files.")
-        })?;
+        let id = format!("{tab}-{}", turn.seq);
+        let (target, target_index) = match boundary {
+            ResetBoundary::AfterTurn => {
+                let Some(end) = turn.end_snapshot() else { bail!(missing) };
+                if !trees::exists(cwd, session, &id, "end")? {
+                    bail!("This checkpoint has expired under the workspace retention limit. Reset the chat without files.");
+                }
+                let end_index = turn.end_index.clone().ok_or_else(|| {
+                    anyhow::anyhow!("This turn ended with unresolved Git conflicts, so its files can't be reset automatically. Reset the chat without files.")
+                })?;
+                (end, end_index)
+            }
+            ResetBoundary::BeforeTurn => {
+                if !trees::exists(cwd, session, &id, "start")? {
+                    bail!("This checkpoint has expired under the workspace retention limit. Reset the chat without files.");
+                }
+                let start_index = turn.index.clone().ok_or_else(|| {
+                    anyhow::anyhow!("This turn started with unresolved Git conflicts, so its files can't be reset automatically. Reset the chat without files.")
+                })?;
+                (turn.start_snapshot(), start_index)
+            }
+        };
         let snapshot = git::exact_snapshot(cwd)?;
         let now_index = index_tree(cwd)?;
-        let mut paths: BTreeSet<String> = trees::exact_paths(cwd, &end, &snapshot)?.into_iter().collect();
-        paths.extend(trees::paths(cwd, &end_index, &now_index)?);
+        let mut paths: BTreeSet<String> = trees::exact_paths(cwd, &target, &snapshot)?.into_iter().collect();
+        paths.extend(trees::paths(cwd, &target_index, &now_index)?);
         let paths: Vec<String> = paths.into_iter().collect();
         let now = trees::current(cwd, &paths)?;
-        // This chat's later turns account for their own files, as each last
+        let mut files = Vec::new();
+        let mut seen_paths = BTreeSet::new();
+        if !paths.is_empty() {
+            for (changed_file, binary) in git::changes_between_with_binary(cwd, &now.tree, Some(&target.tree))? {
+                seen_paths.insert(changed_file.path.clone());
+                if let Some(old) = &changed_file.old_path {
+                    seen_paths.insert(old.clone());
+                }
+                files.push(ResetPreviewFile {
+                    path: changed_file.path,
+                    old_path: changed_file.old_path,
+                    status: changed_file.status,
+                    additions: changed_file.additions,
+                    deletions: changed_file.deletions,
+                    binary: binary.then_some(true),
+                });
+            }
+            for path in &paths {
+                if !seen_paths.contains(path) {
+                    files.push(ResetPreviewFile {
+                        path: path.clone(),
+                        old_path: None,
+                        status: git::ChangeStatus::Modified,
+                        additions: 0,
+                        deletions: 0,
+                        binary: None,
+                    });
+                }
+            }
+        }
+        // This chat's removed turns account for their own files, as each last
         // left them. Everything else (other conversations in the checkout,
         // turns an earlier reset cut off, edits by hand, including edits to a
         // file after the last turn that touched it) needs confirmation.
         let mut own = BTreeSet::new();
+        let mut live_owned = BTreeSet::new();
         let mut last_end: BTreeMap<String, (Option<Snapshot>, Option<String>)> = BTreeMap::new();
         let mut others = BTreeSet::new();
         let mut unknown = false;
-        for later in state.turns[at + 1..].iter().filter(|t| !t.abandoned) {
+        let cut_start = match boundary {
+            ResetBoundary::AfterTurn => at + 1,
+            ResetBoundary::BeforeTurn => at,
+        };
+        let last_idx = state.turns.len().saturating_sub(1);
+        for (offset, later) in state.turns[cut_start..].iter().enumerate() {
+            if later.abandoned {
+                continue;
+            }
+            let global_idx = cut_start + offset;
+            if allow_self_running
+                && global_idx == last_idx
+                && later.end.is_none()
+                && trees::exists(cwd, session, &format!("{tab}-{}", later.seq), "start")?
+            {
+                let mut live_paths = trees::exact_paths(cwd, &later.start_snapshot(), &snapshot)?;
+                live_paths.extend(trees::paths(cwd, later.index.as_deref().unwrap_or(&target_index), &now_index)?);
+                for path in live_paths {
+                    own.insert(path.clone());
+                    live_owned.insert(path);
+                }
+                others.extend(later.concurrent_paths.iter().cloned());
+                unknown |= later.concurrent_unknown;
+                continue;
+            }
             for path in file_paths(later) {
                 last_end.insert(path.clone(), (later.end_snapshot(), later.end_index.clone()));
                 own.insert(path);
@@ -923,8 +1073,10 @@ pub fn plan_reset(session: &str, tab: &str, end_seq: u64) -> Result<ResetPlan> {
             unknown |= later.concurrent_unknown || uncertain(session, tab, later)?;
         }
         let mut by_end: BTreeMap<(Option<Snapshot>, Option<String>), Vec<&String>> = BTreeMap::new();
-        for path in paths.iter().filter(|p| own.contains(*p)) {
-            by_end.entry(last_end[path].clone()).or_default().push(path);
+        for path in paths.iter().filter(|p| own.contains(*p) && !live_owned.contains(*p)) {
+            if let Some(end_entry) = last_end.get(path) {
+                by_end.entry(end_entry.clone()).or_default().push(path);
+            }
         }
         let mut drifted = BTreeSet::new();
         for ((end, end_index), group) in by_end {
@@ -942,19 +1094,30 @@ pub fn plan_reset(session: &str, tab: &str, end_seq: u64) -> Result<ResetPlan> {
             if owner == session && peer_tab == tab {
                 continue;
             }
-            for peer in peer_state.turns.iter().filter(|peer| peer.cwd == turn.cwd && after_end(peer, turn)) {
+            for peer in peer_state.turns.iter().filter(|peer| {
+                peer.cwd == turn.cwd
+                    && match boundary {
+                        ResetBoundary::AfterTurn => after_end(peer, turn),
+                        ResetBoundary::BeforeTurn => not_before(peer, turn),
+                    }
+            }) {
                 others.extend(file_paths(peer));
                 unknown |= uncertain(&owner, &peer_tab, peer)?;
             }
         }
         let overlap = paths.iter().filter(|p| unknown || others.contains(*p) || !own.contains(*p) || drifted.contains(*p)).cloned().collect();
+        let token_prefix = match boundary {
+            ResetBoundary::AfterTurn => "reset",
+            ResetBoundary::BeforeTurn => "reset-before",
+        };
         Ok(ResetPlan {
             cwd: turn.cwd.clone(),
-            token: format!("reset:{}:{end_index}:{}:{now_index}", end.identity(), now.identity()),
+            token: format!("{token_prefix}:{}:{target_index}:{}:{now_index}", target.identity(), now.identity()),
             paths,
+            files,
             overlap,
-            target: end,
-            index: end_index,
+            target,
+            index: target_index,
             undo: false,
         })
     })
@@ -1096,6 +1259,7 @@ pub fn plan_reset_undo(session: &str, tab: &str, generation: &str) -> Result<Opt
             token: format!("undo-reset:{}:{}:{}:{now_index}", target.identity(), backup.index, now.identity()),
             cwd: backup.cwd,
             paths: backup.paths,
+            files: Vec::new(),
             overlap,
             target,
             index: backup.index,

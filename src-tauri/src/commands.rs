@@ -3745,15 +3745,21 @@ pub async fn fork_tab(app: AppHandle, session_id: String, tab_id: String) -> Cmd
 /// Fork a tab's conversation as it stood at the end of the turn `end_seq`
 /// (PRO-236, PRO-379): later turns stay with the source only.
 #[tauri::command]
-pub async fn fork_turn(app: AppHandle, session_id: String, tab_id: String, end_seq: u64, into: ForkInto) -> CmdResult<ForkedTurn> {
-    github_work(move || match into {
-        ForkInto::Session => fork_into_session(&app, &session_id, &tab_id, Some(end_seq))
-            .map(|(session, note)| {
-                let new_tab_id = session.active_tab.clone().unwrap_or_default();
-                let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
-                ForkedTurn { tab_id: new_tab_id, session, note, turn }
-            }),
-        ForkInto::Tab => fork_into_tab(&app, &session_id, &tab_id, end_seq),
+pub async fn fork_turn(app: AppHandle, state: State<'_, AppState>, session_id: String, tab_id: String, end_seq: u64, into: ForkInto) -> CmdResult<ForkedTurn> {
+    let sessions = state.sessions().ok();
+    github_work(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        match into {
+            ForkInto::Session => fork_into_session(&app, &session_id, &tab_id, Some(end_seq))
+                .map(|(session, note)| {
+                    let new_tab_id = session.active_tab.clone().unwrap_or_default();
+                    let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
+                    ForkedTurn { tab_id: new_tab_id, session, note, turn }
+                }),
+            ForkInto::Tab => fork_into_tab(&app, &session_id, &tab_id, end_seq),
+        }
     })
     .await
     .map_err(err)?
@@ -4089,9 +4095,29 @@ pub async fn change_held_queue(state: State<'_, AppState>, session_id: String, t
 }
 
 #[tauri::command]
-pub async fn reset_chat(state: State<'_, AppState>, session_id: String, tab_id: String, end_seq: Option<u64>, reset_files: bool, confirm: Option<String>) -> CmdResult<Option<String>> {
+pub async fn preview_reset_chat(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    end_seq: u64,
+    boundary: Option<crate::checkpoints::ResetBoundary>,
+) -> CmdResult<crate::session::ResetChatPreview> {
     let m = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || m.reset_chat(&session_id, &tab_id, end_seq, reset_files, confirm.as_deref()).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || m.preview_reset_chat(&session_id, &tab_id, end_seq, boundary).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn reset_chat(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    end_seq: Option<u64>,
+    reset_files: bool,
+    confirm: Option<String>,
+    boundary: Option<crate::checkpoints::ResetBoundary>,
+) -> CmdResult<Option<String>> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.reset_chat(&session_id, &tab_id, end_seq, reset_files, confirm.as_deref(), boundary).map_err(err)).await.map_err(err)?
 }
 
 /// Send a message the CLI holds behind its running turn now: interrupt, then type it.
@@ -4203,6 +4229,79 @@ pub async fn list_models(state: State<'_, AppState>, refresh: Option<bool>) -> C
     // Reads settings and OpenCode's files (whose key file is retried while
     // OpenCode rewrites it), so off the async workers too.
     tauri::async_runtime::spawn_blocking(move || crate::models::offered(claude, codex)).await.map_err(err)
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLoadoutSlotInput {
+    pub agent: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub fast: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultLaunchInput {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Mirror desktop's 5 favourite/quick model slots and default launch choice to
+/// `$TERMINALX_HOME/model-loadouts.json` so mobile `sessions.options` and
+/// `models.loadouts` observe the same defaults.
+#[tauri::command]
+pub async fn save_model_loadouts(
+    slots: Vec<Option<ModelLoadoutSlotInput>>,
+    default_launch: Option<DefaultLaunchInput>,
+) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = store::root()?;
+        let normalized_slots: Vec<Option<ModelLoadoutSlotInput>> = (0..5)
+            .map(|idx| {
+                slots.get(idx).and_then(|item| item.as_ref()).and_then(|slot| {
+                    let agent = slot.agent.trim();
+                    let model = slot.model.trim();
+                    if agent.is_empty() || model.is_empty() {
+                        return None;
+                    }
+                    let effort = slot.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    Some(ModelLoadoutSlotInput {
+                        agent: agent.to_string(),
+                        model: model.to_string(),
+                        effort,
+                        fast: agent == "claude" && slot.fast,
+                    })
+                })
+            })
+            .collect();
+        let normalized_default = default_launch.and_then(|launch| {
+            let agent = launch.agent.trim();
+            if agent.is_empty() {
+                return None;
+            }
+            let model = launch.model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let effort = launch.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            Some(DefaultLaunchInput {
+                agent: agent.to_string(),
+                model,
+                effort,
+            })
+        });
+        let payload = serde_json::json!({
+            "slots": normalized_slots,
+            "defaultLaunch": normalized_default,
+        });
+        store::write_json(&root.join("model-loadouts.json"), &payload)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -4852,6 +4951,11 @@ pub async fn pr_unlink(session_key: String, url: String) -> CmdResult<Vec<crate:
 #[tauri::command]
 pub async fn pr_associations_batch(session_keys: Vec<String>) -> CmdResult<std::collections::BTreeMap<String, Vec<crate::pr_associations::Association>>> {
     tauri::async_runtime::spawn_blocking(move || crate::pr_associations::for_sessions(&session_keys).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn pr_overview(cwd: String, urls: Vec<String>) -> CmdResult<Vec<crate::github::BranchPr>> {
+    github_work(move || crate::github::rows::overview(Path::new(&cwd), &urls).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -7960,6 +8064,7 @@ pub async fn set_experimental_settings(
     experimental_legacy_pty_agent: Option<bool>,
     computer_use_own_app: Option<bool>,
     worktree_from_remote_main: Option<bool>,
+    antigravity_claude_gpt_limits: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -8021,6 +8126,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = worktree_from_remote_main {
         settings.experimental.worktree_from_remote_main = on;
+    }
+    if let Some(on) = antigravity_claude_gpt_limits {
+        settings.experimental.antigravity_claude_gpt_limits = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched
@@ -8399,9 +8507,19 @@ pub async fn bot_templates(state: State<'_, AppState>) -> CmdResult<serde_json::
 /// answers (`bot_list`, `bots_pause_all`, `bots_resume_all`) and `bots_changed`
 /// carry the store's revision: the higher one is the newer list.
 #[tauri::command]
-pub async fn bot_create(window: tauri::WebviewWindow, state: State<'_, AppState>, role_template_id: String, name: String) -> CmdResult<crate::bots::Bot> {
+pub async fn bot_create(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    role_template_id: String,
+    name: String,
+    options: Option<crate::bots::BotCreateOptions>,
+) -> CmdResult<crate::bots::Bot> {
     require_main_window(&window)?;
-    bots_call(state, "create", serde_json::json!({"roleTemplateId": role_template_id, "name": name})).await
+    let mut params = serde_json::json!({"roleTemplateId": role_template_id, "name": name});
+    if let Some(options) = options {
+        params["options"] = serde_json::to_value(options).map_err(err)?;
+    }
+    bots_call(state, "create", params).await
 }
 
 #[tauri::command]
@@ -9776,23 +9894,47 @@ pub async fn review_comments(workspace: String, action: crate::store::review_com
 }
 
 #[tauri::command]
-pub async fn turn_checkpoint(session_id: String, tab_id: String, seq: u64) -> CmdResult<Option<crate::checkpoints::Checkpoint>> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::get(&session_id, &tab_id, seq).map_err(err)).await.map_err(err)?
+pub async fn turn_checkpoint(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64) -> CmdResult<Option<crate::checkpoints::Checkpoint>> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::get(&session_id, &tab_id, seq).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub async fn keep_turn(session_id: String, tab_id: String, seq: u64) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::keep(&session_id, &tab_id, seq).map_err(err)).await.map_err(err)?
+pub async fn keep_turn(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64) -> CmdResult<()> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::keep(&session_id, &tab_id, seq).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub async fn undo_turn(session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn undo_turn(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub async fn restore_undo(session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::restore_undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn restore_undo(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::restore_undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[cfg(test)]

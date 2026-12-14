@@ -69,7 +69,8 @@ fn is_refused(gate: &Gate) -> bool {
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn each_access_level_gates_the_next_call_of_the_bots_chat() {
     let (_home, sink) = bots_on();
-    let bot = super::super::create(sink.as_ref(), "security-auditor", "Sentry").unwrap();
+    // Use a full-access template (`cto`) so this test starts at Full and steps down through AskOutward and ReadReport.
+    let bot = super::super::create(sink.as_ref(), "cto", "Atlas").unwrap();
     let chat = chat_of(&bot.id, chat::permission_mode(&bot.access));
     let root = std::fs::canonicalize(crate::store::root().unwrap()).unwrap();
     let cwd = root.to_string_lossy().into_owned();

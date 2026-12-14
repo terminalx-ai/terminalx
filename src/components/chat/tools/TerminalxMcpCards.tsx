@@ -208,9 +208,7 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
         className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
-        {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
+        {pending ? null : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
           <FileDiff className="size-3.5 shrink-0 text-info" />
@@ -260,9 +258,7 @@ export function TerminalOutputCard({ call, defaultOpen = false }: ToolCardProps)
         className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
-        {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
+        {pending ? null : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
           <Terminal className="size-3.5 shrink-0 text-add" />
@@ -308,9 +304,7 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
         className={cn("flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors", expandable && "cursor-pointer hover:bg-surface-hover")}
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
-        {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
+        {pending ? null : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
           <MessageSquare className="size-3.5 shrink-0 text-thinking" />
@@ -364,9 +358,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
   return (
     <div className="my-1.5 flex items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
       <McpServerBadge name="terminalx" builtIn className="size-4" />
-      {pending ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-      ) : failed ? (
+      {pending ? null : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
         <Globe className="size-3.5 shrink-0 text-merged" />
@@ -412,9 +404,7 @@ export function AskUserQuestionCard({ call }: ToolCardProps) {
     <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="terminalx-ask-question-card">
       <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2 text-xs">
         <McpServerBadge name="terminalx" builtIn className="size-4" />
-        {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
+        {pending ? null : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
           <MessageCircleQuestion className="size-3.5 shrink-0 text-thinking" />

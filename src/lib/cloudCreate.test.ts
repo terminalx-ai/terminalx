@@ -276,6 +276,15 @@ describe("createWorkspace", () => {
     await createWorkspace(api, form({ agent: "codex", model: "" }), { pending: kept });
     expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0]);
     expect(create.mock.calls[1][0].launch.nativeCodex).toBe(true);
+    // PRO-606: default structured mode (experimentalLegacyPtyAgent: false) asks remote runtimes for native Codex too.
+    invoke.mockReset().mockImplementation(async (command: string) =>
+      command === "experimental_settings" ? { nativeCodex: false, experimentalLegacyPtyAgent: false } : undefined,
+    );
+    expect(await launchOf("codex")).toMatchObject({ agent: "codex", nativeCodex: true });
+    invoke.mockReset().mockImplementation(async (command: string) =>
+      command === "experimental_settings" ? { nativeCodex: false, experimentalLegacyPtyAgent: true } : undefined,
+    );
+    expect(await launchOf("codex")).not.toHaveProperty("nativeCodex");
     invoke.mockReset();
   });
 

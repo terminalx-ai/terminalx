@@ -1,4 +1,5 @@
 import { modelNote } from "@terminalx/portable/agentSettings";
+import { sessionTitleLine } from "@terminalx/portable/harnessText";
 import { WorkspaceRpcError, type RuntimeAgentModel, type RuntimeAgentsReport, type WorkspaceConnectionState, type WorkspaceYou } from "@terminalx/portable/workspace";
 import type { CloudRole } from "./api";
 import { effortLabel, PHONE_DEFAULT_MODE, phoneMode, phoneModeLabel, phoneModes, type PhoneMode } from "./agent-settings";
@@ -220,7 +221,7 @@ const TITLE_MAX = 80;
  * tab added with no message reads in the strip.
  */
 export function conversationTitle(text: string, tabCount: number): string {
-  const line = (text.split("\n")[0] ?? "").trim();
+  const line = sessionTitleLine(text).trim();
   if (!line) return `Agent ${tabCount + 1}`;
   const chars = [...line];
   return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX - 1).join("")}…` : line;

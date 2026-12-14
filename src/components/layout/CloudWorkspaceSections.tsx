@@ -72,19 +72,21 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
   };
   const show = (node: CloudWorkspaceNode) => !filtered || filter.showsWorkspace(node.key) || dashboard.some((session) => session.orgId === orgId && session.workspaceId === node.item.workspace.id && filter.shows(session.id));
   const renderGroup = ({ section, rows, count }: { section: CloudSidebarSection; rows: CloudWorkspaceNode[]; count?: number | null }) => {
+    const builtIn = isBuiltInSection(section.id);
+    if (builtIn && count === null) return null;
     const visible = sortSectionWorkspaces(rows.filter(show), section.sort);
     if (filtered && !visible.length && !isCloudSectionDraft(orgId, section.id)) return null;
     return <WorkspaceSection key={`${scope}:${section.id}`} orgId={orgId} section={section} count={count === undefined ? rows.length : count} filtered={filtered}>
       <SortableContext items={visible.map((node) => node.key)} strategy={verticalListSortingStrategy}>
         {visible.map((node) => <WorkspaceEntry key={node.key} node={node} section={section.id} onLifecycle={onLifecycle}>
           <DropdownMenuSub><DropdownMenuSubTrigger><FolderPlus />Move to section</DropdownMenuSubTrigger><DropdownMenuSubContent>
-            <DropdownMenuItem disabled={isBuiltInSection(section.id)} onSelect={() => moveWorkspaceToSection(orgId, node.item.workspace.id, null, projects)}>Main list</DropdownMenuItem>
-            {[...builtins.map((group) => group.section), ...personal].map((target) => <DropdownMenuItem key={target.id} disabled={target.id === section.id || (isBuiltInSection(target.id) && workspaceBuiltIn(node, viewer) !== target.id)} onSelect={() => move(node.item.workspace.id, target.id)}>{target.name}</DropdownMenuItem>)}
+            <DropdownMenuItem disabled={builtIn} onSelect={() => moveWorkspaceToSection(orgId, node.item.workspace.id, null, projects)}>Main list</DropdownMenuItem>
+            {[...(viewer ? builtins.map((group) => group.section) : []), ...personal].map((target) => <DropdownMenuItem key={target.id} disabled={target.id === section.id || (isBuiltInSection(target.id) && workspaceBuiltIn(node, viewer) !== target.id)} onSelect={() => move(node.item.workspace.id, target.id)}>{target.name}</DropdownMenuItem>)}
             <DropdownMenuSeparator /><DropdownMenuItem onSelect={() => createCloudSectionForWorkspace(orgId, node.item.workspace.id, projects)}><Plus />New section…</DropdownMenuItem>
           </DropdownMenuSubContent></DropdownMenuSub>
         </WorkspaceEntry>)}
       </SortableContext>
-      {!visible.length && (isBuiltInSection(section.id) ? (
+      {!visible.length && (builtIn ? (
         <p data-testid="cloud-section-empty" className="py-1 pl-6 pr-2 text-xs text-faint">{section.id === SHARED_WORKSPACES ? "No shared workspaces" : "No workspaces yet"}</p>
       ) : (
         <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-faint">Drag a workspace here</p>
@@ -119,7 +121,7 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         {section.icon ? <span aria-hidden className="shrink-0 text-xs">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
         <span data-testid="cloud-section-name" className="min-w-0 flex-1 truncate text-xs font-medium text-faint transition-colors group-hover/row:text-muted-foreground">{section.name}</span>
-        <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={count === null ? "Workspace ownership unavailable" : `${count} workspaces`}>{count ?? "—"}</span>
+        {count !== null && <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={`${count} workspaces`}>{count}</span>}
       </button>}
       {!renaming && <RowActions persistent open={menu.open}><DropdownMenu {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><Ellipsis /></Button></DropdownMenuTrigger>

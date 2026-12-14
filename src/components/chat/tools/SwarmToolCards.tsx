@@ -1,4 +1,4 @@
-import { Check, ChevronRight, CircleAlert, Clock, Loader2, MessageSquare, Users } from "@/icons";
+import { Check, ChevronRight, CircleAlert, Clock, MessageSquare, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import { useDisclosure } from "../disclosures";
 import { LinkedText } from "../LinkedText";
@@ -177,9 +177,7 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
           aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-          ) : failed ? (
+          {!done ? null : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <Users className="size-3.5 shrink-0 text-thinking/80" />
@@ -262,9 +260,7 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
           aria-label={`${open ? "Collapse" : "Expand"} swarm board message`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-          ) : failed ? (
+          {!done ? null : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <MessageSquare className="size-3.5 shrink-0 text-info/80" />
@@ -377,9 +373,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           aria-label={`${open ? "Collapse" : "Expand"} swarm board read`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-          ) : failed ? (
+          {!done ? null : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <MessageSquare className="size-3.5 shrink-0 text-thinking/80" />
@@ -451,9 +445,7 @@ export function SwarmWaitCard({ call }: ToolCardProps) {
 
   return (
     <div className="flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs" data-testid="swarm-wait-tool-card">
-      {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-      ) : failed ? (
+      {!done ? null : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
         <Clock className="size-3.5 shrink-0 text-faint" />

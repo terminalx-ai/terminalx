@@ -65,4 +65,34 @@ describe("marketplacePlugins Rust persistence", () => {
       disabled: [],
     });
   });
+
+  it("exposes Build with Google slash commands when enabled and hides them when disabled", async () => {
+    const mod = await import("./marketplacePlugins");
+    const enabled = mod.getActivePluginSlashCommands({
+      added: ["gemini-api", "google-maps-platform", "firebase"],
+      disabled: ["firebase"],
+    });
+    expect(enabled.map((cmd) => cmd.name)).toEqual([
+      "gemini-api-cli",
+      "gemini-api-dev",
+      "gemini-live-api-dev",
+      "gemini-omni-flash-api",
+      "genie-4-live-world",
+      "google-maps-platform",
+    ]);
+  });
+
+  it("exposes Design, Creative & Media slash commands when enabled and hides them when disabled", async () => {
+    const mod = await import("./marketplacePlugins");
+    const enabled = mod.getActivePluginSlashCommands({
+      added: ["mobbin", "canva"],
+      disabled: ["canva"],
+    });
+    expect(enabled.map((cmd) => cmd.name)).toEqual([
+      "best-practices",
+      "plain-writing",
+      "redesign-screen",
+      "search",
+    ]);
+  });
 });

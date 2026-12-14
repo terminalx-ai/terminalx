@@ -59,6 +59,7 @@ import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { APP_SLASH_COMMANDS, buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName } from "./slashCommands";
 import { useCommandChip } from "./CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
@@ -640,6 +641,8 @@ export function Composer({
   const dictationContext = useDictationContext(tab.id, cwd, remote, draft, caret);
   const dictation = useDictationInto(tab.id, draft, onDraftChange, ref, dictationContext);
   useDictationShortcuts(dictation, !!autoFocus);
+  // A send asked for while dictating, held until the mic has closed (see `send`).
+  const [sendAfterDictation, setSendAfterDictation] = useState<{ alternate: boolean; stage: "waiting" | "ready" } | null>(null);
   const keysOf = useShortcutKeycaps();
 
   const token = useMemo(() => tokenAtCaret(draft, caret), [draft, caret]);
@@ -924,12 +927,13 @@ export function Composer({
   const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
   const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(
-    () => new Set([...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
+    () => new Set([...ALL_PLUGIN_COMMAND_NAMES, ...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
     [commands, pluginCommands],
   );
   const skillNames = useMemo(
     () =>
       new Set([
+        ...ALL_PLUGIN_COMMAND_NAMES,
         ...commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name),
         ...pluginCommands.map((c) => c.name),
       ]),
@@ -938,6 +942,7 @@ export function Composer({
   // A leading `/command ` known here shows as a chip in the plain textarea (the rich editor draws its own).
   const chipSources = useMemo(() => {
     const sources = new Map<string, "app" | SlashCommand["source"]>();
+    for (const name of ALL_PLUGIN_COMMAND_NAMES) sources.set(name, "plugin");
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
     for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     if (onAppSlashCommand) {
@@ -1098,6 +1103,15 @@ export function Composer({
   const send = useCallback(async (alternate = false, override?: string) => {
     const rawText = override ?? draft;
     const text = expandPasteChipsForSend(rawText, pasteChips).trim();
+    // Sending means the reader is done talking. The mic closes first and the
+    // message goes once the recogniser has put its last words in the draft:
+    // sent now, those words would be left out, or land in the cleared draft.
+    if (override === undefined && dictation.dictating) {
+      // Already finishing (the mic toggled off): asking again would stop nothing.
+      if (dictation.state.phase !== "finishing") dictation.stop();
+      setSendAfterDictation({ alternate, stage: "waiting" });
+      return;
+    }
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
@@ -1295,7 +1309,19 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
+
+  useEffect(() => {
+    if (!sendAfterDictation || dictation.dictating) return;
+    // The last words were written into the draft as the mic closed, and reach
+    // `draft` (and so `send`) one render later.
+    if (sendAfterDictation.stage === "waiting") {
+      setSendAfterDictation({ ...sendAfterDictation, stage: "ready" });
+      return;
+    }
+    setSendAfterDictation(null);
+    void send(sendAfterDictation.alternate);
+  }, [sendAfterDictation, dictation.dictating, send]);
 
   const voiceMode = useVoiceModeSession({
     disabled,
@@ -1657,7 +1683,6 @@ export function Composer({
         className={cn(
           "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
           isPlanMode && "border-info/45 bg-[color-mix(in_oklab,var(--color-composer)_96%,var(--color-info)_4%)] focus-within:border-info/60",
-          dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
         )}
@@ -2008,7 +2033,7 @@ export function Composer({
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
                 {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
-                <ChevronDown className="size-3 text-faint" />
+                <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -2487,7 +2512,7 @@ export function Composer({
                 open={aiEditorOpen}
                 onOpenChange={setAiEditorOpen}
                 // Its own button where it fits; a narrow composer keeps it in the + menu only.
-                hideTrigger={isNarrow || !aiEditor}
+                hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}

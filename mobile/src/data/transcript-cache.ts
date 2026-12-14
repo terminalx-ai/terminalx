@@ -2,6 +2,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 import type { AgentEvent } from "@terminalx/portable/events";
+import {
+  createSqliteOfflineCache,
+  resolveOfflineSqliteDriver,
+  type OfflineCacheBackend,
+  type OfflineCacheKey,
+  type OfflineCacheRow,
+  type OfflineCacheStore,
+  type OfflineSqliteDriver,
+} from "../storage/offlineCache";
 import { getLocalStorageKey, isSealedLocalEnvelope, openLocalString, openLocalStringWithKey, sealLocalString, sealLocalStringWithKey } from "./local-crypto";
 
 export interface SyncCursor { offset: number; digest: string }
@@ -32,6 +41,12 @@ export function isSyncCursor(value: unknown): value is SyncCursor {
  * that are there, each checked against the checksum it records. A save cut
  * short between those writes leaves chunks no index names; a sweep on
  * connect removes them (#1340, `reclaimOrphanChunks`).
+ *
+ * When a SQLite `OfflineCacheStore` (via `offlineCache.ts`) is linked or
+ * configured, indexes, chunks, and saved summaries are persisted in SQLite
+ * sealed with device-only AES-256-GCM (`local-crypto.ts`), and legacy
+ * `AsyncStorage` chunks are migrated once and removed so zero plaintext
+ * remains on disk.
  */
 const indexPrefix = "terminalx:transcript:v3:";
 const chunkPrefix = "terminalx:transcript:v3c:";
@@ -49,6 +64,122 @@ const generations = new Map<string, number>();
 let chunkCounter = 0;
 const newChunkId = () => `${Date.now().toString(36)}-${(chunkCounter++).toString(36)}`;
 
+// Offline SQLite replica cache bridge (`mobile/src/storage/offlineCache.ts`).
+const INDEX_ROW_PREFIX = "idx:";
+const CHUNK_ROW_PREFIX = "chk:";
+const SAVED_ROW_PREFIX = "saved:";
+const MIGRATION_MARKER_ID = "__legacy_asyncstorage_migrated_v1";
+const indexRowId = (session: string, tab: string) => INDEX_ROW_PREFIX + JSON.stringify([session, tab]);
+const chunkRowId = (session: string, tab: string, id: string) => CHUNK_ROW_PREFIX + JSON.stringify([session, tab, id]);
+const savedRowId = (name: string) => SAVED_ROW_PREFIX + name;
+const migrationAad = (host: string) => `terminalx:offline-migration:v1:${JSON.stringify([host])}`;
+
+let configuredStore: OfflineCacheStore | null | undefined;
+let activeStore: OfflineCacheStore | null = null;
+let activeStoreReady: Promise<OfflineCacheStore | null> | null = null;
+const migratedHosts = new Set<string>();
+const migratingHosts = new Map<string, Promise<void>>();
+
+function isOfflineCacheStore(value: OfflineCacheStore | OfflineSqliteDriver): value is OfflineCacheStore {
+  return "backend" in value && typeof value.apply === "function";
+}
+
+function resetOfflineRuntimeCaches(): void {
+  activeStore = null;
+  activeStoreReady = null;
+  migratedHosts.clear();
+  migratingHosts.clear();
+  layouts.clear();
+  savedSerialized.clear();
+}
+
+/**
+ * Configures the `OfflineCacheStore` (or `OfflineSqliteDriver`) backing
+ * `transcript-cache`. Pass `null` to force the legacy chunked `AsyncStorage`
+ * backend.
+ */
+export function configureTranscriptOfflineCache(storeOrDriver: OfflineCacheStore | OfflineSqliteDriver | null): void {
+  resetOfflineRuntimeCaches();
+  if (storeOrDriver === null) {
+    configuredStore = null;
+    return;
+  }
+  configuredStore = isOfflineCacheStore(storeOrDriver)
+    ? storeOrDriver
+    : createSqliteOfflineCache(storeOrDriver);
+}
+
+/** Resets explicit offline cache configuration so runtime auto-detects via `resolveOfflineSqliteDriver()`. */
+export function resetTranscriptOfflineCacheForAutoDetect(): void {
+  resetOfflineRuntimeCaches();
+  configuredStore = undefined;
+}
+
+/** Reports which persistence backend is currently selected for transcript caching. */
+export function getActiveTranscriptCacheBackend(): OfflineCacheBackend | "chunked-async-storage" {
+  if (activeStore) return activeStore.backend;
+  if (configuredStore) return configuredStore.backend;
+  if (configuredStore === undefined && resolveOfflineSqliteDriver()) return "sqlite";
+  return "chunked-async-storage";
+}
+
+async function getOfflineStore(): Promise<OfflineCacheStore | null> {
+  if (configuredStore === null) return null;
+  if (activeStore) return activeStore;
+  if (activeStoreReady) return activeStoreReady;
+  const candidate = configuredStore !== undefined
+    ? configuredStore
+    : (() => {
+        const driver = resolveOfflineSqliteDriver();
+        return driver ? createSqliteOfflineCache(driver) : null;
+      })();
+  if (!candidate) return null;
+  const opening = candidate.open()
+    .then(() => {
+      activeStore = candidate;
+      return candidate;
+    })
+    .catch(() => {
+      if (activeStoreReady === opening) activeStoreReady = null;
+      return null;
+    });
+  activeStoreReady = opening;
+  return opening;
+}
+
+function parseIndexRowId(rowId: string): { session: string; tab: string } | null {
+  if (!rowId.startsWith(INDEX_ROW_PREFIX)) return null;
+  try {
+    const parts: unknown = JSON.parse(rowId.slice(INDEX_ROW_PREFIX.length));
+    return Array.isArray(parts) && parts.length === 2 && typeof parts[0] === "string" && typeof parts[1] === "string"
+      ? { session: parts[0], tab: parts[1] }
+      : null;
+  } catch { return null; }
+}
+
+function parseChunkRowId(rowId: string): { session: string; tab: string; id: string } | null {
+  if (!rowId.startsWith(CHUNK_ROW_PREFIX)) return null;
+  try {
+    const parts: unknown = JSON.parse(rowId.slice(CHUNK_ROW_PREFIX.length));
+    return Array.isArray(parts) && parts.length === 3 && typeof parts[0] === "string" && typeof parts[1] === "string" && typeof parts[2] === "string"
+      ? { session: parts[0], tab: parts[1], id: parts[2] }
+      : null;
+  } catch { return null; }
+}
+
+function sealIndexEnvelope(localKey: Uint8Array, host: string, session: string, tab: string, index: TranscriptIndex): string {
+  const data = JSON.stringify(index);
+  const envelope = JSON.stringify({ schema: 3, data, checksum: checksum(data) });
+  return sealLocalStringWithKey(localKey, envelope, indexKey(host, session, tab));
+}
+
+function openIndexEnvelope(localKey: Uint8Array, host: string, session: string, tab: string, payload: string): TranscriptIndex | null {
+  if (!isSealedLocalEnvelope(payload)) return null;
+  const opened = openLocalStringWithKey(localKey, payload, indexKey(host, session, tab));
+  if (opened === null) return null;
+  try { return readIndex(opened); } catch { return null; }
+}
+
 function isChunkRef(value: unknown): value is ChunkRef {
   const c = value as ChunkRef | null;
   return !!c && typeof c.id === "string" && /^[a-z0-9-]{1,40}$/.test(c.id) && Number.isSafeInteger(c.count) && c.count > 0 && c.count <= CHUNK && typeof c.checksum === "string";
@@ -64,10 +195,256 @@ function readIndex(raw: string | null): TranscriptIndex | null {
   return index;
 }
 
+/**
+ * One-time per-host migration from legacy `AsyncStorage` transcript/saved keys
+ * into the sealed `OfflineCacheStore`, followed by removal of migrated legacy
+ * `AsyncStorage` keys so zero plaintext or duplicate chunks remain on disk.
+ */
+async function ensureHostMigrated(store: OfflineCacheStore, host: string, expectedEpoch?: number): Promise<void> {
+  if (migratedHosts.has(host)) return;
+  const existing = migratingHosts.get(host);
+  if (existing) return existing;
+  const epoch = expectedEpoch ?? cacheEpoch(host);
+  const run = (async () => {
+    try {
+      const markerRows = await store.read(host, ["checkpoint"], [MIGRATION_MARKER_ID]);
+      if (markerRows.length > 0) {
+        migratedHosts.add(host);
+        return;
+      }
+      if (typeof AsyncStorage.getAllKeys !== "function") {
+        migratedHosts.add(host);
+        return;
+      }
+      const allKeys = await AsyncStorage.getAllKeys();
+      const v3IndexKeys: { k: string; session: string; tab: string }[] = [];
+      const v2Keys: { k: string; session: string; tab: string }[] = [];
+      const v1Keys: string[] = [];
+      const legacySavedKeys: { k: string; name: string }[] = [];
+      const allLegacyKeys: string[] = [];
+      const v1Prefix = `terminalx:transcript:${host}:`;
+
+      for (const stored of allKeys) {
+        if (stored.startsWith(indexPrefix)) {
+          try {
+            const parts = JSON.parse(stored.slice(indexPrefix.length)) as unknown[];
+            if (Array.isArray(parts) && parts.length === 3 && parts[0] === host && typeof parts[1] === "string" && typeof parts[2] === "string") {
+              v3IndexKeys.push({ k: stored, session: parts[1], tab: parts[2] });
+              allLegacyKeys.push(stored);
+            }
+          } catch { /* ignore malformed key */ }
+        } else if (stored.startsWith(chunkPrefix)) {
+          try {
+            const parts = JSON.parse(stored.slice(chunkPrefix.length)) as unknown[];
+            if (Array.isArray(parts) && parts.length === 4 && parts[0] === host) allLegacyKeys.push(stored);
+          } catch { /* ignore malformed key */ }
+        } else if (stored.startsWith(prefix)) {
+          try {
+            const parts = JSON.parse(stored.slice(prefix.length)) as unknown[];
+            if (Array.isArray(parts) && parts.length === 3 && parts[0] === host && typeof parts[1] === "string" && typeof parts[2] === "string") {
+              v2Keys.push({ k: stored, session: parts[1], tab: parts[2] });
+              allLegacyKeys.push(stored);
+            }
+          } catch { /* ignore malformed key */ }
+        } else if (stored.startsWith(savedPrefix)) {
+          try {
+            const parts = JSON.parse(stored.slice(savedPrefix.length)) as unknown[];
+            if (Array.isArray(parts) && parts.length === 2 && parts[0] === host && typeof parts[1] === "string") {
+              legacySavedKeys.push({ k: stored, name: parts[1] });
+              allLegacyKeys.push(stored);
+            }
+          } catch { /* ignore malformed key */ }
+        } else if (stored.startsWith(v1Prefix)) {
+          v1Keys.push(stored);
+          allLegacyKeys.push(stored);
+        }
+      }
+
+      const localKey = await getLocalStorageKey();
+      const upserts: OfflineCacheRow[] = [];
+
+      if (allLegacyKeys.length > 0) {
+        const legacyPairs = await AsyncStorage.multiGet(allLegacyKeys);
+        const legacyMap = new Map<string, string | null>(legacyPairs);
+        const existingCheckpoints = new Set((await store.read(host, ["checkpoint"])).map((r) => r.id));
+        const existingSaved = new Set((await store.read(host, ["session"])).map((r) => r.id));
+        const migratedTranscripts = new Set<string>();
+
+        const pushTranscript = (session: string, tab: string, events: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean, savedAt: number) => {
+          const idxId = indexRowId(session, tab);
+          if (existingCheckpoints.has(idxId) || migratedTranscripts.has(idxId)) return;
+          const kept = events.slice(-LIMIT);
+          const chunks: ChunkRef[] = [];
+          for (let at = 0; at < kept.length; at += CHUNK) {
+            const slice = kept.slice(at, at + CHUNK);
+            const id = newChunkId();
+            const sealed = sealLocalStringWithKey(localKey, JSON.stringify(slice), chunkKey(host, session, tab, id));
+            upserts.push({ hostId: host, kind: "transcript", id: chunkRowId(session, tab, id), payload: sealed, updatedAtMs: savedAt });
+            chunks.push({ id, count: slice.length, checksum: checksum(sealed) });
+          }
+          const idx: TranscriptIndex = {
+            ...(cursor ? { cursor } : {}),
+            hasEarlier: hasEarlier || events.length > LIMIT,
+            chunks,
+            savedAt,
+          };
+          upserts.push({
+            hostId: host,
+            kind: "checkpoint",
+            id: idxId,
+            payload: sealIndexEnvelope(localKey, host, session, tab, idx),
+            updatedAtMs: savedAt,
+          });
+          migratedTranscripts.add(idxId);
+        };
+
+        // 1. Legacy v3 chunked transcripts.
+        for (const { k, session, tab } of v3IndexKeys) {
+          const idxId = indexRowId(session, tab);
+          if (existingCheckpoints.has(idxId) || migratedTranscripts.has(idxId)) continue;
+          try {
+            const index = readIndex(legacyMap.get(k) ?? null);
+            if (!index) continue;
+            const rebuiltChunks: ChunkRef[] = [];
+            const chunkUpserts: OfflineCacheRow[] = [];
+            let valid = true;
+            for (const ref of index.chunks) {
+              const cKey = chunkKey(host, session, tab, ref.id);
+              const rawChunk = legacyMap.get(cKey);
+              if (typeof rawChunk !== "string" || checksum(rawChunk) !== ref.checksum) { valid = false; break; }
+              const plaintext = isSealedLocalEnvelope(rawChunk) ? openLocalStringWithKey(localKey, rawChunk, cKey) : rawChunk;
+              if (plaintext === null) { valid = false; break; }
+              const events: unknown = JSON.parse(plaintext);
+              if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) {
+                valid = false;
+                break;
+              }
+              // Always ensure migrated chunks are sealed under the device-only key.
+              const sealed = isSealedLocalEnvelope(rawChunk) ? rawChunk : sealLocalStringWithKey(localKey, plaintext, cKey);
+              chunkUpserts.push({
+                hostId: host,
+                kind: "transcript",
+                id: chunkRowId(session, tab, ref.id),
+                payload: sealed,
+                updatedAtMs: index.savedAt,
+              });
+              rebuiltChunks.push({ id: ref.id, count: ref.count, checksum: checksum(sealed) });
+            }
+            if (!valid) continue;
+            upserts.push(...chunkUpserts);
+            upserts.push({
+              hostId: host,
+              kind: "checkpoint",
+              id: idxId,
+              payload: sealIndexEnvelope(localKey, host, session, tab, { ...index, chunks: rebuiltChunks }),
+              updatedAtMs: index.savedAt,
+            });
+            migratedTranscripts.add(idxId);
+          } catch { /* Drop corrupt legacy entry on cleanup below. */ }
+        }
+
+        // 2. Legacy v2 single-value transcripts.
+        for (const { k, session, tab } of v2Keys) {
+          const idxId = indexRowId(session, tab);
+          if (existingCheckpoints.has(idxId) || migratedTranscripts.has(idxId)) continue;
+          try {
+            const raw = legacyMap.get(k);
+            if (!raw) continue;
+            const envelope = JSON.parse(raw);
+            if (envelope?.schema !== 2 || typeof envelope.data !== "string" || checksum(envelope.data) !== envelope.checksum) continue;
+            const data = JSON.parse(envelope.data);
+            if (!Array.isArray(data.events) || data.events.length > LIMIT || !data.events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab) || (data.cursor !== undefined && !isSyncCursor(data.cursor)) || typeof data.hasEarlier !== "boolean") continue;
+            pushTranscript(session, tab, data.events, data.cursor, data.hasEarlier, Date.now());
+          } catch { /* ignore corrupt v2 entry */ }
+        }
+
+        // 3. Legacy v1 raw-array transcripts.
+        for (const k of v1Keys) {
+          try {
+            const raw = legacyMap.get(k);
+            if (!raw) continue;
+            const legacy: unknown = JSON.parse(raw);
+            if (!Array.isArray(legacy) || legacy.length === 0 || !legacy.every(isAgentEvent)) continue;
+            const first = legacy[0]!;
+            if (`terminalx:transcript:${host}:${first.sessionId}:${first.tabId}` !== k) continue;
+            if (!legacy.every((e) => e.sessionId === first.sessionId && e.tabId === first.tabId)) continue;
+            pushTranscript(first.sessionId, first.tabId, legacy, undefined, true, Date.now());
+          } catch { /* ignore corrupt v1 entry */ }
+        }
+
+        // 4. Legacy saved values (`readSaved` / `writeSaved`).
+        for (const { k, name } of legacySavedKeys) {
+          if (name === sweptToName) continue;
+          const rowId = savedRowId(name);
+          if (existingSaved.has(rowId)) continue;
+          try {
+            const raw = legacyMap.get(k);
+            if (!raw) continue;
+            const plaintext = isSealedLocalEnvelope(raw) ? openLocalStringWithKey(localKey, raw, k) : raw;
+            if (plaintext === null) continue;
+            JSON.parse(plaintext); // validate JSON before migrating
+            const sealed = isSealedLocalEnvelope(raw) ? raw : sealLocalStringWithKey(localKey, plaintext, k);
+            upserts.push({ hostId: host, kind: "session", id: rowId, payload: sealed, updatedAtMs: Date.now() });
+          } catch { /* ignore corrupt saved entry */ }
+        }
+      }
+
+      if (epoch !== cacheEpoch(host)) return;
+
+      upserts.push({
+        hostId: host,
+        kind: "checkpoint",
+        id: MIGRATION_MARKER_ID,
+        payload: sealLocalStringWithKey(localKey, JSON.stringify({ v: 1, migratedAt: Date.now() }), migrationAad(host)),
+        updatedAtMs: Date.now(),
+      });
+
+      await store.apply({ upserts, deletes: [] });
+      if (allLegacyKeys.length > 0 && epoch === cacheEpoch(host)) {
+        await AsyncStorage.multiRemove(allLegacyKeys).catch(() => undefined);
+      }
+      if (epoch === cacheEpoch(host)) migratedHosts.add(host);
+    } catch {
+      // Migration is best-effort; reads/writes still proceed and can retry later.
+    }
+  })().finally(() => {
+    if (migratingHosts.get(host) === run) migratingHosts.delete(host);
+  });
+  migratingHosts.set(host, run);
+  return run;
+}
+
 export async function readCache(host: string, session: string, tab: string): Promise<TranscriptCache> {
   const k = indexKey(host, session, tab);
   const generation = generations.get(k) ?? 0;
   try {
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host);
+      const idxRows = await store.read(host, ["checkpoint"], [indexRowId(session, tab)]);
+      if (idxRows.length === 0) return emptyTranscript();
+      const localKey = await getLocalStorageKey();
+      const index = openIndexEnvelope(localKey, host, session, tab, idxRows[0].payload);
+      if (!index) return emptyTranscript();
+      const storedRows = index.chunks.length
+        ? await store.read(host, ["transcript"], index.chunks.map((c) => chunkRowId(session, tab, c.id)))
+        : [];
+      const byRowId = new Map(storedRows.map((row) => [row.id, row.payload]));
+      const chunks: AgentEvent[][] = [];
+      for (const ref of index.chunks) {
+        const raw = byRowId.get(chunkRowId(session, tab, ref.id));
+        if (typeof raw !== "string" || checksum(raw) !== ref.checksum || !isSealedLocalEnvelope(raw)) return emptyTranscript();
+        const plaintext = openLocalStringWithKey(localKey, raw, chunkKey(host, session, tab, ref.id));
+        if (plaintext === null) return emptyTranscript();
+        const events: unknown = JSON.parse(plaintext);
+        if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) return emptyTranscript();
+        chunks.push(events);
+      }
+      const events = chunks.flat();
+      if ((generations.get(k) ?? 0) === generation) layouts.set(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
+      return { events: events.slice(-LIMIT), ...(index.cursor ? { cursor: index.cursor } : {}), hasEarlier: index.hasEarlier || events.length > LIMIT };
+    }
+
     const index = readIndex(await AsyncStorage.getItem(k));
     if (!index) return await readCacheV2(host, session, tab);
     const stored = index.chunks.length ? await AsyncStorage.multiGet(index.chunks.map((c) => chunkKey(host, session, tab, c.id))) : [];
@@ -115,6 +492,22 @@ async function readCacheV2(host: string, session: string, tab: string): Promise<
 export async function savedCursors(host: string, limit: number, first: { sessionId: string; tabId: string }[] = []): Promise<{ sessionId: string; tabId: string; cursor: SyncCursor }[]> {
   const wanted = new Set(first.map(({ sessionId, tabId }) => JSON.stringify([sessionId, tabId])));
   try {
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host);
+      const checkpointRows = await store.read(host, ["checkpoint"]);
+      const localKey = checkpointRows.length ? await getLocalStorageKey() : null;
+      const found: { sessionId: string; tabId: string; cursor: SyncCursor; savedAt: number }[] = [];
+      for (const row of checkpointRows) {
+        const parsedId = parseIndexRowId(row.id);
+        if (!parsedId || !localKey) continue;
+        const index = openIndexEnvelope(localKey, host, parsedId.session, parsedId.tab, row.payload);
+        if (index?.cursor) found.push({ sessionId: parsedId.session, tabId: parsedId.tab, cursor: index.cursor, savedAt: index.savedAt });
+      }
+      const rank = ({ sessionId, tabId }: { sessionId: string; tabId: string }) => wanted.has(JSON.stringify([sessionId, tabId])) ? 0 : 1;
+      return found.sort((left, right) => rank(left) - rank(right) || right.savedAt - left.savedAt).slice(0, limit).map(({ sessionId, tabId, cursor }) => ({ sessionId, tabId, cursor }));
+    }
+
     const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith(indexPrefix));
     const found: { sessionId: string; tabId: string; cursor: SyncCursor; savedAt: number }[] = [];
     for (const [k, raw] of await AsyncStorage.multiGet(keys)) {
@@ -146,15 +539,22 @@ export function writeCache(host: string, session: string, tab: string, value: Tr
     if (epoch !== cacheEpoch(host)) return;
     generations.set(k, (generations.get(k) ?? 0) + 1);
     const hasEarlier = value.hasEarlier || value.events.length > LIMIT;
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host, epoch);
+      if (epoch !== cacheEpoch(host)) return;
+    }
     const layout = layouts.get(k);
     const before = appended === undefined ? -1 : value.events.length - appended;
     if (layout && appended !== undefined && appended < LIMIT && before >= 0 && (value.events[before - 1]?.id ?? null) === layout.lastId
       && (before > 0 || layout.index.chunks.length === 0)) {
       if (appended === 0 && sameCursor(layout.index.cursor, value.cursor) && layout.index.hasEarlier === hasEarlier) return;
-      await appendChunks(host, session, tab, layout, value.events.slice(before), value.cursor, hasEarlier);
+      if (store) await appendChunksOffline(store, host, session, tab, layout, value.events.slice(before), value.cursor, hasEarlier);
+      else await appendChunks(host, session, tab, layout, value.events.slice(before), value.cursor, hasEarlier);
       return;
     }
-    await replaceChunks(host, session, tab, value.events.slice(-LIMIT), value.cursor, hasEarlier);
+    if (store) await replaceChunksOffline(store, host, session, tab, value.events.slice(-LIMIT), value.cursor, hasEarlier);
+    else await replaceChunks(host, session, tab, value.events.slice(-LIMIT), value.cursor, hasEarlier);
   });
   writes = operation;
   return operation;
@@ -169,11 +569,57 @@ async function saveIndex(host: string, session: string, tab: string, index: Tran
   if (dropped.length) await AsyncStorage.multiRemove(dropped.map((id) => chunkKey(host, session, tab, id)));
 }
 
+async function saveIndexOffline(
+  store: OfflineCacheStore,
+  localKey: Uint8Array,
+  host: string,
+  session: string,
+  tab: string,
+  index: TranscriptIndex,
+  written: OfflineCacheRow[],
+  dropped: string[],
+  last: AgentEvent[],
+  lastId: string | null,
+): Promise<void> {
+  const k = indexKey(host, session, tab);
+  const indexRow: OfflineCacheRow = {
+    hostId: host,
+    kind: "checkpoint",
+    id: indexRowId(session, tab),
+    payload: sealIndexEnvelope(localKey, host, session, tab, index),
+    updatedAtMs: index.savedAt,
+  };
+  const deletes: OfflineCacheKey[] = dropped.map((id) => ({
+    hostId: host,
+    kind: "transcript",
+    id: chunkRowId(session, tab, id),
+  }));
+  await store.apply({
+    upserts: [...written, indexRow],
+    deletes,
+  });
+  layouts.set(k, { index, last, lastId });
+}
+
 function chunkOf(localKey: Uint8Array, events: AgentEvent[], written: [string, string][], host: string, session: string, tab: string): ChunkRef {
   const id = newChunkId();
   const cKey = chunkKey(host, session, tab, id);
   const sealed = sealLocalStringWithKey(localKey, JSON.stringify(events), cKey);
   written.push([cKey, sealed]);
+  return { id, count: events.length, checksum: checksum(sealed) };
+}
+
+function offlineChunkOf(localKey: Uint8Array, events: AgentEvent[], written: OfflineCacheRow[], host: string, session: string, tab: string, savedAt: number): ChunkRef {
+  const id = newChunkId();
+  const cKey = chunkKey(host, session, tab, id);
+  const sealed = sealLocalStringWithKey(localKey, JSON.stringify(events), cKey);
+  written.push({
+    hostId: host,
+    kind: "transcript",
+    id: chunkRowId(session, tab, id),
+    payload: sealed,
+    updatedAtMs: savedAt,
+  });
   return { id, count: events.length, checksum: checksum(sealed) };
 }
 
@@ -204,6 +650,34 @@ async function appendChunks(host: string, session: string, tab: string, layout: 
   await saveIndex(host, session, tab, { ...(cursor ? { cursor } : {}), hasEarlier: hasEarlier || total > LIMIT, chunks, savedAt: Date.now() }, written, dropped, last, added.at(-1)?.id ?? layout.lastId);
 }
 
+async function appendChunksOffline(store: OfflineCacheStore, host: string, session: string, tab: string, layout: Layout, added: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean): Promise<void> {
+  const localKey = await getLocalStorageKey();
+  const savedAt = Date.now();
+  const chunks = [...layout.index.chunks];
+  const written: OfflineCacheRow[] = [];
+  const dropped: string[] = [];
+  let last = layout.last;
+  let rest = added;
+  const open = chunks.at(-1);
+  if (open && last.length < CHUNK && rest.length) {
+    last = [...last, ...rest.slice(0, CHUNK - last.length)];
+    rest = rest.slice(CHUNK - layout.last.length);
+    dropped.push(open.id);
+    chunks[chunks.length - 1] = offlineChunkOf(localKey, last, written, host, session, tab, savedAt);
+  }
+  for (let at = 0; at < rest.length; at += CHUNK) {
+    last = rest.slice(at, at + CHUNK);
+    chunks.push(offlineChunkOf(localKey, last, written, host, session, tab, savedAt));
+  }
+  let total = chunks.reduce((sum, c) => sum + c.count, 0);
+  while (chunks.length > 1 && total - chunks[0].count >= LIMIT) {
+    const first = chunks.shift()!;
+    total -= first.count;
+    dropped.push(first.id);
+  }
+  await saveIndexOffline(store, localKey, host, session, tab, { ...(cursor ? { cursor } : {}), hasEarlier: hasEarlier || total > LIMIT, chunks, savedAt }, written, dropped, last, added.at(-1)?.id ?? layout.lastId);
+}
+
 async function replaceChunks(host: string, session: string, tab: string, events: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean): Promise<void> {
   const k = indexKey(host, session, tab);
   let previous = layouts.get(k)?.index.chunks.map((c) => c.id);
@@ -232,6 +706,39 @@ async function replaceChunks(host: string, session: string, tab: string, events:
   }
   await saveIndex(host, session, tab, { ...(cursor ? { cursor } : {}), hasEarlier, chunks, savedAt: Date.now() }, written, previous ?? [], last, events.at(-1)?.id ?? null);
   await AsyncStorage.multiRemove([key(host, session, tab), `terminalx:transcript:${host}:${session}:${tab}`]);
+}
+
+async function replaceChunksOffline(store: OfflineCacheStore, host: string, session: string, tab: string, events: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean): Promise<void> {
+  const k = indexKey(host, session, tab);
+  const localKey = await getLocalStorageKey();
+  const savedAt = Date.now();
+  let previous = layouts.get(k)?.index.chunks.map((c) => c.id);
+  let unreadable = false;
+  if (!previous) {
+    try {
+      const rows = await store.read(host, ["checkpoint"], [indexRowId(session, tab)]);
+      const raw = rows[0]?.payload ?? null;
+      if (raw !== null) {
+        previous = openIndexEnvelope(localKey, host, session, tab, raw)?.chunks.map((c) => c.id);
+        unreadable = !previous;
+      }
+    } catch { /* Storage failed: nothing known to drop; a sweep reclaims it later. */ }
+  }
+  const written: OfflineCacheRow[] = [];
+  const chunks: ChunkRef[] = [];
+  for (let at = 0; at < events.length; at += CHUNK) {
+    chunks.push(offlineChunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab, savedAt));
+  }
+  const last = events.length ? events.slice(Math.floor((events.length - 1) / CHUNK) * CHUNK) : [];
+  if (unreadable) {
+    const kept = new Set(chunks.map((c) => c.id));
+    const allChunks = await store.read(host, ["transcript"]);
+    previous = allChunks.flatMap((row) => {
+      const parsed = parseChunkRowId(row.id);
+      return parsed && parsed.session === session && parsed.tab === tab && !kept.has(parsed.id) ? [parsed.id] : [];
+    });
+  }
+  await saveIndexOffline(store, localKey, host, session, tab, { ...(cursor ? { cursor } : {}), hasEarlier, chunks, savedAt }, written, previous ?? [], last, events.at(-1)?.id ?? null);
 }
 
 /** The chunk id a stored key names for this transcript, or null when it is another key. */
@@ -266,6 +773,60 @@ const sweptToName = "chunk-sweep";
 export function reclaimOrphanChunks(host: string, epoch = cacheEpoch(host), budget = SWEEP_TRANSCRIPTS): Promise<number> {
   const operation = writes.catch(() => undefined).then(async () => {
     if (epoch !== cacheEpoch(host)) return 0;
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host, epoch);
+      if (epoch !== cacheEpoch(host)) return 0;
+      const chunkRows = await store.read(host, ["transcript"]);
+      const byTranscript = new Map<string, { session: string; tab: string; rowId: string; chunks: { id: string; rowId: string }[] }>();
+      for (const row of chunkRows) {
+        const parsed = parseChunkRowId(row.id);
+        if (!parsed) continue;
+        const idxRowId = indexRowId(parsed.session, parsed.tab);
+        const entry = byTranscript.get(idxRowId) ?? { session: parsed.session, tab: parsed.tab, rowId: idxRowId, chunks: [] };
+        entry.chunks.push({ id: parsed.id, rowId: row.id });
+        byTranscript.set(idxRowId, entry);
+      }
+      const all = [...byTranscript.keys()].sort();
+      const localKey = await getLocalStorageKey();
+      let after: string | undefined;
+      try {
+        const sweepRows = await store.read(host, ["session"], [savedRowId(sweptToName)]);
+        const rawSweep = sweepRows[0]?.payload;
+        if (rawSweep) {
+          const opened = openLocalStringWithKey(localKey, rawSweep, savedKey(host, sweptToName));
+          const parsed: unknown = opened ? JSON.parse(opened) : null;
+          if (typeof parsed === "string") after = parsed;
+        }
+      } catch { /* Start from the first. */ }
+      const start = after === undefined ? 0 : all.findIndex((id) => id > after);
+      const order = start <= 0 ? all : [...all.slice(start), ...all.slice(0, start)];
+      const picked = order.slice(0, Math.max(0, budget));
+      if (!picked.length) return 0;
+      const checkpointRows = await store.read(host, ["checkpoint"], picked);
+      const checkpointById = new Map(checkpointRows.map((row) => [row.id, row.payload]));
+      const orphaned: OfflineCacheKey[] = [];
+      for (const idxRowId of picked) {
+        const entry = byTranscript.get(idxRowId)!;
+        const raw = checkpointById.get(idxRowId) ?? null;
+        const live = new Set<string>();
+        if (raw !== null) {
+          const index = openIndexEnvelope(localKey, host, entry.session, entry.tab, raw);
+          for (const c of index?.chunks ?? []) live.add(c.id);
+        }
+        for (const c of layouts.get(indexKey(host, entry.session, entry.tab))?.index.chunks ?? []) live.add(c.id);
+        for (const chunk of entry.chunks) {
+          if (!live.has(chunk.id)) orphaned.push({ hostId: host, kind: "transcript", id: chunk.rowId });
+        }
+      }
+      const sweepPayload = sealLocalStringWithKey(localKey, JSON.stringify(picked.at(-1)!), savedKey(host, sweptToName));
+      await store.apply({
+        upserts: [{ hostId: host, kind: "session", id: savedRowId(sweptToName), payload: sweepPayload, updatedAtMs: Date.now() }],
+        deletes: orphaned,
+      });
+      return orphaned.length;
+    }
+
     const byTranscript = new Map<string, { session: string; tab: string; chunks: [string, string][] }>();
     for (const stored of await AsyncStorage.getAllKeys()) {
       if (!stored.startsWith(chunkPrefix)) continue;
@@ -305,9 +866,29 @@ export function reclaimOrphanChunks(host: string, epoch = cacheEpoch(host), budg
   return operation;
 }
 
+/**
+ * Enforces a byte budget on the active `OfflineCacheStore` (evicting oldest
+ * non-checkpoint rows first). Returns 0 when using the fallback backend.
+ */
+export function pruneOfflineTranscriptCache(maxBytes: number): Promise<number> {
+  const operation = writes.catch(() => undefined).then(async () => {
+    const store = await getOfflineStore();
+    if (!store) return 0;
+    return store.pruneToMaxBytes(maxBytes);
+  });
+  writes = operation;
+  return operation;
+}
+
 export function clearTranscriptCaches(host?: string): Promise<void> {
-  if (host) hostEpochs.set(host, ++cleanupCounter);
-  else { allHostsEpoch = ++cleanupCounter; hostEpochs.clear(); }
+  if (host) {
+    hostEpochs.set(host, ++cleanupCounter);
+    migratedHosts.delete(host);
+  } else {
+    allHostsEpoch = ++cleanupCounter;
+    hostEpochs.clear();
+    migratedHosts.clear();
+  }
   for (const k of [...layouts.keys()]) {
     try { if (!host || JSON.parse(k.slice(indexPrefix.length))[0] === host) layouts.delete(k); } catch { layouts.delete(k); }
   }
@@ -315,6 +896,12 @@ export function clearTranscriptCaches(host?: string): Promise<void> {
     try { if (!host || JSON.parse(k.slice(savedPrefix.length))[0] === host) savedSerialized.delete(k); } catch { savedSerialized.delete(k); }
   }
   const operation = writes.catch(() => undefined).then(async () => {
+    const store = await getOfflineStore();
+    if (store) {
+      if (host) await store.deleteHost(host);
+      else await store.clear();
+    }
+    if (typeof AsyncStorage.getAllKeys !== "function") return;
     const keys = await AsyncStorage.getAllKeys();
     await AsyncStorage.multiRemove(keys.filter((k) => {
       for (const scoped of [indexPrefix, chunkPrefix, prefix, savedPrefix]) if (k.startsWith(scoped)) {
@@ -345,6 +932,29 @@ export async function readSaved<T>(host: string, name: string, valid: (value: un
   const k = savedKey(host, name);
   const epoch = cacheEpoch(host);
   try {
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host);
+      const rows = await store.read(host, ["session"], [savedRowId(name)]);
+      const raw = rows[0]?.payload ?? null;
+      if (!raw || !isSealedLocalEnvelope(raw)) {
+        if (epoch === cacheEpoch(host)) savedSerialized.delete(k);
+        return null;
+      }
+      const plaintext = await openLocalString(raw, k);
+      if (plaintext === null) {
+        if (epoch === cacheEpoch(host)) savedSerialized.delete(k);
+        return null;
+      }
+      const value: unknown = JSON.parse(plaintext);
+      if (!valid(value)) {
+        if (epoch === cacheEpoch(host)) savedSerialized.delete(k);
+        return null;
+      }
+      if (epoch === cacheEpoch(host)) savedSerialized.set(k, plaintext);
+      return value;
+    }
+
     const raw = await AsyncStorage.getItem(k);
     if (!raw) {
       if (epoch === cacheEpoch(host)) savedSerialized.delete(k);
@@ -377,6 +987,19 @@ export function writeSaved(host: string, name: string, value: unknown, epoch: nu
   const operation = writes.catch(() => undefined).then(async () => {
     if (epoch !== cacheEpoch(host)) return;
     if (savedSerialized.get(k) === data) return;
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host, epoch);
+      if (epoch !== cacheEpoch(host)) return;
+      const sealed = await sealLocalString(data, k);
+      if (epoch !== cacheEpoch(host)) return;
+      await store.apply({
+        deletes: [],
+        upserts: [{ hostId: host, kind: "session", id: savedRowId(name), payload: sealed, updatedAtMs: Date.now() }],
+      });
+      if (epoch === cacheEpoch(host)) savedSerialized.set(k, data);
+      return;
+    }
     const sealed = await sealLocalString(data, k);
     if (epoch !== cacheEpoch(host)) return;
     await AsyncStorage.setItem(k, sealed);

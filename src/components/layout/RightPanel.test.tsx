@@ -1117,3 +1117,22 @@ it("ignores a file opened for another session's panel", () => {
   expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull();
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
+
+it("labels the computer tab Desktop and renders cloudDesktop when provided on a cloud session", () => {
+  showPanelTab("computer");
+  render(
+    <RightPanel
+      cwd="/w"
+      isGit={false}
+      sessionId="sess-cloud-desktop"
+      computer
+      cloudDesktop={() => <div data-testid="live-cloud-desktop-body">Cloud VM Desktop</div>}
+    />,
+  );
+  const tab = screen.getByTestId("panel-core-tab-computer");
+  expect(tab.textContent).toBe("Desktop");
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
+  expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Cloud VM Desktop");
+  expect(computerPanel).not.toHaveBeenCalled();
+});

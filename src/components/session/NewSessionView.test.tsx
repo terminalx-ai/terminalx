@@ -13,11 +13,12 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonScene: () => null }));
+const dictating = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: () => null,
   NEW_SESSION_TARGET: "new-session",
-  useDictationInto: () => ({ dictating: false, toggle: vi.fn() }),
+  useDictationInto: () => ({ dictating: dictating(), state: { phase: "idle" }, toggle: vi.fn() }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/dictation", () => ({ stopDictation: vi.fn() }));
@@ -37,7 +38,7 @@ const autocorrect = vi.hoisted(() => ({ on: false, listeners: new Set<() => void
 // The last agent chosen is saved like the app saves it: a pick is the agent once it is the saved one.
 const savedAgent = vi.hoisted(() => ({ lastAgent: "claude", lastMode: "bypassPermissions" }));
 vi.mock("@/lib/prefs", () => ({
-  usePrefs: () => ({ useWorktree: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
+  usePrefs: () => ({ useWorktree: true, aiEditor: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
   getPrefs: () => ({ autocorrect: autocorrect.on }),
   setPrefs: vi.fn((patch: { lastAgent?: string }) => { if (patch.lastAgent) savedAgent.lastAgent = patch.lastAgent; }),
   subscribePrefs: (listener: () => void) => {
@@ -158,6 +159,28 @@ const openStartFromMenu = async () => {
   await openPlus();
   fireEvent.click(screen.getByTestId("start-from-menu-item"));
 };
+
+it("keeps the normal prompt border while dictating a new session", () => {
+  dictating.mockReturnValueOnce(true);
+  const { container } = renderView();
+  const box = container.querySelector("textarea")?.closest(".bg-composer");
+  expect(box?.className).toContain("border-hairline");
+  expect(box?.className).not.toContain("border-destructive");
+});
+
+it.each([
+  ["/review check the login redirect", "check the login redirect"],
+  ["/plugin:review-pr\nAudit the release build\nInclude docs", "Audit the release build"],
+  ["/compact", "compact"],
+  ["/tmp/file.rs needs changes", "/tmp/file.rs needs changes"],
+  ["Discuss /review here", "Discuss /review here"],
+])("names the session from the task and sends %s unchanged", async (prompt, title) => {
+  const { onCreated } = renderView();
+  fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: prompt } });
+  fireEvent.click(screen.getByTestId("new-session-create"));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("session-1", "tab-1", prompt, []));
+  expect(invoke).toHaveBeenCalledWith("create_session", { req: expect.objectContaining({ title }) });
+});
 
 describe("new session attachments", () => {
   it("retains the draft and attachment when fresh login preflight refuses creation, then sends once after login", async () => {
@@ -815,7 +838,7 @@ describe("the new-session box as designed (PRO-396)", () => {
     const note = await screen.findByText("Sign in to Claude to start a chat. Your draft is kept.");
     expect(note.closest("[data-composer-box]")).toBeTruthy();
     const box = screen.getByRole("textbox").closest("[data-composer-box]")!;
-    expect(box.nextElementSibling).toBeNull();
+    expect(box.nextElementSibling).toBe(screen.getByTestId("home-starter-prompts"));
     expect(screen.queryByTestId("new-session-footer")).toBeNull();
     expect(box.lastElementChild).toBe(screen.getByTestId("new-session-notices"));
   });
@@ -1233,6 +1256,9 @@ describe("full-screen Home / New Session layout", () => {
     expect(screen.getByTestId("agent-menu")).toBeTruthy();
     expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
     expect(screen.getByTestId("new-session-create")).toBeTruthy();
+    const aiEditorBtn = screen.getByTestId("ai-editor");
+    expect(aiEditorBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(aiEditorBtn.getAttribute("title")).toBe("Type something to edit");
     // Secondary triggers stay tucked inside the + popover by default.
     expect(screen.queryByTestId("new-session-slash-trigger")).toBeNull();
     expect(screen.queryByTestId("new-session-mention-trigger")).toBeNull();

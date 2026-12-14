@@ -53,3 +53,10 @@ it("cannot mark content from an older runtime with no blob identity", () => {
   render(<ReviewFileList workspace="old-runtime" files={[{ ...files[0], blobHash: undefined }]} selected={null} onSelect={() => {}} empty="Empty" />);
   expect(screen.getByRole("checkbox")).toHaveProperty("disabled", true);
 });
+
+it("uses an opaque bg-popover sticky header above the file list scroller", () => {
+  render(<ReviewFileList workspace="opaque-sticky" files={files} selected={null} onSelect={() => {}} empty="Empty" />);
+  const sticky = screen.getByText("0 of 3 viewed").closest(".sticky")!;
+  expect(sticky.className).toContain("bg-popover");
+  expect(sticky.className).not.toContain("bg-card");
+});

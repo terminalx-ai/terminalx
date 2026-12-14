@@ -2,7 +2,7 @@ import { revealInFileManager } from "@/lib/platform";
 import { openPairPhone } from "@/lib/pairing";
 import { copyText } from "@/lib/clipboard";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Archive, ArrowLeftRight, CircleDot, Copy, Ellipsis, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
 import { message } from "@tauri-apps/plugin-dialog";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
@@ -51,7 +51,7 @@ function pathBasename(path: string): string {
  * (the sidebar's menus, the Changes panel, the tab's view switch); a row
  * with a shortcut shows the keys the keymap has for it now.
  */
-export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, className }: {
+export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, overflowItems, className }: {
   session: SessionEntry;
   /** The branch checked out in the session's folder, or null when detached. */
   branch: string | null;
@@ -63,6 +63,8 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   activeTabId?: string | null;
   terminalView: SessionMenuTerminalView | null;
   onContinue: (() => void) | null;
+  /** Extra overflow items rendered at the end of the menu for narrow headers. */
+  overflowItems?: ReactNode;
   className?: string;
 }) {
   // The crumb has no room for another control: starting a mirror is a row
@@ -244,6 +246,12 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               <Archive /> Archive session
               {shortcut("session.archive")}
             </DropdownMenuItem>
+          )}
+          {overflowItems && (
+            <>
+              <DropdownMenuSeparator />
+              {overflowItems}
+            </>
           )}
         </DropdownMenuContent>
       </DropdownMenu>

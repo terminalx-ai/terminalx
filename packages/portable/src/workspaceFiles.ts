@@ -8,6 +8,7 @@
 // - Saves carry the content hash they were based on; a file changed
 //   meanwhile is a `conflict` the caller resolves, never overwritten.
 // - A search can be cancelled, and is when the caller stops waiting.
+import { randomUuid } from "./randomId";
 import { WorkspaceRpcError, type WorkspaceRpcClient } from "./workspace";
 
 /** Raw bytes per part; matches the runtime's `fsPartBytes`. */
@@ -79,6 +80,7 @@ export interface RemoteTextHit {
 }
 
 export interface RemoteSearchResult {
+  searchId?: string;
   hits: RemoteTextHit[];
   files: number;
   /** More matched than came back (result count or size). */
@@ -87,10 +89,15 @@ export interface RemoteSearchResult {
   cancelled: boolean;
 }
 
+export interface RemoteCancelSearchResult {
+  cancelled: boolean;
+}
+
 export interface RemoteSearchQuery {
   query: string;
   regex?: boolean;
   caseSensitive?: boolean;
+  wholeWord?: boolean;
   /** A directory to search under; the whole workspace by default. */
   path?: string;
   maxResults?: number;
@@ -265,7 +272,7 @@ export async function writeRemoteFile(
     const body = typeof content === "string" ? { text: content } : { dataB64: encodeBase64(bytes) };
     return client.mutate<RemoteWriteResult>("fs.write", { path: rel, ...body, ...condition });
   }
-  const uploadId = `upload-${crypto.randomUUID().replace(/-/g, "")}`;
+  const uploadId = `upload-${randomUuid().replace(/-/g, "")}`;
   for (let offset = 0; offset < bytes.length; offset += FS_PART_BYTES) {
     const part = bytes.subarray(offset, Math.min(bytes.length, offset + FS_PART_BYTES));
     await client.mutate("fs.writePart", { uploadId, offset, dataB64: encodeBase64(part) });
@@ -280,8 +287,9 @@ export async function writeRemoteFile(
  */
 export async function searchRemote(client: WorkspaceRpcClient, query: RemoteSearchQuery, signal?: AbortSignal): Promise<RemoteSearchResult> {
   abortIfNeeded(signal);
-  const searchId = `search-${crypto.randomUUID().replace(/-/g, "")}`;
+  const searchId = `search-${randomUuid().replace(/-/g, "")}`;
   const params: Record<string, unknown> = { searchId, query: query.query, regex: !!query.regex, caseSensitive: !!query.caseSensitive };
+  if (query.wholeWord) params.wholeWord = true;
   if (query.path) params.path = remoteFilePath(query.path, query.absolute, query.machine);
   if (query.maxResults) params.maxResults = query.maxResults;
   const request = client.call<RemoteSearchResult & { searchId: string }>("fs.search", params);
@@ -304,6 +312,11 @@ export async function searchRemote(client: WorkspaceRpcClient, query: RemoteSear
       },
     );
   });
+}
+
+/** Cancel an in-flight `fs.search` by its `searchId`. */
+export async function cancelRemoteSearch(client: WorkspaceRpcClient, searchId: string): Promise<RemoteCancelSearchResult> {
+  return client.call<RemoteCancelSearchResult>("fs.cancel", { searchId });
 }
 
 function abortError(): Error {

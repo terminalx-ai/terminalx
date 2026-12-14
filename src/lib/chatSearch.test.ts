@@ -7,6 +7,16 @@ const transcript = (turns: Turn[]): Transcript => ({ ...buildTranscript([], fals
 const options = { matchCase: false, includeToolOutput: true };
 
 describe("transcript search", () => {
+  it("finds a Codex command stored as a string and opens its details", () => {
+    const t = turn("t");
+    t.work = [{ kind: "tool", key: "k", call: {
+      seq: 1, callId: "c", name: "commandExecution", toolType: "other", input: "/bin/zsh -lc 'git status'",
+    } }];
+    const index = createChatSearchIndex()(transcript([t]));
+    expect(searchTranscript(index, "git status", options)[0].section.disclosures).toEqual(["t/fold", "t/call:c"]);
+    expect(searchTranscript(index, "git status", { ...options, includeToolOutput: false })).toHaveLength(0);
+  });
+
   it("finds every occurrence in prompts, answers, thinking, absorbed/queued prompts and grouped tool output, in order", () => {
     const t = turn("t");
     t.prompt = { seq: 1, ts: "", text: "Needle needle" };

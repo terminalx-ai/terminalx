@@ -28,8 +28,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
+import { ComposerAiEditor } from "@/components/chat/ComposerAiEditor";
 import { insertNewLine } from "@/components/chat/Composer";
 import { ComposerPermissionMenu } from "@/components/chat/ComposerPermissionMenu";
+import { draftAiEditor } from "@/lib/aiEdit";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
@@ -37,6 +39,7 @@ import { useAccount } from "@/lib/account";
 import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest } from "@/lib/api";
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
+import { initialSessionTitle } from "@/lib/sessionNames";
 import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, takeNewSessionPrompt, upsertSession, useSessionStore } from "@/lib/sessions";
 import { dropOptimisticTabLog, reconcileOptimisticTabLog, showFirstMessage } from "@/lib/agentEvents";
 import {
@@ -66,6 +69,7 @@ import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName, type SlashIconSource } from "@/components/chat/slashCommands";
 import { useCommandChip } from "@/components/chat/CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { useNewSessionPicker } from "./useNewSessionPicker";
 import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
@@ -131,7 +135,7 @@ const HOME_GLOW_STYLE = {
   background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
 } as const;
 
-/** Quiet monochrome TerminalX geometric mark centered above the Home / New Session heading. */
+/** Solid monochrome TerminalX geometric mark centered above the Home / New Session heading. */
 function TerminalXEmblem({ className }: { className?: string }) {
   return (
     <svg
@@ -141,28 +145,22 @@ function TerminalXEmblem({ className }: { className?: string }) {
       data-testid="home-emblem"
       className={cn("size-16 text-foreground", className)}
     >
-      <defs>
-        <linearGradient id="tx-home-emblem-grad" x1="32" y1="8" x2="32" y2="56" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.1" />
-        </linearGradient>
-      </defs>
       <path
         d="M12 19L27 32L12 45"
-        stroke="url(#tx-home-emblem-grad)"
+        stroke="currentColor"
         strokeWidth="5.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
         d="M36 21L52 37M52 21L36 37"
-        stroke="url(#tx-home-emblem-grad)"
+        stroke="currentColor"
         strokeWidth="5"
         strokeLinecap="round"
       />
       <path
         d="M36 45H52"
-        stroke="url(#tx-home-emblem-grad)"
+        stroke="currentColor"
         strokeWidth="4.5"
         strokeLinecap="round"
       />
@@ -230,12 +228,12 @@ const HOME_STARTER_PROMPTS: readonly HomeStarterPrompt[] = [
 
 function HomeStarterIcon({ kind }: { kind: HomeStarterPrompt["icon"] }) {
   if (kind === "webapp") {
-    return <FileCode2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />;
+    return <FileCode2 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
   }
   if (kind === "explore") {
-    return <FolderGit2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />;
+    return <FolderGit2 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
   }
-  return <GitPullRequest aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />;
+  return <GitPullRequest aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 }
 
 /** The dialog's unsent prompt (see `modal`). */
@@ -429,6 +427,7 @@ function useNewSessionSlashPicker({
   // Names a leading `/name ` turns into a chip for, with where each comes from.
   const chipSources = useMemo(() => {
     const sources = new Map<string, SlashIconSource>();
+    for (const name of ALL_PLUGIN_COMMAND_NAMES) sources.set(name, "plugin");
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
     for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     for (const name of availableAppCommands) sources.set(name, "app");
@@ -584,6 +583,7 @@ export function NewSessionView({
   const openStartFrom = (tab: StartFromTab) => { setStartFromTab(tab); setStartFromOpen(true); };
   useEffect(() => { if (store.startFromRequest) openStartFrom("prs"); }, [store.startFromRequest]);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [aiEditorOpen, setAiEditorOpen] = useState(false);
   const [caret, setCaret] = useState(0);
   /** An Orchestrate start that failed and came back: the next Create orchestrates again unless its chip is removed. */
   const [orchestrateAgain, setOrchestrateAgain] = useState(false);
@@ -866,6 +866,11 @@ export function NewSessionView({
   const dictationContext = useDictationContext(NEW_SESSION_TARGET, remote ? undefined : preset?.cwd ?? project?.path ?? quickCwd ?? undefined, remote, text, caret);
   const dictation = useDictationInto(NEW_SESSION_TARGET, text, setText, ref, dictationContext);
   useDictationShortcuts(dictation);
+  const aiEditorCwd = remote ? null : (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null);
+  const aiEditorBackend = useMemo(
+    () => (prefs.aiEditor ? draftAiEditor(aiEditorCwd) : null),
+    [prefs.aiEditor, aiEditorCwd],
+  );
   const keymap = useKeymap();
   const sendKeys = keymap["composer.send"][0];
   // A start that failed after the form was left comes back to this form only when it is the
@@ -937,13 +942,13 @@ export function NewSessionView({
     [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
-  const cloudRequest = (): CloudSessionRequest => ({
+  const cloudRequest = (promptOverride?: string): CloudSessionRequest => ({
     agent: harness!.id,
     model: modelId,
     effort,
     mode,
     // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
-    prompt: text,
+    prompt: promptOverride ?? text,
     useWorktree,
     ...(pipelineLaunch.value.resolveConflicts ? { pipeline: pipelineLaunch.value, pipelineSettings: pipelineLaunch.settings } : {}),
     ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
@@ -970,7 +975,7 @@ export function NewSessionView({
    * one. Pressing Create is the decision to create: nothing asks again
    * (PRO-409), and the button stays busy until the session opens.
    */
-  const createCloud = async () => {
+  const createCloud = async (promptOverride?: string) => {
     if (!cloud?.project || !harness || !canSend || !cloudPlan) return;
     if (dictation.dictating) await stopDictation();
     setBusy(true);
@@ -985,7 +990,7 @@ export function NewSessionView({
       if (plan.kind === "create") {
         // The limits are still checked first; the wait reads as one step, the create the person asked for.
         setStarting("Creating the workspace…");
-        const request = cloudRequest();
+        const request = cloudRequest(promptOverride);
         const prepared = pending && retryingCloudCreate ? pending
           : placement.startsNew && placement.quote && placement.idleOptions ? await prepareCloudCreate(project, request, {
             quote: placement.quote, defaultIdleSuspendMinutes: placement.idleOptions.defaultMinutes, accessMode,
@@ -1007,7 +1012,7 @@ export function NewSessionView({
         held = true;
       } else {
         setStarting(plan.kind === "wake" ? `Resuming ${plan.node.item.workspace.name}…` : "Starting the session…");
-        await startInWorkspace(plan, cloudRequest());
+        await startInWorkspace(plan, cloudRequest(promptOverride));
         setText("");
       }
     } catch (e) {
@@ -1056,24 +1061,25 @@ export function NewSessionView({
    * pressed again after a lost answer reuses the id, so the session and its
    * first prompt happen once; the session opens in the machine session view.
    */
-  const createOnMachine = async () => {
+  const createOnMachine = async (promptOverride?: string) => {
     if (!machine?.client || !machine.project || !harness || !canSend) return;
     if (dictation.dictating) await stopDictation();
+    const draftText = promptOverride ?? text;
     const client = machine.client;
     const projectId = machine.project.projectId;
     const baseRef = useWorktree ? machineBase : null;
     // The id follows what the person asked for, not the prompt read below: an issue's comments may change between tries.
-    const id = machineAttempt.idFor({ machine: machine.machineId, projectId, agent: harness.id, model: modelId, effort, mode, text, issue: issue?.id ?? null, baseRef, useWorktree });
+    const id = machineAttempt.idFor({ machine: machine.machineId, projectId, agent: harness.id, model: modelId, effort, mode, text: draftText, issue: issue?.id ?? null, baseRef, useWorktree });
     setBusy(true);
     setError(null);
     try {
-      let prompt = text;
+      let prompt = draftText;
       if (issue) {
         const read = issueSource ?? project?.path ?? null;
         const about = read ? await issuePromptWithComments(read, issue) : issuePrompt(issue);
-        prompt = [text.trim(), about].filter(Boolean).join("\n\n");
+        prompt = [draftText.trim(), about].filter(Boolean).join("\n\n");
       }
-      const title = (issue ? `${issue.identifier} ${issue.title}` : text.trim().split("\n")[0] ?? "").slice(0, 80);
+      const title = issue ? `${issue.identifier} ${issue.title}`.slice(0, 80) : initialSessionTitle(draftText, 80);
       const nativeCodex = (await experimental.nativeCodexFor(harness.id)) || undefined;
       const made = await createMachineSession(client, {
         machineId: machine.machineId,
@@ -1115,11 +1121,12 @@ export function NewSessionView({
   };
 
   /** Share the composer without changing ordinary chats into disposable quick chats. */
-  const createProjectless = async () => {
+  const createProjectless = async (promptOverride?: string) => {
     if (!harness || !canSend) return;
-    const parsedSwarm = parseSwarmCommand(text);
+    const draftText = promptOverride ?? text;
+    const parsedSwarm = parseSwarmCommand(draftText);
     if (parsedSwarm !== null) {
-      const problem = swarmCommandProblem(text, hasImages);
+      const problem = swarmCommandProblem(draftText, hasImages);
       if (problem) {
         setSwarmError(problem);
         return;
@@ -1127,8 +1134,8 @@ export function NewSessionView({
     }
     setSwarmError(null);
     if (dictation.dictating) await stopDictation();
-    const promptText = text;
-    const title = promptText.trim().split("\n")[0].slice(0, 60);
+    const promptText = draftText;
+    const title = initialSessionTitle(parsedSwarm?.goal ?? promptText);
     const images = [...attach.images];
     const files = [...attach.files];
     const chosenQuickCwd = quickCwd;
@@ -1259,21 +1266,22 @@ export function NewSessionView({
     }
   };
 
-  const create = async (orchestrateAsked = false) => {
-    const appCommand = !hasImages ? parseAppSlashCommand(text) : null;
+  const create = async (orchestrateAsked = false, promptOverride?: string) => {
+    const draftText = promptOverride ?? text;
+    const appCommand = !hasImages ? parseAppSlashCommand(draftText) : null;
     if (appCommand?.name === "plan") {
       menuSelection.selectMode("plan");
       updateText(appCommand.args);
       requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
       return;
     }
-    if (projectless) return createProjectless();
-    if (machine) return createOnMachine();
-    if (cloud) return createCloud();
+    if (projectless) return createProjectless(promptOverride);
+    if (machine) return createOnMachine(promptOverride);
+    if (cloud) return createCloud(promptOverride);
     if (!project || !harness || !canSend) return;
-    const parsedSwarm = parseSwarmCommand(text);
+    const parsedSwarm = parseSwarmCommand(draftText);
     if (parsedSwarm !== null) {
-      const problem = swarmCommandProblem(text, hasImages);
+      const problem = swarmCommandProblem(draftText, hasImages);
       if (problem) {
         setSwarmError(problem);
         return;
@@ -1282,10 +1290,10 @@ export function NewSessionView({
     setSwarmError(null);
     const orchestrate = (orchestrateAsked || orchestrateAgain) && orchestrateShown;
     if (dictation.dictating) await stopDictation();
-    const promptText = text;
+    const promptText = draftText;
     // The backend names an untitled session itself, so an image-only prompt
     // sends an empty title rather than inventing one here.
-    const title = (promptText.trim().split("\n")[0] || issue?.title || pullRequest?.title || "").slice(0, 60);
+    const title = initialSessionTitle(parsedSwarm?.goal ?? promptText) || (issue?.title || pullRequest?.title || "").slice(0, 60);
     const images = [...attach.images];
     const files = [...attach.files];
     // Named for the work: the issue's name when there is one, else the prompt's words; the drawn name when they say nothing.
@@ -1636,36 +1644,18 @@ export function NewSessionView({
           modal ? "" : compact ? "justify-center p-3" : "",
         )}
       >
-        {/* Vertically centered monochrome emblem + personalized greeting in full-screen Home / New Session view. */}
-        {!compact && !modal && (
-          <header className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center @max-[520px]:px-3.5" data-testid="new-session-heading">
-            <TerminalXEmblem className="mb-5" />
-            <h1 className="text-3xl font-medium leading-tight tracking-tight text-foreground">
-              {homeGreeting}
-            </h1>
-          </header>
-        )}
-
-        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && "mt-auto px-6 pb-6 @max-[520px]:px-3.5")}>
-          {!compact && !modal && !(machine && !machine.project) && (
-            <div
-              className="mb-4 flex flex-col items-start gap-1"
-              data-testid="home-starter-prompts"
-            >
-              {HOME_STARTER_PROMPTS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={busy}
-                  data-testid={`home-starter-${item.id}`}
-                  onClick={() => pickStarterPrompt(item)}
-                  className="inline-flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm text-foreground/85 outline-none transition-colors hover:bg-surface-hover/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
-                >
-                  <HomeStarterIcon kind={item.icon} />
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
+        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && "my-auto px-6 py-8 @max-[520px]:px-3.5")}>
+          {/* Centered monochrome emblem + greeting in full-screen Home / New Session view. */}
+          {!compact && !modal && (
+            <header className="mb-7 flex flex-col items-center text-center" data-testid="new-session-heading">
+              <TerminalXEmblem className="mb-4 size-14 text-foreground" />
+              <h1 className="text-3xl font-semibold leading-tight tracking-tight text-foreground">
+                {homeGreeting}
+              </h1>
+              <p className="mt-1.5 text-sm text-muted-foreground">
+                Start a task, explore a repository, or launch an agent
+              </p>
+            </header>
           )}
           <DictationStatus dictation={dictation} />
 
@@ -1851,7 +1841,6 @@ export function NewSessionView({
             <div
               className={cn(
                 "relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20",
-                dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
                 currentSwarmProblem && "border-destructive/70 focus-within:border-destructive/70",
               )}
             >
@@ -1892,6 +1881,11 @@ export function NewSessionView({
                     if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
                       e.preventDefault();
                       void attach.pasteCopiedPaths();
+                      return;
+                    }
+                    if (prefs.aiEditor && aiEditorBackend && text.trim() && !busy && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.aiEditor")) {
+                      e.preventDefault();
+                      setAiEditorOpen(true);
                       return;
                     }
                     if (matchesShortcut(e.nativeEvent, "composer.send")) {
@@ -2177,7 +2171,7 @@ export function NewSessionView({
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
                       {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
                       {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
-                      <ChevronDown className="size-3 shrink-0 text-faint" />
+                      <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="min-w-[15rem]">
@@ -2306,6 +2300,27 @@ export function NewSessionView({
                     onChoose={menuSelection.selectMode}
                     testId="new-session-permission-mode"
                   />
+                  {prefs.aiEditor && (
+                    <ComposerAiEditor
+                      draft={text}
+                      backend={aiEditorBackend}
+                      open={aiEditorOpen}
+                      onOpenChange={setAiEditorOpen}
+                      disabled={busy || !aiEditorBackend || dictation.dictating || !text.trim()}
+                      reason={dictation.dictating ? "Finish dictating first" : !text.trim() ? "Type something to edit" : null}
+                      canSend={canSend}
+                      onApply={(edited) => {
+                        updateText(edited);
+                        setAiEditorOpen(false);
+                        requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+                      }}
+                      onApplyAndSend={(edited) => {
+                        updateText(edited);
+                        setAiEditorOpen(false);
+                        void create(false, edited);
+                      }}
+                    />
+                  )}
                   <MicButton dictation={dictation} disabled={busy} />
                   {/* Clean circular → submit button on the right. */}
                   <button
@@ -2402,6 +2417,26 @@ export function NewSessionView({
           {cloudPlan?.kind === "create" && idleOptions && idleMinutes !== null && (
             <div className="mt-2 px-1" data-testid="cloud-idle-line">
               <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={setIdleChoice} testId="cloud-idle-suspend" />
+            </div>
+          )}
+          {!compact && !modal && !(machine && !machine.project) && (
+            <div
+              className="mt-4 flex flex-wrap items-center justify-center gap-2"
+              data-testid="home-starter-prompts"
+            >
+              {HOME_STARTER_PROMPTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={busy}
+                  data-testid={`home-starter-${item.id}`}
+                  onClick={() => pickStarterPrompt(item)}
+                  className="inline-flex items-center gap-2 rounded-full border border-hairline-strong bg-composer/70 px-3.5 py-1.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:border-border hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+                >
+                  <HomeStarterIcon kind={item.icon} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
             </div>
           )}
           {footer}

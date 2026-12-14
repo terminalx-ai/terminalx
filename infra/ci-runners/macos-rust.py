@@ -87,7 +87,7 @@ MACOS_FILTERS = (
     "github::", "github_process", "graphite::", "harness::codex::",
     "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "notifications_native::", "orchestration_archive::",
-    "pairing::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
+    "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",
     "store::activity", "store::environment", "store::settings", "store::managed_configuration", "stray_processes::", "team_artifact_control::", "transcription::",
     "transparency::", "updater::", "worktree_cleanup::",
@@ -131,6 +131,7 @@ PHONE = EVERYTHING + (
     "mobile/", "packages/", "patches/", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".nvmrc",
     # Every desktop file a phone source imports. test_macos_rust.py fails when one is not here.
     "src/types/bots", "src/types/botItems", "src/types/configuration",
+    "src/types/botChatApps.ts", "src/types/botHandoffs.ts", "src/types/botMemory.ts", "src/types/orchestration.ts",
 )
 
 RULES = {"required": MACOS, "rust": RUST, "frontend": FRONTEND, "phone": PHONE}

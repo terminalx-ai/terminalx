@@ -1,80 +1,199 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ reset: vi.fn() }));
+import type { ResetChatPreview } from "@/lib/api";
+
+const mocks = vi.hoisted(() => ({ reset: vi.fn(), previewReset: vi.fn() }));
 vi.mock("@/lib/api", () => ({ errorMessage: String }));
+
 import { ResetChatDialog, overlapRefusal } from "./ResetChatDialog";
-import { getPrefs, setPrefs } from "@/lib/prefs";
+
+const emptyPreview: ResetChatPreview = {
+  canRevertFiles: true,
+  unavailableReason: null,
+  files: [],
+  overlap: [],
+  overlapToken: null,
+  isRunning: false,
+  rewindStrategy: "nativeJsonl",
+};
+
+const changedPreview: ResetChatPreview = {
+  canRevertFiles: true,
+  unavailableReason: null,
+  files: [
+    { path: "docs/deep-audit-5-preview-tracks.md", status: "deleted", additions: 0, deletions: 0 },
+    { path: "plan.json", status: "modified", additions: 13, deletions: 13 },
+    { path: "deleted-before.ts", status: "added", additions: 4, deletions: 0 },
+  ],
+  overlap: [],
+  overlapToken: null,
+  isRunning: false,
+  rewindStrategy: "nativeJsonl",
+};
+
 afterEach(cleanup);
-beforeEach(() => { vi.clearAllMocks(); setPrefs({ resetFiles: false }); mocks.reset.mockResolvedValue(null); });
-function show(endSeq: number | null = 9) {
-  const onClose = vi.fn(), onWarning = vi.fn();
-  render(<ResetChatDialog reset={mocks.reset} endSeq={endSeq} onClose={onClose} onWarning={onWarning} />);
-  return { onClose, onWarning };
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.reset.mockResolvedValue(null);
+  mocks.previewReset.mockResolvedValue(emptyPreview);
+});
+
+function show(
+  endSeq: number | null = 9,
+  extra: Partial<Parameters<typeof ResetChatDialog>[0]> = {},
+) {
+  const onClose = vi.fn();
+  const onWarning = vi.fn();
+  const onSuccess = vi.fn();
+  render(
+    <ResetChatDialog
+      reset={mocks.reset}
+      previewReset={endSeq === null ? undefined : mocks.previewReset}
+      endSeq={endSeq}
+      boundary="beforeTurn"
+      onClose={onClose}
+      onSuccess={onSuccess}
+      onWarning={onWarning}
+      {...extra}
+    />,
+  );
+  return { onClose, onWarning, onSuccess };
 }
-it("confirms the selected turn and leaves files alone by default", async () => {
-  const { onClose } = show();
-  expect((screen.getByRole("checkbox", { name: "Also reset files" }) as HTMLInputElement).checked).toBe(false);
-  expect(mocks.reset).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+it("renders Confirm Undo with no code changes when preview returns 0 files and submits on Enter", async () => {
+  const { onClose, onSuccess } = show(9);
+  expect(screen.getByRole("heading", { name: "Confirm Undo" })).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.getByText("This undo action will not make any code changes.")).toBeTruthy(),
+  );
+  const checkbox = screen.getByRole("checkbox", { name: "Revert file changes" }) as HTMLInputElement;
+  expect(checkbox.checked).toBe(true);
+  expect(screen.queryByTestId("reset-preview-files")).toBeNull();
+  expect(mocks.previewReset).toHaveBeenCalledWith(9, "beforeTurn");
+
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter" });
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(mocks.reset).toHaveBeenCalledWith(9, false, null);
+  expect(mocks.reset).toHaveBeenCalledWith(9, true, null, "beforeTurn");
+  expect(onSuccess).toHaveBeenCalledWith({ resetFiles: true });
 });
-it("resets files when checked and remembers the choice for next time", async () => {
-  const { onClose } = show();
-  fireEvent.click(screen.getByRole("checkbox", { name: "Also reset files" }));
-  expect(getPrefs().resetFiles).toBe(true);
-  expect(screen.getByText(/go back to how they were then/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+it("renders file statuses (Delete, +N -M, Restore) and hides list when Revert file changes is unchecked", async () => {
+  mocks.previewReset.mockResolvedValueOnce(changedPreview);
+  const { onClose } = show(9);
+
+  await waitFor(() =>
+    expect(screen.getByText("Confirming this undo action will make the following changes:")).toBeTruthy(),
+  );
+  const list = screen.getByTestId("reset-preview-files");
+  expect(list.textContent).toContain("deep-audit-5-preview-tracks.md");
+  expect(list.textContent).toContain("Delete");
+  expect(list.textContent).toContain("plan.json");
+  expect(list.textContent).toContain("+13");
+  expect(list.textContent).toContain("-13");
+  expect(list.textContent).toContain("deleted-before.ts");
+  expect(list.textContent).toContain("Restore");
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Revert file changes" }));
+  expect(screen.getByText("This undo action will not make any code changes.")).toBeTruthy();
+  expect(screen.queryByTestId("reset-preview-files")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(mocks.reset).toHaveBeenCalledWith(9, true, null);
-  cleanup();
-  show(4);
-  expect((screen.getByRole("checkbox", { name: "Also reset files" }) as HTMLInputElement).checked).toBe(true);
+  expect(mocks.reset).toHaveBeenCalledWith(9, false, null, "beforeTurn");
 });
-it("warns about files other chats changed and resets anyway on confirmation", async () => {
-  setPrefs({ resetFiles: true });
-  mocks.reset.mockRejectedValueOnce('Other changes to these files would be overwritten: ["src/a.ts","b [1].txt"]. Resetting files removes those changes too. Confirm: reset:e:i:n:x');
-  const { onClose } = show();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+it("disables Revert file changes when preview reports file revert unavailable and shows running notice", async () => {
+  mocks.previewReset.mockResolvedValueOnce({
+    ...emptyPreview,
+    canRevertFiles: false,
+    unavailableReason: "Not a git repository.",
+    isRunning: true,
+  });
+  const { onClose } = show(9);
+
+  await waitFor(() =>
+    expect(screen.getByTestId("reset-revert-unavailable").textContent).toContain("Not a git repository."),
+  );
+  const checkbox = screen.getByRole("checkbox", { name: "Revert file changes" }) as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  expect(checkbox.disabled).toBe(true);
+  expect(screen.getByTestId("reset-running-notice")).toBeTruthy();
+
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(mocks.reset).toHaveBeenCalledWith(9, false, null, "beforeTurn");
+});
+
+it("renders Confirm Edit & Rewind with initialPreview without double-fetching", async () => {
+  const { onClose, onSuccess } = show(12, {
+    mode: "edit",
+    initialPreview: changedPreview,
+  });
+  expect(screen.getByRole("heading", { name: "Confirm Edit & Rewind" })).toBeTruthy();
+  expect(mocks.previewReset).not.toHaveBeenCalled();
+  expect(screen.getByTestId("reset-preview-files").textContent).toContain("plan.json");
+
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(mocks.reset).toHaveBeenCalledWith(12, true, null, "beforeTurn");
+  expect(onSuccess).toHaveBeenCalledWith({ resetFiles: true });
+});
+
+it("surfaces preview overlap and passes preview overlapToken on confirm", async () => {
+  mocks.previewReset.mockResolvedValueOnce({
+    ...changedPreview,
+    overlap: ["src/a.ts", "src/b.ts"],
+    overlapToken: "reset:preview-tok",
+  });
+  const { onClose } = show(9);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("2 files were changed by another chat or by hand");
+  expect(alert.textContent).toContain("src/a.ts");
+
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(mocks.reset).toHaveBeenCalledWith(9, true, "reset:preview-tok", "beforeTurn");
+});
+
+it("warns about runtime overlap refusals and confirms anyway on second click", async () => {
+  mocks.reset.mockRejectedValueOnce(
+    'Other changes to these files would be overwritten: ["src/a.ts","b [1].txt"]. Resetting files removes those changes too. Confirm: reset:e:i:n:x',
+  );
+  const { onClose } = show(9);
+  await waitFor(() => expect(screen.queryByTestId("reset-preview-loading")).toBeNull());
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("2 files were changed by another chat or by hand");
   expect(alert.textContent).toContain("src/a.ts");
   expect(alert.textContent).toContain("b [1].txt");
   expect(onClose).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Reset anyway" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm anyway" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(mocks.reset).toHaveBeenNthCalledWith(1, 9, true, null);
-  expect(mocks.reset).toHaveBeenNthCalledWith(2, 9, true, "reset:e:i:n:x");
+  expect(mocks.reset).toHaveBeenNthCalledWith(1, 9, true, null, "beforeTurn");
+  expect(mocks.reset).toHaveBeenNthCalledWith(2, 9, true, "reset:e:i:n:x", "beforeTurn");
 });
-it("Cancel after the overlap warning changes nothing, and a later plain reset sends no confirmation", async () => {
-  setPrefs({ resetFiles: true });
-  mocks.reset.mockRejectedValueOnce('Other changes to these files would be overwritten: ["a.txt"]. Resetting files removes those changes too. Confirm: reset:shown');
-  const { onClose } = show();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-  expect((await screen.findByRole("alert")).textContent).toContain("This file was changed");
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(onClose).toHaveBeenCalledOnce();
-  expect(mocks.reset).toHaveBeenCalledOnce();
-  cleanup();
-  show();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-  await waitFor(() => expect(mocks.reset).toHaveBeenCalledTimes(2));
-  expect(mocks.reset).toHaveBeenLastCalledWith(9, true, null);
-});
-it("a changed choice drops the shown confirmation", async () => {
-  setPrefs({ resetFiles: true });
-  mocks.reset.mockRejectedValueOnce('Other changes to these files would be overwritten: ["a.txt"]. Resetting files removes those changes too. Confirm: reset:shown');
-  show();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+it("Cancel after overlap refusal changes nothing, and toggling checkbox drops refusal token", async () => {
+  mocks.reset.mockRejectedValueOnce(
+    'Other changes to these files would be overwritten: ["a.txt"]. Resetting files removes those changes too. Confirm: reset:shown',
+  );
+  const { onClose } = show(9);
+  await waitFor(() => expect(screen.queryByTestId("reset-preview-loading")).toBeNull());
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
   await screen.findByRole("alert");
-  fireEvent.click(screen.getByRole("checkbox", { name: "Also reset files" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "Also reset files" }));
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-  await waitFor(() => expect(mocks.reset).toHaveBeenCalledTimes(2));
-  expect(mocks.reset).toHaveBeenLastCalledWith(9, true, null);
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Revert file changes" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Revert file changes" }));
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(mocks.reset).toHaveBeenLastCalledWith(9, true, null, "beforeTurn");
 });
-it("undo says the restored files go back and confirms an overlap the same way", async () => {
-  mocks.reset.mockRejectedValueOnce('Other changes to these files would be overwritten: ["a.txt"]. Undoing the reset removes those changes too. Confirm: undo-reset:t');
+
+it("undo-reset (Redo) says restored files go back and confirms an overlap the same way", async () => {
+  mocks.reset.mockRejectedValueOnce(
+    'Other changes to these files would be overwritten: ["a.txt"]. Undoing the reset removes those changes too. Confirm: undo-reset:t',
+  );
   const onClose = vi.fn();
   render(<ResetChatDialog reset={mocks.reset} endSeq={null} filesRestored={3} onClose={onClose} onWarning={vi.fn()} />);
   expect(screen.queryByRole("checkbox")).toBeNull();
@@ -83,47 +202,28 @@ it("undo says the restored files go back and confirms an overlap the same way", 
   expect((await screen.findByRole("alert")).textContent).toContain("since the reset");
   fireEvent.click(screen.getByRole("button", { name: "Undo anyway" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(mocks.reset).toHaveBeenNthCalledWith(2, null, false, "undo-reset:t");
+  expect(mocks.reset).toHaveBeenNthCalledWith(2, null, false, "undo-reset:t", undefined);
 });
-it("undo shows the overlap list even when this window has no restored-file count", async () => {
-  mocks.reset.mockRejectedValueOnce('Other changes to these files would be overwritten: ["a.txt"]. Undoing the reset removes those changes too. Confirm: undo-reset:t');
-  const onClose = vi.fn();
-  render(<ResetChatDialog reset={mocks.reset} endSeq={null} filesRestored={0} onClose={onClose} onWarning={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", { name: "Undo reset" }));
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("a.txt");
-  expect(alert.textContent).not.toContain("Confirm:");
-  fireEvent.click(screen.getByRole("button", { name: "Undo anyway" }));
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(mocks.reset).toHaveBeenNthCalledWith(2, null, false, "undo-reset:t");
-});
+
 it("reads the paths and token out of an overlap refusal only", () => {
   expect(overlapRefusal('Error: Other changes to these files would be overwritten: ["x.txt"]. Resetting files removes those changes too. Confirm: reset:a:b:c:d')).toEqual({ paths: ["x.txt"], token: "reset:a:b:c:d" });
   expect(overlapRefusal("Files changed during reset. Nothing was reset; try again.")).toBeNull();
   expect(overlapRefusal("Other changes to these files would be overwritten: not json. Confirm: x")).toBeNull();
   expect(overlapRefusal('Other changes to these files would be overwritten: ["x.txt"]. No token here.')).toBeNull();
 });
-it("keeps format errors in the dialog without replacing history", async () => {
-  mocks.reset.mockRejectedValue("Unknown transcript format");
-  const { onClose } = show();
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+it("keeps format errors in the dialog and surfaces warnings on committed reset", async () => {
+  mocks.reset.mockRejectedValueOnce("Unknown transcript format");
+  const { onClose } = show(9);
+  await waitFor(() => expect(screen.queryByTestId("reset-preview-loading")).toBeNull());
+  fireEvent.click(screen.getByTestId("reset-confirm-button"));
   expect((await screen.findByRole("alert")).textContent).toContain("Unknown transcript format");
   expect(onClose).not.toHaveBeenCalled();
-});
-it("confirms undo and shows what went wrong after a committed reset without repeating it", async () => {
-  mocks.reset.mockResolvedValue("Chat reset. Reopen the tab if its history has not refreshed yet.");
-  const { onClose, onWarning } = show(null);
+
+  cleanup();
+  mocks.reset.mockResolvedValueOnce("Chat reset. Reopen the tab if its history has not refreshed yet.");
+  const second = show(null);
   fireEvent.click(screen.getByRole("button", { name: "Undo reset" }));
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(mocks.reset).toHaveBeenCalledOnce();
-  expect(mocks.reset).toHaveBeenCalledWith(null, false, null);
-  expect(onWarning).toHaveBeenCalledWith(expect.stringContaining("Chat reset"));
-});
-it("names the turn, the turns that go and the files that would be reset (PRO-378)", async () => {
-  render(<ResetChatDialog reset={mocks.reset} endSeq={9} target={{ turn: 2, removed: [3, 4], files: 3 }} agent="Claude Code" onClose={vi.fn()} onWarning={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "Reset the chat to turn 2?" })).toBeDefined();
-  expect(screen.getByText(/Turns 3 and 4 are removed from this chat and from what Claude Code remembers/)).toBeDefined();
-  expect(screen.getByText("3 files changed since turn 2 go back to how they were then")).toBeDefined();
-  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", metaKey: true });
-  await waitFor(() => expect(mocks.reset).toHaveBeenCalledWith(9, false, null));
+  await waitFor(() => expect(second.onClose).toHaveBeenCalledOnce());
+  expect(second.onWarning).toHaveBeenCalledWith(expect.stringContaining("Chat reset"));
 });

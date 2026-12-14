@@ -1,0 +1,354 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentEvent } from "@terminalx/portable/events";
+import type { HostConnection } from "../transport/connection";
+import { HostApi, type TurnCheckpointSummary } from "./host-api";
+import {
+  buildPromptMap,
+  buildSideQuestionContext,
+  buildTranscriptSearchHits,
+  isSafeWorktreeRelativePath,
+  TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE,
+  useChatFind,
+  useMediaPreviewLoader,
+  useSideQuestion,
+  useTurnCheckpoints,
+  type ChatFindController,
+  type MediaPreviewLoader,
+  type SideQuestionController,
+  type TurnCheckpointsController,
+} from "./use-transcript-tools";
+
+vi.mock("expo-crypto", () => {
+  let n = 0;
+  return { randomUUID: () => `uuid-${++n}` };
+});
+vi.mock("expo-secure-store", () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+  getItemAsync: async () => null,
+  setItemAsync: async () => undefined,
+  deleteItemAsync: async () => undefined,
+}));
+
+function makeEvent(seq: number, payload: Record<string, unknown>, extra: Partial<AgentEvent> = {}): AgentEvent {
+  return {
+    id: `ev-${seq}`,
+    sessionId: "s1",
+    tabId: "t1",
+    harness: "claude",
+    seq,
+    ts: `2026-12-11T10:0${seq}:00Z`,
+    payload: payload as AgentEvent["payload"],
+    ...extra,
+  };
+}
+
+function makeApi(
+  handler: (method: string, params?: Record<string, unknown>) => Promise<{ ok: true; value: unknown } | { ok: false; refusal: { code?: string; message: string } }>,
+) {
+  const request = vi.fn(handler);
+  const api = new HostApi({
+    request,
+    onEvent: () => () => {},
+  } as unknown as HostConnection);
+  return { api, request };
+}
+
+describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpers", () => {
+  const events: AgentEvent[] = [
+    makeEvent(1, { type: "user_message", text: "Fix the auth Token bug", queued: false }),
+    makeEvent(2, { type: "assistant_text", text: "Inspecting token refresh logic in auth.ts" }),
+    makeEvent(3, { type: "tool_result", result: { text: "token expired at line 42", isError: false } }),
+    makeEvent(4, { type: "turn_completed", status: "ok", authFailed: false }),
+    makeEvent(5, { type: "user_message", text: "Now add unit tests for token rotation", queued: false }),
+    makeEvent(6, { type: "turn_completed", status: "error", authFailed: false, detail: "Tool timed out" }),
+  ];
+
+  it("finds literal matches across prompt, assistant, and tool output with case & tool filters", () => {
+    const allHits = buildTranscriptSearchHits(events, "token");
+    expect(allHits.map((h) => [h.seq, h.kind, h.turnIndex])).toEqual([
+      [1, "prompt", 0],
+      [2, "assistant", 0],
+      [3, "tool", 0],
+      [5, "prompt", 1],
+    ]);
+
+    const caseSensitive = buildTranscriptSearchHits(events, "Token", { matchCase: true });
+    expect(caseSensitive.map((h) => h.seq)).toEqual([1]);
+
+    const noTools = buildTranscriptSearchHits(events, "token", { includeToolOutput: false });
+    expect(noTools.map((h) => h.seq)).toEqual([1, 2, 5]);
+  });
+
+  it("builds Prompt Map entries with status derivation and matched turn checkpoints", () => {
+    const cp: TurnCheckpointSummary = {
+      seq: 1,
+      number: 1,
+      reviewed: false,
+      undone: false,
+      restored: false,
+      canRestoreUndo: false,
+      fileCount: 2,
+      files: [{ path: "src/auth.ts", status: "modified", additions: 10, deletions: 2 }],
+      expiresIn: 4,
+      unavailableReason: null,
+    };
+    const entries = buildPromptMap(events, { checkpoints: [cp] });
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ number: 1, seq: 1, status: "idle", checkpoint: cp });
+    expect(entries[1]).toMatchObject({ number: 2, seq: 5, status: "error", checkpoint: null });
+
+    const runningEvents = [
+      ...events,
+      makeEvent(7, { type: "user_message", text: "Retry cleanly", queued: false }),
+    ];
+    expect(buildPromptMap(runningEvents, { isRunning: true })[2].status).toBe("running");
+    expect(buildPromptMap(runningEvents, { hasPendingAsk: true })[2].status).toBe("pending");
+  });
+
+  it("builds bounded side-question context and validates worktree-relative media paths", () => {
+    const ctx = buildSideQuestionContext(events, [], 80);
+    expect(ctx).toBeDefined();
+    expect(ctx!.length).toBeLessThanOrEqual(80);
+    expect(ctx).toContain("User: Fix the auth Token bug");
+
+    expect(isSafeWorktreeRelativePath("screenshots/home.png")).toBe(true);
+    expect(isSafeWorktreeRelativePath("/etc/passwd")).toBe(false);
+    expect(isSafeWorktreeRelativePath("../secret.png")).toBe(false);
+    expect(isSafeWorktreeRelativePath("a/../../b.png")).toBe(false);
+    expect(isSafeWorktreeRelativePath("C:\\Windows\\a.png")).toBe(false);
+    expect(isSafeWorktreeRelativePath("")).toBe(false);
+  });
+});
+
+describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPreview)", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it("navigates in-chat search hits cyclically via useChatFind", async () => {
+    const events = [
+      makeEvent(1, { type: "user_message", text: "alpha beta alpha", queued: false }),
+      makeEvent(2, { type: "assistant_text", text: "alpha reply" }),
+    ];
+    let latest!: ChatFindController;
+    function Harness() {
+      latest = useChatFind(events);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    expect(latest.counterLabel).toBe("");
+
+    await act(async () => {
+      latest.setQuery("alpha");
+    });
+    expect(latest.hits).toHaveLength(3);
+    expect(latest.counterLabel).toBe("1 / 3");
+
+    await act(async () => latest.next());
+    expect(latest.counterLabel).toBe("2 / 3");
+    await act(async () => latest.next());
+    expect(latest.counterLabel).toBe("3 / 3");
+    await act(async () => latest.next());
+    expect(latest.counterLabel).toBe("1 / 3");
+    await act(async () => latest.prev());
+    expect(latest.counterLabel).toBe("3 / 3");
+  });
+
+  it("runs ephemeral SideQuestion ask/cancel without mutating main events and enforces Driver scope", async () => {
+    const { api, request } = makeApi(async (method, params) => {
+      if (method === "sync.capabilities") return { ok: true, value: { transcriptTools: 1 } };
+      if (method === "status.get") return { ok: true, value: { protocolVersion: 1, product: "terminalx", deviceScope: "driver" } };
+      if (method === "sideQuestion.ask") {
+        return {
+          ok: true,
+          value: {
+            requestId: params?.requestId ?? "sq-1",
+            answer: "It retries 3 times with exponential backoff.",
+            harness: "claude",
+            model: "claude-haiku",
+            durationMs: 420,
+          },
+        };
+      }
+      if (method === "sideQuestion.cancel") return { ok: true, value: { requestId: params?.requestId, cancelled: true } };
+      return { ok: false, refusal: { message: `unexpected ${method}` } };
+    });
+
+    const mainEvents = [makeEvent(1, { type: "user_message", text: "Check retries", queued: false })];
+    let latest!: SideQuestionController;
+    function Harness({ scope }: { scope?: "driver" | "viewer" }) {
+      latest = useSideQuestion(api, "s1", "t1", { events: mainEvents, deviceScope: scope });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness scope="viewer" />);
+    });
+    await act(async () => {
+      expect(await latest.ask("How many retries?")).toEqual({
+        ok: false,
+        message: TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE,
+        code: "forbidden",
+      });
+    });
+
+    await act(async () => {
+      root.render(<Harness scope="driver" />);
+    });
+    await act(async () => {
+      const res = await latest.ask("How many retries?");
+      expect(res.ok).toBe(true);
+    });
+    expect(latest.status).toBe("answered");
+    expect(latest.messages).toHaveLength(2);
+    expect(mainEvents).toHaveLength(1); // Main transcript completely untouched!
+    // Never sends `cwd` over Phone RPC.
+    const askCall = request.mock.calls.find(([m]) => m === "sideQuestion.ask");
+    expect(askCall?.[1]).not.toHaveProperty("cwd");
+  });
+
+  it("loads checkpoints and runs keep, undo (overlap + confirm), restore, previewReset, resetChat, and fork", async () => {
+    const checkpoint: TurnCheckpointSummary = {
+      seq: 1,
+      number: 1,
+      reviewed: false,
+      undone: false,
+      restored: false,
+      canRestoreUndo: false,
+      fileCount: 1,
+      files: [{ path: "src/app.ts", status: "modified", additions: 5, deletions: 1 }],
+      expiresIn: 5,
+      unavailableReason: null,
+    };
+    const { api, request } = makeApi(async (method, params) => {
+      if (method === "sync.capabilities") return { ok: true, value: { transcriptTools: 1 } };
+      if (method === "status.get") return { ok: true, value: { protocolVersion: 1, product: "terminalx", deviceScope: "driver" } };
+      if (method === "session.checkpoints") return { ok: true, value: { checkpoints: [checkpoint] } };
+      if (method === "session.keepTurn") return { ok: true, value: { sessionId: "s1", tabId: "t1", seq: 1, reviewed: true } };
+      if (method === "session.undoTurn") {
+        return params?.confirmed === "tok-1"
+          ? { ok: true, value: { overlap: [], token: "tok-1", undone: true, canRestoreUndo: true } }
+          : { ok: true, value: { overlap: ["src/app.ts"], token: "tok-1", undone: false, canRestoreUndo: false } };
+      }
+      if (method === "session.restoreUndo") return { ok: true, value: { overlap: [], token: "tok-2", restored: true } };
+      if (method === "session.previewReset") {
+        return {
+          ok: true,
+          value: {
+            canRevertFiles: true,
+            unavailableReason: null,
+            files: [{ path: "src/app.ts", status: "modified", additions: 5, deletions: 1 }],
+            overlap: [],
+            overlapToken: null,
+            isRunning: false,
+            rewindStrategy: "nativeJsonl",
+          },
+        };
+      }
+      if (method === "session.resetChat") return { ok: true, value: { reset: true, warning: null } };
+      if (method === "session.fork") return { ok: true, value: { sessionId: "s1", tabId: "t-fork", title: "Forked", into: "tab", note: null } };
+      return { ok: false, refusal: { message: `unexpected ${method}` } };
+    });
+
+    const onTranscriptMutated = vi.fn();
+    let latest!: TurnCheckpointsController;
+    function Harness() {
+      latest = useTurnCheckpoints(api, "s1", "t1", { onTranscriptMutated });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    expect(latest.checkpoints).toHaveLength(1);
+    expect(latest.checkpointsBySeq.get(1)?.fileCount).toBe(1);
+
+    await act(async () => {
+      expect(await latest.keepTurn(1)).toEqual({ done: true });
+    });
+    expect(latest.checkpointsBySeq.get(1)?.reviewed).toBe(true);
+
+    await act(async () => {
+      const firstUndo = await latest.undoTurn(1);
+      expect(firstUndo).toEqual({ ok: true, overlap: ["src/app.ts"], token: "tok-1", undone: false, canRestoreUndo: false });
+      const confirmedUndo = await latest.undoTurn(1, "tok-1");
+      expect(confirmedUndo).toEqual({ ok: true, overlap: [], token: "tok-1", undone: true, canRestoreUndo: true });
+      expect(await latest.restoreUndo(1)).toEqual({ ok: true, overlap: [], token: "tok-2", restored: true });
+      expect((await latest.previewReset(1, "afterTurn")).ok).toBe(true);
+      expect(await latest.resetChat({ endSeq: 1, boundary: "afterTurn", resetFiles: true })).toEqual({ done: true, reset: true, warning: null });
+      expect(await latest.fork("tab", 1)).toEqual({ done: true, sessionId: "s1", tabId: "t-fork", title: "Forked", into: "tab", note: null });
+    });
+
+    expect(onTranscriptMutated).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith("session.fork", { sessionId: "s1", tabId: "t1", into: "tab", atSeq: 1 });
+  });
+
+  it("lazily loads and caches session.mediaPreview with path-confinement and wire-limit guards", async () => {
+    const { api, request } = makeApi(async (method, params) => {
+      if (method === "sync.capabilities") return { ok: true, value: { transcriptTools: 1 } };
+      if (method === "session.mediaPreview") {
+        if (params?.path === "huge.png") {
+          return { ok: false, refusal: { code: "too_large", message: "Image exceeds 5 MiB wire limit." } };
+        }
+        return { ok: true, value: { path: params?.path, mediaType: "image/png", sizeBytes: 1200, data: "iVBORw0KGgo=" } };
+      }
+      return { ok: false, refusal: { message: `unexpected ${method}` } };
+    });
+
+    let latest!: MediaPreviewLoader;
+    function Harness() {
+      latest = useMediaPreviewLoader(api, "s1");
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+
+    // Rejects path traversal locally without hitting RPC.
+    await act(async () => {
+      const bad = await latest.load("../secret.png");
+      expect(bad.status).toBe("forbidden");
+    });
+    expect(request).not.toHaveBeenCalledWith("session.mediaPreview", expect.anything());
+
+    // Loads & caches valid image.
+    await act(async () => {
+      const first = await latest.load("charts/perf.png");
+      expect(first).toEqual({
+        status: "loaded",
+        path: "charts/perf.png",
+        mediaType: "image/png",
+        sizeBytes: 1200,
+        uri: "data:image/png;base64,iVBORw0KGgo=",
+      });
+    });
+    await act(async () => {
+      await latest.load("charts/perf.png"); // cached hit
+    });
+    expect(request.mock.calls.filter(([m]) => m === "session.mediaPreview")).toHaveLength(1);
+
+    // Oversized image maps cleanly to "oversized" fallback state.
+    await act(async () => {
+      const big = await latest.load("huge.png");
+      expect(big).toEqual({ status: "oversized", message: "Image exceeds 5 MiB wire limit." });
+    });
+  });
+});

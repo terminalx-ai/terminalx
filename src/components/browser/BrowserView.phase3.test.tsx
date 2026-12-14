@@ -135,4 +135,38 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       unsub();
     }
   });
+
+  it("keeps a usable minimum width on browser-address-bar and collapses secondary toolbar actions into overflow on narrow panels", () => {
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+        compact
+      />,
+    );
+
+    const addressBar = screen.getByTestId("browser-address-bar");
+    expect(addressBar.className).toContain("min-w-[140px]");
+    const form = addressBar.closest("form")!;
+    expect(form.className).toContain("@container/browser-toolbar");
+
+    // Secondary buttons hide below 420px so the address bar never collapses at 300px Right Panel width.
+    expect(screen.getByRole("button", { name: "Forward" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[420px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[420px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
+
+    // Overflow trigger reveals below 420px and exposes collapsed actions.
+    const overflow = screen.getByTestId("browser-toolbar-overflow");
+    expect(overflow.className).toContain("@max-[420px]/browser-toolbar:inline-flex");
+    fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const menu = screen.getByTestId("browser-toolbar-overflow-menu");
+    expect(menu.textContent).toContain("Forward");
+    expect(menu.textContent).toContain("Inspect elements");
+    expect(menu.textContent).toContain("Notes");
+    expect(menu.textContent).toContain("Pause preview");
+    expect(menu.textContent).toContain("Open in browser");
+  });
 });

@@ -266,4 +266,25 @@ describe("the calm local header", () => {
     expect(screen.queryByTestId("machine-branch-button")).toBeNull();
     expect(screen.queryByTestId("run-menu-trigger")).toBeNull();
   });
+
+  it("progressively collapses local header right-bar icons via @container/session-header and keeps overflow actions in SessionMenu", async () => {
+    const { getPrefs } = await import("@/lib/prefs");
+    await show();
+    const header = document.querySelector<HTMLElement>("[data-conversation-column] > header")!;
+    expect(header.className).toContain("@container/session-header");
+
+    expect(screen.getByRole("button", { name: "Zen mode" }).className).toContain("@max-[640px]/session-header:hidden");
+    expect(screen.getByTestId("header-context-handoff").className).toContain("@max-[580px]/session-header:hidden");
+    expect(screen.getByTestId("open-in-menu-trigger").className).toContain("@max-[500px]/session-header:hidden");
+    expect(screen.getByTestId("header-tab-actions").className).toContain("@max-[420px]/session-header:hidden");
+
+    // SessionMenu stays visible at narrow widths and exposes overflow actions (including Zen mode).
+    fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await flush();
+    const menu = screen.getByTestId("session-menu");
+    const zenItem = within(menu).getByTestId("session-menu-zen-mode");
+    expect(zenItem.textContent).toContain("Zen mode");
+    fireEvent.click(zenItem);
+    expect(getPrefs().zenMode).toBe(true);
+  });
 });

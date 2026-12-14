@@ -8,6 +8,7 @@
 //   it twice.
 // - Sharing is never inferred from the desktop pairing docs (MULTIPLAYER.md);
 //   the runtime's collaboration map is the only source.
+import { randomUuid } from "./randomId";
 import { WorkspaceRpcError, type CollaborationRole, type WorkspaceConnectionState, type WorkspaceRpcClient, type WorkspaceYou } from "./workspace";
 
 export const COLLAB_CAPABILITY = "collab/1";
@@ -77,7 +78,7 @@ export function leaseLive(lease: TabLease | null | undefined, now: number): leas
 
 /** The `collab/1` surface of one workspace connection. */
 export class WorkspaceCollab {
-  constructor(readonly client: WorkspaceRpcClient, private readonly newRequestId: () => string = () => crypto.randomUUID()) {}
+  constructor(readonly client: WorkspaceRpcClient, private readonly newRequestId: () => string = () => randomUuid()) {}
 
   /** False on a runtime without `collab/1`: presence, notes and leases stay hidden. */
   get available(): boolean {

@@ -1,4 +1,6 @@
+import { useEffect, useMemo, useState } from "react";
 import { botsApi } from "@/lib/api";
+import type { Automation } from "@/types/automations";
 import type { Bot } from "@/types/bots";
 import type { SessionEntry } from "@/types/session";
 
@@ -201,4 +203,142 @@ export function usageKey(sessions: readonly SessionEntry[]): string {
     }
   }
   return total.toFixed(6);
+}
+
+/** Source app/category of a bot session, for sidebar micro-icons and filtering. */
+export type BotSessionSource = "home" | "slack" | "telegram" | "github" | "linear" | "duty" | "handoff" | "chat";
+
+const HANDOFF_TITLE = /^(?:hand-?off from |from your item hand-?off:)/i;
+
+/**
+ * Derives the source app of a bot session cleanly from `session.bot`, `session.botDuty`,
+ * channel/handoff metadata, or title/place so the sidebar can render app micro-icons.
+ */
+export function botSessionSource(session: SessionEntry): BotSessionSource {
+  const extra = session as SessionEntry & { botPlaceHome?: boolean; botHandoff?: unknown };
+  if (session.bot?.home || extra.botPlaceHome === true) return "home";
+  const channel = session.botChannel?.kind?.toLowerCase();
+  if (channel === "slack" || channel === "telegram" || channel === "github" || channel === "linear") {
+    return channel;
+  }
+  if (isDutyRun(session)) return "duty";
+  if (extra.botHandoff || HANDOFF_TITLE.test(session.title?.trim() ?? "")) return "handoff";
+  return "chat";
+}
+
+/**
+ * Latest ISO timestamp across a bot's active chats (`modified || created`) and duties (`lastRunAt`),
+ * never falling back to config-only `bot.modified`.
+ */
+export function botLastActive(
+  sessions: readonly SessionEntry[],
+  duties: readonly Automation[],
+  botId: string,
+): string | null {
+  let latestIso: string | null = null;
+  let latestMs = -Infinity;
+  const consider = (iso: string | null | undefined) => {
+    if (!iso) return;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return;
+    if (ms > latestMs) {
+      latestMs = ms;
+      latestIso = iso;
+    }
+  };
+  for (const session of sessions) {
+    if (session.archived || actingBotOf(session) !== botId) continue;
+    consider(session.modified || session.created);
+  }
+  for (const duty of duties) {
+    if (duty.bot?.id !== botId) continue;
+    consider(duty.lastRunAt);
+  }
+  return latestIso;
+}
+
+/**
+ * Fetches live `botsApi.spentToday(bot.id)` per bot keyed by `usageKey(sessions)` and the local day,
+ * so Fleet rows and status strips show real spend instead of hardcoded dashes.
+ */
+export function useFleetSpend(
+  bots: readonly Bot[],
+  sessions: readonly SessionEntry[],
+): { total: number | null; byBot: Record<string, number | null> } {
+  const [byBotMap, setByBotMap] = useState<Record<string, number | null>>({});
+  const botIdsKey = useMemo(() => bots.map((bot) => bot.id).join("\0"), [bots]);
+  const spendKey = useMemo(() => usageKey(sessions), [sessions]);
+  const [day, setDay] = useState(() => new Date().toDateString());
+
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => setDay(new Date().toDateString()), 60_000);
+    return () => globalThis.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const ids = botIdsKey ? botIdsKey.split("\0") : [];
+    if (ids.length === 0) return;
+    let live = true;
+    void Promise.all(
+      ids.map((id) =>
+        Promise.resolve()
+          .then(() => botsApi.spentToday(id))
+          .then(
+            (value) => [id, typeof value?.usd === "number" && Number.isFinite(value.usd) ? value.usd : null] as const,
+            () => [id, null] as const,
+          ),
+      ),
+    ).then((pairs) => {
+      if (!live) return;
+      setByBotMap((prev) => {
+        const next: Record<string, number | null> = {};
+        for (const [id, usd] of pairs) next[id] = usd;
+        const prevKeys = Object.keys(prev);
+        if (prevKeys.length === pairs.length && pairs.every(([id, usd]) => Object.prototype.hasOwnProperty.call(prev, id) && prev[id] === usd)) {
+          return prev;
+        }
+        return next;
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [botIdsKey, spendKey, day]);
+
+  return useMemo(() => {
+    const ids = botIdsKey ? botIdsKey.split("\0") : [];
+    if (ids.length === 0) return { total: 0, byBot: {} };
+    const byBot: Record<string, number | null> = {};
+    let sum = 0;
+    let anyKnown = false;
+    for (const id of ids) {
+      const value = Object.prototype.hasOwnProperty.call(byBotMap, id) ? byBotMap[id]! : null;
+      byBot[id] = value;
+      if (value !== null) {
+        sum += value;
+        anyKnown = true;
+      }
+    }
+    return { total: anyKnown ? sum : null, byBot };
+  }, [botIdsKey, byBotMap]);
+}
+
+function sessionUrgency(session: SessionEntry): number {
+  if (session.tabs.some((tab) => tab.status === "waiting")) return 0;
+  if (session.tabs.some((tab) => tab.status === "in_progress")) return 1;
+  if (session.bot?.home) return 2;
+  return 3;
+}
+
+/**
+ * Returns all active (non-archived) sessions belonging to `botId` (home chat, manual/org chats,
+ * channel/handoff chats, started sessions, and duty runs) sorted by urgency then recency.
+ */
+export function allBotSessions(sessions: readonly SessionEntry[], botId: string): SessionEntry[] {
+  const { chats, startedBy, dutyRuns } = botChats(sessions, botId);
+  return [...chats, ...startedBy, ...dutyRuns].sort((a, b) => {
+    const urgencyDiff = sessionUrgency(a) - sessionUrgency(b);
+    if (urgencyDiff !== 0) return urgencyDiff;
+    return newest(a, b);
+  });
 }

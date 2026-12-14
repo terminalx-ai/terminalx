@@ -5402,3 +5402,96 @@ fn mcp_question_cancelled_with_the_turn_reports_cancelled_at_once() {
     assert!(started.elapsed() < Duration::from_secs(10), "the asker must not wait out its timeout");
     assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { label, .. } if label == "Cancelled")));
 }
+
+#[test]
+fn structured_stdio_turn_completion_and_failure_notify_automation_observer() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredTurnStatus};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("psid-auto-1".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TokenDelta {
+            text: "Release build published.".into(),
+            block_id: Some("b1".into()),
+        },
+        &streamed,
+    );
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: StructuredTurnStatus::Completed,
+            final_text: None,
+            usage: None,
+        },
+        &streamed,
+    );
+
+    assert_eq!(
+        *rig.observer.completed.lock().unwrap(),
+        vec![(SESSION.into(), TAB.into(), Some("Release build published.".into()))]
+    );
+    assert!(rig.observer.failed.lock().unwrap().is_empty());
+
+    // A failed structured turn reports failure to the automation observer.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnFailed {
+            turn_id: None,
+            message: "git pull failed".into(),
+            recoverable: false,
+        },
+        &streamed,
+    );
+    assert_eq!(*rig.observer.failed.lock().unwrap(), vec!["git pull failed".to_string()]);
+
+    // An interrupted structured turn reports interruption to the automation observer.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: StructuredTurnStatus::Interrupted,
+            final_text: None,
+            usage: None,
+        },
+        &streamed,
+    );
+    assert_eq!(
+        *rig.observer.failed.lock().unwrap(),
+        vec![
+            "git pull failed".to_string(),
+            "The automation turn was interrupted.".to_string()
+        ]
+    );
+}

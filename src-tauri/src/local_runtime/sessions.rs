@@ -410,8 +410,31 @@ impl Sessions {
         self.quick_tab("interrupt", session, tab, json!({}))
     }
 
-    pub fn reset_chat(&self, session: &str, tab: &str, end_seq: Option<u64>, reset_files: bool, confirm: Option<&str>) -> Result<Option<String>> {
-        self.tab("resetChat", session, tab, json!({"endSeq":end_seq,"resetFiles":reset_files,"confirm":confirm}))
+    pub fn flush_checkpoints(&self) -> Result<()> {
+        let _: Value = self.call("runtime.session.flushCheckpoints", json!({}))?;
+        Ok(())
+    }
+
+    pub fn preview_reset_chat(
+        &self,
+        session: &str,
+        tab: &str,
+        end_seq: u64,
+        boundary: Option<crate::checkpoints::ResetBoundary>,
+    ) -> Result<crate::session::ResetChatPreview> {
+        self.tab("previewResetChat", session, tab, json!({"endSeq":end_seq,"boundary":boundary}))
+    }
+
+    pub fn reset_chat(
+        &self,
+        session: &str,
+        tab: &str,
+        end_seq: Option<u64>,
+        reset_files: bool,
+        confirm: Option<&str>,
+        boundary: Option<crate::checkpoints::ResetBoundary>,
+    ) -> Result<Option<String>> {
+        self.tab("resetChat", session, tab, json!({"endSeq":end_seq,"resetFiles":reset_files,"confirm":confirm,"boundary":boundary}))
     }
 
     pub fn stop(&self, session: &str, tab: &str) -> Result<()> {

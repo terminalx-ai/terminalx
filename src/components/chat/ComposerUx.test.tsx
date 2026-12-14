@@ -23,7 +23,7 @@ vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { childr
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: ({ disabled }: { disabled?: boolean }) => <button aria-label="Dictate" disabled={disabled} />,
-  useDictationInto: () => ({ dictating: false, available: true, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, available: true, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/hotkeys", () => ({
@@ -894,9 +894,12 @@ describe("hidden composer tools within reach", () => {
     expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
   });
 
-  it("has no AI Editor button without a backend", () => {
+  it("keeps the AI Editor button visible but disabled without a backend at wide widths", () => {
     render(<ToolsComposer aiEditor={null} />);
-    expect(screen.queryByTestId("ai-editor")).toBeNull();
+    const button = screen.getByTestId("ai-editor");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(screen.queryByTestId("ai-editor-panel")).toBeNull();
   });
 
   it("toggles Autocorrect from the + menu", async () => {

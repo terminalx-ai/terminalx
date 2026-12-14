@@ -1,6 +1,7 @@
 import type { Token } from "marked";
 import { callTarget, compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
 import { markdownBlocks, textChunks } from "./markdown-blocks";
+import { extractTurnFocus, extractTurnSteps, type RunningStepItem } from "./turn-steps";
 
 /**
  * Where a message of the reader's is, said under it (design 22.03): `delivered`
@@ -18,6 +19,8 @@ export type TurnRow = { key: string; startsTurn: boolean; ts?: string } & (
   | { kind: "work"; item: WorkItem }
   /** Consecutive tool calls, folded into one line ("Ran 2 commands") that opens to show each. */
   | { kind: "calls"; calls: ToolCall[] }
+  /** Desktop-parity expandable work fold ("Working for 2s >" / "Worked for 13s >") with nested step details. */
+  | { kind: "activity_fold"; turn: Turn; items: WorkItem[]; steps: RunningStepItem[] | null; focus: string | null }
 );
 
 /** What became of a message of the reader's on its way to the agent, in a line (#722). */
@@ -49,17 +52,25 @@ export function folds(call: ToolCall): boolean {
   return !call.result?.safetyCheck && !call.result?.images?.length;
 }
 
-const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell"]);
+const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell", "run_command", "run_shell_command", "execute", "commandExecution", "terminal"]);
+function stripToolPrefix(name: string): string {
+  const trimmed = name.trim();
+  const dunder = trimmed.lastIndexOf("__");
+  const afterDunder = dunder >= 0 ? trimmed.slice(dunder + 2) : trimmed;
+  const colon = afterDunder.lastIndexOf(":");
+  return colon >= 0 ? afterDunder.slice(colon + 1) : afterDunder;
+}
 type CallKind = "command" | "read" | "edit" | "search" | "web" | "agent" | "plan" | "question" | "tool";
 function callKind(call: ToolCall): CallKind {
-  if (call.toolType === "shell" || SHELL_NAMES.has(call.name)) return "command";
-  if (call.toolType === "file_read") return "read";
-  if (call.toolType === "file_edit" || call.toolType === "file_write") return "edit";
-  if (call.toolType === "search") return "search";
-  if (call.toolType === "web") return "web";
-  if (call.toolType === "subagent_spawn") return "agent";
-  if (call.toolType === "plan") return "plan";
-  if (call.toolType === "question") return "question";
+  const base = stripToolPrefix(call.name);
+  if (call.toolType === "shell" || SHELL_NAMES.has(base)) return "command";
+  if (call.toolType === "file_read" || base === "Read" || base === "read" || base === "read_file" || base === "view_file") return "read";
+  if (call.toolType === "file_edit" || call.toolType === "file_write" || base === "Edit" || base === "Write" || base === "edit" || base === "edit_file" || base === "write_file" || base === "apply_patch") return "edit";
+  if (call.toolType === "search" || base === "Grep" || base === "search" || base === "grep_search") return "search";
+  if (call.toolType === "web" || base === "WebFetch" || base === "WebSearch" || base === "fetch" || base === "search_web") return "web";
+  if (call.toolType === "subagent_spawn" || base === "Agent" || base === "Task" || base === "invoke_subagent") return "agent";
+  if (call.toolType === "plan" || base === "TodoWrite" || base === "update_steps" || base === "update_plan") return "plan";
+  if (call.toolType === "question" || base === "AskUserQuestion" || base === "ask_question") return "question";
   return "tool";
 }
 
@@ -104,24 +115,26 @@ const inputOf = (call: ToolCall): Record<string, unknown> => call.input && typeo
  * when the call names nothing.
  */
 export function callCommand(call: ToolCall): string | undefined {
-  const command = inputOf(call).command;
+  const input = inputOf(call);
+  const command = input.command ?? input.CommandLine;
   if (Array.isArray(command) && command.every((part) => typeof part === "string") && command.length) {
     // `["bash", "-lc", "<line>"]` is how Codex runs a shell line: the line is the command.
     const shellLine = command.length === 3 && /(^|\/)(ba|z)?sh$/.test(command[0]) && /^-l?c$/.test(command[1]);
     return shellLine ? command[2] : command.join(" ");
   }
+  if (typeof command === "string" && command.trim()) return command;
   return callTarget(call);
 }
 
 /**
  * The agent's plain words for a call: what it said the command does (Claude's
- * `description`) or why it ran it (Codex's `justification`), else the call's
- * title when that says more than the command does, else what kind of call it
- * was ("Ran a command").
+ * `description`, Antigravity's `toolSummary`) or why it ran it (Codex's
+ * `justification`), else the call's title when that says more than the command
+ * does, else what kind of call it was ("Ran a command").
  */
 export function callDescription(call: ToolCall): string {
   const input = inputOf(call);
-  for (const name of ["description", "justification"]) {
+  for (const name of ["toolSummary", "description", "justification", "summary", "title"]) {
     const value = input[name];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
@@ -142,12 +155,26 @@ export function commandFirstLine(command: string): { line: string; cut: boolean 
 const runCalls = (item: WorkItem): ToolCall[] | null => item.kind === "tool" ? [item.call] : item.kind === "tool_group" ? item.calls : null;
 
 const turnRowsCache = new WeakMap<Turn, TurnRow[]>();
+const richTurnRowsCache = new WeakMap<Turn, TurnRow[]>();
 
 // A turn is a grouping for transcript semantics, not a virtualization unit.
 // Give the list individual message blocks with stable keys during streaming,
 // tool completion, reconnects, and insertion of earlier turns.
 export function turnRows(turn: Turn): TurnRow[] {
-  const cached = turnRowsCache.get(turn);
+  return buildTurnRows(turn, false);
+}
+
+/**
+ * Desktop-parity transcript rows for a turn: groups tool calls, reasoning,
+ * subagents, and step checklists into a single expandable `activity_fold` row.
+ */
+export function richTurnRows(turn: Turn): TurnRow[] {
+  return buildTurnRows(turn, true);
+}
+
+function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
+  const cache = richFold ? richTurnRowsCache : turnRowsCache;
+  const cached = cache.get(turn);
   if (cached) return cached;
   const rows: TurnRow[] = [];
   const addMarkdown = (key: string, text: string, ts?: string) => {
@@ -164,6 +191,91 @@ export function turnRows(turn: Turn): TurnRow[] {
     const delivery = messageDelivery(message, waiting);
     if (delivery) last.delivery = delivery;
   };
+
+  if (richFold) {
+    const turnSteps = extractTurnSteps(turn.work);
+    const turnFocus = extractTurnFocus(turn.work);
+    const isSuppressedCall = (call: ToolCall, itemKey: string) =>
+      Boolean(
+        turnSteps?.allKeys.has(itemKey) ||
+        turnSteps?.allKeys.has(call.callId) ||
+        turnFocus?.allKeys.has(itemKey) ||
+        turnFocus?.allKeys.has(call.callId),
+      );
+    const activityItems: WorkItem[] = [];
+    const heldSafetyCalls: ToolCall[] = [];
+    const otherWork: WorkItem[] = [];
+    const hasToolOrSteps =
+      turnSteps !== null ||
+      turnFocus !== null ||
+      turn.work.some((item) => item.kind === "tool" || item.kind === "tool_group" || item.kind === "subagent");
+    for (const item of turn.work) {
+      if (item.kind === "compaction" && compactionStatus(item) === null) continue;
+      if (item.kind === "tool") {
+        if (isSuppressedCall(item.call, item.key)) continue;
+        if (!folds(item.call)) {
+          heldSafetyCalls.push(item.call);
+          continue;
+        }
+        activityItems.push(item);
+        continue;
+      }
+      if (item.kind === "tool_group") {
+        const visibleCalls: ToolCall[] = [];
+        for (const call of item.calls) {
+          if (isSuppressedCall(call, `${item.key}:${call.callId}`)) continue;
+          if (!folds(call)) {
+            heldSafetyCalls.push(call);
+            continue;
+          }
+          visibleCalls.push(call);
+        }
+        if (visibleCalls.length > 0) {
+          activityItems.push({ ...item, calls: visibleCalls });
+        }
+        continue;
+      }
+      if (item.kind === "subagent" || (item.kind === "reasoning" && hasToolOrSteps)) {
+        activityItems.push(item);
+        continue;
+      }
+      otherWork.push(item);
+    }
+
+    if (turn.prompt) addMessage(`prompt:${turn.prompt.seq}`, turn.prompt, false);
+
+    const hasFold =
+      activityItems.length > 0 ||
+      turnSteps !== null ||
+      turnFocus !== null;
+    if (hasFold) {
+      rows.push({
+        key: `fold:${turn.key}`,
+        kind: "activity_fold",
+        turn,
+        items: activityItems,
+        steps: turnSteps?.items ?? null,
+        focus: turnFocus?.focus || null,
+        startsTurn: false,
+      });
+    }
+    for (const call of heldSafetyCalls) {
+      rows.push({ key: `calls:${call.callId}`, kind: "calls", calls: [call], startsTurn: false });
+    }
+    for (const item of otherWork) {
+      if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
+      else if (item.kind === "message") addMessage(item.key, item, false);
+      else if (item.kind === "queued") addMessage(item.key, item, true);
+      else if ("text" in item) {
+        for (const [index, text] of textChunks(item.text).entries()) rows.push({ key: `${item.key}:${index}`, kind: "work", item: { ...item, text }, startsTurn: false });
+      } else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
+    }
+    if (turn.finalText) addMarkdown(`final:${turn.key}`, turn.finalText);
+    if (rows.length) rows[0].startsTurn = true;
+    cache.set(turn, rows);
+    return rows;
+  }
+
   /** The run of calls being folded, until something that is not a call ends it. */
   let run: Extract<TurnRow, { kind: "calls" }> | null = null;
   if (turn.prompt) addMessage(`prompt:${turn.prompt.seq}`, turn.prompt, false);
@@ -196,6 +308,6 @@ export function turnRows(turn: Turn): TurnRow[] {
   }
   if (turn.finalText) addMarkdown(`final:${turn.key}`, turn.finalText);
   if (rows.length) rows[0].startsTurn = true;
-  turnRowsCache.set(turn, rows);
+  cache.set(turn, rows);
   return rows;
 }

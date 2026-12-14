@@ -15,7 +15,8 @@
 //!   but also the developer prompts, the environment context, the encrypted
 //!   reasoning blobs and the `exec` wrapper Codex builds around every shell
 //!   command. Drawing it would show the reader the harness rather than the
-//!   conversation, so it is skipped whole.
+//!   conversation. Only the structured update_plan call is read from it,
+//!   since the terminal has no app-server plan notification.
 //!
 //! `session_meta` and `world_state` are configuration snapshots and carry
 //! nothing the transcript view draws. Two more are not drawn either, but say
@@ -135,6 +136,16 @@ pub fn decode_marked(line: &str, skip: &std::collections::HashSet<String>, out: 
 pub fn decode_value(v: &Value, _skip: &std::collections::HashSet<String>, out: &mut Vec<Payload>) -> Option<TurnMark> {
     match v["type"].as_str() {
         Some("event_msg") => {}
+        Some("response_item") => {
+            let call = &v["payload"];
+            if call["type"] == "function_call" && call["name"] == "update_plan" {
+                let id = call["call_id"].as_str()?;
+                let input = serde_json::from_str::<Value>(call["arguments"].as_str()?).ok()?;
+                let events = super::plan::snapshot(&input, format!("codex-plan-{id}"))?;
+                out.extend(events.iter().flat_map(crate::structured_chat::structured_event_to_payloads));
+            }
+            return None;
+        }
         Some("turn_context") => {
             let context = &v["payload"];
             report_settings(context["model"].as_str(), context["effort"].as_str(), out);
@@ -394,6 +405,21 @@ fn file_edits(changes: &Value) -> Vec<FileEdit> {
 mod tests {
     use super::*;
     use crate::harness::tui::{Streamer, Tail};
+
+    #[test]
+    fn codex_plan_only_reads_named_plan_calls_from_the_response_tape() {
+        let mut out = Vec::new();
+        for name in ["exec", "update_plan"] {
+            let frame = serde_json::json!({"type":"response_item","payload":{
+                "type":"function_call","name":name,"call_id":"call-1",
+                "arguments":r#"{"plan":[{"step":"Check","status":"in_progress"}]}"#
+            }});
+            decode_value(&frame, &none(), &mut out);
+        }
+        assert!(matches!(out.as_slice(), [
+            Payload::ToolCallStarted { name, input, .. }, Payload::ToolCallCompleted { .. }
+        ] if name == "update_plan" && input["plan"][0]["step"] == "Check"));
+    }
 
     fn none() -> std::collections::HashSet<String> {
         std::collections::HashSet::new()

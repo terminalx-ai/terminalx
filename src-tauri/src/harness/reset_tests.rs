@@ -89,3 +89,23 @@ fn unknown_nested_codex_semantics_are_not_silently_copied() {
         assert!(duplicate("codex", &format!("{CODEX}\n{record}\n"), CODEX_ID, NEW, Some(&codex_anchor())).unwrap_err().to_string().contains("Unknown Codex"));
     }
 }
+
+#[test]
+fn tolerant_reset_duplication_handles_unknown_records_and_next_user_boundary() {
+    // Unknown future record types do not fail tolerant reset duplication.
+    let claude_future = format!("{CLAUDE}\n{{\"type\":\"future_record\",\"sessionId\":\"{CLAUDE_ID}\"}}\n");
+    let ra_claude = ResetAnchor { assistant: Some(claude_anchor()), next_user_text: None };
+    let out = duplicate_for_reset("claude", &claude_future, CLAUDE_ID, NEW, Some(&ra_claude)).unwrap();
+    assert!(out.contains("pong") && !out.contains("second") && !out.contains("future_record"));
+
+    let codex_future = format!("{CODEX}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"future_event\"}}}}\n");
+    let ra_codex = ResetAnchor { assistant: Some(codex_anchor()), next_user_text: None };
+    let out = duplicate_for_reset("codex", &codex_future, CODEX_ID, NEW, Some(&ra_codex)).unwrap();
+    assert!(out.contains(NEW) && !out.contains("future_event"));
+
+    // Tool-only or aborted turn without an assistant anchor still cuts cleanly
+    // right before the first dropped user prompt.
+    let ra_next = ResetAnchor { assistant: None, next_user_text: Some("Reply with exactly: second") };
+    let cut_claude = duplicate_for_reset("claude", CLAUDE, CLAUDE_ID, NEW, Some(&ra_next)).unwrap();
+    assert!(cut_claude.contains("pong") && !cut_claude.contains("Reply with exactly: second"));
+}

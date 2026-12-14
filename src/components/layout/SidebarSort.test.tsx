@@ -74,8 +74,12 @@ describe("sidebar keyboard drag with the real dnd-kit sensors", () => {
   });
 });
 
+const makeTab = (id: string, status: "waiting" | "idle") => ({
+  id: `${id}-tab`, harness: "claude", model: "", permissionMode: "auto", created: "", modified: "", status,
+});
+
 const sessions: SessionEntry[] = items.map(({ id }, index) => ({
-  id, title: id, tabs: [], activeTab: "", manualStatus: index < 2 ? "backlog" : "done",
+  id, title: id, tabs: [makeTab(id, index < 2 ? "waiting" : "idle")], activeTab: `${id}-tab`,
   projectPath: "/a", cwd: "/a", created: "2026-01-01", modified: "2026-01-01",
   archived: false, pinned: false, worktreeRemoved: false,
 }));
@@ -90,11 +94,11 @@ it("steps only within the current status and saves only that group's rows", asyn
   await new Promise((resolve) => setTimeout(resolve, 0));
   await key(document, "ArrowDown");
   await waitFor(() => expect(announcement()).toContain("Moved Alpha. Position 2 of 2."));
-  await key(document, "ArrowDown"); // Charlie is next on screen, in Done: cannot cross.
+  await key(document, "ArrowDown"); // Charlie is next on screen, in Idle: cannot cross.
   await key(document, "Space");
   expect(mocks.save).toHaveBeenCalledExactlyOnceWith({ sessions: ["Bravo", "Alpha"] });
   expect(announcement()).toContain("Dropped Alpha. Position 2 of 2.");
-  expect(screen.getByRole("button", { name: "Done 1" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Idle 1" })).toBeTruthy();
 });
 
 it("cancels a stale drop when a remote status change moves its target to another group", async () => {
@@ -106,9 +110,9 @@ it("cancels a stale drop when a remote status change moves its target to another
   await new Promise((resolve) => setTimeout(resolve, 0));
   await key(document, "ArrowDown");
   await waitFor(() => expect(announcement()).toContain("Moved Alpha. Position 2 of 2."));
-  view.rerender(grouped(sessions.map((row) => row.id === "Bravo" ? { ...row, manualStatus: "done" } : row)));
-  expect(screen.getByRole("button", { name: "Backlog 1" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Done 2" })).toBeTruthy();
+  view.rerender(grouped(sessions.map((row) => row.id === "Bravo" ? { ...row, tabs: [makeTab("Bravo", "idle")] } : row)));
+  expect(screen.getByRole("button", { name: "Needs attention 1" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Idle 2" })).toBeTruthy();
   await key(document, "Space");
   expect(mocks.save).not.toHaveBeenCalled();
 });
@@ -116,16 +120,16 @@ it("cancels a stale drop when a remote status change moves its target to another
 it("keeps status collapse independent across sections while counts react to a status change", () => {
   const content = (rows: SessionEntry[]) => <ul>
     <SortableStatusGroups sessions={rows} scope="local-section:release">{({ id }) => <Row key={id} id={id} />}</SortableStatusGroups>
-    <SortableStatusGroups sessions={[{ ...sessions[2], id: "other", title: "Other", manualStatus: "backlog" }]} scope="local">{({ id }) => <Row key={id} id={id} />}</SortableStatusGroups>
+    <SortableStatusGroups sessions={[{ ...sessions[2], id: "other", title: "Other", tabs: [makeTab("other", "waiting")] }]} scope="local">{({ id }) => <Row key={id} id={id} />}</SortableStatusGroups>
   </ul>;
   const view = render(content(sessions));
-  fireEvent.click(screen.getByRole("button", { name: "Backlog 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Needs attention 2" }));
   expect(screen.queryByRole("button", { name: "Reorder Alpha" })).toBeNull();
   expect(screen.getByRole("button", { name: "Reorder Charlie" })).toBeTruthy();
-  view.rerender(content(sessions.map((row) => row.id === "Alpha" ? { ...row, manualStatus: "done" } : row)));
-  const backlog = screen.getAllByRole("button", { name: "Backlog 1" });
-  expect(backlog.map((button) => button.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
-  expect(screen.getByRole("button", { name: "Done 2" })).toBeTruthy();
+  view.rerender(content(sessions.map((row) => row.id === "Alpha" ? { ...row, tabs: [makeTab("Alpha", "idle")] } : row)));
+  const needs = screen.getAllByRole("button", { name: "Needs attention 1" });
+  expect(needs.map((button) => button.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
+  expect(screen.getByRole("button", { name: "Idle 2" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Reorder Alpha" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Reorder Bravo" })).toBeNull();
 });
