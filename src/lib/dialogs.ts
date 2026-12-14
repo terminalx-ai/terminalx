@@ -26,7 +26,7 @@ export interface WorkspaceRemoveRequest {
 }
 
 interface State {
-  agentHandoff: { session: SessionEntry; source: TabEntry; harness: string; reviewPrompt?: string; retry?: boolean; attachments?: PromptAttachments; picked?: HandoffPick } | null;
+  agentHandoff: { session: SessionEntry; source: TabEntry; harness: string; reviewPrompt?: string; retry?: boolean; attachments?: PromptAttachments; model?: string; effort?: string | null } | null;
   workspaceRestore: string | null;
   workspaceRemove: WorkspaceRemoveRequest | null;
   bypass: { harness: string; confirm: () => void } | null;
@@ -69,16 +69,10 @@ export function useDialogs(): State {
   );
 }
 
-/** A model and effort picked in the source tab's picker, preselected in the handoff (P6). */
-export interface HandoffPick {
-  model: string;
-  effort: string | null;
-}
-
 /** Pin the source while creating/selecting the destination; repeated clicks open one flow. */
 /** `retry`: `reviewPrompt` is a failed turn's own prompt, sent again as it was in a new tab (PRO-378), not a review. */
-export function openAgentHandoff(session: SessionEntry, source: TabEntry, harness: string, reviewPrompt?: string, retry?: boolean, attachments?: PromptAttachments, picked?: HandoffPick) {
-  if (!state.agentHandoff) set({ agentHandoff: { session, source, harness, reviewPrompt, retry, attachments, picked } });
+export function openAgentHandoff(session: SessionEntry, source: TabEntry, harness: string, reviewPrompt?: string, retry?: boolean, attachments?: PromptAttachments, target?: { model?: string; effort?: string | null }) {
+  if (!state.agentHandoff) set({ agentHandoff: { session, source, harness, reviewPrompt, retry, attachments, ...(target?.model ? { model: target.model } : {}), ...(target?.effort !== undefined ? { effort: target.effort } : {}) } });
 }
 
 export function closeAgentHandoff() {

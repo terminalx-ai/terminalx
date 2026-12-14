@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getPrefs, setPrefs } from "@/lib/prefs";
+import { setPrefs } from "@/lib/prefs";
 
 vi.mock("@/icons", () => new Proxy({}, {
   has: () => true,
@@ -15,7 +15,11 @@ const { addTab, send, openSettingRow } = vi.hoisted(() => ({
 
 vi.mock("@/lib/sessions", () => ({ addTab }));
 vi.mock("@/lib/api", () => ({ agent: { send } }));
-vi.mock("@/lib/models", async (original) => ({ ...(await original<typeof import("@/lib/models")>()), useModels: () => [] }));
+vi.mock("@/lib/models", () => ({
+  useModels: () => [],
+  prettyModelId: (id: string) => id,
+  EFFORT_LABEL: { low: "Low", medium: "Medium", high: "High" },
+}));
 vi.mock("@/lib/settingsLinks", () => ({ openSettingRow }));
 
 const { ReviewMenu } = await import("./ReviewMenu");
@@ -66,48 +70,5 @@ describe("ReviewMenu (PRO-242)", () => {
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByTestId("review-menu-preferences"));
     expect(openSettingRow).toHaveBeenCalledWith("defaultModels.reviewModel");
-  });
-  /** Opens the submenu a menu item leads to, from the keyboard. */
-  const openSub = async (testId: string) => {
-    const trigger = await screen.findByTestId(testId);
-    fireEvent.keyDown(trigger, { key: "ArrowRight" });
-    return waitFor(() => {
-      const menu = document.querySelector<HTMLElement>(`[role="menu"][aria-labelledby="${trigger.id}"]`);
-      if (!menu) throw new Error(`${testId} did not open`);
-      return menu;
-    });
-  };
-  const openMenu = () => {
-    const trigger = screen.getByTestId("changes-review-menu");
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-    fireEvent.click(trigger);
-  };
-
-  it("chooses the review model in the shared picker: agent, model and effort, and back to the default (P8)", async () => {
-    render(<ReviewMenu sessionId="sess-1" context={context} />);
-    openMenu();
-    expect((await screen.findByTestId("review-menu-model")).textContent).toContain("Same as default");
-    await openSub("review-menu-model");
-    const models = await openSub("review-model-model");
-    expect(within(models).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Same as default", "Opus", "Sonnet", "Haiku"]);
-    // A model starts on its own default effort, as before.
-    fireEvent.click(within(models).getByRole("menuitemradio", { name: "Sonnet" }));
-    expect(getPrefs().reviewModel).toEqual({ agent: "claude", model: "sonnet", effort: "medium" });
-    openMenu();
-    expect((await screen.findByTestId("review-menu-model")).textContent).toContain("Claude Code · Sonnet");
-    await openSub("review-menu-model");
-    // Another agent starts on its own first model.
-    fireEvent.click(within(await openSub("review-model-agent")).getByTestId("review-model-agent-codex"));
-    expect(getPrefs().reviewModel).toEqual({ agent: "codex", model: "gpt-5.6-sol", effort: "high" });
-    openMenu();
-    await openSub("review-menu-model");
-    fireEvent.click(within(await openSub("review-model-effort")).getByRole("menuitemradio", { name: "Low" }));
-    expect(getPrefs().reviewModel).toEqual({ agent: "codex", model: "gpt-5.6-sol", effort: "low" });
-    // No Fast is stored for a review, so the picker offers none.
-    openMenu();
-    await openSub("review-menu-model");
-    expect(screen.queryByText("Fast")).toBeNull();
-    fireEvent.click(within(await openSub("review-model-model")).getByRole("menuitemradio", { name: "Same as default" }));
-    expect(getPrefs().reviewModel).toBeNull();
   });
 });

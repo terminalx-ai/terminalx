@@ -478,15 +478,28 @@ describe("Website links", () => {
   });
 });
 
-describe("Writing (#525, P9)", () => {
-  it("groups spell check, the AI Editor, its model and English variant under Writing in General", () => {
+describe("Writing group (#525 / P9)", () => {
+  it("groups Spell check while typing, AI Editor, AI Editor model and English variant in General after Fold tool calls", () => {
+    setPrefs({ autocorrect: false, aiEditor: true, aiEditorModel: "claude:haiku", englishVariant: "system" });
     render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
-    const writing = screen.getByRole("region", { name: "Writing" });
-    const labels = ["Spell check while typing", "AI Editor", "AI Editor model", "English variant"];
-    for (const label of labels) expect(within(writing).getByText(label, { selector: "*:not([role=switch])" })).toBeTruthy();
-    expect(screen.queryByText("Autocorrect")).toBeNull();
-    expect(within(writing).getByText(/smart quotes and dashes/)).toBeTruthy();
-    expect(within(writing).getByText(/any tab with your Claude Code sign-in/)).toBeTruthy();
+    expect(screen.getByText("Writing")).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Spell check while typing" });
+    expect(screen.getByText("Fold tool calls").compareDocumentPosition(screen.getByText("Spell check while typing")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(getPrefs().autocorrect).toBe(true);
+    expect(JSON.parse(localStorage.getItem("raccoon.prefs")!).autocorrect).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(getPrefs().autocorrect).toBe(false);
+
+    // AI Editor model & English variant live in the same Writing group
+    expect(screen.getByRole("combobox", { name: "AI Editor model" })).toBeTruthy();
+    const variants = within(screen.getByRole("radiogroup", { name: "English variant" })).getAllByRole("radio");
+    expect(variants.map((v) => v.textContent)).toEqual([expect.stringMatching(/^System \((US|UK)\)$/), "US", "UK"]);
+    fireEvent.click(variants[2]);
+    expect(getPrefs().englishVariant).toBe("en-GB");
+    setPrefs({ englishVariant: "system" });
   });
 
   it("uses the same writing labels on the Conversations page", () => {
@@ -495,33 +508,6 @@ describe("Writing (#525, P9)", () => {
     expect(within(tab).getByRole("switch", { name: "Spell check while typing" })).toBeTruthy();
     expect(within(tab).queryByText("Autocorrect")).toBeNull();
     expect(within(tab).queryByText(/code editor views/)).toBeNull();
-  });
-
-  it("spell check is a switch, off until turned on, and saves the choice", () => {
-    setPrefs({ autocorrect: false });
-    render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
-    const toggle = screen.getByRole("switch", { name: "Spell check while typing" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(toggle);
-    expect(getPrefs().autocorrect).toBe(true);
-    expect(JSON.parse(localStorage.getItem("raccoon.prefs")!).autocorrect).toBe(true);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(toggle);
-    expect(getPrefs().autocorrect).toBe(false);
-  });
-
-  it("chooses the AI Editor model (Claude Haiku by default) and the English variant (system by default)", () => {
-    setPrefs({ aiEditorModel: "haiku", englishVariant: "system" });
-    render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
-    const model = screen.getByRole("combobox", { name: "AI Editor model" });
-    expect((model as HTMLSelectElement).value).toBe("haiku");
-    expect(within(model).getByRole("option", { name: "Claude Haiku" })).toBeTruthy();
-    fireEvent.change(model, { target: { value: "sonnet" } });
-    expect(getPrefs().aiEditorModel).toBe("sonnet");
-    const variant = screen.getByRole("radiogroup", { name: "English variant" });
-    expect(within(variant).getByRole("radio", { name: /System/ }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(within(variant).getByRole("radio", { name: "UK" }));
-    expect(getPrefs().englishVariant).toBe("uk");
   });
 });
 

@@ -1086,6 +1086,8 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
             text: text.clone(),
             handoff: None,
         }],
+        // The session publishes a single snapshot after reconciling tool and task IDs.
+        StructuredEvent::BackgroundTask { .. } => Vec::new(),
         StructuredEvent::SubagentUpdate {
             child_id,
             label,

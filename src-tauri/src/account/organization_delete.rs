@@ -1,5 +1,5 @@
-//! Owner deletion contract v1: explicit membership target, never select it to delete it.
-//! Tokens stay native. Server ownership, resource and personal-org checks are authoritative.
+//! Organization deletion contract v1: explicit membership target, never select it to delete it.
+//! Tokens stay native. Server role, resource and personal-org checks are authoritative.
 use std::io::Read;
 use super::*;
 
@@ -16,11 +16,15 @@ impl DeleteError {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Deleted { organization_id: String, deleted: bool }
+struct Deleted { organization_id: String, deleted: bool, #[serde(default)] pending: bool }
 
-fn decode_success(bytes: &[u8], target: &str) -> Result<(), DeleteError> {
+fn decode_success(bytes: &[u8], target: &str, status: u16) -> Result<(), DeleteError> {
     let body: Deleted = serde_json::from_slice(bytes).map_err(|_| DeleteError::local("organization_delete_outcome_unknown"))?;
-    if !body.deleted || body.organization_id != target {
+    if status == 202 && body.pending && !body.deleted && body.organization_id == target {
+        // Keep local membership until a refresh confirms the worker has finished.
+        return Err(DeleteError::local("organization_delete_pending"));
+    }
+    if status != 200 || !body.deleted || body.pending || body.organization_id != target {
         return Err(DeleteError::local("organization_delete_outcome_unknown"));
     }
     Ok(())
@@ -64,10 +68,12 @@ fn send(context: &AccountContext, target: &str, name: &str) -> Result<(), Delete
     let url = delete_url(&api_base_url(), target)?;
     let response = crate::data_privacy::http_agent().timeout(REQUEST_TIMEOUT).redirects(0).build()
         .post(url.as_str()).set("authorization", &format!("Bearer {}", context.access_token))
-        .send_json(json!({ "confirmationName": name }));
+        .send_json(json!({ "confirmationName": name, "deleteCloudResources": true }));
     match response {
-        Ok(response) if response.status() == 200 => decode_success(&read_body(response)?, target),
-        Ok(_) => Err(DeleteError::local("organization_delete_outcome_unknown")),
+        Ok(response) => {
+            let status = response.status();
+            decode_success(&read_body(response)?, target, status)
+        }
         Err(ureq::Error::Status(status, response)) => Err(decode_error(status, &read_body(response)?)),
         Err(ureq::Error::Transport(_)) => Err(DeleteError::local("organization_delete_outcome_unknown")),
     }
@@ -125,7 +131,7 @@ impl AccountManager {
             let inner = self.inner.lock().unwrap();
             let org = inner.session.as_ref().and_then(|s| s.organizations.iter().find(|o| o.org_id == target))
                 .ok_or_else(|| DeleteError::local("organization_not_found"))?;
-            if org.role != "owner" { return Err(DeleteError::local("organization_owner_required")); }
+            if !matches!(org.role.as_str(), "owner" | "admin") { return Err(DeleteError::local("organization_owner_required")); }
             if org.is_personal { return Err(DeleteError::local("organization_personal_protected")); }
             if name.is_empty() || org.name != name { return Err(DeleteError::local("organization_confirmation_invalid")); }
         }
@@ -176,10 +182,22 @@ mod tests {
     }
     #[test]
     fn success_requires_matching_committed_target() {
-        assert!(decode_success(br#"{"organizationId":"a","deleted":true}"#, "a").is_ok());
+        assert!(decode_success(br#"{"organizationId":"a","deleted":true}"#, "a", 200).is_ok());
         for body in [br#"{}"#.as_slice(), br#"{"organizationId":"b","deleted":true}"#, br#"{"organizationId":"a","deleted":false}"#] {
-            assert_eq!(decode_success(body, "a").unwrap_err().code, "organization_delete_outcome_unknown");
+            assert_eq!(decode_success(body, "a", 200).unwrap_err().code, "organization_delete_outcome_unknown");
         }
+    }
+    #[test]
+    fn admin_can_queue_cleanup_without_dropping_membership() {
+        let manager = manager();
+        let context = context(&manager);
+        manager.inner.lock().unwrap().session.as_mut().unwrap().organizations[1].role = "admin".into();
+        let body = br#"{"organizationId":"org-b","deleted":false,"pending":true}"#;
+        let result = manager.delete_organization_with(&context, "org-b", "Test organization", |_, target, _| decode_success(body, target, 202));
+        assert_eq!(result.unwrap_err().code, "organization_delete_pending");
+        assert_eq!(manager.inner.lock().unwrap().session.as_ref().unwrap().organizations.len(), 2);
+        assert_eq!(decode_success(body, "org-a", 202).unwrap_err().code, "organization_delete_outcome_unknown");
+        assert_eq!(decode_success(body, "org-b", 200).unwrap_err().code, "organization_delete_outcome_unknown");
     }
     #[test]
     fn errors_allowlist_blockers_and_ignore_external_cleanup_urls() {
@@ -227,7 +245,7 @@ mod tests {
         assert_eq!(manager.delete_organization_with(&context, "org-b", "wrong", |_, _, _| panic!("must not send")).unwrap_err().code, "organization_confirmation_invalid");
         assert!(manager.delete_organization_with(&context, "org-b", "Test organization", |_, _, _| Err(DeleteError::local("organization_delete_blocked"))).is_err());
         assert_eq!(manager.inner.lock().unwrap().session.as_ref().unwrap().organizations.len(), 2);
-        for (role, personal, expected) in [("admin", false, "organization_owner_required"), ("owner", true, "organization_personal_protected")] {
+        for (role, personal, expected) in [("member", false, "organization_owner_required"), ("owner", true, "organization_personal_protected")] {
             { let mut inner = manager.inner.lock().unwrap(); let org = &mut inner.session.as_mut().unwrap().organizations[1]; org.role = role.into(); org.is_personal = personal; }
             assert_eq!(manager.delete_organization_with(&context, "org-b", "Test organization", |_, _, _| panic!("must not send")).unwrap_err().code, expected);
         }

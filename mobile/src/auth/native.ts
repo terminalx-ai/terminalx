@@ -69,7 +69,7 @@ async function clearSession(): Promise<void> {
 export type StoredRefreshOutcome =
   | { status: "fresh" | "refreshed"; session: CloudSession }
   | { status: "rejected" }
-  | { status: "unavailable"; session: CloudSession; reason: string };
+  | { status: "unavailable"; session: CloudSession | null; reason: string };
 
 /**
  * How a finished sign-in ends: signed in, or held at the private beta until an
@@ -190,12 +190,28 @@ export async function redeemHeldAccessCode(hold: AccessHold, code: string): Prom
   return outcome;
 }
 
+type StoredSessionRead =
+  | { status: "ok"; session: CloudSession | null }
+  | { status: "unavailable"; reason: string };
+
+async function readStoredSessionResult(): Promise<StoredSessionRead> {
+  if (cachedSession && isFreshSession(cachedSession)) return { status: "ok", session: cachedSession };
+  try {
+    const value = await SecureStore.getItemAsync(SESSION_KEY, OPTIONS);
+    const parsed = value ? parseStoredSession(value) : null;
+    cachedSession = parsed && isFreshSession(parsed) ? parsed : null;
+    return { status: "ok", session: parsed };
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: error instanceof Error && error.message ? error.message : "session_store_unavailable",
+    };
+  }
+}
+
 export async function readSession(): Promise<CloudSession | null> {
-  if (cachedSession && isFreshSession(cachedSession)) return cachedSession;
-  const value = await SecureStore.getItemAsync(SESSION_KEY, OPTIONS).catch(() => null);
-  const parsed = value ? parseStoredSession(value) : null;
-  cachedSession = parsed && isFreshSession(parsed) ? parsed : null;
-  return parsed;
+  const result = await readStoredSessionResult();
+  return result.status === "ok" ? result.session : null;
 }
 
 /**
@@ -209,7 +225,12 @@ export function refreshStoredSession(): Promise<StoredRefreshOutcome> {
     return Promise.resolve({ status: "fresh", session: cachedSession });
   }
   const started = generation;
-  const run = readSession().then(async (session): Promise<StoredRefreshOutcome> => {
+  const run = readStoredSessionResult().then(async (read): Promise<StoredRefreshOutcome> => {
+    // Keychain / Keystore temporarily locked (e.g. iOS background wake): never treat as signed out.
+    if (read.status === "unavailable") {
+      return { status: "unavailable", session: cachedSession, reason: read.reason };
+    }
+    const session = read.session;
     // Nothing stored: signed out, here or by a refusal elsewhere. Nothing is sent.
     if (!session) return { status: "rejected" };
     if (isFreshSession(session)) return { status: "fresh", session };
@@ -223,8 +244,9 @@ async function settleRefresh(session: CloudSession, started: number, outcome: Re
   // Signed in again (or out) while this ran: the stored session is newer than the one refreshed; leave it as it is.
   if (generation !== started) {
     cachedSession = null;
-    const current = await readSession();
-    return current ? { status: "fresh", session: current } : { status: "rejected" };
+    const current = await readStoredSessionResult();
+    if (current.status === "unavailable") return { status: "unavailable", session: null, reason: current.reason };
+    return current.session ? { status: "fresh", session: current.session } : { status: "rejected" };
   }
   if (outcome.status === "refreshed") {
     cachedSession = null;
@@ -232,8 +254,9 @@ async function settleRefresh(session: CloudSession, started: number, outcome: Re
     // A sign-in, sign-out, or forget ran while writing: never cache the superseded session over it.
     if (generation !== started) {
       cachedSession = null;
-      const current = await readSession();
-      return current ? { status: "fresh", session: current } : { status: "rejected" };
+      const current = await readStoredSessionResult();
+      if (current.status === "unavailable") return { status: "unavailable", session: null, reason: current.reason };
+      return current.session ? { status: "fresh", session: current.session } : { status: "rejected" };
     }
     cachedSession = isFreshSession(outcome.session) ? outcome.session : null;
     return outcome;

@@ -3,6 +3,7 @@ import { ArrowUpRight, Crosshair, MapPin, Pencil, Send, Square, Trash2, X } from
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { elementAtPagePoint, elementInfoAtPagePoint } from "@/lib/browser";
+import { drawnArea } from "@/lib/browserInput";
 import {
   addAnnotation,
   clamp01,
@@ -75,6 +76,7 @@ export function BrowserAnnotationOverlay({
   // The Element tool's element under the pointer, outlined on the screenshot.
   const [hoveredElement, setHoveredElement] = useState<PageElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
   // Each lookup on the page takes a number; only the latest one's answer is used, so a slow
@@ -113,13 +115,19 @@ export function BrowserAnnotationOverlay({
   }, []);
 
   const toNormalized = (clientX: number, clientY: number): NormalizedPoint | null => {
-    const el = stageRef.current;
-    if (!el) return null;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    const img = imgRef.current;
+    const imgRect = img?.getBoundingClientRect();
+    const stageRect = stageRef.current?.getBoundingClientRect();
+    const baseRect = imgRect && imgRect.width > 0 && imgRect.height > 0 ? imgRect : stageRect;
+    if (!baseRect || baseRect.width <= 0 || baseRect.height <= 0) return null;
+    const area =
+      pageSize.width > 0 && pageSize.height > 0
+        ? drawnArea(baseRect, pageSize, "center")
+        : baseRect;
+    if (area.width <= 0 || area.height <= 0) return null;
     return {
-      x: clamp01((clientX - rect.left) / rect.width),
-      y: clamp01((clientY - rect.top) / rect.height),
+      x: clamp01((clientX - area.left) / area.width),
+      y: clamp01((clientY - area.top) / area.height),
     };
   };
 
@@ -257,8 +265,8 @@ export function BrowserAnnotationOverlay({
       className="absolute inset-0 z-20 flex flex-col bg-background/95 backdrop-blur-xs"
     >
       {/* Annotation toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-card px-2.5 py-2">
-        <div role="radiogroup" aria-label="Annotation tool" className="flex items-center gap-0.5 rounded-full bg-well p-0.5 shadow-hairline">
+      <div className="flex shrink-0 flex-nowrap items-center gap-1.5 border-b border-hairline bg-card px-2.5 py-2">
+        <div role="radiogroup" aria-label="Annotation tool" className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full bg-well p-0.5 shadow-hairline">
           {TOOLS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -272,11 +280,11 @@ export function BrowserAnnotationOverlay({
               }}
               data-testid={`annotation-tool-${id}`}
               className={cn(
-                "flex h-6 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                "flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[440px]:px-2.5",
                 tool === id ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <Icon aria-hidden className="size-3.5" />
+              <Icon aria-hidden className="size-3.5 shrink-0" />
               <span>{label}</span>
             </button>
           ))}
@@ -284,23 +292,25 @@ export function BrowserAnnotationOverlay({
         {hoveredSelector && (
           <span
             data-testid="annotation-hovered-selector"
-            className="max-w-48 truncate rounded-full bg-veil px-2 py-0.5 font-mono text-2xs text-muted-foreground"
+            className="hidden min-w-0 max-w-48 truncate rounded-full bg-veil px-2 py-0.5 font-mono text-2xs text-muted-foreground @[480px]:inline-block"
             title={hoveredSelector}
           >
             {hoveredSelector}
           </span>
         )}
-        <span className="ml-auto hidden text-2xs text-faint @[460px]:inline">Esc to exit</span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Close annotations"
-          onClick={onExit}
-          data-testid="annotation-close"
-        >
-          <X />
-        </Button>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span className="hidden text-2xs text-faint @[520px]:inline">Esc to exit</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Close annotations"
+            onClick={onExit}
+            data-testid="annotation-close"
+          >
+            <X />
+          </Button>
+        </div>
       </div>
 
       {/* Main workspace: frozen screenshot stage + note list */}
@@ -318,10 +328,11 @@ export function BrowserAnnotationOverlay({
           >
             {frozenSrc ? (
               <img
+                ref={imgRef}
                 src={frozenSrc}
                 alt={`Frozen screenshot of ${pageUrl}`}
                 data-testid="annotation-frozen-image"
-                className="block max-h-[60vh] max-w-full object-contain"
+                className="block max-h-full max-w-full object-contain"
                 draggable={false}
               />
             ) : (
@@ -408,8 +419,8 @@ export function BrowserAnnotationOverlay({
                   });
                 }}
                 style={{
-                  left: `${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%`,
-                  top: `${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%`,
+                  left: `clamp(10px, ${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%, calc(100% - 10px))`,
+                  top: `clamp(10px, ${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%, calc(100% - 10px))`,
                 }}
                 className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-full border border-background bg-destructive font-mono text-2xs font-semibold text-destructive-foreground shadow-sm hover:scale-110"
               >

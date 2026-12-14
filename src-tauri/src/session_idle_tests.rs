@@ -408,6 +408,118 @@ fn reading_a_completed_tab_does_not_change_its_dashboard_order() {
 }
 
 #[test]
+fn unread_bulk_and_single_noops_do_not_load_cold_transcripts() {
+    let rig = Rig::new(json!({}));
+    index::update(|sessions| {
+        let template = sessions[0].tabs[0].clone();
+        sessions[0].tabs = (0..100).map(|i| {
+            let mut tab = template.clone();
+            tab.id = format!("cold-{i}");
+            tab.marked_unread = i % 4 != 0;
+            tab.status = match i % 4 {
+                0 => TabStatus::Idle,
+                1 => TabStatus::Completed,
+                2 => TabStatus::Waiting,
+                _ => TabStatus::InProgress,
+            };
+            tab
+        }).collect();
+        Ok(())
+    }).unwrap();
+    assert!(rig.manager.tabs.lock().unwrap().is_empty());
+    let reads = LOAD_EVENTS_READ_CALLS.with(|count| count.get());
+    let writes = index::TEST_WRITES.with(|count| count.get());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    for event in ["tab_status", "session_updated"] {
+        let heard = events.clone();
+        rig.manager.sink.listen(event, Box::new(move |_| heard.lock().unwrap().push(event)));
+    }
+    // The automatic single-tab read path must also leave cold no-ops cold.
+    rig.manager.mark_read(SESSION, "cold-0").unwrap();
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes);
+    assert!(events.lock().unwrap().is_empty());
+    let targets: Vec<_> = (0..100).map(|i| index::UnreadTab { session_id: SESSION.into(), tab_id: format!("cold-{i}") }).collect();
+    let changed = rig.manager.set_tabs_unread(&targets, false).unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes + 1);
+    for (i, tab) in changed[0].tabs.iter().enumerate() {
+        assert!(!tab.marked_unread);
+        assert_eq!(tab.status, match i % 4 { 2 => TabStatus::Waiting, 3 => TabStatus::InProgress, _ => TabStatus::Idle });
+    }
+    assert_eq!(*events.lock().unwrap(), vec!["session_updated"]);
+    assert!(rig.manager.set_tabs_unread(&targets, false).unwrap().is_empty());
+    rig.manager.mark_read(SESSION, "cold-1").unwrap();
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes + 1);
+    assert_eq!(events.lock().unwrap().len(), 1);
+    // Changed and unchanged single-item reminders use the same cold-safe path.
+    rig.manager.set_tab_unread(SESSION, "cold-2", true).unwrap();
+    rig.manager.set_tab_unread(SESSION, "cold-2", true).unwrap();
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes + 2);
+    assert_eq!(events.lock().unwrap().len(), 2);
+    assert_eq!(LOAD_EVENTS_READ_CALLS.with(|count| count.get()), reads, "no transcript reads for cold unread changes");
+    assert!(rig.manager.tabs.lock().unwrap().is_empty(), "no runtimes created for read state");
+    let saved = index::get(SESSION).unwrap();
+    assert!(saved.tabs[2].marked_unread);
+    assert_eq!(saved.tabs[2].status, TabStatus::Waiting);
+}
+
+#[test]
+fn unread_batch_notifies_after_one_save_and_preserves_live_statuses() {
+    let rig = Rig::new(json!({}));
+    index::update(|sessions| {
+        let mut second = sessions[0].tabs[0].clone();
+        second.id = "waiting".into();
+        second.marked_unread = true;
+        sessions[0].tabs.push(second);
+        let mut unchanged = sessions[0].clone();
+        unchanged.id = "unchanged".into();
+        unchanged.tabs.truncate(1);
+        sessions.push(unchanged);
+        Ok(())
+    }).unwrap();
+    let completed = rig.rt();
+    let waiting = rig.manager.runtime(SESSION, "waiting").unwrap();
+    rig.manager.set_status(&mut completed.lock().unwrap(), TabStatus::Completed);
+    rig.manager.set_status(&mut waiting.lock().unwrap(), TabStatus::Waiting);
+    let before = index::get(SESSION).unwrap();
+    let notifications = Arc::new(Mutex::new(Vec::new()));
+    for event in ["tab_status", "session_updated"] {
+        let heard = notifications.clone();
+        rig.manager.sink.listen(event, Box::new(move |_| {
+            let saved = index::get(SESSION).unwrap();
+            assert_eq!(saved.tabs[0].status, TabStatus::Idle, "persisted before any notification");
+            assert!(!saved.tabs[1].marked_unread);
+            heard.lock().unwrap().push(event);
+        }));
+    }
+    let target = |session: &str, tab: &str| index::UnreadTab { session_id: session.into(), tab_id: tab.into() };
+    let targets = vec![target(SESSION, "waiting"), target(SESSION, TAB), target(SESSION, TAB), target("unchanged", TAB)];
+    let writes = index::TEST_WRITES.with(|count| count.get());
+    assert!(crate::local_runtime::calls::session(&rig.manager, "setUnreadMany", json!({"tabs": targets, "unread": "false"})).is_err());
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes);
+    assert!(notifications.lock().unwrap().is_empty());
+    let changed: Vec<index::SessionEntry> = serde_json::from_value(crate::local_runtime::calls::session(
+        &rig.manager, "setUnreadMany", json!({"tabs": targets, "unread": false}),
+    ).unwrap()).unwrap();
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes + 1);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, SESSION);
+    assert_eq!(completed.lock().unwrap().status, TabStatus::Idle);
+    assert_eq!(waiting.lock().unwrap().status, TabStatus::Waiting);
+    assert_eq!(*notifications.lock().unwrap(), vec!["tab_status", "session_updated"]);
+    assert_eq!(changed[0].modified, before.modified);
+    assert_eq!(changed[0].tabs[0].modified, before.tabs[0].modified);
+    assert!(rig.manager.set_tabs_unread(&targets, false).unwrap().is_empty());
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes + 1);
+    assert_eq!(notifications.lock().unwrap().len(), 2);
+    assert!(rig.manager.set_tabs_unread(&[target(SESSION, TAB), target(SESSION, "missing")], true).is_err());
+    assert_eq!(index::TEST_WRITES.with(|count| count.get()), writes + 1);
+    assert_eq!(notifications.lock().unwrap().len(), 2);
+    assert!(!index::get(SESSION).unwrap().tabs[0].marked_unread);
+    assert!(!rig.running());
+}
+
+#[test]
 fn orchestration_cleanup_stop_settles_a_dead_workers_stale_turn() {
     use crate::orchestration::engine::Host as _;
     let rig = Rig::new(json!({}));

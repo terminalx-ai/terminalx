@@ -342,6 +342,20 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
         const head = Math.max(0, Math.min(end, max));
         view.dispatch({ selection: { anchor, head }, scrollIntoView: true });
       },
+      /** Replace `[start, end]` through a CodeMirror transaction so Ctrl+Z restores the prior state. */
+      replaceRange(start: number, end: number, insert: string): boolean {
+        const view = viewRef.current;
+        if (!view) return false;
+        const max = view.state.doc.length;
+        const from = Math.max(0, Math.min(start, max));
+        const to = Math.max(from, Math.min(end, max));
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + insert.length },
+          scrollIntoView: true,
+        });
+        return true;
+      },
       addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
         if (type === "input") inputListeners.current.add(listener);
         else if (type === "select" || type === "keyup" || type === "mouseup") selectListeners.current.add(listener);

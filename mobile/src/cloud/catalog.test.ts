@@ -54,6 +54,32 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => vi.useRealTimers());
 
 describe("the phone's cloud catalog", () => {
+  it("publishes organizations before slow workspace lists without granting workspace access", async () => {
+    const h = harness();
+    let finish!: (value: { workspaces: ReturnType<typeof item>[]; tombstones: [] }) => void;
+    h.api.workspaces.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    Object.assign(h.api, { deletesOrganizations: () => true });
+    const reading = h.catalog.refresh();
+    await waitFor(() => expect(h.catalog.getSnapshot().organizations).toHaveLength(2));
+    expect(h.catalog.getSnapshot()).toMatchObject({ loading: true, saved: false, deletesOrganizations: true });
+    expect(h.catalog.getSnapshot().organizations[0]).toMatchObject({ pending: true, loaded: false });
+    expect(h.catalog.access("org-1", "ws-old")).toBe("unknown");
+    finish({ workspaces: [item("ws-old")], tombstones: [] });
+    await reading;
+    expect(h.catalog.getSnapshot().organizations[0]).toMatchObject({ loaded: true });
+    expect(h.catalog.getSnapshot().organizations[0].pending).toBeUndefined();
+  });
+
+  it("does not send a queued organization deletion after the account catalog closes", async () => {
+    const h = harness();
+    const remove = vi.fn();
+    Object.assign(h.api, { deleteOrganization: remove });
+    await h.catalog.refresh();
+    h.catalog.close();
+    await expect(h.catalog.deleteOrganization("org-1", "Acme")).rejects.toMatchObject({ code: "account_context_changed" });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it("lists each organization's workspaces, newest first, with reads only", async () => {
     const h = harness();
     await h.catalog.refresh();
@@ -188,6 +214,16 @@ describe("the phone's cloud catalog", () => {
     Object.assign(h.api, { deletesOrganizations: () => true });
     await h.catalog.refresh();
     expect(h.catalog.getSnapshot().deletesOrganizations).toBe(true);
+  });
+
+  it("keeps membership and local keys until the server finishes cleanup", async () => {
+    const h = harness();
+    await h.catalog.refresh();
+    h.keep("org-2", "ws-x");
+    Object.assign(h.api, { deleteOrganization: vi.fn(async () => "pending") });
+    await expect(h.catalog.deleteOrganization("org-2", "Beta")).resolves.toBe("pending");
+    expect(h.catalog.getSnapshot().organizations.map((entry) => entry.organization.orgId)).toEqual(["org-1", "org-2"]);
+    expect(h.keys()).not.toEqual([]);
   });
 
   it("changes nothing when the server refuses the deletion", async () => {

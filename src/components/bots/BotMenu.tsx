@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { AgentModelField } from "@/components/chat/AgentModelField";
+import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
 import { deleteBot, updateBot } from "@/lib/bots";
 import { useModels } from "@/lib/models";
@@ -99,7 +99,6 @@ function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
           {/* A bot's launch has no effort or Fast field: the picker offers neither here. A model belongs to the agent
               it was chosen for, so another agent starts on its own default. */}
           <AgentModelField
-            context="automation"
             testIdPrefix="bot-agent"
             disabled={busy}
             value={{ agent: harness, model, effort: "" }}

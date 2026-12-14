@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
-import { AgentModelField } from "@/components/chat/AgentModelField";
+import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
 import { cloudPipelineSettings, pipelineSettings, switchChoiceOf, switchDefaultOf, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -55,7 +55,6 @@ function ReviewerChoice({ settings, disabled, save }: { settings: IssuePipelineS
   return (
     <span className="flex min-w-0 justify-end">
       <AgentModelField
-        context="automation"
         testIdPrefix="reviewer-model"
         label="Reviewer model"
         className="h-7 w-auto max-w-full rounded-lg px-2.5"

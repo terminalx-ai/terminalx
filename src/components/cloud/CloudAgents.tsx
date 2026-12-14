@@ -500,7 +500,7 @@ function NewAgentForm({
       }}
     >
       {projects && <ProjectPicker projects={projects} chosen={chosen} onProject={(id) => onProject?.(id)} />}
-      <SessionAgentControls selection={selection} context="new" />
+      <SessionAgentControls selection={selection} />
       <button
         type="button"
         aria-expanded={automationOpen}

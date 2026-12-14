@@ -7,7 +7,7 @@ import { AgentModelMenu } from "./AgentModelMenu";
 import { useFormAgentPicker, type FormAgentPickerInput } from "./useFormAgentPicker";
 
 /**
- * A form field that opens the one shared picker (P8) over a plain
+ * A form field that opens the shared model picker over a plain
  * `{agent, model, effort}` value: one field for what a form used to ask in two
  * or three selects. It reads as the agent, the model and the effort.
  */
@@ -24,7 +24,7 @@ export function AgentModelField({
   label?: string;
   className?: string;
 }) {
-  const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.menu.picker.setQuery(""); } });
+  const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.resetQuery(); } });
   const picker = useFormAgentPicker({ ...input, onPicked: () => menu.setOpen(false) });
   const { agent, model, effort } = picker.parts;
   const dot = <span aria-hidden className="shrink-0 text-faint">·</span>;
@@ -54,7 +54,7 @@ export function AgentModelField({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[22rem] overflow-y-auto overscroll-contain scrollbar-thin">
-        <AgentModelMenu {...picker.menu} testIdPrefix={testIdPrefix} />
+        <AgentModelMenu {...picker.menu} disabled={disabled} testIdPrefix={testIdPrefix} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

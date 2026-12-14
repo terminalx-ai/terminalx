@@ -1,6 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, serializeTranscriptMarkdown, toggleQuestionChoice, TranscriptReducer, type QuestionChoices } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+
+it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
+  const turn = (seq: number): Turn => ({
+    key: String(seq), seq, ts: "", prompt: { text: "Continue", seq, ts: "" }, agent: "codex",
+    work: [], live: false, toolCount: 0, editedFiles: 0,
+  });
+  const first = turn(1);
+  const plan: WorkItem = {
+    kind: "tool", key: "plan",
+    call: { name: "update_steps", callId: "steps", seq: 2, toolType: "plan", input: {} },
+  };
+  first.work = [{ kind: "text", text: "Progress", seq: 3, key: "text" }, plan];
+  const read = vi.spyOn(first.work, "filter");
+  const active = { ...turn(5), live: true };
+  const steps = { items: [{ status: "in_progress" }] };
+  const extract = vi.fn((events: WorkItem[]) => events.includes(plan) ? steps : null);
+  const prior = [first, turn(4)];
+  expect(stepsForLiveTurn([...prior, active], extract)).toBe(steps);
+  expect(stepsForLiveTurn([...prior, { ...active }], extract)).toBe(steps);
+  expect(read).toHaveBeenCalledOnce();
+  expect(extract).toHaveBeenLastCalledWith([plan]);
+  expect(stepsForLiveTurn([...prior, { ...active, agent: "other" }], extract)).toBeNull();
+});
 
 describe("Codex goals", () => {
   const goal: Goal = { objective: "Reduce latency", status: "active", tokenBudget: 1000, tokensUsed: 0 };
@@ -817,6 +840,30 @@ describe("tool_call_started deduplication across harnesses", () => {
       });
     }
   });
+});
+
+it.each(["ok", "aborted"] as const)("keeps separate Codex replies on Send now and replay after %s", (status) => {
+  const queue = { items: [{ id: "q", text: "Next", images: [] }], paused: false, sending: null, next: "q", error: null };
+  const payloads: Payload[] = [
+    { type: "user_message", text: "Start", queued: false },
+    { type: "turn_started" },
+    { type: "assistant_text", text: "Checking." },
+    { type: "held_queue", queue },
+    { type: "assistant_text", text: "Verified." },
+    { type: "turn_completed", status, finalText: "Verified." },
+    { type: "user_message", text: "Next", queued: false },
+    { type: "held_queue", queue: { ...queue, items: [], next: null } },
+    { type: "turn_started" },
+  ];
+  const events = payloads.map((payload, seq): AgentEvent => ({
+    id: String(seq), seq: seq + 1, sessionId: "s", tabId: "t", harness: "codex", ts: "2026-12-01T10:00:00Z", payload,
+  }));
+  const reducer = new TranscriptReducer();
+  for (const event of events) reducer.push(event);
+  for (const { turns } of [reducer.snapshot(true), buildTranscript(events, false)]) {
+    expect(turns[0].work).toMatchObject([{ kind: "text", text: "Checking." }, { kind: "text", text: "Verified." }]);
+    expect(turns[1].prompt?.text).toBe("Next");
+  }
 });
 
 describe("a stopped turn's final reply", () => {

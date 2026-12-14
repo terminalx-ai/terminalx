@@ -1,10 +1,9 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ChevronDown, Pencil, Settings, Sparkles } from "@/icons";
-import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
-import { useFormAgentPicker } from "@/components/chat/useFormAgentPicker";
+import { reviewModelLabel, ReviewModelPicker } from "@/components/models/SavedModelPicker";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
+  AsyncDropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -13,47 +12,16 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
-import type { ModelInfo } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
-import { prettyModelId, useModels } from "@/lib/models";
+import { useModels } from "@/lib/models";
 import {
-  setReviewModel,
   startOnDemandReview,
   useReviewModel,
   type ReviewPromptContext,
 } from "@/lib/onDemandReview";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { joinKeycaps } from "@/lib/shortcuts";
-import type { FavouriteAgent } from "@/lib/favouriteModels";
-
-type ModelChoice = Pick<ModelInfo, "id" | "label" | "defaultEffort" | "efforts">;
-
-const FALLBACK_MODELS: Record<FavouriteAgent, readonly ModelChoice[]> = {
-  claude: [
-    { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
-    { id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-    { id: "haiku", label: "Haiku", efforts: [], defaultEffort: null },
-  ],
-  codex: [
-    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
-    { id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-  ],
-};
-
-const REVIEW_AGENTS = [
-  { id: "claude", name: "Claude Code" },
-  { id: "codex", name: "Codex" },
-];
-
-/** A review's model choices as the shared picker lists them. */
-function asModels(harness: FavouriteAgent, list: readonly ModelChoice[]): ModelInfo[] {
-  return list.map((model) => ({ acceptsImages: false, isDefault: false, upgrade: null, description: null, ...model, harness, efforts: [...model.efforts] }));
-}
-
-function agentName(agent: FavouriteAgent): string {
-  return agent === "claude" ? "Claude Code" : "Codex";
-}
 
 /**
  * On-demand Review menu in the Changes panel header (PRO-242, design 05.04):
@@ -71,42 +39,12 @@ export function ReviewMenu({
   const [busy, setBusy] = useState(false);
   const reviewModel = useReviewModel();
   const keysOf = useShortcutKeycaps();
-  const claudeModels = useModels("claude");
-  const codexModels = useModels("codex");
+  const models = useModels();
   const startShortcut = joinKeycaps(keysOf("review.startReview"));
   const fileCount = context.files.length;
   const canStart = !!sessionId && !disabled && !busy && fileCount > 0;
 
-  const claudeChoices = claudeModels.length > 0 ? claudeModels : FALLBACK_MODELS.claude;
-  const codexChoices = codexModels.length > 0 ? codexModels : FALLBACK_MODELS.codex;
-  const [menuOpen, setMenuOpen] = useState(false);
-  // The shared picker (P8, dialog): what a review starts on. No Fast is stored for a review, so none is offered.
-  const choices = useMemo(() => [...asModels("claude", claudeChoices), ...asModels("codex", codexChoices)], [claudeChoices, codexChoices]);
-  const picker = useFormAgentPicker({
-    context: "dialog",
-    value: { agent: reviewModel?.agent ?? "claude", model: reviewModel?.model ?? "", effort: reviewModel?.effort ?? "" },
-    onChange: (next, changed) => {
-      const agent = next.agent as FavouriteAgent;
-      if (changed === "agent") {
-        // Another agent starts on its own first model, at that model's default effort.
-        const first = choices.find((model) => model.harness === agent);
-        setReviewModel(first ? { agent, model: first.id, effort: first.defaultEffort ?? first.efforts[0] ?? null } : null);
-        return;
-      }
-      setReviewModel(next.model ? { agent, model: next.model, effort: next.effort || null } : null);
-    },
-    agents: REVIEW_AGENTS,
-    models: choices,
-    defaultModelLabel: "Same as default",
-    effortOnModel: "model-default",
-    onPicked: () => setMenuOpen(false),
-  });
-  const modelDisplay = reviewModel
-    ? `${agentName(reviewModel.agent)} · ${
-        (reviewModel.agent === "claude" ? claudeChoices : codexChoices).find((m) => m.id === reviewModel.model)?.label ??
-        prettyModelId(reviewModel.model)
-      }`
-    : "Same as default";
+  const modelDisplay = reviewModelLabel(reviewModel, models);
 
   const launch = async (editBeforeSending: boolean) => {
     if (!sessionId || busy || fileCount === 0) return;
@@ -121,13 +59,7 @@ export function ReviewMenu({
   };
 
   return (
-    <DropdownMenu
-      open={menuOpen}
-      onOpenChange={(open) => {
-        setMenuOpen(open);
-        if (!open) picker.menu.picker.setQuery("");
-      }}
-    >
+    <AsyncDropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -179,8 +111,8 @@ export function ReviewMenu({
             <span className="flex-1">Review model</span>
             <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelDisplay}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
-            <AgentModelMenu {...picker.menu} testIdPrefix="review-model" />
+          <DropdownMenuSubContent className="min-w-[14rem]">
+            <ReviewModelPicker value={reviewModel} />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         <DropdownMenuItem
@@ -191,6 +123,6 @@ export function ReviewMenu({
           <span>Review preferences…</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
-    </DropdownMenu>
+    </AsyncDropdownMenu>
   );
 }

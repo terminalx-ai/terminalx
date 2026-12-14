@@ -937,7 +937,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(screen.queryByTestId("agent-setup-notice")).toBeNull();
 
     fireEvent.click(screen.getByTestId("agent-menu"));
-    fireEvent.keyDown(screen.getByTestId("agent-menu-agent"), { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitem", { name: /^Codex/, hidden: true }));
     const notice = await screen.findByTestId("agent-setup-notice");
     expect(screen.getAllByTestId("agent-setup-notice")).toHaveLength(1);
@@ -956,17 +956,16 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(screen.queryByRole("region", { name: "Codex setup" })).toBeNull();
   });
 
-  it("shows the one picker in a new session: picking another agent's favourite just changes the selection (P8)", async () => {
+  it("shows the shared picker in a new session: picking another agent's favourite just changes the selection", async () => {
     store.harnesses = [harness, { ...harness, id: "codex", name: "Codex" }];
     savedAgent.favourites = [{ provider: "codex", model: "gpt-5.4", effort: null, fast: false }];
     renderView();
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     fireEvent.click(screen.getByTestId("agent-menu"));
-    expect(await screen.findByTestId("model-picker-search")).toBeTruthy();
-    const favourites = screen.getByTestId("favourites-section");
-    // A new session opens no tab: no "opens in another agent" mark.
-    expect(within(favourites).queryByTestId("favourite-new-tab-0")).toBeNull();
-    fireEvent.click(within(favourites).getByTestId("favourite-row-0"));
+    const favourites = await screen.findByTestId("model-picker-favourites");
+    // A new session opens no tab: no "opens in a new tab" mark.
+    expect(favourites.querySelector("[data-opens-new-tab]")).toBeNull();
+    fireEvent.click(within(favourites).getByTestId("model-picker-favorite-codex-gpt-5.4"));
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
     expect(invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
   });
@@ -1002,7 +1001,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     const pick = async (name: string) => {
       fireEvent.click(screen.getByTestId("agent-menu"));
-      fireEvent.keyDown(screen.getByTestId("agent-menu-agent"), { key: "ArrowRight" });
+      fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
       fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`^${name}`), hidden: true }));
       for (const menu of screen.queryAllByRole("menu", { hidden: true }).reverse()) fireEvent.keyDown(menu, { key: "Escape" });
     };

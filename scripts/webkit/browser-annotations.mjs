@@ -202,6 +202,23 @@ try {
     return img && img.getAttribute("src")?.startsWith("data:image/jpeg;base64,") && img.naturalWidth === 640;
   });
 
+  // A workspace split can be narrow even when the window is wide.
+  const view = page.getByTestId("browser-view-page-1");
+  await view.evaluate((el) => { el.style.width = "500px"; });
+  const toolbar = view.locator("form");
+  const more = page.getByTestId("browser-toolbar-overflow");
+  const paneBox = await view.boundingBox();
+  const moreBox = await more.boundingBox();
+  assert(paneBox && moreBox && moreBox.x + moreBox.width <= paneBox.x + paneBox.width, "More must fit in a 500px workspace pane");
+  for (const label of ["Inspect", "Notes", "Console"]) {
+    assert(await toolbar.getByText(label, { exact: true }).isHidden(), `${label} collapses to an icon`);
+  }
+  await more.click();
+  await page.getByTestId("browser-toolbar-overflow-menu").waitFor();
+  await page.keyboard.press("Escape");
+  await view.evaluate((el) => { el.style.width = ""; });
+  console.log("ok More is reachable in a 500px workspace pane");
+
   // Enter annotation mode: freezes screenshot while live frames keep ticking underneath.
   await page.getByTestId("browser-notes-button").click();
   await page.getByTestId("browser-annotation-overlay").waitFor();

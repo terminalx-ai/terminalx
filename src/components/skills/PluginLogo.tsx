@@ -8,6 +8,7 @@ import {
   TestTubes, TrainFront, Triangle, TrendingUp, Video, Workflow, Zap, type LucideIcon,
 } from "@/icons";
 import { cn } from "@/lib/cn";
+import { REMAINING_BRAND_LOGOS } from "./RemainingPluginLogos";
 
 /** Fallback Lucide icons referenced by the plugin catalog when no custom brand SVG is defined. */
 const FALLBACK_ICONS: Record<string, LucideIcon> = {
@@ -313,6 +314,65 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
       />
     </svg>
   ),
+  "science-overview": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="science-overview">
+      <g fill="none" stroke="currentColor" strokeWidth="1.75">
+        <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(45 12 12)" />
+        <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-45 12 12)" />
+      </g>
+      <circle cx="12" cy="12" r="1.7" fill="currentColor" />
+    </svg>
+  ),
+  "scientific-literature": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="scientific-literature">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#29210B" stroke="#EAB308" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#FDE047" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#FEF08A" fontFamily="system-ui, sans-serif">
+        Sl
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#EAB308" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  "structural-biology": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="structural-biology">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#231233" stroke="#A855F7" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#D8B4FE" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#E9D5FF" fontFamily="system-ui, sans-serif">
+        Sb
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#A855F7" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  genomics: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="genomics">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#0F291A" stroke="#4ADE80" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#86EFAC" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#BBF7D0" fontFamily="system-ui, sans-serif">
+        Gn
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#4ADE80" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  chemistry: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="chemistry">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#12233B" stroke="#60A5FA" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#93C5FD" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#BFDBFE" fontFamily="system-ui, sans-serif">
+        Ch
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#60A5FA" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
+  "mass-spectrometry": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="mass-spectrometry">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#331515" stroke="#F87171" strokeWidth="1.5" />
+      <circle cx="17.8" cy="6.4" r="1.15" fill="none" stroke="#FCA5A5" strokeWidth="0.9" />
+      <text x="11.2" y="15.3" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#FECACA" fontFamily="system-ui, sans-serif">
+        Ms
+      </text>
+      <line x1="6.5" y1="18.3" x2="11.5" y2="18.3" stroke="#F87171" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  ),
   slack: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="slack">
       <rect x="10.2" y="3" width="2.8" height="6.8" rx="1.4" fill="#36C5F0" />
@@ -350,8 +410,8 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
   ),
   notion: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="notion">
-      <rect x="4" y="4" width="16" height="16" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M8.5 16V8.2l7 7.6V8.2" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M5.2 5.4l10.6-.8 3.2 2.4v12l-11 .8-2.8-2.4V5.4z" fill="#FFFFFF" stroke="#18181B" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M9.4 16.4V9.3l5.2 6.8V9.2" fill="none" stroke="#18181B" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
   cloudflare: ({ className }) => (
@@ -362,19 +422,24 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
   ),
   dropbox: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="dropbox">
-      <path d="M7.5 4 3 7l4.5 3L12 7 7.5 4Zm9 0L12 7l4.5 3L21 7l-4.5-3ZM3 13l4.5 3 4.5-3-4.5-3L3 13Zm13.5-3L12 13l4.5 3 4.5-3-4.5-3ZM7.5 17.4 12 20.4l4.5-3L12 14.4l-4.5 3Z" fill="#0061FF" />
+      <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="4.8" fill="#0061FF" />
+      <path d="M8.8 6.8L5.2 9.2l3.6 2.3L12 9.2 8.8 6.8zm6.4 0L12 9.2l3.2 2.3 3.6-2.3-3.6-2.4zM5.2 13.8l3.6 2.4 3.2-2.4-3.2-2.3-3.6 2.3zm10-2.3L12 13.8l3.2 2.4 3.6-2.4-3.6-2.3zm-6.4 5.8L12 19.6l3.2-2.3L12 15l-3.2 2.3z" fill="#FFFFFF" />
     </svg>
   ),
   "atlassian-teamwork": ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="atlassian-teamwork">
-      <path d="M8.9 11.6c-.4-.5-1.1-.4-1.3.2L4 19.4c-.2.5.1 1.1.7 1.1h5.1c.4 0 .7-.2.9-.6 1.1-2.3.5-5.7-1.8-8.3Z" fill="#2684FF" />
-      <path d="M11.6 4.2c-1.4 2.4-1.6 5.4-.3 8.1l3.6 7.5c.2.4.5.7.9.7h4.9c.6 0 .9-.6.7-1.1L13.1 4.2c-.3-.6-1.2-.6-1.5 0Z" fill="#0052CC" />
+      <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="5.2" fill="#18181B" />
+      <path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="#64748B" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="8.5" cy="8.5" r="2.5" fill="none" stroke="#38BDF8" strokeWidth="2.1" />
+      <circle cx="15.5" cy="8.5" r="2.5" fill="none" stroke="#4ADE80" strokeWidth="2.1" />
+      <circle cx="8.5" cy="15.5" r="2.5" fill="none" stroke="#FB923C" strokeWidth="2.1" />
+      <circle cx="15.5" cy="15.5" r="2.5" fill="none" stroke="#C084FC" strokeWidth="2.1" />
     </svg>
   ),
   clickup: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="clickup">
-      <path d="M5.5 11.5 12 5.2l6.5 6.3-2.3 2.3L12 9.8l-4.2 4-2.3-2.3Z" fill="#FF02F0" />
-      <path d="M5.5 15.2a7.5 7.5 0 0 0 13 0l-2.6-1.7a4.5 4.5 0 0 1-7.8 0l-2.6 1.7Z" fill="#49CCF9" />
+      <path d="M4.6 11.4L12 4.4l7.4 7-2.6 2.6L12 9.4 7.2 14l-2.6-2.6Z" fill="#FF3B8D" />
+      <path d="M4.6 15.2a8.2 8.2 0 0 0 14.8 0l-2.8-1.9a5 5 0 0 1-9.2 0l-2.8 1.9Z" fill="#49CCF9" />
     </svg>
   ),
   looker: ({ className }) => (
@@ -387,9 +452,9 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
   ),
   databricks: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="databricks">
-      <path d="M12 3 3.5 7.6 12 12.2l8.5-4.6L12 3Z" fill="#FF3621" />
-      <path d="M3.5 11.8 12 16.4l8.5-4.6v2.2L12 18.6l-8.5-4.6v-2.2Z" fill="#FF3621" />
-      <path d="M3.5 15.8 12 20.4l8.5-4.6v2.1L12 22.5l-8.5-4.6v-2.1Z" fill="#E02714" />
+      <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="5.2" fill="#FFFFFF" />
+      <path d="M12 5.4L5.6 8.9 12 12.4l6.4-3.5L12 5.4Z" fill="none" stroke="#FF3621" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="M5.6 12.1L12 15.6l6.4-3.5M5.6 15.2L12 18.7l6.4-3.5" fill="none" stroke="#FF3621" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
   hubspot: ({ className }) => (
@@ -403,11 +468,12 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
   ),
   context7: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="context7">
-      <rect x="3" y="3" width="18" height="18" rx="4.5" fill="#182B24" />
-      <path d="M10.5 9.2a3.2 3.2 0 1 0 0 5.6" fill="none" stroke="#3ECF8E" strokeWidth="2.1" strokeLinecap="round" />
-      <path d="M13 8.8h4.2L14.5 15.4" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="5.2" fill="#10B981" />
+      <path d="M9.6 7.4H7.4v9.2h2.2M14.4 7.4h2.2v9.2h-2.2" fill="none" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M10.4 9.6h3.4l-1.9 5" fill="none" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
+  ...REMAINING_BRAND_LOGOS,
 };
 
 /** Bare plugin logo glyph (used inside prompt cards, detail headers, etc.). */

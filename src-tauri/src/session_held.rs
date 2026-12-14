@@ -255,6 +255,11 @@ impl SessionManager {
                     queue.uncertain = None;
                     queue.error = None;
                 }
+                if queue.items.is_empty() {
+                    queue.paused = false;
+                    queue.error = None;
+                    queue.resume_token = None;
+                }
             }
             Change::Move { id, before_id } => {
                 let pos = queue.position(&id)?;

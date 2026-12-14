@@ -67,10 +67,14 @@ pub(crate) struct ScrollbackTracker {
     cached_settings_writes: AtomicU64,
     /// Tracked bytes across registered live panes.
     live_bytes: AtomicUsize,
+    /// Allocated raw-buffer bytes, including spare deque capacity.
+    live_capacity: AtomicUsize,
     /// Tracked bytes across retained (exited) panes.
     retained_bytes: AtomicUsize,
     /// Live pane scrollback buffers, keyed by pane id, for trimming when the total budget is exceeded.
     live_buffers: Mutex<HashMap<String, ScrollbackBuffer>>,
+    /// Only one emitter reclaims the shared budget at a time.
+    reclaiming: Mutex<()>,
 }
 
 impl Default for ScrollbackTracker {
@@ -81,8 +85,10 @@ impl Default for ScrollbackTracker {
             cached_per_pane: AtomicUsize::new(0),
             cached_settings_writes: AtomicU64::new(u64::MAX),
             live_bytes: AtomicUsize::new(0),
+            live_capacity: AtomicUsize::new(0),
             retained_bytes: AtomicUsize::new(0),
             live_buffers: Mutex::new(HashMap::new()),
+            reclaiming: Mutex::new(()),
         }
     }
 }
@@ -111,19 +117,24 @@ impl ScrollbackTracker {
     }
 
     fn register_live(&self, id: &str, buffer: Arc<Mutex<VecDeque<u8>>>) {
-        let len = buffer.lock().unwrap().len();
+        let _reclaiming = self.reclaiming.lock().unwrap();
+        let (len, capacity) = { let sb = buffer.lock().unwrap(); (sb.len(), sb.capacity()) };
         if let Some(prev) = self.live_buffers.lock().unwrap().insert(id.to_string(), buffer) {
-            let prev_len = prev.lock().unwrap().len();
-            self.adjust_live(prev_len, len);
+            let prev = prev.lock().unwrap();
+            self.adjust_live(prev.len(), len);
+            Self::adjust(&self.live_capacity, prev.capacity(), capacity);
         } else {
             self.live_bytes.fetch_add(len, Ordering::Relaxed);
+            self.live_capacity.fetch_add(capacity, Ordering::Relaxed);
         }
     }
 
     fn unregister_live(&self, id: &str) {
+        let _reclaiming = self.reclaiming.lock().unwrap();
         if let Some(prev) = self.live_buffers.lock().unwrap().remove(id) {
-            let prev_len = prev.lock().unwrap().len();
-            self.adjust_live(prev_len, 0);
+            let prev = prev.lock().unwrap();
+            self.adjust_live(prev.len(), 0);
+            Self::adjust(&self.live_capacity, prev.capacity(), 0);
         }
     }
 
@@ -132,12 +143,16 @@ impl ScrollbackTracker {
     }
 
     fn adjust_live(&self, before: usize, after: usize) {
+        Self::adjust(&self.live_bytes, before, after);
+    }
+
+    fn adjust(counter: &AtomicUsize, before: usize, after: usize) {
         if after >= before {
-            self.live_bytes.fetch_add(after - before, Ordering::Relaxed);
+            counter.fetch_add(after - before, Ordering::Relaxed);
         } else {
             let delta = before - after;
-            let mut cur = self.live_bytes.load(Ordering::Relaxed);
-            while let Err(next) = self.live_bytes.compare_exchange_weak(
+            let mut cur = counter.load(Ordering::Relaxed);
+            while let Err(next) = counter.compare_exchange_weak(
                 cur,
                 cur.saturating_sub(delta),
                 Ordering::Relaxed,
@@ -148,6 +163,21 @@ impl ScrollbackTracker {
         }
     }
 
+    /// Called with the buffer locked, so append and reclamation account for
+    /// the same allocation before another emitter can inspect it.
+    fn append_live(&self, sb: &mut VecDeque<u8>, bytes: &[u8]) {
+        let capacity = sb.capacity();
+        let (before, after) = push_scrollback_limited(sb, bytes, self.per_pane_bytes());
+        self.adjust_live(before, after);
+        Self::adjust(&self.live_capacity, capacity, sb.capacity());
+    }
+
+    fn over_capacity_budget(&self) -> bool {
+        self.live_capacity.load(Ordering::Relaxed)
+            .saturating_add(self.retained_bytes.load(Ordering::Relaxed)) > self.total_budget_bytes()
+    }
+
+    #[cfg(test)]
     fn total_tracked(&self) -> usize {
         self.live_bytes
             .load(Ordering::Relaxed)
@@ -157,10 +187,11 @@ impl ScrollbackTracker {
     /// Enforce the across-panes memory guard by trimming oldest bytes from the
     /// largest other live panes first, then `preferred_id` only if still over budget.
     fn enforce_live_budget(&self, preferred_id: Option<&str>) {
+        let _reclaiming = self.reclaiming.lock().unwrap();
         let budget = self.total_budget_bytes();
         let retained = self.retained_bytes.load(Ordering::Relaxed);
         let live_budget = budget.saturating_sub(retained);
-        if self.live_bytes.load(Ordering::Relaxed) <= live_budget {
+        if self.live_capacity.load(Ordering::Relaxed) <= live_budget {
             return;
         }
         let entries: Vec<(String, ScrollbackBuffer)> = self
@@ -177,51 +208,52 @@ impl ScrollbackTracker {
                 (k, buf, len)
             })
             .collect();
-        let actual_live: usize = measured.iter().map(|(_, _, len)| *len).sum();
-        self.live_bytes.store(actual_live, Ordering::Relaxed);
-        if actual_live <= live_budget {
-            return;
-        }
-        let mut excess = actual_live - live_budget;
+        // Reclaim in coarse steps. Leaving an eighth of the budget free
+        // prevents the next ordinary output batch from shrinking again.
+        let target = live_budget.saturating_sub(live_budget / 8);
         // Trim largest other panes first so the active pane keeps as much recent history as possible.
         measured.sort_by(|a, b| {
             let a_pref = preferred_id == Some(a.0.as_str());
             let b_pref = preferred_id == Some(b.0.as_str());
             a_pref.cmp(&b_pref).then_with(|| b.2.cmp(&a.2))
         });
-        let mut trimmed_total = 0usize;
         for (_, buf, _) in measured {
-            if excess == 0 {
+            if self.live_capacity.load(Ordering::Relaxed) <= target {
                 break;
             }
             let mut sb = buf.lock().unwrap();
+            let before = sb.len();
+            let capacity = sb.capacity();
+            let excess = self.live_bytes.load(Ordering::Relaxed).saturating_sub(target);
             let take = sb.len().min(excess);
             if take > 0 {
                 sb.drain(..take);
-                excess -= take;
-                trimmed_total += take;
             }
-        }
-        if trimmed_total > 0 {
-            self.adjust_live(trimmed_total, 0);
+            sb.shrink_to_fit();
+            self.adjust_live(before, sb.len());
+            Self::adjust(&self.live_capacity, capacity, sb.capacity());
         }
     }
 
     fn trim_all_to_per_pane(&self) {
+        let reclaiming = self.reclaiming.lock().unwrap();
         let limit = self.per_pane_bytes();
         let entries: Vec<Arc<Mutex<VecDeque<u8>>>> = self.live_buffers.lock().unwrap().values().cloned().collect();
-        let mut trimmed = 0usize;
         for buf in entries {
             let mut sb = buf.lock().unwrap();
+            let before = sb.len();
+            let capacity = sb.capacity();
             if sb.len() > limit {
                 let drop_bytes = sb.len() - limit;
                 sb.drain(..drop_bytes);
-                trimmed += drop_bytes;
             }
+            // A previously trimmed deque may already fit logically while
+            // still retaining the allocation from the old setting.
+            if capacity > limit { sb.shrink_to(limit); }
+            self.adjust_live(before, sb.len());
+            Self::adjust(&self.live_capacity, capacity, sb.capacity());
         }
-        if trimmed > 0 {
-            self.adjust_live(trimmed, 0);
-        }
+        drop(reclaiming);
         self.enforce_live_budget(None);
     }
 }
@@ -1779,12 +1811,20 @@ pub(crate) fn push_scrollback_limited(scrollback: &mut VecDeque<u8>, bytes: &[u8
     let limit = limit.max(1);
     if bytes.len() >= limit {
         scrollback.clear();
+        if scrollback.capacity() < limit { scrollback.reserve_exact(limit); }
         scrollback.extend(bytes[bytes.len() - limit..].iter().copied());
         return (before, scrollback.len());
     }
     let overflow = scrollback.len().saturating_add(bytes.len()).saturating_sub(limit);
     if overflow > 0 {
         scrollback.drain(..overflow);
+    }
+    let needed = scrollback.len() + bytes.len();
+    if needed > scrollback.capacity() {
+        // Keep geometric growth for bursts, but do not round a 10 MiB
+        // history up to a permanent 16 MiB allocation.
+        let capacity = needed.max(scrollback.capacity().saturating_mul(2)).min(limit);
+        scrollback.reserve_exact(capacity - scrollback.len());
     }
     scrollback.extend(bytes.iter().copied());
     (before, scrollback.len())
@@ -1867,6 +1907,9 @@ impl Terminals {
                 }
             }
         }
+        // Retained histories never append. Reclaim their spare allocations
+        // after both per-pane and aggregate trimming, including empty ones.
+        for pane in retained.values_mut() { pane.data.shrink_to_fit(); }
         self.scrollback_tracker.set_retained_bytes(retained_total);
         drop(retained);
         self.scrollback_tracker.trim_all_to_per_pane();
@@ -2320,9 +2363,7 @@ impl Terminals {
                         let mut views = tap.0.lock().unwrap();
                         let track_screen = {
                             let mut sb = scrollback.lock().unwrap();
-                            let limit = scrollback_tracker.per_pane_bytes();
-                            let (before, after) = push_scrollback_limited(&mut sb, acc, limit);
-                            scrollback_tracker.adjust_live(before, after);
+                            scrollback_tracker.append_live(&mut sb, acc);
                             own.fetch_add(acc.len() as u64, Ordering::Relaxed);
                             screen_active.load(Ordering::Acquire)
                         };
@@ -2336,7 +2377,7 @@ impl Terminals {
                             .collect();
                         (track_screen, deliveries)
                     };
-                    if scrollback_tracker.total_tracked() > scrollback_tracker.total_budget_bytes() {
+                    if scrollback_tracker.over_capacity_budget() {
                         scrollback_tracker.enforce_live_budget(Some(&id));
                     }
                     if track_screen {
@@ -4883,8 +4924,7 @@ time.sleep(60)
         // A 20 MB setting keeps 20 MB of output on one pane across tab switches (attach/read_output).
         let buf = Arc::new(Mutex::new(VecDeque::new()));
         terminals.scrollback_tracker.register_live("pane:big", buf.clone());
-        let (before, after) = push_scrollback_limited(&mut buf.lock().unwrap(), &vec![b'z'; twenty_mb + 1024], terminals.scrollback_limit_bytes());
-        terminals.scrollback_tracker.adjust_live(before, after);
+        terminals.scrollback_tracker.append_live(&mut buf.lock().unwrap(), &vec![b'z'; twenty_mb + 1024]);
         assert_eq!(buf.lock().unwrap().len(), twenty_mb);
         terminals.scrollback_tracker.unregister_live("pane:big");
 
@@ -4898,10 +4938,8 @@ time.sleep(60)
         guarded.scrollback_tracker.register_live("pane:1", p1.clone());
         guarded.scrollback_tracker.register_live("pane:2", p2.clone());
 
-        let (b1, a1) = push_scrollback_limited(&mut p1.lock().unwrap(), &vec![b'1'; per_pane], guarded.scrollback_limit_bytes());
-        guarded.scrollback_tracker.adjust_live(b1, a1);
-        let (b2, a2) = push_scrollback_limited(&mut p2.lock().unwrap(), &vec![b'2'; per_pane], guarded.scrollback_limit_bytes());
-        guarded.scrollback_tracker.adjust_live(b2, a2);
+        guarded.scrollback_tracker.append_live(&mut p1.lock().unwrap(), &vec![b'1'; per_pane]);
+        guarded.scrollback_tracker.append_live(&mut p2.lock().unwrap(), &vec![b'2'; per_pane]);
         guarded.scrollback_tracker.enforce_live_budget(Some("pane:2"));
 
         let total = p1.lock().unwrap().len() + p2.lock().unwrap().len();
@@ -4913,6 +4951,153 @@ time.sleep(60)
         assert_eq!(guarded.scrollback_limit_bytes(), MIN_SCROLLBACK_BYTES);
         assert!(p1.lock().unwrap().len() <= MIN_SCROLLBACK_BYTES);
         assert!(p2.lock().unwrap().len() <= MIN_SCROLLBACK_BYTES);
+        assert!(p1.lock().unwrap().capacity() <= MIN_SCROLLBACK_BYTES);
+        assert!(p2.lock().unwrap().capacity() <= MIN_SCROLLBACK_BYTES);
+    }
+
+    #[test]
+    fn scrollback_capacity_budget_reclaims_successive_panes_with_headroom() {
+        let terminals = Terminals::new();
+        let each = 10 * MAX_CHUNK;
+        let budget = 8 * each;
+        terminals.set_scrollback_limits(each, budget);
+        let tracker = &terminals.scrollback_tracker;
+        let mut buffers = Vec::new();
+        let mut reclaimed = 0;
+        for pane in 0..30 {
+            let id = format!("capacity:{pane}");
+            let buffer = Arc::new(Mutex::new(VecDeque::new()));
+            tracker.register_live(&id, buffer.clone());
+            for byte in 0..20u8 {
+                tracker.append_live(&mut buffer.lock().unwrap(), &vec![byte; MAX_CHUNK]);
+                if tracker.over_capacity_budget() {
+                    reclaimed += 1;
+                    tracker.enforce_live_budget(Some(&id));
+                }
+                assert!(tracker.live_capacity.load(Ordering::Relaxed) <= budget);
+            }
+            assert_eq!(buffer.lock().unwrap().back(), Some(&19));
+            buffers.push(buffer);
+        }
+        let capacity: usize = buffers.iter().map(|buf| buf.lock().unwrap().capacity()).sum();
+        let bytes: usize = buffers.iter().map(|buf| buf.lock().unwrap().len()).sum();
+        assert_eq!(tracker.live_capacity.load(Ordering::Relaxed), capacity);
+        assert_eq!(tracker.total_tracked(), bytes);
+        assert!(capacity <= budget);
+        assert!(reclaimed > 0 && reclaimed < 30, "reclaimed {reclaimed} times for 600 batches");
+        // Every surviving buffer retains a suffix, never older output in
+        // place of newer bytes when it wraps or is compacted.
+        for buffer in buffers {
+            let sb = buffer.lock().unwrap();
+            let skip = 2 * each - sb.len();
+            assert!(sb.iter().enumerate().all(|(i, byte)| usize::from(*byte) == (skip + i) / MAX_CHUNK));
+        }
+    }
+
+    #[test]
+    fn scrollback_reclaims_spare_capacity_even_when_logical_bytes_fit() {
+        let terminals = Terminals::new();
+        terminals.set_scrollback_limits(4 * MAX_CHUNK, 6 * MAX_CHUNK);
+        let tracker = &terminals.scrollback_tracker;
+        let mut buffers = Vec::new();
+        for pane in 0..2 {
+            let mut sb = VecDeque::with_capacity(4 * MAX_CHUNK);
+            sb.extend(std::iter::repeat_n(b'x', MAX_CHUNK));
+            let buffer = Arc::new(Mutex::new(sb));
+            tracker.register_live(&format!("spare:{pane}"), buffer.clone());
+            buffers.push(buffer);
+        }
+        assert_eq!(tracker.total_tracked(), 2 * MAX_CHUNK);
+        assert!(tracker.over_capacity_budget());
+        tracker.enforce_live_budget(None);
+        assert!(!tracker.over_capacity_budget());
+        assert_eq!(tracker.total_tracked(), 2 * MAX_CHUNK, "compacting spare capacity must preserve data");
+        assert!(buffers.iter().all(|buf| buf.lock().unwrap().iter().all(|byte| *byte == b'x')));
+    }
+
+    #[test]
+    fn scrollback_limit_reduction_reclaims_live_and_retained_allocations() {
+        use crate::local_runtime::scrollback::History;
+        let terminals = Terminals::new();
+        let mb = 1024 * 1024;
+        terminals.set_scrollback_limits(4 * mb, 12 * mb);
+        let live = Arc::new(Mutex::new(VecDeque::new()));
+        terminals.scrollback_tracker.register_live("live", live.clone());
+        terminals.scrollback_tracker.append_live(&mut live.lock().unwrap(), &vec![b'o'; 3 * mb]);
+        terminals.scrollback_tracker.append_live(&mut live.lock().unwrap(), &vec![b'n'; mb]);
+        let mut spare = VecDeque::with_capacity(4 * mb);
+        spare.extend(std::iter::repeat_n(b's', MAX_CHUNK));
+        let spare = Arc::new(Mutex::new(spare));
+        terminals.scrollback_tracker.register_live("spare", spare.clone());
+        let mut data = Vec::with_capacity(8 * mb);
+        data.extend(std::iter::repeat_n(b'o', 3 * mb));
+        data.extend(std::iter::repeat_n(b'n', mb));
+        terminals.restore_history(vec![History { id: "retained".into(), cwd: String::new(), created: String::new(),
+            title: None, renamed: false, docked: None, data }]);
+        // Retained histories do not grow: restore also compacts spare capacity.
+        assert_eq!(terminals.retained.lock().unwrap()["retained"].data.capacity(), 4 * mb);
+        terminals.set_scrollback_mb(1);
+        let live = live.lock().unwrap();
+        let retained = terminals.retained.lock().unwrap();
+        let data = &retained["retained"].data;
+        assert_eq!(live.len(), mb);
+        assert_eq!(data.len(), mb);
+        assert_eq!(live.capacity() + data.capacity(), 2 * mb);
+        assert!(live.iter().chain(data.iter()).all(|byte| *byte == b'n'));
+        let spare = spare.lock().unwrap();
+        assert!(spare.capacity() <= mb, "reclaim even when length already fits the new setting");
+        assert_eq!(spare.len(), MAX_CHUNK);
+        assert!(spare.iter().all(|byte| *byte == b's'));
+        assert_eq!(terminals.scrollback_tracker.live_capacity.load(Ordering::Relaxed), live.capacity() + spare.capacity());
+    }
+
+    #[test]
+    fn scrollback_retained_budget_reclaims_empty_and_partial_histories() {
+        use crate::local_runtime::scrollback::History;
+        let terminals = Terminals::new();
+        let each = 4 * MAX_CHUNK;
+        let budget = 6 * MAX_CHUNK;
+        terminals.set_scrollback_limits(each, budget);
+        let history = (0..3).map(|pane| {
+            let mut data = Vec::with_capacity(each * 2);
+            for byte in 0..4u8 { data.extend(std::iter::repeat_n(byte, MAX_CHUNK)); }
+            History { id: format!("retained:{pane}"), cwd: String::new(), created: String::new(),
+                title: None, renamed: false, docked: None, data }
+        }).collect();
+        terminals.restore_history(history);
+        let retained = terminals.retained.lock().unwrap();
+        let capacity: usize = retained.values().map(|pane| pane.data.capacity()).sum();
+        let bytes: usize = retained.values().map(|pane| pane.data.len()).sum();
+        assert_eq!(bytes, budget);
+        assert_eq!(capacity, bytes);
+        assert!(retained.values().any(|pane| pane.data.is_empty()));
+        for pane in retained.values() {
+            let skip = each - pane.data.len();
+            assert!(pane.data.iter().enumerate().all(|(i, byte)| usize::from(*byte) == (skip + i) / MAX_CHUNK));
+        }
+    }
+
+    #[test]
+    fn scrollback_bursts_grow_geometrically_without_shrinking_on_each_append() {
+        let terminals = Terminals::new();
+        let limit = 10 * 1024 * 1024;
+        terminals.set_scrollback_limits(limit, 32 * 1024 * 1024);
+        let tracker = &terminals.scrollback_tracker;
+        let buffer = Arc::new(Mutex::new(VecDeque::new()));
+        tracker.register_live("burst", buffer.clone());
+        let mut capacity_changes = 0;
+        let mut previous = 0;
+        for _ in 0..640 {
+            tracker.append_live(&mut buffer.lock().unwrap(), &[b'x'; MAX_CHUNK]);
+            tracker.enforce_live_budget(Some("burst"));
+            let capacity = buffer.lock().unwrap().capacity();
+            assert!(capacity >= previous && capacity <= limit);
+            capacity_changes += usize::from(capacity != previous);
+            previous = capacity;
+        }
+        assert!(capacity_changes <= 10, "{capacity_changes} allocations for 640 batches");
+        assert_eq!(buffer.lock().unwrap().len(), limit);
+        assert_eq!(previous, limit);
     }
 
     #[test]

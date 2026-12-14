@@ -369,7 +369,7 @@ export function CloudCreateWorkspace({
       <fieldset className="flex flex-col gap-1 text-xs">
         <legend className="mb-1 font-medium">Agent</legend>
         <div className="flex flex-wrap items-center gap-1.5" data-testid="cloud-create-launch">
-          <SessionAgentControls selection={agent} pipeline={pipelineLaunch} context="new" />
+          <SessionAgentControls selection={agent} pipeline={pipelineLaunch} />
         </div>
       </fieldset>
 

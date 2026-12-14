@@ -1,8 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { mouseClick } from "@/test/press";
-import { getPrefs, setPrefs } from "@/lib/prefs";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
 
 afterEach(cleanup);
@@ -62,31 +61,17 @@ describe("ComposerOptionsMenu composer tools", () => {
     return screen.findByTestId("composer-plus-popover");
   };
 
-  it("groups spell check, the AI Editor, its model and English variant under Writing", async () => {
-    setPrefs({ aiEditorModel: "haiku", englishVariant: "system" });
-    const onOpenAiEditor = vi.fn();
-    render(<TooltipProvider><ComposerOptionsMenu autocorrect={false} onToggleAutocorrect={vi.fn()} onOpenAiEditor={onOpenAiEditor} /></TooltipProvider>);
-    await open();
-    const writing = within(screen.getByRole("group", { name: "Writing" }));
-    expect(writing.getByTestId("composer-option-autocorrect").textContent).toContain("Spell check while typing");
-    expect(writing.getByTestId("composer-overflow-ai-editor").textContent).toContain("AI Editor");
-    const model = writing.getByRole("combobox", { name: "AI Editor model" });
-    expect(model.textContent).toContain("Claude Haiku");
-    fireEvent.click(model);
-    fireEvent.click(await screen.findByRole("option", { name: "Claude Opus" }));
-    expect(getPrefs().aiEditorModel).toBe("opus");
-    const english = writing.getByRole("combobox", { name: "English variant" });
-    fireEvent.click(english);
-    fireEvent.click(await screen.findByRole("option", { name: "UK" }));
-    expect(getPrefs().englishVariant).toBe("uk");
-    fireEvent.click(writing.getByTestId("composer-overflow-ai-editor"));
-    expect(onOpenAiEditor).toHaveBeenCalledOnce();
-  });
-
-  it("shows a Spell check while typing checkbox bound to the pref", async () => {
+  it("shows Spell check while typing and AI Editor grouped under Writing", async () => {
     const onToggleAutocorrect = vi.fn();
-    const { rerender } = render(<TooltipProvider><ComposerOptionsMenu autocorrect={false} onToggleAutocorrect={onToggleAutocorrect} /></TooltipProvider>);
+    const onOpenAiEditor = vi.fn();
+    const { rerender } = render(
+      <TooltipProvider>
+        <ComposerOptionsMenu autocorrect={false} onToggleAutocorrect={onToggleAutocorrect} onOpenAiEditor={onOpenAiEditor} />
+      </TooltipProvider>,
+    );
     await open();
+    expect(screen.getByRole("group", { name: "Writing" })).toBeTruthy();
+    expect(screen.getByTestId("composer-overflow-ai-editor").textContent).toContain("AI Editor");
     const row = screen.getByTestId("composer-option-autocorrect");
     expect(row.getAttribute("role")).toBe("menuitemcheckbox");
     expect(row.getAttribute("aria-checked")).toBe("false");
@@ -94,7 +79,11 @@ describe("ComposerOptionsMenu composer tools", () => {
     fireEvent.click(row);
     expect(onToggleAutocorrect).toHaveBeenCalledOnce();
     // A checkbox row keeps the menu open, so the new state shows in place.
-    rerender(<TooltipProvider><ComposerOptionsMenu autocorrect onToggleAutocorrect={onToggleAutocorrect} /></TooltipProvider>);
+    rerender(
+      <TooltipProvider>
+        <ComposerOptionsMenu autocorrect onToggleAutocorrect={onToggleAutocorrect} onOpenAiEditor={onOpenAiEditor} />
+      </TooltipProvider>,
+    );
     expect(screen.getByTestId("composer-option-autocorrect").getAttribute("aria-checked")).toBe("true");
   });
 

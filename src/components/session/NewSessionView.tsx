@@ -55,9 +55,12 @@ import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName } from "@/lib/models";
+import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
+import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
+import { AccountRadioItems } from "./SessionAgentControls";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
@@ -68,8 +71,6 @@ import { useCommandChip } from "@/components/chat/CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { useNewSessionPicker } from "./useNewSessionPicker";
-import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
-import { useSessionAgentPicker } from "./useSessionAgentPicker";
 import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
@@ -1591,18 +1592,42 @@ export function NewSessionView({
   );
   const displayError = error ?? externalError ?? null;
   const automated = pipelineLaunch.value.resolveConflicts || pipelineLaunch.value.autoMerge;
-  const modelMenu = useRowMenu({ onOpenChange: (open) => {
-    if (open) void menuSelection.refreshModels();
-    else newPicker.setQuery("");
-  } });
-  // The one picker (P8, `new`): a favourite or another provider's model only changes what this session starts with.
-  const pickerMenu = useSessionAgentPicker({
-    selection: menuSelection,
-    context: "new",
-    onSetup: remote ? undefined : setSetupPick,
-    onPicked: () => modelMenu.root.onOpenChange(false),
+  const { query: modelQuery, setQuery: setModelQuery, searchInputRef: modelSearchRef, resetQuery: resetModelQuery } = useAgentModelMenu();
+  const modelMenu = useRowMenu({
+    onOpenChange: (open) => {
+      if (open) void menuSelection.refreshModels();
+      else resetModelQuery();
+    },
   });
-  const newPicker = pickerMenu.picker;
+  const allCatalogModels = useModels();
+  const newSessionMenuAgents = useMemo<AgentModelMenuAgent[]>(() => {
+    return menuSelection.harnesses.map((h) => {
+      const state = menuSelection.readiness?.[h.id]?.state;
+      const unavailable = menuSelection.here && (!h.available || (menuSelection.readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
+      const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
+      const setup = unavailable && !remote && (state === "missing" || state === "signed_out");
+      return {
+        id: h.id,
+        name: h.name,
+        available: !menuSelection.here || (h.available && state !== "missing"),
+        state: state === "missing" || state === "signed_out" || state === "ready" || state === "unknown" ? state : undefined,
+        hint: unavailable ? hint : undefined,
+        setup,
+        disabled: unavailable && !setup,
+      };
+    });
+  }, [menuSelection.harnesses, menuSelection.here, menuSelection.readiness, remote]);
+  const allNewSessionChoices = useMemo(() => {
+    const availableHarnesses = menuSelection.here
+      ? menuSelection.harnesses.filter((h) => h.available && menuSelection.readiness?.[h.id]?.state !== "missing").map((h) => h.id)
+      : menuSelection.harnesses.map((h) => h.id);
+    return buildUnifiedModelChoices([...menuSelection.models, ...allCatalogModels], {
+      availableHarnesses,
+      currentHarness: menuSelection.harness?.id ?? null,
+      currentModel: menuSelection.modelId || null,
+      currentModelLabel: menuSelection.model?.label ?? null,
+    });
+  }, [allCatalogModels, menuSelection.harness?.id, menuSelection.harnesses, menuSelection.here, menuSelection.model?.label, menuSelection.modelId, menuSelection.models, menuSelection.readiness]);
   const modelText = menuSelection.unavailableModel
     ? `Unavailable: ${menuSelection.unavailableModel}`
     : menuSelection.model
@@ -2186,7 +2211,52 @@ export function NewSessionView({
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
-                    <AgentModelMenu {...pickerMenu} testIdPrefix="agent-menu" />
+                    <AgentModelMenu
+                      context="new"
+                      current={{
+                        provider: menuSelection.harness?.id ?? "",
+                        model: menuSelection.modelId || null,
+                        effort: menuSelection.effort ?? null,
+                        fast: false,
+                      }}
+                      agents={newSessionMenuAgents}
+                      models={menuSelection.models}
+                      allChoices={allNewSessionChoices}
+                      efforts={menuSelection.model?.efforts ?? []}
+                      allowDefaultEffort={menuSelection.allowDefaultEffort}
+                      defaultEffort={menuSelection.model?.defaultEffort ?? null}
+                      modelRowValue={modelText}
+                      disabled={busy}
+                      accountSection={
+                        menuSelection.harness && menuSelection.accounts && menuSelection.account
+                          ? {
+                              label: menuSelection.account.label,
+                              content: (
+                                <AccountRadioItems
+                                  accounts={menuSelection.accounts.accounts}
+                                  value={menuSelection.account.id}
+                                  onValueChange={menuSelection.selectAccount}
+                                />
+                              ),
+                            }
+                          : null
+                      }
+                      query={modelQuery}
+                      onQueryChange={setModelQuery}
+                      searchInputRef={modelSearchRef}
+                      onPickAgent={(id) => {
+                        const agent = newSessionMenuAgents.find((a) => a.id === id);
+                        if (agent?.setup) setSetupPick(id);
+                        else menuSelection.selectHarness(id);
+                      }}
+                      onPickModel={menuSelection.selectModel}
+                      onPickEffort={(v) => menuSelection.selectEffort(v ?? "")}
+                      onSwitch={(choice) => {
+                        setSetupPick(null);
+                        menuSelection.selectChoice(choice);
+                      }}
+                      onClose={() => modelMenu.root.onOpenChange(false)}
+                    />
                   </DropdownMenuContent>
                 </DropdownMenu>
 

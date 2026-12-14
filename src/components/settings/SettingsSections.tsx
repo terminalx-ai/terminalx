@@ -13,7 +13,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { AI_EDITOR_MODELS, englishFor, type AiEditorModel } from "@/lib/aiEdit";
+import { OnyxSelect } from "@/components/ui/select";
+import { AI_EDITOR_MODELS, resolveEnglishVariant, type AiEditorModelId, type EnglishVariantPref } from "@/lib/aiEdit";
 import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
@@ -114,31 +115,6 @@ export function GeneralTab() {
         <FollowUpsRow />
         <LongPasteAsAttachmentRow />
         <RichComposerRow />
-      </SettingsCardGroup>
-
-      <SettingsCardGroup title="Writing">
-        <RegisteredSetting setting="general.autocorrect"
-          control={<Switch aria-label="Spell check while typing" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
-        />
-        <RegisteredSetting setting="general.aiEditor"
-          control={<Switch aria-label="AI Editor" checked={prefs.aiEditor} onCheckedChange={(v) => setPrefs({ aiEditor: v })} />}
-        />
-        <RegisteredSetting setting="general.aiEditorModel" control={
-          <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[10rem]`}>
-            <select aria-label="AI Editor model" value={prefs.aiEditorModel} onChange={e => setPrefs({ aiEditorModel: e.target.value as AiEditorModel })} className={SETTINGS_PILL_SELECT_CLASS}>
-              {AI_EDITOR_MODELS.map((model) => <option key={model.value} value={model.value}>{model.label}</option>)}
-            </select>
-            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
-          </span>
-        } />
-        <RegisteredSetting setting="general.englishVariant" control={
-          <Segmented
-            aria-label="English variant"
-            value={prefs.englishVariant}
-            onChange={(englishVariant) => setPrefs({ englishVariant })}
-            options={[{ value: "system", label: `System (${englishFor("system", navigator.language).toUpperCase()})` }, { value: "us", label: "US" }, { value: "uk", label: "UK" }]}
-          />
-        } />
       </SettingsCardGroup>
 
       <SettingsCardGroup title="Agent & CLI">
@@ -301,6 +277,48 @@ export function GeneralTab() {
         <div className="px-4 py-0.5 [&_button]:rounded-full">
           <SnippetManager />
         </div>
+      </SettingsCardGroup>
+
+      <SettingsCardGroup title="Writing">
+        <RegisteredSetting setting="general.autocorrect"
+          control={<Switch aria-label="Spell check while typing" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
+        />
+        <RegisteredSetting setting="general.aiEditor"
+          control={<Switch aria-label="AI Editor" checked={prefs.aiEditor} onCheckedChange={(v) => setPrefs({ aiEditor: v })} />}
+        />
+        <RegisteredSetting setting="general.aiEditorModel"
+          disabled={!prefs.aiEditor}
+          control={
+            <OnyxSelect
+              variant="compact"
+              aria-label="AI Editor model"
+              disabled={!prefs.aiEditor}
+              value={prefs.aiEditorModel}
+              onValueChange={(v) => setPrefs({ aiEditorModel: v as AiEditorModelId })}
+              options={AI_EDITOR_MODELS.map((m) => ({
+                value: m.id,
+                label: m.id === "claude:haiku" ? `${m.label} (default)` : m.label,
+              }))}
+              className="h-7 min-w-44 border-border-control bg-well text-xs"
+            />
+          }
+        />
+        <RegisteredSetting setting="general.englishVariant"
+          disabled={!prefs.aiEditor}
+          control={
+            <Segmented<EnglishVariantPref>
+              aria-label="English variant"
+              disabled={!prefs.aiEditor}
+              value={prefs.englishVariant}
+              onChange={(v) => setPrefs({ englishVariant: v })}
+              options={[
+                { value: "system", label: `System (${resolveEnglishVariant("system") === "en-GB" ? "UK" : "US"})` },
+                { value: "en-US", label: "US" },
+                { value: "en-GB", label: "UK" },
+              ]}
+            />
+          }
+        />
       </SettingsCardGroup>
 
       <div className="[&>section]:mt-0">

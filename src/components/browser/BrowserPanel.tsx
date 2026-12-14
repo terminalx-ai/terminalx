@@ -93,7 +93,7 @@ export function BrowserPanel({
       setPicked(state.focusedPanelPageId);
       setAdding(false);
     }
-  }, [state.focusedPanelPageId, state.focusedPanelSeq, pages.length]);
+  }, [state.focusedPanelPageId, state.focusedPanelSeq, pages]);
 
   useEffect(() => {
     if (!pendingArtifactUrl || !isArtifactPreviewUrl(pendingArtifactUrl.url)) return;
@@ -204,6 +204,12 @@ export function BrowserPanel({
             return (
               <div
                 key={p.id}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    closePage(p);
+                  }
+                }}
                 className={cn(
                   "group relative flex h-7 max-w-[12rem] shrink-0 items-center gap-1 rounded-full pl-2.5 pr-1 text-xs font-medium transition-colors",
                   selected
@@ -237,7 +243,7 @@ export function BrowserPanel({
             );
           })}
           <WithTooltip label="New page">
-            <Button variant="ghost" size="icon-xs" aria-label="New page" className="shrink-0 self-center text-muted-foreground" onClick={() => setAdding(true)}>
+            <Button variant="ghost" size="icon-xs" aria-label="New page" className="shrink-0 self-center text-muted-foreground focus-visible:ring-inset" onClick={() => setAdding(true)}>
               <Plus />
             </Button>
           </WithTooltip>

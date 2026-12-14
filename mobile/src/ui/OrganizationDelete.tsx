@@ -14,10 +14,10 @@ import { useTheme } from "@mobile/ui/theme";
 
 /**
  * Deleting an organization from the phone (#1292), worded and checked as the
- * desktop app and the web console do: owners only, never a personal
+ * desktop app and the web console do: owners and admins, never a personal
  * organization, and the name typed (or pasted) to confirm. The organization's
  * own name is sent, never the typed text; the server checks it again, with
- * ownership and anything that still holds the organization.
+ * the role and anything that still holds the organization.
  */
 export function OrganizationDelete(props: Props) {
   const { organization } = props;
@@ -28,8 +28,8 @@ export function OrganizationDelete(props: Props) {
 
 interface Props {
   organization: CloudOrganization;
-  /** Sends the deletion; resolves only when the server confirmed it. */
-  remove: (confirmationName: string) => Promise<void>;
+  /** Queued cleanup keeps the organization listed until the next membership refresh. */
+  remove: (confirmationName: string) => Promise<void | "pending">;
   onDeleted: () => void;
 }
 
@@ -38,6 +38,7 @@ function Confirmation({ organization, remove, onDeleted }: Props) {
   // The name as it was when the person opened the confirmation; a new name needs a new confirmation.
   const [confirming, setConfirming] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
+  const [pending, setPending] = useState(false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,9 +56,14 @@ function Confirmation({ organization, remove, onDeleted }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await remove(confirming);
+      const result = await remove(confirming);
       // Done: the confirmation is spent, so a tap while the screen goes away sends nothing more.
-      if (epoch.current === attempt) { setConfirming(null); setTyped(""); onDeleted(); }
+      if (epoch.current === attempt) {
+        setConfirming(null);
+        setTyped("");
+        if (result === "pending") setPending(true);
+        else onDeleted();
+      }
     } catch (failure) {
       if (epoch.current === attempt) setError(organizationDeletionError(failure));
     } finally {
@@ -80,7 +86,7 @@ function Confirmation({ organization, remove, onDeleted }: Props) {
   return <Card style={[styles.card, { borderColor: `${palette.danger}55` }]}>
     <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>{text.title}</Text>
     <Text style={[styles.detail, { color: palette.muted }]}>{text.warning(organization.name)}</Text>
-    {confirming === null
+    {pending ? <Text style={[styles.detail, { color: palette.ink }]}>{text.pending}</Text> : confirming === null
       ? <Button label={text.start} kind="danger" onPress={() => { setError(null); setTyped(""); setCopied(false); setConfirming(organization.name); }} />
       : <>
         <Text style={[styles.detail, { color: palette.ink }]}>{text.prompt}</Text>

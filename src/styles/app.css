@@ -894,6 +894,39 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   padding-left: 0.9em;
   color: var(--ink-muted);
 }
+/* Plugin command detail modal (SKILL.md view): distinct H1/H2/H3 scale, full modal width, crisp callout quotes. */
+.plugin-command-doc .prose-chat p,
+.plugin-command-doc .prose-chat li,
+.plugin-command-doc .prose-chat blockquote,
+.plugin-command-doc .prose-chat h1,
+.plugin-command-doc .prose-chat h2,
+.plugin-command-doc .prose-chat h3,
+.plugin-command-doc .prose-chat h4 {
+  max-width: none;
+}
+.plugin-command-doc .prose-chat h1 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 0 0 0.85rem;
+}
+.plugin-command-doc .prose-chat h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 1.4rem 0 0.55rem;
+}
+.plugin-command-doc .prose-chat h3 {
+  font-size: 0.925rem;
+  font-weight: 600;
+  margin: 1.15rem 0 0.4rem;
+}
+.plugin-command-doc .prose-chat blockquote {
+  border-left: 2px solid color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+  padding: 0.15rem 0 0.15rem 0.95rem;
+  margin: 0.85rem 0;
+  color: var(--foreground);
+  font-style: normal;
+}
 .prose-chat hr {
   border: 0;
   border-top: 1px solid var(--hairline);

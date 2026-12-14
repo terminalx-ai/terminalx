@@ -359,7 +359,7 @@ fn device_code_in(line: &str) -> Option<String> {
 
 /// `claude auth login` (or any headless CLI login) running for one account.
 struct HeadlessLogin {
-    /// Checks pages captured through `$BROWSER`, which only Unix uses.
+    /// Only read to validate a `BROWSER=`-captured page, which is Unix-only.
     #[cfg(unix)]
     cli: LoginCli,
     inner: Arc<Mutex<HeadlessInner>>,

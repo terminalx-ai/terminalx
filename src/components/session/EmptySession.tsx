@@ -3,7 +3,7 @@ import { ChevronDown, Plus, RotateCcw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
+import { AsyncDropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { EmptyView } from "@/components/start/EmptyView";
 import { errorMessage } from "@/lib/api";
 import { useShortcut } from "@/lib/hotkeys";
@@ -69,7 +69,7 @@ export function EmptySession({ session }: { session: SessionEntry }) {
       guidance={closed.length ? "Its agents are stopped. Reopen a closed tab to resume its conversation here, or open a new tab." : "Open an agent, a terminal or a browser tab in this session."}
     >
       <div className="mt-5 flex flex-wrap justify-center gap-2" data-testid="empty-session">
-        <DropdownMenu>
+        <AsyncDropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="accent" size="sm">
               <Plus aria-hidden /> New tab <ChevronDown aria-hidden className="opacity-70" />
@@ -78,7 +78,7 @@ export function EmptySession({ session }: { session: SessionEntry }) {
           <DropdownMenuContent align="center">
             <LocalNewTabItems session={session} />
           </DropdownMenuContent>
-        </DropdownMenu>
+        </AsyncDropdownMenu>
         <Button variant="secondary" size="sm" disabled={!!busy || !closed.length} onClick={() => closed.length && reopen(closed[0].tab.id)}>
           <RotateCcw aria-hidden /> Reopen closed tab
           {reopenKeys ? (

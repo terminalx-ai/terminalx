@@ -24,6 +24,8 @@ beforeEach(() => {
   setPrefs({
     reviewModel: null,
     favourites: [],
+    favouriteSlots: [],
+    favouriteModelSlots: [null, null, null, null, null],
     lastAgent: "claude",
     lastModel: { claude: "sonnet" },
     lastEffort: {},
@@ -67,6 +69,17 @@ describe("on-demand review (PRO-242)", () => {
 
     setReviewModel(null);
     expect(getReviewModel()).toBeNull();
+  });
+
+  it("follows the new-chat default even when an unrelated model was starred first", () => {
+    setPrefs({
+      favourites: [{ provider: "claude", model: "opus", effort: null, fast: false }],
+      lastAgent: "codex",
+      lastModel: { codex: "gpt-6-astra" },
+    });
+    expect(resolveReviewModel()).toEqual({ agent: "codex", model: "gpt-6-astra", effort: null });
+    setPrefs({ favouriteSlots: [{ agent: "pi", model: "", effort: "high", mode: null, fast: false }] });
+    expect(resolveReviewModel()).toEqual({ agent: "pi", model: "", effort: "high" });
   });
 
   it("opens one reviewer tab and sends immediately by default", async () => {

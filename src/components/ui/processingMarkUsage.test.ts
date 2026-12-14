@@ -43,6 +43,7 @@ const PULSE_ALLOWLIST = new Map<string, string>([
   ["components/ui/SurfaceState.tsx", "skeleton rows"],
   ["components/settings/SparseCheckoutDialog.tsx", "size skeleton while measuring"],
   ["components/start/ProjectStartDialogs.tsx", "indeterminate progress bar"],
+  ["components/browser/BrowserView.tsx", "indeterminate page-loading bar"],
   ["components/chat/Dictation.tsx", "recording dot and microphone"],
 ]);
 

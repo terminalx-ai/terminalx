@@ -3,7 +3,7 @@ import { organizationDeletionBlockers, organizationDeletionError, organizationDe
 
 describe("organization deletion error boundary", () => {
   it.each([
-    ["organization_owner_required", "Only the current organization owner"],
+    ["organization_owner_required", "Only an organization owner or admin"],
     ["organization_personal_protected", "Personal/default"],
     ["organization_delete_blocked", "Finish cloud cleanup"],
     ["organization_confirmation_invalid", "current name exactly"],
@@ -51,7 +51,7 @@ describe("who is offered deletion", () => {
     [{ role: "owner", isPersonal: false, name: "Acme" }, true],
     [{ role: "owner", name: "Acme" }, true],
     [{ role: "owner", isPersonal: true, name: "Acme" }, false],
-    [{ role: "admin", isPersonal: false, name: "Acme" }, false],
+    [{ role: "admin", isPersonal: false, name: "Acme" }, true],
     [{ role: "member", isPersonal: false, name: "Acme" }, false],
     [{ role: "owner", isPersonal: false, name: " " }, false],
   ])("%j: %s", (organization, expected) => {

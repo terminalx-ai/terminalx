@@ -67,9 +67,10 @@ vi.mock("@/lib/models", async (original) => ({
   ],
 }));
 vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
+const favourites = vi.hoisted(() => []);
 vi.mock("@/lib/prefs", () => ({
   usePrefs: () => ({ useWorktree: true, lastAgent: "claude", lastModel: { claude: "claude-opus-5" }, lastEffort: {}, lastMode: "bypassPermissions", lastProject: null }),
-  getPrefs: () => ({ cloudIssuePipelines: {} }),
+  getPrefs: () => ({ favourites, cloudIssuePipelines: {} }),
   setPrefs: vi.fn(),
   subscribePrefs: () => () => {},
 }));

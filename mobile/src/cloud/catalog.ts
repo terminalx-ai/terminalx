@@ -40,6 +40,8 @@ import { CloudWorkspaceSession } from "./workspace";
 
 export interface CatalogOrganization {
   organization: CloudOrganization;
+  /** Membership is known, but this workspace list has not answered yet. */
+  pending?: boolean;
   /** Newest activity first; archived and deleted ones are not listed. */
   workspaces: CloudWorkspaceItem[];
   /** Why this organization's list could not be read just now (a code); what was shown stays. */
@@ -220,13 +222,14 @@ export class CloudCatalog {
   }
 
   /**
-   * Delete an organization this person owns (#1292); `confirmationName` is
+   * Delete an organization this person manages (#1292); `confirmationName` is
    * its name as listed. On success it leaves the list at once, and the read
    * that follows removes what the phone kept for its workspaces. A refusal,
    * or an answer that does not confirm it, throws and changes nothing here.
    */
-  async deleteOrganization(orgId: string, confirmationName: string): Promise<void> {
-    await this.options.api.deleteOrganization(orgId, confirmationName);
+  async deleteOrganization(orgId: string, confirmationName: string): Promise<void | "pending"> {
+    if (this.closed) throw new CloudApiError("account_context_changed", null);
+    if (await this.options.api.deleteOrganization(orgId, confirmationName) === "pending") return "pending";
     this.removed.add(orgId);
     if (this.closed) return;
     this.organizations = this.organizations.filter((entry) => entry.organization.orgId !== orgId);
@@ -479,6 +482,27 @@ export class CloudCatalog {
       this.publish();
       return;
     }
+    if (this.closed) return;
+    // Account membership must not disappear behind a slow workspace service.
+    // Preserve workspace access/read flags until that separate read answers.
+    const previous = new Map(this.organizations.map((entry) => [entry.organization.orgId, entry]));
+    const deletesOrganizations = this.options.api.deletesOrganizations?.() === true;
+    const membershipChanged = this.saved || this.error !== null || deletesOrganizations !== this.deletesOrganizations
+      || organizations.length !== this.organizations.length || organizations.some((org, index) => {
+        const before = this.organizations[index]?.organization;
+        return !before || org.orgId !== before.orgId || org.name !== before.name || org.role !== before.role || org.isPersonal !== before.isPersonal;
+      });
+    if (membershipChanged) {
+      this.organizations = organizations.map((organization) => {
+        const before = previous.get(organization.orgId);
+        return { organization, workspaces: before?.workspaces ?? [], error: before?.error ?? null,
+          loaded: before?.loaded ?? false, ...(before ? {} : { pending: true }) };
+      });
+      this.saved = false;
+      this.error = null;
+      this.deletesOrganizations = deletesOrganizations;
+      this.publish();
+    }
     const results = await Promise.all(
       organizations.map(async (organization): Promise<CatalogOrganization & { gone: string[] | null }> => {
         const before = this.organizations.find((entry) => entry.organization.orgId === organization.orgId);
@@ -496,7 +520,7 @@ export class CloudCatalog {
       }),
     );
     if (this.closed) return;
-    this.organizations = results.map(({ gone: _gone, ...entry }) => entry);
+    this.organizations = results.filter((entry) => !this.removed.has(entry.organization.orgId)).map(({ gone: _gone, ...entry }) => entry);
     this.error = null;
     this.loading = false;
     this.saved = false;
@@ -511,7 +535,7 @@ export class CloudCatalog {
     // role `none`, and organizations the account left. Only where the list
     // was actually read.
     const read = new Map(results.filter((entry) => entry.gone !== null).map((entry) => [entry.organization.orgId, new Map(entry.workspaces.map((item) => [item.workspace.id, item.workspace]))]));
-    const member = new Set(organizations.map((organization) => organization.orgId));
+    const member = new Set(organizations.filter((organization) => !this.removed.has(organization.orgId)).map((organization) => organization.orgId));
     const mayKeep = (orgId: string, workspaceId: string) => {
       if (!member.has(orgId)) return false;
       const listed = read.get(orgId);

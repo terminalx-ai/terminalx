@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fs, type LocalPathInfo } from "@/lib/api";
 import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
-import { editorLinkContext, getEditors, openFile } from "@/lib/editors";
+import { editorLinkContext, getEditors, openFile, openPanelFile } from "@/lib/editors";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { resetPanelTabs, takePanelFile, takePanelTab } from "@/lib/panelTab";
+import { getSessionStore, selectSession } from "@/lib/sessions";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
-import { selectSession } from "@/lib/sessions";
 import { openChatLink, parseChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
@@ -19,12 +19,14 @@ vi.mock("@/lib/editors", async (importOriginal) => {
     ...actual,
     fileKind: (path: string) => /\.(?:png|mp3|mp4)$/i.test(path) ? (path.endsWith(".png") ? "image" : path.endsWith(".mp3") ? "audio" : "video") : "text",
     openFile: vi.fn(actual.openFile),
+    openPanelFile: vi.fn(actual.openPanelFile),
   };
 });
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
 const context = { sessionId: "origin-session", cwd: "/workspace" };
-const panelEditor = (rel: string) => getEditors().editors.find((entry) => entry.rel === rel && "placement" in entry && entry.placement === "panel") as Extract<ReturnType<typeof getEditors>["editors"][number], { rel: string }> & { id: string; jump?: unknown; workspaceRoot?: string };
+/** A checkout with no session keeps its files in the editor pane, not the side panel. */
+const checkoutContext = { sessionId: "checkout:/workspace", cwd: "/workspace" };
 const info = (patch: Partial<LocalPathInfo> = {}): LocalPathInfo => ({
   path: "/workspace/src/index.ts",
   root: "/workspace",
@@ -40,6 +42,7 @@ beforeEach(() => {
   setPrefs({ ...initialPrefs, linkBrowser: "system" });
   resetPanelTabs();
   setActiveSwarmId(null);
+  if (getSessionStore().selectedSessionId !== null) selectSession(null);
 });
 
 describe("chat link parsing", () => {
@@ -98,17 +101,17 @@ describe("chat link routing", () => {
     expect(openUrl).not.toHaveBeenCalled();
   });
 
-  it("leaves the side panel alone when another session was opened while the page was being made", async () => {
+  it("leaves the side panel alone when another session is chosen while the page opens", async () => {
     setPrefs({ linkBrowser: "terminalx" });
     selectSession("origin-session");
-    vi.mocked(openBrowserPage).mockImplementationOnce(async () => {
-      selectSession("other-session");
-      return "panel-page";
-    });
-    await openChatLink(parseChatLink("https://example.test/elsewhere"), context);
-    expect(openBrowserPage).toHaveBeenCalledWith("/workspace", "https://example.test/elsewhere", { showInPanel: true });
+    let finish!: (id: string) => void;
+    vi.mocked(openBrowserPage).mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const opening = openChatLink(parseChatLink("https://example.test/switch"), context);
+    await Promise.resolve();
+    selectSession("another-session");
+    finish("panel-page");
+    await opening;
     expect(takePanelTab()).toBeNull();
-    selectSession(null);
   });
 
   it("opens the side panel's Browser tab even while bringing the page to the front has not answered", async () => {
@@ -118,25 +121,25 @@ describe("chat link routing", () => {
     expect(takePanelTab()).toBe("browser");
   });
 
-  it("opens text and media internally with line references, in a local session's side panel like a chat link", async () => {
+  it("opens a local session's text and media in the side panel with line references", async () => {
     vi.mocked(fs.inspectPath).mockResolvedValue(info());
     await openChatLink(parseChatLink("src/index.ts:12:3"), context);
     expect(fs.inspectPath).toHaveBeenCalledWith("/workspace", "src/index.ts");
+    expect(openPanelFile).toHaveBeenCalledWith("origin-session", "/workspace", "src/index.ts", { line: 12, col: 3 }, "/workspace");
+    expect(takePanelFile()).toBe(vi.mocked(openPanelFile).mock.results.at(-1)?.value);
     expect(openFile).not.toHaveBeenCalled();
-    expect(takePanelFile()).toBe(panelEditor("src/index.ts").id);
-    expect(panelEditor("src/index.ts").jump).toMatchObject({ line: 12, col: 3 });
 
     vi.mocked(fs.inspectPath).mockResolvedValue(info({ path: "/tmp/图 像.png", root: "/tmp", rel: "图 像.png", text: false }));
     await openChatLink(parseChatLink("file:///tmp/%E5%9B%BE%20%E5%83%8F.png"), context);
-    expect(takePanelFile()).toBe(panelEditor("图 像.png").id);
+    expect(openPanelFile).toHaveBeenLastCalledWith("origin-session", "/tmp", "图 像.png", undefined, "/workspace");
     expect(openFile).not.toHaveBeenCalled();
   });
 
-  it("opens a checkout's file in its editor pane, as a chat link does", async () => {
+  it("opens a checkout's files in its editor pane", async () => {
     vi.mocked(fs.inspectPath).mockResolvedValue(info());
-    await openChatLink(parseChatLink("src/index.ts:12:3"), { sessionId: "checkout:/workspace", cwd: "/workspace" });
+    await openChatLink(parseChatLink("src/index.ts:12:3"), checkoutContext);
     expect(openFile).toHaveBeenCalledWith("checkout:/workspace", "/workspace", "src/index.ts", { line: 12, col: 3 }, "/workspace");
-    expect(takePanelFile()).toBeNull();
+    expect(openPanelFile).not.toHaveBeenCalled();
   });
 
   it("keeps the originating workspace when an outside Markdown preview opens web and nested file links", async () => {
@@ -153,8 +156,7 @@ describe("chat link routing", () => {
     vi.mocked(fs.inspectPath).mockResolvedValueOnce(info({ path: "/tmp/nested/Next.md", root: "/tmp/nested", rel: "Next.md" }));
     await openChatLink(parseChatLink("nested/Next.md"), previewContext);
     expect(fs.inspectPath).toHaveBeenLastCalledWith("/tmp", "nested/Next.md");
-    expect(takePanelFile()).toBe(panelEditor("Next.md").id);
-    expect(panelEditor("Next.md")).toMatchObject({ sessionId: "origin-session", root: "/tmp/nested", workspaceRoot: "/workspace" });
+    expect(openPanelFile).toHaveBeenLastCalledWith("origin-session", "/tmp/nested", "Next.md", undefined, "/workspace");
   });
 
   it.each(["report.pdf", "proposal.docx", "archive.zip"])('sends unsupported document "%s" to the native opener', async (rel) => {

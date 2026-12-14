@@ -68,7 +68,7 @@ import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
 import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, forkTab, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
 import { requestProjectSettings } from "@/lib/projectAdded";
-import { ROW_ATTRIBUTE, clearPicked, getPickedSessions, isPicked, pickOnClick, usePickedSessions } from "@/lib/rowSelection";
+import { ROW_ATTRIBUTE, clearPicked, isPickingSessions, isPicked, pickOnClick, togglePicked, usePickedSessions, usePickingSessions, usePickingBusy } from "@/lib/rowSelection";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { copyText } from "@/lib/clipboard";
 import { openRenameSession, openWorktreeCleanup } from "@/lib/dialogs";
@@ -518,7 +518,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
   if (!target) return;
   if (target.closest("input, textarea, select, [contenteditable=true], [role='menu'], [data-row-actions], [aria-roledescription='sortable']")) return;
   if (event.key === "Escape") {
-    if (getPickedSessions().length > 0) {
+    if (isPickingSessions()) {
       event.preventDefault();
       clearPicked();
       return;
@@ -529,7 +529,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
     return;
   }
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].filter((button) => {
+  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-row-trigger]:not(:disabled), button[aria-expanded]:not(:disabled)")].filter((button) => {
     if (button.tabIndex < 0) return false;
     if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading'], [data-testid='machines-heading']")) return false;
     if (button.getAttribute("data-testid") === "lead-fold" || button.getAttribute("data-testid") === "bot-fold") return false;
@@ -881,7 +881,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
 
       <AnnouncementCard />
-      <SidebarBulkBar sessions={store.sessions} />
+      <SidebarBulkBar sessions={store.sessions} listRef={navRef} showLocal={showLocal} />
       {!showArchived && showLocal && (
         <ArchivedFooterEntry count={archivedList.length} onOpen={openArchivedSubView} />
       )}
@@ -1007,7 +1007,7 @@ export function ArchivedSidebarView({
     const target = event.target as HTMLElement | null;
     if (target && target.dataset.testid !== "sidebar-archived-search" && target.closest("input, textarea, select, [contenteditable=true]")) return;
     if (hasEscapeOverlay()) return;
-    if (getPickedSessions().length > 0) {
+    if (isPickingSessions()) {
       event.preventDefault();
       event.stopPropagation();
       clearPicked();
@@ -1542,8 +1542,11 @@ function ProjectGroup({
   const menu = useRowMenu();
   const prefs = usePrefs();
   const reduced = useReducedMotion();
-  // A branch's sessions are tabs or sidebar rows, never both: as tabs, the branch is one row here whatever their number.
-  const asTabs = branchSessionsAsTabs(prefs);
+  // Show a checkbox per conversation while picking. A single branch row
+  // otherwise represents every tab, including tabs that aren't visible.
+  const tabbedBranch = branchSessionsAsTabs(prefs);
+  const picking = usePickingSessions();
+  const asTabs = tabbedBranch && !picking;
   // Orchestration (PRO-281), behind Settings → Experimental: a lead's workers nest under its row, whatever worktree
   // they run in, instead of each taking a branch row of its own. Off, every session is listed as before.
   const orchestrating = useExperimentalSettings()?.orchestratorRuns === true;
@@ -1652,7 +1655,7 @@ function ProjectGroup({
         label={labels[branch]}
         sessions={sessions}
         selectedId={selectedId}
-        opened={filtered}
+        opened={filtered || (tabbedBranch && picking)}
         merged={!sessions[0].worktreeRemoved && merged.has(branch)}
         onNewSession={newSessionOn(branch, sessions)}
         onRename={renameBranch(branch, sessions)}
@@ -2545,9 +2548,11 @@ export function ConversationRow({
   const draft = useSessionDraft(peers);
   const unread = peers.some(isUnread) || (folded && !!summary?.unread);
   // The sessions the row stands for, picked as one for the bulk bar (#718).
-  const ids = peers.map((peer) => peer.id);
+  const ids = peers.filter((peer) => !peer.bot?.home).map((peer) => peer.id);
   const pickedNow = usePickedSessions();
-  const picking = pickedNow.length > 0;
+  const selectionMode = usePickingSessions();
+  const picking = selectionMode && ids.length > 0;
+  const pickingBusy = usePickingBusy();
   const picked = isPicked(ids, pickedNow);
   const removed = session.worktreeRemoved;
   const location = removed ? `${session.removedWorkspace?.path ?? session.cwd} · workspace removed · resumes in ${session.cwd}` : null;
@@ -2613,9 +2618,10 @@ export function ConversationRow({
           data-folded-lead={folded ? "" : undefined}
           data-row-selected={selected ? "true" : undefined}
           data-row-picked={picked ? "true" : undefined}
-          {...{ [ROW_ATTRIBUTE]: ids.join(" ") }}
+          {...{ [ROW_ATTRIBUTE]: ids.length ? ids.join(" ") : undefined }}
         >
           {sort.handle}
+          {picking && <input type="checkbox" aria-label={`Select ${title}`} checked={picked} disabled={pickingBusy} onChange={() => togglePicked(ids)} className="size-3.5 shrink-0 accent-primary" />}
           {/* A worker hangs from its lead's glyph by a line. */}
           {worker && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-[calc(var(--lead-indent,0px)+1rem+7px)] border-l border-hairline" />}
           {/* A lead folds its workers by the chevron in front of its glyph; the row itself opens the lead. */}
@@ -2637,7 +2643,7 @@ export function ConversationRow({
             data-row-trigger
             onClick={(event) => {
               if (event.detail > 0) event.currentTarget.blur();
-              if (pickOnClick(event, ids)) return;
+              if (ids.length && pickOnClick(event, ids)) return;
               selectSession(session.id);
               // A lead with a run opens on its run (18.07).
               if (runLead) showRunView(session.id, true);

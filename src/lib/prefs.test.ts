@@ -61,16 +61,16 @@ describe("permission mode preferences (PRO-162)", () => {
 describe("writing preferences (P9)", () => {
   it("defaults to Claude Haiku and the system's English, and keeps valid choices across a restart", async () => {
     const { getPrefs, setPrefs } = await import("./prefs");
-    expect(getPrefs()).toMatchObject({ aiEditorModel: "haiku", englishVariant: "system" });
-    setPrefs({ aiEditorModel: "sonnet", englishVariant: "uk" });
+    expect(getPrefs()).toMatchObject({ aiEditorModel: "claude:haiku", englishVariant: "system" });
+    setPrefs({ aiEditorModel: "claude:sonnet", englishVariant: "en-GB" });
     vi.resetModules();
-    expect((await import("./prefs")).getPrefs()).toMatchObject({ aiEditorModel: "sonnet", englishVariant: "uk" });
+    expect((await import("./prefs")).getPrefs()).toMatchObject({ aiEditorModel: "claude:sonnet", englishVariant: "en-GB" });
   });
 
   it("reads an unknown saved model or variant as the default", async () => {
-    localStorage.setItem("raccoon.prefs", JSON.stringify({ aiEditorModel: "haiku --tools Bash", englishVariant: "au" }));
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ aiEditorModel: "claude:haiku --tools Bash", englishVariant: "en-AU" }));
     const { getPrefs } = await import("./prefs");
-    expect(getPrefs()).toMatchObject({ aiEditorModel: "haiku", englishVariant: "system" });
+    expect(getPrefs()).toMatchObject({ aiEditorModel: "claude:haiku", englishVariant: "system" });
   });
 });
 

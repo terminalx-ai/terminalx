@@ -9,8 +9,9 @@ import { syncAppZoom, zoomFactorToPercent, zoomPercentToFactor } from "@/lib/app
 import type { IssueListFilter } from "@/lib/issueListFilter";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import { DEFAULT_COMPLETION_SOUND, isCompletionSoundId } from "@/lib/completionSounds";
-import { LEGACY_LOADOUTS_STORAGE_KEY, migrateLegacyFavourites, normalizeFavourites, type Favourite } from "@/lib/favouriteList";
-import type { ReviewModelChoice } from "@/lib/onDemandReview";
+import { emptyFavouriteSlots, normalizeFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import { migrateFavourites, normalizeFavourites, type FavouriteModel } from "@/lib/favourites";
+import { normalizeReviewModel, type ReviewModelChoice } from "@/lib/modelChoice";
 import {
   clampTerminalScrollbackMb,
   DEFAULT_TERMINAL_SCROLLBACK_MB,
@@ -193,10 +194,10 @@ export interface Prefs {
   richComposer: boolean;
   /** The composer's AI Editor button. A draft leaves only when the reader asks. */
   aiEditor: boolean;
-  /** The model the AI Editor sends a draft to (P9); Claude Haiku unless chosen. */
-  aiEditorModel: "haiku" | "sonnet" | "opus";
-  /** The spelling the AI Editor's Fix uses: the system language's unless chosen. */
-  englishVariant: "system" | "us" | "uk";
+  /** Verified writing model used by the AI Editor. */
+  aiEditorModel: "claude:haiku" | "claude:sonnet";
+  /** Spelling variant the AI Editor uses; "system" follows the OS locale. */
+  englishVariant: "system" | "en-US" | "en-GB";
   /**
    * On a Mac, Option in a terminal is Meta, for the shell's Option-B and
    * Option-F. Off, Option types what the keyboard layout puts on it, such as
@@ -210,8 +211,12 @@ export interface Prefs {
   lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
-  /** The one Favourites list (P7): provider, model, effort and Claude Fast mode. The first five carry Alt+1–5. */
-  favourites: Favourite[];
+  /** @deprecated Migrated into `favourites`. Slot 1 mirrors supported defaults for older launchers. */
+  favouriteModelSlots: (FavouriteModelSlot | null)[];
+  /** Unified Favourites list (`@/lib/favourites`): first 5 carry shortcuts, index 0 is the new-chat default when chosen. */
+  favourites: FavouriteModel[];
+  /** True once the earlier saved-model stores have been migrated into `favourites`. */
+  favouritesMigrated: boolean;
   /** Model used by on-demand Review and second-opinion actions (PRO-242); null follows the default model. */
   reviewModel: ReviewModelChoice | null;
   /** Default external editor/IDE/terminal id for Open in (PRO-247). */
@@ -397,7 +402,7 @@ const DEFAULTS: Prefs = {
   longPasteAsAttachment: true,
   richComposer: false,
   aiEditor: true,
-  aiEditorModel: "haiku",
+  aiEditorModel: "claude:haiku",
   englishVariant: "system",
   optionAsMeta: true,
   followUps: "now",
@@ -406,7 +411,9 @@ const DEFAULTS: Prefs = {
   lastAgentChosen: false,
   lastModel: {},
   lastEffort: {},
+  favouriteModelSlots: emptyFavouriteSlots(),
   favourites: [],
+  favouritesMigrated: false,
   reviewModel: null,
   defaultExternalApp: null,
   recentExternalApps: [],
@@ -577,8 +584,8 @@ function load(legacyOnly = false): Prefs {
     prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
     prefs.richComposer = prefs.richComposer === true;
     prefs.aiEditor = prefs.aiEditor !== false;
-    prefs.aiEditorModel = prefs.aiEditorModel === "sonnet" || prefs.aiEditorModel === "opus" ? prefs.aiEditorModel : "haiku";
-    prefs.englishVariant = prefs.englishVariant === "us" || prefs.englishVariant === "uk" ? prefs.englishVariant : "system";
+    prefs.aiEditorModel = prefs.aiEditorModel === "claude:sonnet" ? "claude:sonnet" : "claude:haiku";
+    prefs.englishVariant = prefs.englishVariant === "en-US" || prefs.englishVariant === "en-GB" ? prefs.englishVariant : "system";
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
@@ -627,33 +634,18 @@ function load(legacyOnly = false): Prefs {
     prefs.fixErrorsInstructions = prefs.fixErrorsInstructions.slice(0, 8000);
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
-    // Older builds kept favourite slots here and Quick Slots and stars apart: folded into one list once.
-    const favouritesMigrated = !Array.isArray(parsed.favourites) && !legacyOnly;
-    if (favouritesMigrated) {
-      let loadouts: string | null = null;
-      try { loadouts = localStorage.getItem(LEGACY_LOADOUTS_STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
-      prefs.favourites = migrateLegacyFavourites(parsed.favouriteModelSlots, loadouts);
-    } else {
+    prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
+    if (parsed.favouritesMigrated === true) {
       prefs.favourites = normalizeFavourites(prefs.favourites);
+      prefs.favouritesMigrated = true;
+    } else {
+      prefs.favourites = migrateFavourites(parsed);
+      prefs.favouritesMigrated = true;
     }
-    delete (prefs as Record<string, unknown>).favouriteModelSlots;
     prefs.lastAgentChosen = typeof parsed.lastAgentChosen === "boolean"
       ? parsed.lastAgentChosen
       : prefs.lastAgent !== DEFAULTS.lastAgent;
-    const rawReview = prefs.reviewModel as unknown;
-    prefs.reviewModel =
-      rawReview && typeof rawReview === "object" && !Array.isArray(rawReview)
-        && ((rawReview as Record<string, unknown>).agent === "claude" || (rawReview as Record<string, unknown>).agent === "codex")
-        && typeof (rawReview as Record<string, unknown>).model === "string"
-        && ((rawReview as Record<string, unknown>).model as string).trim().length > 0
-        ? {
-            agent: (rawReview as Record<string, unknown>).agent as "claude" | "codex",
-            model: ((rawReview as Record<string, unknown>).model as string).trim(),
-            effort: typeof (rawReview as Record<string, unknown>).effort === "string" && ((rawReview as Record<string, unknown>).effort as string).trim()
-              ? ((rawReview as Record<string, unknown>).effort as string).trim()
-              : null,
-          }
-        : null;
+    prefs.reviewModel = normalizeReviewModel(prefs.reviewModel);
     prefs.defaultExternalApp = typeof prefs.defaultExternalApp === "string" && prefs.defaultExternalApp.trim()
       ? prefs.defaultExternalApp.trim()
       : null;
@@ -667,7 +659,7 @@ function load(legacyOnly = false): Prefs {
     prefs.actionPrompts = prefs.actionPrompts && typeof prefs.actionPrompts === "object" && !Array.isArray(prefs.actionPrompts)
       ? Object.fromEntries(Object.entries(prefs.actionPrompts).filter(([, value]) => typeof value === "string").map(([key, value]) => [key, (value as string).slice(0, 8000)]))
       : {};
-    let migrated = favouritesMigrated && (prefs.favourites.length > 0 || parsed.favouriteModelSlots !== undefined);
+    let migrated = false;
     // Older versions saved the whole object, including the TerminalX default,
     // without recording whether it was chosen. Migrate unmarked values once;
     // choices made in Settings or remembered in the chooser survive this migration.

@@ -39,4 +39,21 @@ export const googlePluginAuth = {
     invoke<void>("build_with_google_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
   syncDesignCreativeMediaRuntime: (enabledPlugins: readonly string[]) =>
     invoke<void>("design_creative_media_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
+  syncScienceRuntime: (enabledPlugins: readonly string[]) =>
+    invoke<void>("science_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
+};
+
+/** Sanitized plugin API key status returned by Rust (`science_plugins.rs`). Raw keys stay in OS Keychain. */
+export interface PluginApiKeyAccount {
+  providerId: string;
+  maskedKey: string;
+  connectedAtMs: number;
+}
+
+export const pluginApiKeys = {
+  list: () => invoke<PluginApiKeyAccount[]>("plugin_api_keys_list"),
+  save: (providerId: string, apiKey: string) =>
+    invoke<PluginApiKeyAccount[]>("plugin_api_key_save", { providerId, apiKey }),
+  remove: (providerId: string) =>
+    invoke<PluginApiKeyAccount[]>("plugin_api_key_remove", { providerId }),
 };

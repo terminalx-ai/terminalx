@@ -872,7 +872,7 @@ export function AutomationEditor({
           }}
           options={projectOptions}
         />
-        <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} context="automation" />
+        <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} />
       </div>
 
       {/* Row 3: Conversation/Worktree run mode pill + Session selector when targeting a session */}

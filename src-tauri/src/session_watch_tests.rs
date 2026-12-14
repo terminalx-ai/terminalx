@@ -4988,6 +4988,131 @@ fn active_in_flight_tool_call_on_live_process_does_not_trigger_false_timeout() {
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
 }
 
+#[cfg(unix)]
+#[test]
+fn handover_protects_work_for_every_structured_provider() {
+    use crate::structured_chat::{provider::ProviderKind, TabStructuredState};
+    use retire::WorkKind;
+
+    let rig = Rig::new();
+    let check = |expected: Option<WorkKind>| {
+        let plan = rig.manager.unadoptable();
+        let held = rig.manager.hold_tabs(Duration::from_secs(5), |held| held.unadoptable).unwrap();
+        assert_eq!(held, plan, "the final check must catch work started after planning");
+        assert_eq!(rig.manager.retire_work(), plan, "a runtime without handover also waits");
+        assert_eq!(rig.manager.idle_process_roots().is_none(), expected.is_some(), "detaching must not stop active work");
+        assert_eq!(plan.len(), usize::from(expected.is_some()));
+        assert_eq!(plan.first().map(|work| work.kind), expected);
+        if let Some(work) = plan.first() {
+            assert_eq!(work.tab_id.as_deref(), Some(TAB));
+            assert_eq!(work.harness.as_deref(), Some(rig.rt.lock().unwrap().harness.as_str()));
+        }
+    };
+    for provider in ProviderKind::built_ins().into_iter().chain([ProviderKind::Acp("custom".into())]) {
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.harness = provider.as_str().into();
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key: format!("{SESSION}:{TAB}"), provider, provider_session_id: None,
+            });
+            rt.status = TabStatus::Idle;
+        }
+        check(None); // A prewarmed provider must not block updates forever.
+        rig.rt.lock().unwrap().open_turn();
+        check(Some(WorkKind::Turn));
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.turn_open = false;
+            rt.status = TabStatus::Waiting;
+        }
+        check(Some(WorkKind::Turn));
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.status = TabStatus::Completed;
+            rt.structured_active_subagents.insert("worker".into());
+        }
+        check(Some(WorkKind::Processes));
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.structured_active_subagents.clear();
+            rt.queued.push(PendingMessage {
+                message: QueuedMessage { id: "next".into(), text: "continue".into(), images: vec![] },
+                privacy: None, seq: 1,
+            });
+        }
+        check(Some(WorkKind::Prompt));
+        rig.rt.lock().unwrap().queued.clear();
+        check(None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
+    use crate::structured_chat::{
+        claude_stdio::ClaudeStreamParser,
+        provider::{ProviderKind, StructuredEvent, StructuredTurnStatus, SubagentState, ToolCallStatus},
+        TabStructuredState,
+    };
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let emit = |event: StructuredEvent| {
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    };
+    let start = |provider: ProviderKind| {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"), provider, provider_session_id: None,
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    };
+    let finish = || emit(StructuredEvent::TurnCompleted {
+        turn_id: None, status: StructuredTurnStatus::Completed, final_text: None, usage: None,
+    });
+    let child = |state| emit(StructuredEvent::SubagentUpdate {
+        child_id: "worker".into(), label: None, state, tokens: None, error: None,
+    });
+    start(ProviderKind::Antigravity);
+    child(SubagentState::Working);
+    finish();
+    assert_eq!(rig.manager.unadoptable()[0].kind, retire::WorkKind::Processes);
+    child(SubagentState::Completed);
+    assert!(rig.manager.unadoptable().is_empty());
+
+    let mut parser = ClaudeStreamParser::new("test");
+    let mut notify = |subtype: &str| {
+        let frame = json!({"type":"system", "subtype":subtype, "task_id":"task", "tool_use_id":"call"});
+        let parsed = parser.parse_value(&frame, 0);
+        assert_eq!(parsed.events.len(), 1);
+        for event in parsed.events { emit(event); }
+    };
+    for native in [false, true] {
+        start(ProviderKind::Claude);
+        emit(StructuredEvent::ToolUse {
+            call_id: "call".into(), name: "Bash".into(),
+            input: json!({"run_in_background":true}), status: ToolCallStatus::Running,
+        });
+        if native { notify("task_started"); }
+        emit(StructuredEvent::ToolResult {
+            call_id: "call".into(), is_error: false, exit_code: None,
+            output: "Tool is running as a background task with task id: task".into(),
+        });
+        finish();
+        assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+        assert_eq!(rig.manager.unadoptable()[0].kind, retire::WorkKind::Processes);
+        if native {
+            notify("task_notification");
+        } else {
+            emit(StructuredEvent::ToolResult {
+                call_id: "poll".into(), is_error: false, exit_code: None,
+                output: "Task: task\nStatus: DONE".into(),
+            });
+        }
+        assert!(rig.manager.unadoptable().is_empty());
+    }
+}
+
 #[test]
 fn structured_stdio_progress_refreshes_activity_and_clears_timeout_banner() {
     use crate::structured_chat::provider::{ProviderKind, StructuredEvent, ToolCallStatus};

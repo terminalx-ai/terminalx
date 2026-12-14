@@ -1,4 +1,3 @@
-import type { HandoffPick } from "@/lib/dialogs";
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { ThisComputer } from "@/lib/platform";
 import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
@@ -44,15 +43,17 @@ import type { HarnessInfo, Project, SessionEntry, TabEntry } from "@/types/sessi
  * does take it, even after the dialog said it could not confirm it, the
  * dialog closes as it would have on success (#662).
  */
-export function ContinuationDialog({ session, source, into, initialHarness, picked = null, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
+export function ContinuationDialog({ session, source, into, initialHarness, initialModel, initialEffort, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
   session: SessionEntry; source: TabEntry; onClose: () => void;
   /** The new session took the handoff, just before the dialog closes: where it went (#815). */
   onDelivered?: (to: { sessionId: string; tabId: string }) => void;
   into?: { project: Project; worktree: boolean };
   /** The installed counterpart selected by a handoff entry point. */
   initialHarness?: string;
-  /** The model and effort picked in the source tab's picker (P6), preselected for `initialHarness`. */
-  picked?: HandoffPick | null;
+  /** Preselect this model for `initialHarness` (P6 cross-agent switch). */
+  initialModel?: string;
+  /** Preselect this effort for `initialHarness` (P6 cross-agent switch). */
+  initialEffort?: string | null;
   /** A finished turn's review starts immediately, without taking over its pipeline. */
   reviewPrompt?: string;
   /** `reviewPrompt` is a failed turn's prompt, retried as it was in a new tab: the tab's own mode, not Plan (PRO-378). */
@@ -92,8 +93,12 @@ export function ContinuationDialog({ session, source, into, initialHarness, pick
   const prefs = usePrefs();
   // Until the reader changes something, the source conversation's own settings, as valid as they can be made.
   const value = chosen ?? (loading ? null : handoffStart(
-    { ...launchSettingsOf(source), ...(hasPrompt && !retry ? { permissionMode: "plan" } : {}) },
-    initialHarness ? providers.filter((provider) => provider.id === initialHarness) : providers, models, prefs, picked,
+    {
+      ...launchSettingsOf(source),
+      ...(initialHarness && initialModel ? { harness: initialHarness, model: initialModel, effort: initialEffort ?? null } : {}),
+      ...(hasPrompt && !retry ? { permissionMode: "plan" } : {}),
+    },
+    initialHarness ? providers.filter((provider) => provider.id === initialHarness) : providers, models, prefs,
   ));
   const store = useSessionStore();
   const [projectChoice, setProjectChoice] = useState<string | null | undefined>(undefined);

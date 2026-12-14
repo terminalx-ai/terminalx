@@ -42,7 +42,7 @@ function Form({ project, context }: { project: string | null; context?: "new" | 
   const selection = useSessionAgent(HARNESSES, true, null, { value, onChange: setValue, bypassWarning: context === "automation" }, undefined, project);
   return (
     <>
-      <SessionAgentControls selection={selection} context={context} />
+      <SessionAgentControls selection={selection} />
       <output>{selection.accountId ?? "none"}</output>
       <span data-testid="sent-launch">{`${value.harness}/${value.model}/${value.effort ?? ""}/${value.permissionMode}`}</span>
     </>
@@ -113,20 +113,20 @@ describe("the account picker in the shared launch settings (#980)", () => {
   });
 });
 
-describe("the launch form's one picker (P8)", () => {
+describe("the launch form's shared model picker", () => {
   const favourite = { provider: "codex", model: "gpt-6", effort: "medium", fast: false };
   beforeEach(() => {
     index.views.claude = one;
     catalog.models.push({ id: "gpt-6", label: "GPT-6", harness: "codex", efforts: ["low", "medium"], defaultEffort: "low", acceptsImages: true, isDefault: true, upgrade: null, description: null });
-    setPrefs({ favourites: [favourite] });
+    setPrefs({ favourites: [favourite], favouritesMigrated: true });
   });
 
-  it.each(["dialog", "new", "automation"] as const)("in a %s form, opens Search and Favourites from the pill, and a favourite only fills the form", async (context) => {
+  it.each(["dialog", "automation"] as const)("in a %s form, opens Search and Favourites from the pill, and a favourite only fills the form", async (context) => {
     render(<Form project={null} context={context} />);
     await settle();
     fireEvent.click(screen.getByTestId("session-agent-pill"));
     expect(await screen.findByTestId("model-picker-search")).toBeTruthy();
-    const row = screen.getByTestId("favourite-row-0");
+    const row = screen.getByTestId("model-picker-favorite-codex-gpt-6");
     expect(row.querySelector('[data-agent-id="codex"]')).toBeTruthy();
     fireEvent.click(row);
     await waitFor(() => expect(screen.getByTestId("sent-launch").textContent).toMatch(/^codex\/gpt-6\/medium\//));

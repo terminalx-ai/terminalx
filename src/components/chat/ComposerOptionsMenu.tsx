@@ -1,14 +1,8 @@
-import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, History, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { OnyxSelect } from "@/components/ui/select";
-import { AI_EDITOR_MODELS, englishFor, type AiEditorModel, type EnglishVariant } from "@/lib/aiEdit";
-import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
-
-const writingModel = () => getPrefs().aiEditorModel;
-const writingEnglish = () => getPrefs().englishVariant;
 
 /**
  * Unified `+` popover menu for the active chat composer.
@@ -38,6 +32,8 @@ export function ComposerOptionsMenu({
   onAttachFiles,
   onOpenAiEditor,
   aiEditorDisabled = false,
+  aiEditorShortcut,
+  aiEditorReason = null,
   onToggleDictate,
   dictating = false,
   onStashDraft,
@@ -82,6 +78,8 @@ export function ComposerOptionsMenu({
   onAttachFiles?: () => void;
   onOpenAiEditor?: () => void;
   aiEditorDisabled?: boolean;
+  aiEditorShortcut?: string;
+  aiEditorReason?: string | null;
   onToggleDictate?: () => void;
   dictating?: boolean;
   onStashDraft?: () => void;
@@ -108,9 +106,6 @@ export function ComposerOptionsMenu({
     fn?.();
   };
 
-  const writingId = useId();
-  const aiEditorModel = useSyncExternalStore(subscribePrefs, writingModel, writingModel);
-  const englishVariant = useSyncExternalStore(subscribePrefs, writingEnglish, writingEnglish);
   const hasPrimaryActions = Boolean(
     onAttachFiles ||
       onSlashCommand ||
@@ -119,6 +114,7 @@ export function ComposerOptionsMenu({
       onToggleVoiceMode ||
       microphoneControl,
   );
+  const hasWritingEntries = Boolean(onOpenAiEditor || onToggleAutocorrect);
   const hasComposerEntries = Boolean(
     onLinkIssue ||
       (canPlanMode && onTogglePlanMode) ||
@@ -132,9 +128,7 @@ export function ComposerOptionsMenu({
   const hasSessionControls = Boolean(
     permissionControl || mcpStatus || contextControl || turnTrackControl || extraControl,
   );
-  // One Writing group, as in Settings → General.
-  const hasWriting = Boolean(onToggleAutocorrect || onOpenAiEditor);
-  if (!hasPrimaryActions && !hasWriting && !hasComposerEntries && !hasSessionControls) return null;
+  if (!hasPrimaryActions && !hasWritingEntries && !hasComposerEntries && !hasSessionControls) return null;
 
   const rowClass =
     "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
@@ -257,11 +251,25 @@ export function ComposerOptionsMenu({
             </div>
           )}
 
-          {hasWriting && (
+          {hasWritingEntries && (
             <>
               {hasPrimaryActions && <div className="my-1.5 border-t border-hairline" />}
-              <div role="group" aria-labelledby={writingId} className="flex flex-col gap-0.5" data-testid="composer-writing-group">
-                <div id={writingId} className="px-2 pt-0.5 pb-1 text-2xs font-medium text-muted-foreground">Writing</div>
+              <div className="flex flex-col gap-0.5" role="group" aria-label="Writing">
+                <div className="px-2 pb-0.5 pt-0.5 text-2xs font-medium text-muted-foreground">Writing</div>
+                {onOpenAiEditor && (
+                  <button
+                    type="button"
+                    disabled={disabled || aiEditorDisabled}
+                    title={aiEditorDisabled && aiEditorReason ? aiEditorReason : undefined}
+                    onClick={runAndClose(onOpenAiEditor)}
+                    data-testid="composer-overflow-ai-editor"
+                    className={rowClass}
+                  >
+                    <Sparkles aria-hidden className="text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">AI Editor</span>
+                    {aiEditorShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{aiEditorShortcut}</span>}
+                  </button>
+                )}
                 {onToggleAutocorrect && (
                   <button
                     type="button"
@@ -272,49 +280,9 @@ export function ComposerOptionsMenu({
                     className={rowClass}
                   >
                     <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
-                    <span className="flex-1">Spell check while typing</span>
+                    <span className="min-w-0 flex-1 truncate">Spell check while typing</span>
                     <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
                   </button>
-                )}
-                {onOpenAiEditor && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={disabled || aiEditorDisabled}
-                      onClick={runAndClose(onOpenAiEditor)}
-                      data-testid="composer-overflow-ai-editor"
-                      className={rowClass}
-                    >
-                      <Sparkles aria-hidden className="text-muted-foreground" />
-                      <span className="flex-1">AI Editor</span>
-                    </button>
-                    <div className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs">
-                      <span className="shrink-0 pl-5.5 text-muted-foreground">AI Editor model</span>
-                      <OnyxSelect
-                        variant="compact"
-                        aria-label="AI Editor model"
-                        value={aiEditorModel}
-                        onValueChange={(next) => setPrefs({ aiEditorModel: next as AiEditorModel })}
-                        options={AI_EDITOR_MODELS.map((model) => ({ value: model.value, label: model.label }))}
-                        className="h-7 min-w-0 max-w-36 border-border-control bg-well text-xs"
-                      />
-                    </div>
-                    <div className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs">
-                      <span className="shrink-0 pl-5.5 text-muted-foreground">English variant</span>
-                      <OnyxSelect
-                        variant="compact"
-                        aria-label="English variant"
-                        value={englishVariant}
-                        onValueChange={(next) => setPrefs({ englishVariant: next as EnglishVariant })}
-                        options={[
-                          { value: "system", label: `System (${englishFor("system", typeof navigator === "undefined" ? "en-US" : navigator.language).toUpperCase()})` },
-                          { value: "us", label: "US" },
-                          { value: "uk", label: "UK" },
-                        ]}
-                        className="h-7 min-w-0 max-w-36 border-border-control bg-well text-xs"
-                      />
-                    </div>
-                  </>
                 )}
               </div>
             </>
@@ -322,7 +290,7 @@ export function ComposerOptionsMenu({
 
           {hasComposerEntries && (
             <>
-              {(hasPrimaryActions || hasWriting) && <div className="my-1.5 border-t border-hairline" />}
+              {(hasPrimaryActions || hasWritingEntries) && <div className="my-1.5 border-t border-hairline" />}
               <div className="flex flex-col gap-0.5">
                 {canPlanMode && onTogglePlanMode && (
                   <button
@@ -429,7 +397,7 @@ export function ComposerOptionsMenu({
 
           {hasSessionControls && (
             <>
-              {(hasPrimaryActions || hasWriting || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
+              {(hasPrimaryActions || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
               <div className="flex flex-col gap-1.5 px-1.5 py-1" data-testid="composer-session-controls">
                 {permissionControl && (
                   <div className="flex items-center justify-between gap-2">

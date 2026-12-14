@@ -1,27 +1,29 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Sparkles, X } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Segmented } from "@/components/ui/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { OnyxSelect } from "@/components/ui/select";
-import {
-  aiEditorModelLabel,
-  aiEditorProvider,
-  applyChoices,
-  trackedChanges,
-  withSelection,
-  type AiEdit,
-  type AiEditorBackend,
-  type AiEditStyle,
-  type DraftSelection,
-  type TrackedChange,
-  type TrackedChanges,
-} from "@/lib/aiEdit";
+import { aiEditorModelInfo, type AiEdit, type AiEditorBackend, type AiEditStyle } from "@/lib/aiEdit";
 import { cn } from "@/lib/cn";
-import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { copyText } from "@/lib/clipboard";
+import { getPrefs } from "@/lib/prefs";
+import { applyDiffDecisions, diffHunks, wordDiff, type DiffSegment } from "@/lib/wordDiff";
 
 type Mode = "fix" | "style" | "translate";
+
+export interface AiEditorSelection {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface AiEditorRangeEdit {
+  start: number;
+  end: number;
+  replacement: string;
+}
 
 const STYLES: { value: AiEditStyle; label: string; hint: string }[] = [
   { value: "clear", label: "Clear prompt", hint: "A direct request to the agent" },
@@ -34,56 +36,97 @@ const STYLES: { value: AiEditStyle; label: string; hint: string }[] = [
 
 const LANGUAGES = ["English", "Hindi", "Gujarati", "Spanish", "French", "German", "Portuguese", "Arabic", "Russian", "Japanese", "Korean", "Chinese (Simplified)"];
 
-interface Done {
-  state: "done";
-  /** The whole draft when it asked, so an edited draft is never overwritten. */
-  draft: string;
-  source: string;
-  result: string;
-  mode: Mode;
-  model: string;
-  apply: (edited: string) => string;
-}
-
 type Run =
   | { state: "idle" }
   | { state: "running"; id: string }
-  | Done
+  | { state: "done"; source: string; fullDraft: string; selection: AiEditorSelection | null; result: string; mode: Mode }
   | { state: "failed"; message: string };
 
 const ACTION: Record<Mode, string> = { fix: "Check my text", style: "Rewrite", translate: "Translate" };
 
-const aiEditorModel = () => getPrefs().aiEditorModel;
-
-/** A change as words, for its buttons' names: "teh to the", "add .", "remove very". */
-function describeChange(change: TrackedChange): string {
-  const shown = (text: string) => text.trim() || (text.includes("\n") ? "line break" : "space");
-  if (change.removed && change.added) return `${shown(change.removed)} to ${shown(change.added)}`;
-  return change.added ? `add ${shown(change.added)}` : `remove ${shown(change.removed)}`;
-}
-
-/** The edit in place, as it will apply: a rejected change shows the original words. Never colour alone. */
-function ResultText({ changes, accepted }: { changes: TrackedChanges; accepted: ReadonlySet<number> }) {
+function ReviewDiff({
+  segments,
+  accepted,
+  onToggle,
+}: {
+  segments: readonly DiffSegment[];
+  accepted: ReadonlySet<number>;
+  onToggle: (id: number, accept: boolean) => void;
+}) {
   return (
     <p className="whitespace-pre-wrap break-words" data-testid="ai-editor-diff">
-      {changes.pieces.map((piece, index) => {
-        if (piece.kind === "same") return <span key={index}>{piece.text}</span>;
-        const { change } = piece;
-        if (!accepted.has(change.id)) return <span key={index}>{change.removed}</span>;
+      {segments.map((seg, index) => {
+        if (seg.kind === "same") return <span key={`s-${index}`}>{seg.text}</span>;
+        const isAccepted = accepted.has(seg.id);
         return (
-          <span key={index}>
-            {change.removed && (
+          <span
+            key={`c-${seg.id}`}
+            data-testid={`ai-editor-change-${seg.id}`}
+            className={cn(
+              "inline rounded px-0.5 align-baseline",
+              isAccepted ? "bg-veil-raised/60" : "bg-transparent opacity-80",
+            )}
+          >
+            {seg.removed && (
               <>
-                <span className="sr-only">removed: </span>
-                <del className="text-destructive line-through">{change.removed}</del>
+                <span className="sr-only">removed </span>
+                <del
+                  className={cn(
+                    isAccepted
+                      ? "text-destructive line-through"
+                      : "text-foreground underline decoration-dotted underline-offset-2",
+                  )}
+                >
+                  {seg.removed}
+                </del>
               </>
             )}
-            {change.added && (
+            {seg.added && (
               <>
-                <span className="sr-only">added: </span>
-                <ins className="text-add underline underline-offset-2">{change.added}</ins>
+                <span className="sr-only">added </span>
+                <ins
+                  className={cn(
+                    "no-underline",
+                    isAccepted ? "text-add underline underline-offset-2" : "sr-only",
+                  )}
+                >
+                  {seg.added}
+                </ins>
               </>
             )}
+            <span className="sr-only">{isAccepted ? " (accepted)" : " (rejected)"}</span>
+            <span className="ml-0.5 inline-flex items-center gap-0.5 align-middle">
+              <button
+                type="button"
+                aria-label={`Accept change ${seg.id + 1}`}
+                aria-pressed={isAccepted}
+                data-testid={`ai-editor-accept-${seg.id}`}
+                onClick={() => onToggle(seg.id, true)}
+                className={cn(
+                  "inline-flex size-4 items-center justify-center rounded border border-border-control text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  isAccepted
+                    ? "bg-accent text-accent-foreground border-transparent"
+                    : "bg-popover text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
+                <Check className="size-2.5" aria-hidden />
+              </button>
+              <button
+                type="button"
+                aria-label={`Reject change ${seg.id + 1}`}
+                aria-pressed={!isAccepted}
+                data-testid={`ai-editor-reject-${seg.id}`}
+                onClick={() => onToggle(seg.id, false)}
+                className={cn(
+                  "inline-flex size-4 items-center justify-center rounded border border-border-control text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  !isAccepted
+                    ? "bg-destructive text-accent-foreground border-transparent"
+                    : "bg-popover text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
+                <X className="size-2.5" aria-hidden />
+              </button>
+            </span>
           </span>
         );
       })}
@@ -91,66 +134,35 @@ function ResultText({ changes, accepted }: { changes: TrackedChanges; accepted: 
   );
 }
 
-function ChangeList({ changes, accepted, onChange }: { changes: TrackedChange[]; accepted: ReadonlySet<number>; onChange: (id: number, accept: boolean) => void }) {
-  return (
-    <ul aria-label="Suggested changes" className="mb-2 max-h-36 space-y-0.5 overflow-y-auto" data-testid="ai-editor-changes">
-      {changes.map((change, index) => {
-        const name = `change ${index + 1}: ${describeChange(change)}`;
-        const on = accepted.has(change.id);
-        return (
-          <li key={change.id} className="flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-xs">
-            <span className={cn("min-w-0 flex-1 truncate", !on && "text-muted-foreground")}>
-              {change.removed.trim() && <del className="text-destructive line-through">{change.removed.trim()}</del>}
-              {change.removed.trim() && change.added.trim() && <span aria-hidden className="px-1 text-muted-foreground">→</span>}
-              {change.added.trim() && <ins className="text-add no-underline">{change.added.trim()}</ins>}
-              {!change.removed.trim() && !change.added.trim() && describeChange(change)}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Accept ${name}`}
-              aria-pressed={on}
-              className={cn(on ? "text-add" : "text-muted-foreground")}
-              onClick={() => onChange(change.id, true)}
-            >
-              <Check aria-hidden />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Reject ${name}`}
-              aria-pressed={!on}
-              className={cn(!on ? "text-destructive" : "text-muted-foreground")}
-              onClick={() => onChange(change.id, false)}
-            >
-              <X aria-hidden />
-            </Button>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
 /**
- * Fix, restyle or translate the draft, or only its selected text. Opening on
- * Fix starts checking at once. The result is a suggestion: each change is
- * accepted or rejected, and nothing reaches the draft until the person applies
- * it. A draft edited meanwhile is never overwritten.
+ * Fix, restyle or translate the draft (or active selection). Never auto-checks on open;
+ * the result is shown in place with per-change accept/reject until the person applies it,
+ * and a draft edited meanwhile is never overwritten.
  */
-export function ComposerAiEditor({ draft, selection = null, backend, disabled, reason, open, onOpenChange, onApply, onApplyAndSend, canSend, hideTrigger = false }: {
+export function ComposerAiEditor({
+  draft,
+  selection = null,
+  backend,
+  disabled,
+  reason,
+  open,
+  onOpenChange,
+  onApply,
+  onApplyAndSend,
+  canSend,
+  hideTrigger = false,
+}: {
   draft: string;
-  /** Selected text in the draft: only it is checked and replaced. */
-  selection?: DraftSelection | null;
+  /** When non-empty, edits only this selection range and replaces only that range on Apply. */
+  selection?: AiEditorSelection | null;
   backend: AiEditorBackend | null;
   disabled: boolean;
   /** Why it can't be used now. */
   reason: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The whole new draft. */
-  onApply: (text: string) => void;
-  onApplyAndSend: (text: string) => void;
+  onApply: (fullText: string, range?: AiEditorRangeEdit) => void;
+  onApplyAndSend: (fullText: string) => void;
   canSend: boolean;
   /** Hide the inline toolbar button when folded into the narrow overflow menu while keeping the popover mounted. */
   hideTrigger?: boolean;
@@ -159,17 +171,19 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
   const [style, setStyle] = useState<AiEditStyle>("clear");
   const [language, setLanguage] = useState("English");
   const [run, setRun] = useState<Run>({ state: "idle" });
+  const [accepted, setAccepted] = useState<Set<number>>(() => new Set());
   const [copied, setCopied] = useState(false);
-  const [rejected, setRejected] = useState<ReadonlySet<number>>(() => new Set());
   const current = useRef<string | null>(null);
-  const mainAction = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const model = useSyncExternalStore(subscribePrefs, aiEditorModel, aiEditorModel);
-  // A selection belongs to the draft it was made in: once that changes, the whole draft is used.
-  const [selectedIn, setSelectedIn] = useState<{ selection: DraftSelection | null; draft: string }>({ selection, draft });
-  if (selectedIn.selection !== selection) setSelectedIn({ selection, draft });
-  const liveSelection = selectedIn.selection === selection && selectedIn.draft !== draft ? null : selection;
-  const scope = withSelection(draft, liveSelection);
+  const runBtnRef = useRef<HTMLButtonElement>(null);
+  const applyBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+
+  const activeSelection = selection && selection.text.trim().length > 0 && selection.end > selection.start ? selection : null;
+  const targetText = activeSelection ? activeSelection.text : draft;
+
+  const fallbackModel = aiEditorModelInfo(getPrefs().aiEditorModel);
+  const modelLabel = backend?.modelLabel ?? fallbackModel.label;
+  const providerName = backend?.providerName ?? fallbackModel.providerName;
 
   const stop = () => {
     if (current.current) backend?.cancel(current.current);
@@ -184,25 +198,50 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
     if (current.current) backend?.cancel(current.current);
     current.current = null;
     setRun({ state: "idle" });
+    setAccepted(new Set());
     setCopied(false);
   }, [open, backend]);
 
-  const start = async (asked: Mode = mode) => {
-    const { source, apply } = withSelection(draft, liveSelection);
-    if (!backend || !source.trim()) return;
+  const done = run.state === "done" ? run : null;
+  const segments = useMemo<DiffSegment[]>(
+    () => (done && done.mode !== "translate" ? diffHunks(wordDiff(done.source, done.result)) : []),
+    [done],
+  );
+  const changeIds = useMemo(
+    () => segments.filter((s): s is Extract<DiffSegment, { kind: "change" }> => s.kind === "change").map((s) => s.id),
+    [segments],
+  );
+
+  // Move focus to the primary action on state transitions (loading -> Cancel, done -> Apply, failed -> Retry).
+  useEffect(() => {
+    if (!open) return;
+    if (run.state === "running") cancelBtnRef.current?.focus();
+    else if (run.state === "done") applyBtnRef.current?.focus();
+    else if (run.state === "failed") runBtnRef.current?.focus();
+  }, [open, run.state]);
+
+  const start = async () => {
+    if (!backend || !targetText.trim()) return;
     stop();
     const id = crypto.randomUUID();
+    const source = targetText;
+    const fullDraft = draft;
+    const selSnapshot = activeSelection ? { ...activeSelection } : null;
+    const asked = mode;
     const edit: AiEdit = asked === "fix" ? { kind: "fix" } : asked === "style" ? { kind: "style", style } : { kind: "translate", language };
-    const checkedWith = aiEditorModelLabel(getPrefs().aiEditorModel);
     current.current = id;
     setCopied(false);
-    setRejected(new Set());
     setRun({ state: "running", id });
     try {
       const result = await backend.run(edit, source, id);
       if (current.current !== id) return;
       current.current = null;
-      setRun({ state: "done", draft, source, result, mode: asked, model: checkedWith, apply });
+      const nextSegments = asked !== "translate" ? diffHunks(wordDiff(source, result)) : [];
+      const nextIds = nextSegments
+        .filter((s): s is Extract<DiffSegment, { kind: "change" }> => s.kind === "change")
+        .map((s) => s.id);
+      setAccepted(new Set(nextIds));
+      setRun({ state: "done", source, fullDraft, selection: selSnapshot, result, mode: asked });
     } catch (error) {
       if (current.current !== id) return;
       current.current = null;
@@ -210,63 +249,47 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
     }
   };
 
-  // Opening on Fix starts checking at once: the person asked for it by opening.
-  const wasOpen = useRef(false);
-  useEffect(() => {
-    const opened = open && !wasOpen.current;
-    wasOpen.current = open;
-    if (opened && mode === "fix" && !disabled) void start("fix");
-    // Only the moment it opens starts a check.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
   const choose = (next: Mode) => {
     stop();
     setMode(next);
     setRun({ state: "idle" });
+    setAccepted(new Set());
   };
 
-  const done = run.state === "done" ? run : null;
-  const stale = !!done && done.draft !== draft;
+  const toggleChange = (id: number, accept: boolean) => {
+    setAccepted((prev) => {
+      const next = new Set(prev);
+      if (accept) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const stale = !!done && done.fullDraft !== draft;
   const unchanged = !!done && done.result === done.source;
-  const changes = useMemo(() => (done && done.mode !== "translate" ? trackedChanges(done.source, done.result) : null), [done]);
-  const accepted = useMemo(() => new Set((changes?.list ?? []).map((change) => change.id).filter((id) => !rejected.has(id))), [changes, rejected]);
+  const changes = changeIds.length;
+  const acceptedCount = changeIds.filter((id) => accepted.has(id)).length;
+  const appliedPiece = done
+    ? done.mode === "translate"
+      ? done.result
+      : applyDiffDecisions(segments, accepted)
+    : "";
+  const fullApplied = done
+    ? done.selection
+      ? draft.slice(0, done.selection.start) + appliedPiece + draft.slice(done.selection.end)
+      : appliedPiece
+    : "";
+  const hasAcceptedChanges = !!done && appliedPiece !== done.source;
   const usable = !!done && !stale && !unchanged;
-  const chosenText = done ? done.apply(changes ? applyChoices(changes, accepted) : done.result) : "";
-  const allText = done ? done.apply(done.result) : "";
-  const noneAccepted = !!changes && accepted.size === 0;
 
-  // The main action holds focus as it changes (Check → Cancel → Apply), so Enter always means the next step.
-  useEffect(() => {
-    if (!open) return;
-    const active = document.activeElement;
-    if (!active || active === document.body || panel.current?.contains(active)) mainAction.current?.focus({ preventScroll: true });
-  }, [open, run.state]);
-
-  const applySelected = () => {
-    if (usable && !noneAccepted) onApply(chosenText);
+  const commitApply = () => {
+    if (!done || !usable || !hasAcceptedChanges) return;
+    if (done.selection) {
+      onApply(fullApplied, { start: done.selection.start, end: done.selection.end, replacement: appliedPiece });
+    } else {
+      onApply(fullApplied);
+    }
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
-    const target = event.target as HTMLElement;
-    // A focused button, radio or list answers Enter itself.
-    if (target !== event.currentTarget && target.closest("button, [role=radio], [role=combobox], [role=option], input, textarea")) return;
-    if (!usable) return;
-    event.preventDefault();
-    applySelected();
-  };
-
-  const status = run.state === "running"
-    ? `Checking with ${aiEditorModelLabel(model)}…`
-    : run.state === "failed"
-      ? null
-      : done && stale
-        ? null
-        : done && unchanged
-          ? "Looks good. Nothing to change."
-          : done && changes
-            ? `${changes.list.length} ${changes.list.length === 1 ? "suggestion" : "suggestions"}`
-            : null;
 
   return (
     <Popover open={open} onOpenChange={(next) => (next && disabled && !hideTrigger ? undefined : onOpenChange(next))}>
@@ -289,18 +312,23 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
         )}
       </PopoverTrigger>
       <PopoverContent
-        ref={panel}
         label="AI Editor"
         side="top"
         align="end"
         className="w-[min(26rem,calc(100vw-2rem))]"
         data-testid="ai-editor-panel"
         onOpenAutoFocus={(event) => {
-          // The main action, not the close button.
           event.preventDefault();
-          mainAction.current?.focus({ preventScroll: true });
+          runBtnRef.current?.focus();
         }}
-        onKeyDown={onKeyDown}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+          if (!usable || !hasAcceptedChanges) return;
+          const target = event.target as HTMLElement | null;
+          if (target?.closest("button, [role='radio'], [role='combobox'], [role='option'], input, textarea")) return;
+          event.preventDefault();
+          commitApply();
+        }}
       >
         <Segmented<Mode>
           aria-label="What to do"
@@ -319,7 +347,12 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
                 aria-checked={style === option.value}
                 title={option.hint}
                 onClick={() => { stop(); setStyle(option.value); setRun({ state: "idle" }); }}
-                className={cn("rounded-full px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", style === option.value ? "bg-accent text-accent-foreground" : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground")}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                  style === option.value
+                    ? "bg-accent text-accent-foreground"
+                    : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground",
+                )}
               >
                 {option.label}
               </button>
@@ -343,54 +376,122 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
             />
           </div>
         )}
-        {/* One box: the text, then the result in its place. */}
-        <div className="mb-2 rounded-md bg-well p-2 text-xs leading-relaxed">
-          <div className="mb-1 text-2xs font-medium text-muted-foreground">
-            {done ? "Result" : scope.partial ? "Selected text" : "Your draft"}
-          </div>
-          <div className="max-h-52 overflow-y-auto" aria-busy={run.state === "running" || undefined}>
-            {done && changes ? (
-              <ResultText changes={changes} accepted={accepted} />
-            ) : done ? (
-              <p className="whitespace-pre-wrap break-words">{done.result}</p>
+        <div className="mb-2 rounded-md bg-well p-2.5 text-xs leading-relaxed">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+            <span className="min-w-0 truncate font-medium">
+              {done && !stale && !unchanged && done.mode !== "translate"
+                ? `${changes} ${changes === 1 ? "suggestion" : "suggestions"} · ${acceptedCount} accepted`
+                : activeSelection
+                  ? "Selected text"
+                  : done
+                    ? "Result"
+                    : "Whole draft"}
+            </span>
+            {done && !stale && !unchanged && done.mode !== "translate" ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="ai-editor-accept-all"
+                  onClick={() => setAccepted(new Set(changeIds))}
+                  disabled={acceptedCount === changes}
+                  className="rounded px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-veil-raised disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  Accept all
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-editor-reject-all"
+                  onClick={() => setAccepted(new Set())}
+                  disabled={acceptedCount === 0}
+                  className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  Reject all
+                </button>
+              </span>
             ) : (
-              <p className={cn("whitespace-pre-wrap break-words", run.state === "running" && "text-muted-foreground")}>{scope.source}</p>
+              <span className="shrink-0 tabular-nums">{targetText.length} chars</span>
+            )}
+          </div>
+          <div className="max-h-52 overflow-y-auto">
+            {done ? (
+              done.mode === "translate" ? (
+                <p className="whitespace-pre-wrap break-words">{done.result}</p>
+              ) : (
+                <ReviewDiff segments={segments} accepted={accepted} onToggle={toggleChange} />
+              )
+            ) : (
+              <p className="whitespace-pre-wrap break-words">{targetText}</p>
             )}
           </div>
         </div>
-        {usable && changes && changes.list.length > 1 && (
-          <ChangeList
-            changes={changes.list}
-            accepted={accepted}
-            onChange={(id, accept) => setRejected((before) => {
-              const next = new Set(before);
-              if (accept) next.delete(id);
-              else next.add(id);
-              return next;
-            })}
-          />
-        )}
-        <div role="status" className="mb-2 min-h-4 text-xs text-muted-foreground">
-          {status}
-          {run.state === "failed" && <span className="text-destructive">{run.message}</span>}
-          {done && stale && <span className="text-warning">The draft changed, so this result can't be applied. Check it again.</span>}
+        <div className="mb-2 text-2xs text-muted-foreground">
+          {run.state === "running" && (
+            <div role="status" className="mb-1 flex items-center gap-1.5 text-xs text-foreground">
+              <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
+              <span>Checking with {modelLabel}…</span>
+            </div>
+          )}
+          {run.state === "failed" && (
+            <div role="alert" className="mb-1 text-xs text-destructive">
+              {run.message}
+            </div>
+          )}
+          {done && stale && (
+            <div role="status" className="mb-1 text-xs text-warning">
+              The draft changed, so this result can&apos;t be applied. Run it again.
+            </div>
+          )}
+          {done && !stale && unchanged && (
+            <div role="status" className="mb-1 text-xs text-foreground">
+              Looks good. Nothing to change.
+            </div>
+          )}
+          <div className="min-w-0 truncate" title={`Checked with ${modelLabel} · Your draft is sent to ${providerName}.`}>
+            Checked with {modelLabel} · Your draft is sent to {providerName}.
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
           {run.state === "running" ? (
-            <Button ref={mainAction} variant="secondary" size="sm" onClick={() => { stop(); setRun({ state: "idle" }); }}>Cancel</Button>
+            <Button
+              ref={cancelBtnRef}
+              variant="secondary"
+              size="sm"
+              onClick={() => { stop(); setRun({ state: "idle" }); }}
+            >
+              Cancel
+            </Button>
           ) : usable ? (
             <>
-              <Button ref={mainAction} variant="accent" size="sm" disabled={noneAccepted} onClick={applySelected} data-testid="ai-editor-apply">
-                {changes && accepted.size < changes.list.length ? "Apply selected" : "Apply"}
+              <Button
+                ref={applyBtnRef}
+                variant="accent"
+                size="sm"
+                disabled={!hasAcceptedChanges}
+                onClick={commitApply}
+                data-testid="ai-editor-apply"
+              >
+                Apply
               </Button>
-              {changes && changes.list.length > 1 && (
-                <Button variant="secondary" size="sm" onClick={() => onApply(allText)} data-testid="ai-editor-accept-all">Accept all</Button>
-              )}
-              <Button variant="secondary" size="sm" disabled={!canSend || noneAccepted} onClick={() => onApplyAndSend(chosenText)} data-testid="ai-editor-apply-send">Apply &amp; send</Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!canSend || !hasAcceptedChanges}
+                onClick={() => onApplyAndSend(fullApplied)}
+                data-testid="ai-editor-apply-send"
+              >
+                Apply &amp; send
+              </Button>
             </>
           ) : (
-            <Button ref={mainAction} variant="accent" size="sm" disabled={!scope.source.trim()} onClick={() => void start()} data-testid="ai-editor-run">
-              {run.state === "failed" ? "Retry" : stale ? "Check again" : ACTION[mode]}
+            <Button
+              ref={runBtnRef}
+              variant="accent"
+              size="sm"
+              disabled={!targetText.trim()}
+              onClick={() => void start()}
+              data-testid="ai-editor-run"
+            >
+              {run.state === "failed" ? "Retry" : ACTION[mode]}
             </Button>
           )}
           {done && (
@@ -399,15 +500,14 @@ export function ComposerAiEditor({ draft, selection = null, backend, disabled, r
               size="icon-sm"
               className="ml-auto"
               aria-label={copied ? "Copied" : "Copy result"}
-              onClick={() => { void copyText(done.result).then(() => setCopied(true), () => setCopied(false)); }}
+              onClick={() => {
+                void copyText(appliedPiece).then(() => setCopied(true), () => setCopied(false));
+              }}
             >
               <Copy />
             </Button>
           )}
         </div>
-        <p className="mt-2 text-2xs text-muted-foreground" data-testid="ai-editor-provider">
-          {done ? `Checked with ${done.model}` : aiEditorModelLabel(model)} · your draft is sent to {aiEditorProvider(model)}
-        </p>
       </PopoverContent>
     </Popover>
   );

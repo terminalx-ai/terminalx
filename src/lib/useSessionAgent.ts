@@ -7,7 +7,9 @@ import { getPrefs, setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { tabAccount, type ModelInfo } from "@/lib/api";
 import { agentAccounts, resolveAccount, showsAccounts, switchesIn, takesAccounts, type AgentAccount, type AgentAccounts, type LaunchAccountChoice } from "@/lib/agentAccounts";
 import { useStatus } from "@/lib/status";
+import type { ModelSwitchRequest } from "@/lib/favourites";
 import { effectiveDefaultSlot } from "@/lib/modelDefaultsSync";
+import { useModelLoadoutSlots } from "@/lib/modelLoadouts";
 import type { HarnessInfo, TabEntry } from "@/types/session";
 import { startingAgent, type AgentReadinessMap } from "@/lib/agentReadiness";
 
@@ -41,18 +43,10 @@ export interface ControlledLaunch {
   bypassWarning?: boolean;
 }
 
-/** The preferences a new tab's starting model is read from. */
-export interface LaunchDefaultsPrefs {
-  lastModel: Record<string, string>;
-  lastEffort: Record<string, string | null>;
-  favourites?: Prefs["favourites"];
-  favouriteSlots?: Prefs["favouriteSlots"];
-}
-
-/** What a new tab for `harness` starts with: the first favourite if it targets `harness`, else the remembered choice for `harness`. */
+/** What a new tab for `harness` starts with: Slot 1 if it targets `harness`, else the remembered choice for `harness`. */
 export function defaultLaunchForAgent(
   harness: string,
-  prefs: LaunchDefaultsPrefs = getPrefs(),
+  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: Prefs["favouriteModelSlots"]; favouriteSlots?: Prefs["favouriteSlots"] } = getPrefs(),
 ): { model: string; effort: string | null } {
   const slot = effectiveDefaultSlot(prefs);
   if (slot && slot.agent === harness) {
@@ -110,18 +104,17 @@ const UNOFFERED_START_MODE = "manual";
  * the effort one that model takes. The mode is never swapped for a looser one
  * (see `UNOFFERED_START_MODE`). `null` when no provider is installed.
  */
-export function handoffStart(source: LaunchSettings, harnesses: HarnessInfo[], models: ModelInfo[], prefs: Prefs = getPrefs(), picked?: { model: string; effort: string | null } | null): LaunchSettings | null {
+export function handoffStart(source: LaunchSettings, harnesses: HarnessInfo[], models: ModelInfo[], prefs: Prefs = getPrefs()): LaunchSettings | null {
   const installed = (id: string) => harnesses.some((h) => h.id === id && h.available);
   const harness = [source.harness, prefs.lastAgent].find(installed) ?? harnesses.find((h) => h.available)?.id;
   if (!harness) return null;
   const own = harness === source.harness;
   const listed = models.filter((m) => m.harness === harness);
-  // A model picked in the source's own picker (P6) comes first, while the provider lists it.
-  const model = [picked?.model, own ? source.model : undefined, prefs.lastModel[harness]]
+  const model = [own ? source.model : undefined, prefs.lastModel[harness]]
     .map((wanted) => (wanted ? listed.find((m) => m.id === wanted) : undefined))
     .find(Boolean) ?? listed.find((m) => m.isDefault) ?? listed[0];
   // Nothing valid saved: null, so the form shows the model's own default.
-  const effort = [picked && model?.id === picked.model ? picked.effort : undefined, own ? source.effort : undefined, prefs.lastEffort[harness]].find((wanted) => !!wanted && !!model?.efforts.includes(wanted)) ?? null;
+  const effort = [own ? source.effort : undefined, prefs.lastEffort[harness]].find((wanted) => !!wanted && !!model?.efforts.includes(wanted)) ?? null;
   const permissionMode = source.permissionMode
     ? (pickerMode(source.permissionMode)?.id ?? UNOFFERED_START_MODE)
     : (pickerMode(prefs.lastMode)?.id ?? FIRST_RUN_PERMISSION_MODE);
@@ -222,6 +215,7 @@ export function useLaunchAccountChoice(harness: string | null, view: AgentAccoun
  */
 export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClient?: WorkspaceRpcClient | null, controlled?: ControlledLaunch, readiness?: AgentReadinessMap | null, projectId?: string | null) {
   const prefs = usePrefs();
+  const loadoutSlots = useModelLoadoutSlots();
   const [pickedAgent, setPickedAgent] = useState<string | null>(null);
   // An account picked here, per agent: a choice for this start, never saved (the defaults are Settings').
   const [pickedAccount, setPickedAccount] = useState<Record<string, string>>({});
@@ -234,9 +228,9 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
   const latest = useRef(controlled);
   latest.current = controlled;
   const chosen = controlled?.value;
-  // The first favourite (else an equipped set's first slot) is the default for
-  // new chats until the user overrides it in this form.
-  const defaultSlot = !chosen ? effectiveDefaultSlot(prefs) : null;
+  // Slot 1 (Settings → Default models, equipped slots, or Quick Slot 1) is the
+  // default for new chats until the user overrides it in this form.
+  const defaultSlot = !chosen ? effectiveDefaultSlot(prefs, loadoutSlots[0] ?? null) : null;
   const savedAgent = chosen ? chosen.harness : (pickedAgent ?? defaultSlot?.agent ?? prefs.lastAgent);
   const preferred = harnesses.find((h) => h.id === savedAgent);
   // A cloud or controlled form owns its choice. For a local start, a missing
@@ -247,7 +241,7 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
   const ready = localDefaults ? eligible("ready") : [];
   const unknown = localDefaults ? eligible("unknown") : [];
   // Known logins win over an unchosen unknown probe, while an explicitly chosen
-  // agent (or the first favourite, or an agent without a login probe) is preserved.
+  // agent (or Slot 1 default, or an agent without a login probe) is preserved.
   const harness = localDefaults
     ? startingAgent(harnesses, readiness, savedAgent, pickedAgent, !!defaultSlot || prefs.lastAgentChosen)
     : (!chosen && here && !preferred?.available ? harnesses.find((h) => h.available) : preferred) ?? preferred ?? harnesses[0] ?? null;
@@ -330,6 +324,24 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
       if (controlled) change({ account: id });
       else setPickedAccount((picked) => ({ ...picked, [harness.id]: id }));
     },
+    // Search and favourites pick a whole launch at once, before the form
+    // has rendered the new provider's catalog. Keep the pin for future forms.
+    selectChoice: ({ provider, model, effort }: ModelSwitchRequest) => {
+      const id = provider.trim().toLowerCase();
+      if (!harnesses.some((h) => h.id === id)) return;
+      if (controlled) {
+        change({ harness: id, model, effort, ...(id !== harness?.id ? { account: undefined } : {}) });
+        return;
+      }
+      if (localDefaults && id !== harness?.id && ![...ready, ...unknown].some((h) => h.id === id)) return;
+      setPickedAgent(id);
+      setPickedModel((picked) => ({ ...picked, [id]: model }));
+      setPickedEffort((picked) => ({ ...picked, [id]: effort ?? "" }));
+      const lastEffort = { ...prefs.lastEffort };
+      if (effort) lastEffort[id] = effort;
+      else delete lastEffort[id];
+      setPrefs({ lastAgent: id, lastAgentChosen: true, lastModel: { ...prefs.lastModel, [id]: model }, lastEffort });
+    },
     // Like New Session, only explicit choices are persisted, per provider.
     selectHarness: (id: string) => {
       if (!controlled) {
@@ -349,25 +361,6 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
         const saved = defaults.effort;
         change({ harness: id, model: next?.id ?? "", effort: saved && next?.efforts.includes(saved) ? saved : null, account: undefined });
       }
-    },
-    /** An agent, model and effort at once: a favourite or another provider's model picked in a new session (P8). */
-    selectTarget: (target: { provider: string; model: string; effort: string | null }) => {
-      const id = target.provider;
-      if (controlled) {
-        change({ harness: id, model: target.model, effort: target.effort, ...(id !== harness?.id ? { account: undefined } : {}) });
-        return;
-      }
-      if (localDefaults && ![...ready, ...unknown].some((h) => h.id === id)) return;
-      setPickedAgent(id);
-      setPickedModel((picked) => ({ ...picked, [id]: target.model }));
-      const targetEffort = target.effort;
-      if (targetEffort) setPickedEffort((picked) => ({ ...picked, [id]: targetEffort }));
-      setPrefs({
-        lastAgent: id,
-        lastAgentChosen: true,
-        lastModel: { ...prefs.lastModel, [id]: target.model },
-        ...(target.effort ? { lastEffort: { ...prefs.lastEffort, [id]: target.effort } } : {}),
-      });
     },
     selectModel: (id: string) => {
       const next = models.find((m) => m.id === id);

@@ -334,7 +334,7 @@ try {
     // The hotkeys also work with the palette closed, including a membership with no cloud workspaces.
     await page.keyboard.press("Control+4");
     const community = page.locator('[data-testid="cloud-org-list"][data-org="community"]');
-    await community.getByText("Cloud workspaces unavailable").waitFor();
+    await community.getByText("Cloud off", { exact: true }).waitFor();
     await page.keyboard.press("Control+2");
     await page.waitForFunction(() => window.__PW_STUB__.settingsFile.preferences.selectedOrganization === "@only-this-mac");
     const sidebarOrganizations = await page.getByTestId("cloud-org-list").count();

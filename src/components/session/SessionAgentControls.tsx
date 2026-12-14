@@ -1,5 +1,6 @@
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
 import type { usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { useMemo } from "react";
 import { ChevronDown, ShieldCheck, TriangleAlert } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -12,13 +13,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
-import type { PickerContext } from "@/components/chat/useAgentModelPicker";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { cn } from "@/lib/cn";
-import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modeLabel, runningModelName } from "@/lib/models";
+import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
+import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modeLabel, runningModelName, useModels } from "@/lib/models";
 import type { useSessionAgent } from "@/lib/useSessionAgent";
 import { AccountRadioItems } from "./AccountRadioItems";
-import { useSessionAgentPicker } from "./useSessionAgentPicker";
 
 export { AccountRadioItems };
 
@@ -29,30 +29,51 @@ export { AccountRadioItems };
  * parent supplies a wrapping row. `disabled` holds the choices once a launch
  * has begun.
  *
- * Two pills: agent, model, effort and account on one, opening the one shared
- * picker (P8) for `context`, and the permission mode on its own, so what the
+ * Two pills: agent, model, effort and account on one, opening the shared
+ * model picker, and the permission mode on its own, so what the
  * agent may do unasked is never a menu away. Each part of the first pill is
  * titled by what it is (Agent, Model, Effort, Account).
  */
-export function SessionAgentControls({ selection, pipeline, disabled = false, fill = false, context = "dialog" }: {
+export function SessionAgentControls({ selection, pipeline, disabled = false, fill = false }: {
   pipeline?: ReturnType<typeof usePipelineLaunch>; selection: ReturnType<typeof useSessionAgent>; disabled?: boolean;
   /** Stretch the pills across their row, each name left and its chevron right, so the row is as wide as what is under it. */
   fill?: boolean;
-  /** Where the form is: a launch dialog, a new session's form, or an automation (P8). */
-  context?: Exclude<PickerContext, "running" | "settings">;
 }) {
-  const { harness, refreshModels, model, effort, mode, selectMode, unavailableModel, agentDefault, allowDefaultEffort, account, accountReason } = selection;
+  const { harnesses, harness, readiness, here, models, refreshModels, model, modelId, effort, mode, selectMode, unavailableModel, agentDefault, allowDefaultEffort, accounts, account, accountReason } = selection;
+  const { query, setQuery, searchInputRef, resetQuery } = useAgentModelMenu();
   const menu = useRowMenu({ onOpenChange: (open) => {
     if (open) void refreshModels();
-    else pickerMenu.picker.setQuery("");
+    else resetQuery();
   } });
-  const pickerMenu = useSessionAgentPicker({ selection, context, onPicked: () => menu.root.onOpenChange(false) });
+  // A pick only changes what the launch starts with; another agent's model sets the agent too.
+  const allCatalogModels = useModels();
+  const menuAgents = useMemo<AgentModelMenuAgent[]>(() => harnesses.map((h) => {
+    const state = readiness?.[h.id]?.state;
+    const unavailable = here && (!h.available || (readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
+    const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
+    return {
+      id: h.id,
+      name: h.name,
+      available: !here || (h.available && state !== "missing"),
+      state: state === "missing" || state === "signed_out" || state === "ready" || state === "unknown" ? state : undefined,
+      hint: unavailable ? hint : undefined,
+      disabled: unavailable,
+    };
+  }), [harnesses, here, readiness]);
   const modeMenu = useRowMenu();
   const pill = fill ? "h-8 min-w-0 flex-auto justify-between gap-1.5" : "min-w-0 max-w-full shrink gap-1.5";
   // The model's own name on its pill (`Opus 5.5`), not what the menu says about it: the menu is where "latest" is explained.
   const modelText = harness && (model || unavailableModel || agentDefault || allowDefaultEffort)
     ? (unavailableModel ? `Unavailable: ${unavailableModel}` : model ? runningModelName(model) : "Agent default")
     : null;
+  const allChoices = useMemo(() => buildUnifiedModelChoices([...models, ...allCatalogModels], {
+    availableHarnesses: here
+      ? harnesses.filter((h) => h.available && readiness?.[h.id]?.state !== "missing").map((h) => h.id)
+      : harnesses.map((h) => h.id),
+    currentHarness: harness?.id ?? null,
+    currentModel: modelId || null,
+    currentModelLabel: modelText,
+  }), [allCatalogModels, harness?.id, harnesses, here, modelId, modelText, models, readiness]);
   const effortText = harness && model && model.efforts.length > 0
     ? (effort ? (EFFORT_LABEL[effort] ?? effort) : allowDefaultEffort ? "Default" : "Effort")
     : null;
@@ -98,7 +119,31 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
-          <AgentModelMenu {...pickerMenu} testIdPrefix="session-agent" />
+          <AgentModelMenu
+            context="new"
+            testIdPrefix="session-agent"
+            current={{ provider: harness?.id ?? "", model: modelId || null, effort: effort ?? null, fast: false }}
+            agents={menuAgents}
+            models={models}
+            allChoices={allChoices}
+            efforts={model?.efforts ?? []}
+            allowDefaultEffort={allowDefaultEffort}
+            defaultEffort={model?.defaultEffort ?? null}
+            modelRowValue={modelText ?? harness?.name ?? "Agent"}
+            disabled={disabled}
+            accountSection={harness && accounts && account ? {
+              label: account.label,
+              content: <AccountRadioItems accounts={accounts.accounts} value={account.id} onValueChange={selection.selectAccount} />,
+            } : null}
+            query={query}
+            onQueryChange={setQuery}
+            searchInputRef={searchInputRef}
+            onPickAgent={selection.selectHarness}
+            onPickModel={selection.selectModel}
+            onPickEffort={(v) => selection.selectEffort(v ?? "")}
+            onSwitch={selection.selectChoice}
+            onClose={() => menu.root.onOpenChange(false)}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
 

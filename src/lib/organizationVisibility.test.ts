@@ -38,7 +38,7 @@ describe("organization visibility", () => {
     expect(getPrefs().hiddenOrganizations).toEqual(["b", "a"]);
   });
 
-  it.each(["all", "one"] as const)("temporarily reveals the selected hidden session in %s without changing preferences", (organizationDisplay) => {
+  it.each(["all"] as const)("temporarily reveals the selected hidden session in %s without changing preferences", (organizationDisplay) => {
     setPrefs({ hiddenOrganizations: ["a"], selectedOrganization: "b", organizationDisplay });
     const before = getPrefs();
     const revealed = organizationVisibility(account, before, "cloud:a:ws:session");
@@ -50,27 +50,41 @@ describe("organization visibility", () => {
 
   it("keeps Only this Mac across roster refreshes and suppresses temporary organization sections", () => {
     setPrefs({ organizationDisplay: "one", selectedOrganization: ONLY_THIS_MAC, hiddenOrganizations: ["c"] });
-    reconcileOrganizationPrefs(account, true);
-    const visibility = organizationVisibility(account, getPrefs(), "cloud:a:ws:session", true);
+    reconcileOrganizationPrefs(account);
+    const visibility = organizationVisibility(account, getPrefs(), "cloud:a:ws:session");
     expect(visibility.orgs).toEqual([]);
     expect(visibility.temporaryOrganization).toBeNull();
     expect(visibility.selectedOrganization).toBe(ONLY_THIS_MAC);
     expect(getPrefs().selectedOrganization).toBe(ONLY_THIS_MAC);
-    expect(ids(organizationVisibility(account, getPrefs()).orgs)).toEqual(["b"]);
+    expect(ids(organizationVisibility(account, getPrefs()).orgs)).toEqual([]);
 
     setPrefs({ organizationDisplay: "all" });
-    expect(ids(organizationVisibility(account, getPrefs(), null, true).orgs)).toEqual(["b", "a"]);
+    expect(ids(organizationVisibility(account, getPrefs()).orgs)).toEqual(["b", "a"]);
   });
 
   it("orders the default organization first, Only this Mac second, then all other memberships", () => {
     const status = { ...account, organizations: [...account.organizations!, { id: "none", name: "Community", role: "member" }] };
     expect(ids(organizationSwitchTargets(status))).toEqual(["b", ONLY_THIS_MAC, "a", "none", "c"]);
     setPrefs({ organizationDisplay: "one", selectedOrganization: "none" });
-    reconcileOrganizationPrefs(status, false);
+    reconcileOrganizationPrefs(status);
     expect(getPrefs().selectedOrganization).toBe("none");
-    reconcileOrganizationPrefs(status, true);
-    expect(organizationVisibility(status, getPrefs(), null, true).selectedOrganization).toBe("none");
-    expect(ids(organizationVisibility(status, getPrefs(), "cloud:b:ws:session", true).orgs)).toEqual(["none"]);
+    expect(organizationVisibility(status, getPrefs()).selectedOrganization).toBe("none");
+    expect(ids(organizationVisibility(status, getPrefs(), "cloud:b:ws:session").orgs)).toEqual(["none"]);
+  });
+
+  it("lists every membership without cloud enablement, readiness or workspaces, and allows hiding it", async () => {
+    mocks.status = { ...account, organizations: [
+      { id: "no-cloud", name: "No cloud", role: "owner" },
+      { id: "disabled", name: "Disabled", role: "member", cloud: { enabled: false, flags: {} } },
+    ] };
+    const visible = organizationVisibility(mocks.status, getPrefs());
+    expect(ids(visible.all)).toEqual(["disabled", "no-cloud"]);
+    expect(ids(visible.orgs)).toEqual(["disabled", "no-cloud"]);
+    expect(visible.live.size).toBe(0);
+    expect(await setOrganizationHidden("no-cloud", true)).toBe(true);
+    expect(ids(organizationVisibility(mocks.status, getPrefs()).orgs)).toEqual(["disabled"]);
+    setPrefs({ organizationDisplay: "one", selectedOrganization: "no-cloud" });
+    expect(ids(organizationVisibility(mocks.status, getPrefs(), "cloud:disabled:ws:session").orgs)).toEqual(["no-cloud"]);
   });
 
   it("shows new memberships in All and preserves a chosen organization in One", () => {
@@ -88,6 +102,15 @@ describe("organization visibility", () => {
     expect(JSON.parse(localStorage.getItem("raccoon.prefs")!)).toMatchObject({ hiddenOrganizations: ["a"], selectedOrganization: "b" });
     reconcileOrganizationPrefs({ ...account, state: "signed-out", organizations: undefined });
     expect(getPrefs().hiddenOrganizations).toEqual(["a"]);
+  });
+
+  it("keeps explicit preferences while membership discovery has an error", () => {
+    setPrefs({ hiddenOrganizations: ["a"], organizationDisplay: "one", selectedOrganization: "a" });
+    reconcileOrganizationPrefs({ ...account, organizations: [], lastError: "offline" });
+    expect(getPrefs()).toMatchObject({ hiddenOrganizations: ["a"], selectedOrganization: "a" });
+    const partial = { ...account, organizations: [account.organizations![1]], lastError: "offline" };
+    expect(organizationVisibility(partial, getPrefs()).orgs).toEqual([]);
+    expect(organizationVisibility(partial, getPrefs()).selectedOrganization).toBe("a");
   });
 
   it("keeps an initialized One selection when the default later changes", () => {

@@ -174,6 +174,7 @@ mod google_plugin_oauth;
 pub mod google_workspace_mcp;
 mod build_with_google_plugins;
 mod design_creative_media_plugins;
+mod science_plugins;
 mod marketplace_plugins;
 mod linear_oauth;
 mod fork_allocation;
@@ -1012,6 +1013,10 @@ pub fn run() {
             google_workspace_mcp::google_plugin_sync_runtime,
             build_with_google_plugins::build_with_google_sync_runtime,
             design_creative_media_plugins::design_creative_media_sync_runtime,
+            science_plugins::science_sync_runtime,
+            science_plugins::plugin_api_keys_list,
+            science_plugins::plugin_api_key_save,
+            science_plugins::plugin_api_key_remove,
             marketplace_plugins::marketplace_plugins_get,
             marketplace_plugins::marketplace_plugins_set,
             commands::nudge_send,
@@ -1322,6 +1327,7 @@ pub fn run() {
             commands::set_tab_effort,
             commands::mark_tab_read,
             commands::set_tab_unread,
+            commands::set_tabs_unread,
             commands::tab_status,
             commands::list_models,
             commands::save_model_loadouts,
@@ -1712,6 +1718,9 @@ pub fn run() {
             browser::ui::browser_import_cookies,
             browser::ui::browser_element_at,
             browser::ui::browser_element_info,
+            browser::ui::browser_full_screenshot,
+            browser::ui::browser_clear_site_data,
+            browser::ui::browser_devtools_url,
             simulator::ui::simulator_status,
             simulator::ui::simulator_list,
             simulator::ui::simulator_boot,

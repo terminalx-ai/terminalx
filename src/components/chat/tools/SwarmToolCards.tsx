@@ -5,29 +5,7 @@ import { useDisclosure } from "../disclosures";
 import { LinkedText } from "../LinkedText";
 import type { ToolCardProps } from "./types";
 
-export const SWARM_MCP_TOOLS = [
-  "manage_swarm",
-  "post_message",
-  "read_board",
-  "swarm_wait",
-  "swarm",
-] as const;
-
-export type SwarmMcpToolName = (typeof SWARM_MCP_TOOLS)[number];
-
-const SWARM_TOOL_SET: ReadonlySet<string> = new Set(SWARM_MCP_TOOLS);
-
-/** Normalize prefixed swarm tool names (`mcp__terminalx__manage_swarm`, `mcp.manage_swarm`, etc.). */
-export function swarmMcpToolName(name: string): SwarmMcpToolName | null {
-  let candidate = name.trim();
-  for (const prefix of ["mcp__terminalx__", "terminalx__", "terminalx.", "terminalx/", "mcp."]) {
-    if (candidate.startsWith(prefix)) {
-      candidate = candidate.slice(prefix.length);
-      break;
-    }
-  }
-  return SWARM_TOOL_SET.has(candidate) ? (candidate as SwarmMcpToolName) : null;
-}
+export { SWARM_MCP_TOOLS, swarmMcpToolName, type SwarmMcpToolName } from "@terminalx/portable/transcript";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};

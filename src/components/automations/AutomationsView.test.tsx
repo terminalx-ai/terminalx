@@ -82,7 +82,7 @@ const { catalog, refreshModels, setPrefs } = vi.hoisted(() => ({
 const discovery = vi.hoisted(() => ({
   harnesses: [{ id: "claude", name: "Claude Code", available: true }, { id: "codex", name: "Codex", available: true }],
 }));
-const prefs = vi.hoisted(() => ({ lastProject: "/repo", lastAgent: "claude", lastModel: {} as Record<string, string>, lastMode: "auto", lastEffort: {} as Record<string, string> }));
+const prefs = vi.hoisted(() => ({ lastProject: "/repo", lastAgent: "claude", lastModel: {} as Record<string, string>, lastMode: "auto", lastEffort: {} as Record<string, string>, favourites: [] }));
 vi.mock("@/lib/prefs", () => ({
   setPrefs,
   usePrefs: () => prefs,

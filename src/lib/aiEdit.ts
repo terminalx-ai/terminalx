@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getPrefs, type Prefs } from "@/lib/prefs";
-import { wordDiff } from "@/lib/wordDiff";
+import { getPrefs } from "@/lib/prefs";
 
 export type AiEditStyle = "clear" | "formal" | "short" | "friendly" | "detailed" | "improve";
 
@@ -9,55 +8,73 @@ export type AiEdit =
   | { kind: "style"; style: AiEditStyle }
   | { kind: "translate"; language: string };
 
-export type AiEditorModel = Prefs["aiEditorModel"];
-export type EnglishVariant = Prefs["englishVariant"];
+export type AiEditorModelId = "claude:haiku" | "claude:sonnet";
+export type EnglishVariantPref = "system" | "en-US" | "en-GB";
+export type ResolvedEnglishVariant = "en-US" | "en-GB";
+
+export interface AiEditorModelInfo {
+  id: AiEditorModelId;
+  label: string;
+  provider: "claude";
+  providerName: string;
+}
 
 /**
- * The writing models offered. Claude Code is the only agent CLI with a one-shot
- * run that has no tools at all, so every model here goes to Anthropic through
- * the person's Claude Code sign-in, from a tab of any agent.
+ * Verified writing models whose CLI supports a one-shot, no-tools mode.
+ * Claude Haiku is the default. Other CLIs are added only after their no-tools
+ * one-shot flags are verified against the real CLI.
  */
-export const AI_EDITOR_MODELS: readonly { value: AiEditorModel; label: string; provider: string }[] = [
-  { value: "haiku", label: "Claude Haiku", provider: "Anthropic" },
-  { value: "sonnet", label: "Claude Sonnet", provider: "Anthropic" },
-  { value: "opus", label: "Claude Opus", provider: "Anthropic" },
+export const AI_EDITOR_MODELS: readonly AiEditorModelInfo[] = [
+  { id: "claude:haiku", label: "Claude Haiku", provider: "claude", providerName: "Anthropic (via Claude Code)" },
+  { id: "claude:sonnet", label: "Claude Sonnet", provider: "claude", providerName: "Anthropic (via Claude Code)" },
 ];
 
-function modelEntry(model: AiEditorModel) {
-  return AI_EDITOR_MODELS.find((entry) => entry.value === model) ?? AI_EDITOR_MODELS[0];
+export function aiEditorModelInfo(id?: string | null): AiEditorModelInfo {
+  return AI_EDITOR_MODELS.find((m) => m.id === id) ?? AI_EDITOR_MODELS[0];
 }
 
-export function aiEditorModelLabel(model: AiEditorModel): string {
-  return modelEntry(model).label;
-}
+const UK_REGIONS = new Set(["GB", "AU", "NZ", "IE", "ZA", "IN", "SG", "HK", "MY"]);
 
-export function aiEditorProvider(model: AiEditorModel): string {
-  return modelEntry(model).provider;
-}
-
-/** US or UK spelling: the chosen one, or the system language's (other English locales spell the British way). */
-export function englishFor(variant: EnglishVariant, language: string): "us" | "uk" {
-  if (variant !== "system") return variant;
-  const [base, region = ""] = language.toLowerCase().split(/[-_]/);
-  return base === "en" && region !== "" && region !== "us" ? "uk" : "us";
-}
-
-function systemLanguage(): string {
-  return typeof navigator === "undefined" ? "en-US" : navigator.language || "en-US";
+/** Resolve `"system"` against the browser/OS locale (defaults to US English when non-UK/unknown). */
+export function resolveEnglishVariant(pref: EnglishVariantPref, locale?: string): ResolvedEnglishVariant {
+  if (pref === "en-US" || pref === "en-GB") return pref;
+  const tag = (locale ?? (typeof navigator !== "undefined" ? navigator.language : "") ?? "").trim();
+  const parts = tag.split(/[-_]/);
+  const region = parts.slice(1).find((p) => /^[a-zA-Z]{2}$/.test(p))?.toUpperCase();
+  if (parts[0]?.toLowerCase() === "en" && region && UK_REGIONS.has(region)) return "en-GB";
+  return "en-US";
 }
 
 /** Where a composer's AI Editor sends a draft. */
 export interface AiEditorBackend {
   run: (edit: AiEdit, text: string, requestId: string) => Promise<string>;
   cancel: (requestId: string) => void;
+  /** Human-readable model name shown in the dialog (e.g. "Claude Haiku"). */
+  modelLabel?: string;
+  /** Where the draft is sent (e.g. "Anthropic (via Claude Code)"). */
+  providerName?: string;
 }
 
-/** The person's Claude Code sign-in, in a one-shot run with no tools, from a tab of any agent. */
+function currentEditOptions(): { model: AiEditorModelId; englishVariant: ResolvedEnglishVariant } {
+  const prefs = getPrefs();
+  return {
+    model: prefs.aiEditorModel,
+    englishVariant: resolveEnglishVariant(prefs.englishVariant),
+  };
+}
+
+/** A local tab's AI Editor run, using the chosen verified writing model with no tools. */
 export function localAiEditor(sessionId: string, tabId: string): AiEditorBackend {
   return {
+    get modelLabel() {
+      return aiEditorModelInfo(getPrefs().aiEditorModel).label;
+    },
+    get providerName() {
+      return aiEditorModelInfo(getPrefs().aiEditorModel).providerName;
+    },
     run: (edit, text, requestId) => {
-      const { aiEditorModel, englishVariant } = getPrefs();
-      return invoke<string>("ai_edit", { sessionId, tabId, requestId, edit, text, model: aiEditorModel, english: englishFor(englishVariant, systemLanguage()) });
+      const { model, englishVariant } = currentEditOptions();
+      return invoke<string>("ai_edit", { sessionId, tabId, requestId, edit, text, model, englishVariant });
     },
     cancel: (requestId) => {
       void invoke("ai_edit_cancel", { requestId }).catch(() => undefined);
@@ -65,70 +82,21 @@ export function localAiEditor(sessionId: string, tabId: string): AiEditorBackend
   };
 }
 
-/** A draft-only one-shot AI Editor for Home and non-Claude local tabs, on the default Claude Code account. */
+/** A draft-only one-shot AI Editor for Home and non-Claude local tabs. */
 export function draftAiEditor(cwd?: string | null): AiEditorBackend {
   return {
+    get modelLabel() {
+      return aiEditorModelInfo(getPrefs().aiEditorModel).label;
+    },
+    get providerName() {
+      return aiEditorModelInfo(getPrefs().aiEditorModel).providerName;
+    },
     run: (edit, text, requestId) => {
-      const { aiEditorModel, englishVariant } = getPrefs();
-      return invoke<string>("ai_edit_draft", { cwd: cwd ?? null, requestId, edit, text, model: aiEditorModel, english: englishFor(englishVariant, systemLanguage()) });
+      const { model, englishVariant } = currentEditOptions();
+      return invoke<string>("ai_edit_draft", { cwd: cwd ?? null, requestId, edit, text, model, englishVariant });
     },
     cancel: (requestId) => {
       void invoke("ai_edit_cancel", { requestId }).catch(() => undefined);
     },
   };
-}
-
-/** Selected text in the draft, as offsets. */
-export interface DraftSelection {
-  start: number;
-  end: number;
-}
-
-/** Selection first: what is sent, and how its edit goes back into the whole draft. */
-export function withSelection(draft: string, selection: DraftSelection | null | undefined): { source: string; partial: boolean; apply: (edited: string) => string } {
-  const usable = !!selection && selection.start >= 0 && selection.end <= draft.length && selection.end > selection.start && !!draft.slice(selection.start, selection.end).trim();
-  if (!usable) return { source: draft, partial: false, apply: (edited) => edited };
-  const { start, end } = selection;
-  return { source: draft.slice(start, end), partial: true, apply: (edited) => draft.slice(0, start) + edited + draft.slice(end) };
-}
-
-/** One suggested change: what it removes and what it adds, in place. */
-export interface TrackedChange {
-  id: number;
-  removed: string;
-  added: string;
-}
-
-type Piece = { kind: "same"; text: string } | { kind: "change"; change: TrackedChange };
-
-export interface TrackedChanges {
-  pieces: Piece[];
-  list: TrackedChange[];
-}
-
-/** The edit as separate changes, each accepted or rejected on its own. */
-export function trackedChanges(source: string, result: string): TrackedChanges {
-  const pieces: Piece[] = [];
-  const list: TrackedChange[] = [];
-  let open: TrackedChange | null = null;
-  for (const part of wordDiff(source, result)) {
-    if (part.kind === "same") {
-      open = null;
-      pieces.push({ kind: "same", text: part.text });
-      continue;
-    }
-    if (!open) {
-      open = { id: list.length, removed: "", added: "" };
-      list.push(open);
-      pieces.push({ kind: "change", change: open });
-    }
-    if (part.kind === "remove") open.removed += part.text;
-    else open.added += part.text;
-  }
-  return { pieces, list };
-}
-
-/** The text with the accepted changes made and the rest left as written. */
-export function applyChoices(changes: TrackedChanges, accepted: ReadonlySet<number>): string {
-  return changes.pieces.map((piece) => (piece.kind === "same" ? piece.text : accepted.has(piece.change.id) ? piece.change.added : piece.change.removed)).join("");
 }

@@ -288,6 +288,86 @@ pub fn session_tool_definitions() -> Vec<Value> {
     tools
 }
 
+fn publish_overview_schema() -> Value {
+    let task_item = json!({
+        "type": "object",
+        "required": ["id", "title"],
+        "additionalProperties": false,
+        "properties": {
+            "id": { "type": "string", "description": "Unique task identifier (e.g. 't1')." },
+            "title": { "type": "string", "description": "Short task title." },
+            "owners": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Roster member handles owning this task (must exist on the roster)."
+            },
+            "state": {
+                "type": "string",
+                "enum": ["queued", "active", "blocked", "needs_you", "review", "done", "failed"],
+                "description": "Task state (`needs_you` = waiting on the person for a decision/approval)."
+            },
+            "progress": {
+                "type": "object",
+                "required": ["done", "total"],
+                "additionalProperties": false,
+                "properties": {
+                    "done": { "type": "integer", "minimum": 0 },
+                    "total": { "type": "integer", "minimum": 0 }
+                }
+            },
+            "note": { "type": "string", "description": "Optional short note shown under the task." }
+        }
+    });
+    let thread_item = json!({
+        "type": "object",
+        "required": ["id", "title"],
+        "additionalProperties": false,
+        "properties": {
+            "id": { "type": "string", "description": "Unique thread identifier." },
+            "title": { "type": "string", "description": "Thread display title." },
+            "goal": { "type": "string", "description": "Optional thread goal." },
+            "tasks": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Task IDs from `overview.tasks` belonging to this thread."
+            }
+        }
+    });
+    json!({
+        "type": "object",
+        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected. When a worker posts a `[done]` report, its open tasks move to `review` automatically; publishing again overrides that.",
+        "required": ["version"],
+        "additionalProperties": false,
+        "properties": {
+            "version": {
+                "type": "integer",
+                "const": 1,
+                "description": "Schema version (must be 1)."
+            },
+            "goal": {
+                "type": "object",
+                "description": "High-level swarm goal object.",
+                "required": ["title"],
+                "additionalProperties": false,
+                "properties": {
+                    "title": { "type": "string", "description": "Short goal headline (required)." },
+                    "line": { "type": "string", "description": "Optional one-line subtitle or status." }
+                }
+            },
+            "tasks": {
+                "type": "array",
+                "description": "Tracked tasks displayed on the live swarm overview board.",
+                "items": task_item
+            },
+            "threads": {
+                "type": "array",
+                "description": "Optional workstreams grouping task IDs.",
+                "items": thread_item
+            }
+        }
+    })
+}
+
 /// Tool descriptors returned by MCP `tools/list`.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
@@ -559,7 +639,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "workspace": {
                         "type": "string",
                         "enum": ["inherit", "share", "branch"],
-                        "description": "Workspace mode for `add` (defaults to orchestrator.swarmWorkspaceMode). `inherit` and `share` work in the coordinator's workspace (or `cwd`) with no new worktree; `branch` creates a worktree on a new branch from `base`."
+                        "description": "Workspace mode for `add` (defaults to orchestrator.swarmWorkspaceMode). `inherit` and `share` work in the swarm's root (`root_dir`, by default the coordinator's workspace) or in `cwd`, with no new worktree; `branch` creates a worktree on a new branch from `base`."
                     },
                     "workspace_mode": {
                         "type": "string",
@@ -598,10 +678,11 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional swarm goal when auto-registering this tab as @coordinator."
                     },
-                    "overview": {
-                        "type": "object",
-                        "description": "Structured overview for `publish_overview`; unknown fields are refused. Shape: `{ version: 1, goal?: { title, line? }, tasks: [{ id, title, state?, owners?: [memberName], progress?: { done, total }, note? }], threads: [{ id, title, goal?, tasks: [taskId] }] }`. Task `state` is one of `queued`, `active`, `blocked`, `needs_you` (only while a question or approval is waiting on the person), `review`, `done`, `failed`. When a worker posts a `[done]` report, its open tasks move to `review` automatically; publishing again overrides that."
-                    }
+                    "root_dir": {
+                        "type": "string",
+                        "description": "Optional target repository or worktree directory when auto-registering this tab as @coordinator (defaults to the coordinator tab's cwd)."
+                    },
+                    "overview": publish_overview_schema()
                 },
                 "additionalProperties": false
             }
@@ -641,7 +722,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "read_board",
-            "description": "Read visible messages from the shared swarm message board after `since`, advancing your read cursor through the current head and returning `{ messages, head, roster, swarmUrl }`. The roster is compact (`name`, `role`, `state`, `phase`, `lastPostSeq`) and lists live members only unless asked otherwise.",
+            "description": "Read visible messages from the shared swarm message board after `since`, advancing your read cursor through the current head and returning `{ messages, head, roster, killedCount, swarmUrl }`. By default `roster` is compact (live members only, omitting full `brief` text); pass `include_briefs: true` or `include_killed: true` when needed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -658,11 +739,11 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "include_briefs": {
                         "type": "boolean",
-                        "description": "Include each member's assignment brief in the roster (default false)."
+                        "description": "When true, include each member's full assignment `brief` in `roster` (default false)."
                     },
                     "include_killed": {
                         "type": "boolean",
-                        "description": "Include killed members in the roster (default false)."
+                        "description": "When true, include killed members in `roster` (default false)."
                     }
                 },
                 "additionalProperties": false
@@ -1635,5 +1716,55 @@ mod tests {
             assert_eq!(command, format!("mcp.{name}"));
             assert_eq!(params["caller"], caller);
         }
+    }
+
+    #[test]
+    fn read_board_schema_documents_compact_roster_flags() {
+        let defs = tool_definitions();
+        let read_board = defs
+            .iter()
+            .find(|t| t["name"] == "read_board")
+            .expect("read_board tool defined");
+        let props = &read_board["inputSchema"]["properties"];
+        assert_eq!(props["include_briefs"]["type"], "boolean");
+        assert_eq!(props["include_killed"]["type"], "boolean");
+    }
+
+    #[test]
+    fn publish_overview_schema_documents_nested_fields() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let overview = &manage["inputSchema"]["properties"]["overview"];
+        assert_eq!(overview["additionalProperties"], false);
+        assert_eq!(overview["required"], json!(["version"]));
+        let ov_props = &overview["properties"];
+        assert_eq!(ov_props["version"]["const"], 1);
+        assert_eq!(ov_props["goal"]["required"], json!(["title"]));
+        assert_eq!(ov_props["goal"]["additionalProperties"], false);
+        let task_item = &ov_props["tasks"]["items"];
+        assert_eq!(task_item["required"], json!(["id", "title"]));
+        assert_eq!(task_item["additionalProperties"], false);
+        assert_eq!(task_item["properties"]["owners"]["type"], "array");
+        assert!(task_item["properties"]["state"]["enum"]
+            .as_array()
+            .expect("state enum")
+            .iter()
+            .any(|v| v == "needs_you"));
+        let thread_item = &ov_props["threads"]["items"];
+        assert_eq!(thread_item["required"], json!(["id", "title"]));
+        assert_eq!(thread_item["properties"]["tasks"]["type"], "array");
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_root_dir_target_worktree() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        assert_eq!(manage["inputSchema"]["properties"]["root_dir"]["type"], "string");
     }
 }

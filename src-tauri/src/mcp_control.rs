@@ -713,8 +713,8 @@ impl ControlService {
         })
     }
 
-    /// Optional `include_briefs` / `include_killed` flags for swarm rosters (both default off).
-    fn roster_view(params: &Value) -> crate::swarm_board::RosterView {
+    /// Optional `(include_briefs, include_killed)` flags for swarm rosters (both default off).
+    fn roster_flags(params: &Value) -> (bool, bool) {
         let flag = |snake: &str, camel: &str| {
             params
                 .get(snake)
@@ -722,10 +722,7 @@ impl ControlService {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
-        crate::swarm_board::RosterView {
-            include_briefs: flag("include_briefs", "includeBriefs"),
-            include_killed: flag("include_killed", "includeKilled"),
-        }
+        (flag("include_briefs", "includeBriefs"), flag("include_killed", "includeKilled"))
     }
 
     fn mcp_manage_swarm(&self, params: Value) -> Result<Value, ControlError> {
@@ -745,9 +742,20 @@ impl ControlService {
             None => {
                 let title = params.get("title").and_then(Value::as_str);
                 let goal = params.get("goal").and_then(Value::as_str);
+                let root_dir = params
+                    .get("root_dir")
+                    .or_else(|| params.get("rootDir"))
+                    .or_else(|| params.get("cwd"))
+                    .and_then(Value::as_str);
                 let (snap, name) = host
-                    .ensure_coordinator(session_id, tab_id, title, goal)
-                    .map_err(ControlError::internal)?;
+                    .ensure_coordinator_with_root(session_id, tab_id, title, goal, root_dir)
+                    .map_err(|err| {
+                        if root_dir.is_some() {
+                            ControlError::invalid(format!("{err:#}"))
+                        } else {
+                            ControlError::internal(err)
+                        }
+                    })?;
                 (snap.swarm_id, name)
             }
         };
@@ -762,13 +770,13 @@ impl ControlService {
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
                 let head = snap.messages.last().map_or(0, |m| m.seq);
                 // Briefs and killed members are opt-in: together they made each call huge.
-                let view = Self::roster_view(&params);
+                let (include_briefs, include_killed) = Self::roster_flags(&params);
                 let roster: Vec<crate::swarm_board::SwarmMember> = snap
                     .workers
                     .into_iter()
-                    .filter(|m| view.include_killed || m.is_live())
+                    .filter(|m| include_killed || m.is_live())
                     .map(|mut m| {
-                        if !view.include_briefs {
+                        if !include_briefs {
                             m.brief = None;
                         }
                         m
@@ -776,6 +784,7 @@ impl ControlService {
                     .collect();
                 Ok(json!({
                     "swarmId": swarm_id,
+                    "rootDir": snap.root_dir,
                     "member": member_name,
                     "role": if member_name == "coordinator" { "coordinator" } else { "worker" },
                     "head": head,
@@ -1026,17 +1035,20 @@ impl ControlService {
             .get("limit")
             .and_then(Value::as_u64)
             .map(|n| (n as usize).clamp(1, 500));
+        let (include_briefs, include_killed) = Self::roster_flags(&params);
 
         match mgr.read_for_member(&swarm_id, &member_name, since, limit) {
             Ok(read) => {
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
-                let roster = crate::swarm_board::compact_roster(&read.roster, Self::roster_view(&params));
+                let (roster, killed_count) =
+                    crate::swarm_board::compact_roster(&read.roster, include_briefs, include_killed);
                 Ok(json!({
                     "swarmId": swarm_id,
                     "messages": read.messages,
                     "head": read.head,
                     "more": read.more,
                     "roster": roster,
+                    "killedCount": killed_count,
                     "swarmUrl": crate::swarm_host::swarm_url(&swarm_id),
                 }))
             }
@@ -1528,7 +1540,7 @@ mod swarm_mcp_tests {
                 }),
             )
             .unwrap_err();
-        assert!(bad_overview.message.contains("Unknown field 'status' in overview.tasks[0]"), "{bad_overview:?}");
+        assert!(bad_overview.message.contains("Invalid overview.tasks[0]: unknown field 'status'"), "{bad_overview:?}");
         assert!(bad_overview.message.contains("did you mean 'state'"), "{bad_overview:?}");
 
         let overview = service
@@ -1583,5 +1595,369 @@ mod swarm_mcp_tests {
         let stats = mgr.get_host_stats(&swarm_id).unwrap();
         assert!(stats.tool_events >= 10, "expected >=10 tool events, got {}", stats.tool_events);
         assert_eq!(stats.tool_failures, 4, "3 forbidden + 1 rejected overview");
+    }
+
+    #[test]
+    fn mcp_read_board_returns_compact_roster_by_default_and_briefs_or_killed_on_request() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-compact".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr, driver));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "Compact Roster",
+                    "goal": "Keep read_board lean",
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker-live",
+                    "brief": "Very detailed assignment brief that should not be repeated on every read_board call",
+                    "workspace": "inherit",
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker-gone",
+                    "brief": "Retired worker brief",
+                    "workspace": "inherit",
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "kill",
+                    "name": "worker-gone",
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+
+        // Default read_board: compact live roster, no briefs, no killed members.
+        let compact = service
+            .execute_for_tests(
+                "mcp.read_board",
+                json!({
+                    "since": 0,
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let compact_roster = compact["roster"].as_array().expect("roster array");
+        assert_eq!(compact_roster.len(), 2, "expected coordinator + worker-live only: {compact_roster:?}");
+        assert!(!compact_roster.iter().any(|m| m["name"] == "worker-gone"));
+        for m in compact_roster {
+            assert!(m.get("brief").is_none(), "default read_board must omit brief: {m}");
+        }
+        assert_eq!(compact["killedCount"], 1);
+
+        // include_briefs: true -> includes briefs, still omits killed members.
+        let with_briefs = service
+            .execute_for_tests(
+                "mcp.read_board",
+                json!({
+                    "since": 0,
+                    "include_briefs": true,
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let brief_roster = with_briefs["roster"].as_array().expect("roster array");
+        assert_eq!(brief_roster.len(), 2);
+        let live_entry = brief_roster.iter().find(|m| m["name"] == "worker-live").unwrap();
+        assert!(live_entry["brief"].as_str().unwrap().contains("Very detailed assignment brief"));
+
+        // include_killed: true -> includes killed member, still omits briefs.
+        let with_killed = service
+            .execute_for_tests(
+                "mcp.read_board",
+                json!({
+                    "since": 0,
+                    "include_killed": true,
+                    "caller": {"session": "sess-compact", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let killed_roster = with_killed["roster"].as_array().expect("roster array");
+        assert_eq!(killed_roster.len(), 3);
+        let gone_entry = killed_roster.iter().find(|m| m["name"] == "worker-gone").unwrap();
+        assert_eq!(gone_entry["state"], "killed");
+        assert!(gone_entry.get("brief").is_none());
+    }
+
+    #[test]
+    fn mcp_publish_overview_rejects_bad_shapes_with_actionable_errors() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-ov".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr, driver));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "Overview Validation",
+                    "goal": "Validate overview clearly",
+                    "caller": {"session": "sess-ov", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+
+        // 1. String goal instead of { title }
+        let err = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "publish_overview",
+                    "overview": { "version": 1, "goal": "Ship it" },
+                    "caller": {"session": "sess-ov", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("overview.goal") && err.message.contains("title"), "{err:?}");
+
+        // 2. Singular `owner` instead of `owners` array
+        let err = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "publish_overview",
+                    "overview": {
+                        "version": 1,
+                        "tasks": [{ "id": "t1", "title": "Fix bug", "owner": "coordinator" }]
+                    },
+                    "caller": {"session": "sess-ov", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("owners") && err.message.contains("owner"), "{err:?}");
+
+        // 3. Unknown extra field `summary` is rejected with allowed fields instead of silently dropped
+        let err = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "publish_overview",
+                    "overview": {
+                        "version": 1,
+                        "summary": "extra field"
+                    },
+                    "caller": {"session": "sess-ov", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("summary") && err.message.contains("Allowed fields"), "{err:?}");
+    }
+
+    #[test]
+    fn mcp_manage_swarm_can_target_another_worktree_and_forwards_it_to_workers() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let coord_dir = tmp.path().join("coord-tree");
+        let target_dir = tmp.path().join("other-worktree");
+        std::fs::create_dir_all(&coord_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target_str = target_dir.to_string_lossy().into_owned();
+
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-s4".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: coord_dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr, driver.clone()));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // Nonexistent target directory is rejected clearly.
+        let missing = tmp.path().join("does-not-exist");
+        let bad = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "Bad Root",
+                    "root_dir": missing.to_string_lossy(),
+                    "caller": {"session": "sess-s4", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(bad.message.contains("root_dir") || bad.message.contains("directory"), "{bad:?}");
+
+        // Valid target worktree binds the swarm to target_dir instead of coord_dir.
+        let status = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "Other Tree Swarm",
+                    "goal": "Work in other-worktree",
+                    "root_dir": target_str,
+                    "caller": {"session": "sess-s4", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(status["rootDir"], target_str);
+
+        // Spawned Inherit worker inherits target_dir and receives it in its dispatch prompt.
+        let added = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker-other",
+                    "brief": "Edit files in target worktree",
+                    "workspace": "inherit",
+                    "caller": {"session": "sess-s4", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(added["member"]["worktreePath"], target_str);
+        let dispatched = driver.dispatched.lock().unwrap();
+        assert_eq!(dispatched.len(), 1);
+        assert!(
+            dispatched[0].2.contains(&target_str),
+            "expected worker prompt to mention target worktree {target_str}, got: {}",
+            dispatched[0].2
+        );
+    }
+
+    #[test]
+    fn mcp_manage_swarm_cwd_names_a_workers_folder_never_the_swarms_root() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let coord_dir = tmp.path().join("coord-tree");
+        let target_dir = tmp.path().join("other-worktree");
+        std::fs::create_dir_all(&coord_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target_str = target_dir.to_string_lossy().into_owned();
+
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-s4".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: coord_dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr, driver.clone()));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // `cwd` is the worker folder for `add`; it never moves the swarm's own root.
+        let status = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "status",
+                    "title": "Cwd Is Not Root",
+                    "cwd": target_str,
+                    "caller": {"session": "sess-s4", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(status["rootDir"], coord_dir.to_string_lossy().as_ref());
     }
 }

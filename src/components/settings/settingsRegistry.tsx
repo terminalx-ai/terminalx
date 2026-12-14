@@ -397,9 +397,9 @@ export const SETTINGS_ROWS = [
     storage: { kind: "system", location: `Agent CLI installations and credentials; API keys in ${secretStoreThe}, $TERMINALX_HOME/agent-logins.json names which login each agent uses` }, layout: "content",
   }),
   defineSetting({
-    id: "defaultModels.slots", section: "defaultModels", title: "Favourite model slots",
-    description: "Five quick-switch slots bound to Ctrl+Cmd+1–5. Slot 1 starts new sessions; drag slots to reorder.",
-    searchTerms: ["default models", "favourite", "favorite", "slots", "model", "effort", "fast", "shortcut"], scope: "user",
+    id: "defaultModels.slots", section: "defaultModels", title: "Favourites",
+    description: "Pinned models across any agent. The first five get Alt+1–5 (macOS Ctrl+Cmd+1–5); drag to reorder.",
+    searchTerms: ["default models", "favourite", "favorite", "slots", "quick slots", "model", "effort", "fast", "shortcut"], scope: "user",
     storage: { kind: "localStorage", location: "raccoon.prefs#favourites" }, layout: "content",
   }),
   defineSetting({
@@ -1037,8 +1037,8 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "general.autocorrect", section: "general", title: "Spell check while typing",
-    description: "Underlines misspelled words in prompts, answers to an agent's questions, and notes; right-click one to fix it. On macOS this also turns on smart quotes and dashes and text replacements, which can change code such as --dry-run. Off leaves what you type exactly as typed.",
-    searchTerms: ["general", "writing", "spell check", "spelling", "autocorrect"], scope: "user",
+    description: "Underlines misspelled words so you can right-click to fix them. On macOS this also turns on smart quotes, smart dashes and text replacements, which can change code such as --dry-run. Off by default.",
+    searchTerms: ["general", "writing", "autocorrect", "spell", "spellcheck", "spelling"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.autocorrect" },
   }),
   defineSetting({
@@ -1049,21 +1049,21 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "general.aiEditor", section: "general", title: "AI Editor",
-    description: "Fixes, restyles or translates your draft, or only the selected text, in any tab with your Claude Code sign-in. Your text is sent only when you open it, and nothing changes until you accept the suggestions.",
+    description: "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
     searchTerms: ["general", "writing", "ai", "editor", "grammar", "spelling", "fix", "rewrite", "style", "translate", "prompt"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditor" },
   }),
   defineSetting({
     id: "general.aiEditorModel", section: "general", title: "AI Editor model",
-    description: "The model that checks your text. It runs through Claude Code with no tools, so your draft is sent to Anthropic.",
-    searchTerms: ["general", "writing", "ai", "editor", "model", "haiku", "sonnet", "opus"], scope: "user",
-    storage: { kind: "localStorage", location: "raccoon.prefs#aiEditorModel" },
+    description: "Writing model used when you check your text. Only providers whose CLI has a verified no-tools, one-shot mode are offered. Your draft is sent to that provider.",
+    searchTerms: ["general", "writing", "ai", "editor", "model", "haiku", "sonnet", "claude"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditorModel" },
   }),
   defineSetting({
     id: "general.englishVariant", section: "general", title: "English variant",
-    description: "The spelling the AI Editor's Fix uses. System follows your computer's language.",
-    searchTerms: ["general", "writing", "english", "spelling", "us", "uk", "british", "american"], scope: "user",
-    storage: { kind: "localStorage", location: "raccoon.prefs#englishVariant" },
+    description: "Spelling the AI Editor uses, such as color (US) or colour (UK). Follows your system locale by default.",
+    searchTerms: ["general", "writing", "english", "variant", "spelling", "us", "uk", "locale"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.englishVariant" },
   }),
   defineSetting({
     id: "general.snippets", section: "general", title: "Prompt snippets",

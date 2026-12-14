@@ -2,9 +2,9 @@ import { useEffect, useCallback, useMemo, useRef, useState, type ReactNode } fro
 import { ChevronDown, Globe, MessageSquarePlus, Plus, TerminalSquare } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
-import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
-import { useFormAgentPicker } from "@/components/chat/useFormAgentPicker";
+import { AsyncDropdownMenu, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuShortcut, useCloseMenu } from "@/components/ui/menu";
+import { AgentModelMenu } from "@/components/models/AgentModelMenu";
+import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { closeEditor, isPanelEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
@@ -30,8 +30,14 @@ import { MACHINE_LOCAL_ONLY } from "@/components/machines/MachineMessage";
 import type { SessionEntry, TabEntry } from "@/types/session";
 import { tabAccount, type ModelInfo } from "@/lib/api";
 import { LOCAL_ACCOUNT, showsAccounts, type AgentAccount } from "@/lib/agentAccounts";
-import { defaultLaunchForAgent, useAgentAccounts, type LaunchDefaultsPrefs } from "@/lib/useSessionAgent";
+import { defaultLaunchForAgent, useAgentAccounts } from "@/lib/useSessionAgent";
+import type { FavouriteModelSlot } from "@/lib/favouriteModels";
+import { useModelLoadoutSlots } from "@/lib/modelLoadouts";
+import type { FavouriteSlot } from "@/lib/prefs";
 import { effectiveDefaultSlot } from "@/lib/modelDefaultsSync";
+
+/** The preferences a new tab's starting model is read from. */
+type LaunchDefaultsPrefs = { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[]; favouriteSlots?: (FavouriteSlot | null)[] };
 
 /** How old a tab mark's accounts may be before a newly drawn mark reads them again. */
 const TAB_ACCOUNTS_MAX_AGE_MS = 30_000;
@@ -234,7 +240,7 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   const positionKeys = positions.map(({ action, open }) => <TabPositionShortcut key={action} action={action} open={open} />);
   if (!newTabs) return <>{positionKeys}</>;
   return (
-    <DropdownMenu {...picker.root}>
+    <AsyncDropdownMenu {...picker.root}>
       {positionKeys}
       {defaultTarget.kind === "menu" ? (
         <NewTabTrigger trigger={picker.trigger} />
@@ -255,7 +261,7 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
       <DropdownMenuContent align="start" className="w-[290px] max-w-[calc(100vw-1rem)]">
         <LocalNewTabItems session={session} />
       </DropdownMenuContent>
-    </DropdownMenu>
+    </AsyncDropdownMenu>
   );
 }
 
@@ -301,6 +307,8 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
   const models = useModels();
   const keys = useShortcutKeycaps();
   const prefs = usePrefs();
+  // Subscribe to Quick Slots so Slot 1 edits refresh `newChatStartsWith`.
+  useModelLoadoutSlots();
   const where = session.worktreeName ? "Same worktree" : "Same folder";
   const add = (harness: string) => {
     const prefs = getPrefs();
@@ -366,12 +374,13 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
 }
 
 /**
- * "Chat with…": the one shared picker (P8, new) in the new-tab menu. Picking a
+ * "Chat with…": the shared model picker in the new-tab menu. Picking a
  * favourite, a model, an effort or another agent opens a chat on it; it starts
  * from what a new chat would. A new tab's Fast is set in its composer, so none
  * is offered here.
  */
 function NewChatPicker({ session }: { session: SessionEntry }) {
+  const closeMenu = useCloseMenu();
   const store = useSessionStore();
   const prefs = usePrefs();
   const models = useModels();
@@ -385,7 +394,6 @@ function NewChatPicker({ session }: { session: SessionEntry }) {
   const open = (harness: string, model: string, effort: string) =>
     void openAgentTabTelling(session, harness, () => addTab(session.id, harness, model, effort || null, getPrefs().lastMode));
   const picker = useFormAgentPicker({
-    context: "new",
     value: { agent, ...startsWith(agent) },
     onChange: (next, changed) => {
       const chosen = changed === "agent" ? { ...next, ...startsWith(next.agent) } : next;
@@ -394,10 +402,12 @@ function NewChatPicker({ session }: { session: SessionEntry }) {
     agents,
     models,
     defaultModelLabel: "The agent's default model",
+    // A favourite or search pick opens the chat, so the new-tab menu closes with it.
+    onPicked: () => closeMenu?.(),
   });
   if (!agent) return null;
   return (
-    <DropdownMenuSub onOpenChange={(open) => { if (!open) picker.menu.picker.setQuery(""); }}>
+    <DropdownMenuSub onOpenChange={(open) => { if (!open) picker.resetQuery(); }}>
       <DropdownMenuSubTrigger data-testid="new-tab-picker">
         <MessageSquarePlus /><span>Chat with…</span>
       </DropdownMenuSubTrigger>

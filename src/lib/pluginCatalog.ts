@@ -1,18 +1,16 @@
 import { type RecommendedServer } from "@/lib/mcpServers";
 import { buildDefaultOverviewDoc, PLUGIN_ENRICHMENT } from "@/lib/pluginEnrichment";
+import {
+  REMAINING_MARKETPLACE_CATEGORIES,
+  REMAINING_PLUGIN_ENRICHMENTS,
+} from "@/lib/remainingMarketplacePlugins";
 
 /**
- * Marketplace catalog for the Plugins page. Currently enabled for Google Workspace,
- * Build with Google, and Design, Creative & Media; other shelves remain commented
- * out below until their integrations are ready to enable.
+ * Complete Marketplace catalog for the Plugins page across all 9 Antigravity shelves:
+ * Google Workspace, Build with Google, Design Creative & Media, Science,
+ * Productivity & Project Management, Cloud Hosting & Deployment,
+ * Developer Tools, Business, and More Plugins.
  */
-
-/*
-import { RECOMMENDED } from "@/lib/mcpServers";
-const MCP_BY_NAME: Record<string, RecommendedServer> = Object.fromEntries(
-  RECOMMENDED.map((server) => [server.name, server]),
-);
-*/
 
 export interface PluginCommand {
   command: string;
@@ -108,6 +106,23 @@ export interface PluginAuthConfig {
   signInUrl: string;
 }
 
+export interface PluginApiKeySpec {
+  /** Shared provider identifier stored in OS Keychain (e.g. `ncbi`, `openalex`, `openfda`). */
+  providerId: string;
+  /** Display label shown at the top-left of the Accounts card (e.g. `ncbi`). */
+  label: string;
+  /** Short benefit summary (e.g. "Raises NCBI rate limits from 3 to 10 requests per second."). */
+  summary: string;
+  /** Step-by-step instructions to obtain an API key from the provider. */
+  instructions: string;
+  /** Official external page where the user creates/copies an API key. */
+  getKeyUrl: string;
+  /** Domains this credential is restricted to. */
+  domains: readonly string[];
+  /** Optional environment variable name associated with this key. */
+  envVar?: string;
+}
+
 const GOOGLE_SIGN_IN_URL = "https://accounts.google.com/AccountChooser";
 
 export interface CatalogItem {
@@ -143,6 +158,8 @@ export interface CatalogItem {
   permissions?: readonly string[];
   /** Account / OAuth configuration shown in the Accounts sub-tab and triggered on Add. */
   auth?: PluginAuthConfig;
+  /** Optional API-key service providers configured in the Accounts tab (stored in OS Keychain). */
+  apiKeys?: readonly PluginApiKeySpec[];
   version?: string;
   /** Developer / publisher name shown in the detail footer. */
   developer?: string;
@@ -197,6 +214,7 @@ export interface ResolvedPluginDetail {
   permissions: readonly string[];
   hasDeclaredPermissions: boolean;
   auth: PluginAuthConfig | null;
+  apiKeys: readonly PluginApiKeySpec[];
 }
 
 export const CONTEXT_TOKEN_BUDGET = 20_000;
@@ -211,7 +229,7 @@ function extractDomain(url: string): string {
 
 /** Fill in rich detail fields for any catalog item so every plugin opens a complete in-page view. */
 export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
-  const extra = PLUGIN_ENRICHMENT[item.name];
+  const extra = REMAINING_PLUGIN_ENRICHMENTS[item.name] ?? PLUGIN_ENRICHMENT[item.name];
   const slug = item.slug ?? item.name;
   const overview = item.overview ?? `${item.description} Connect ${item.title} directly to your coding agent to inspect context, run workflows, and automate routine tasks.`;
   const noPrompts = item.noPrompts ?? extra?.noPrompts ?? false;
@@ -233,6 +251,7 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
   const rules: readonly PluginRuleSpec[] = item.rules ?? extra?.rules ?? [];
   const uiPlugins: readonly PluginUiPluginSpec[] = item.uiPlugins ?? extra?.uiPlugins ?? [];
   const hooks: readonly PluginHookSpec[] = item.hooks ?? extra?.hooks ?? [];
+  const apiKeys: readonly PluginApiKeySpec[] = item.apiKeys ?? extra?.apiKeys ?? [];
   const mcpServers: readonly PluginMcpServerSpec[] = item.mcpServers ?? extra?.mcpServers ?? (item.mcp
     ? [
         {
@@ -289,6 +308,7 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
     permissions,
     hasDeclaredPermissions: permissions.length > 0,
     auth: item.auth ?? null,
+    apiKeys,
   };
 }
 
@@ -959,7 +979,6 @@ export const CATALOG: readonly CatalogCategory[] = [
       },
     ],
   },
-  /* Other Marketplace shelves remain commented out until their integrations are ready to enable.
   {
     id: "science",
     title: "Science",
@@ -968,9 +987,9 @@ export const CATALOG: readonly CatalogCategory[] = [
     items: [
       {
         name: "science-overview",
-        slug: "science",
+        slug: "Science Overview",
         title: "Science Overview",
-        description: "Highlights for science, and an overview of the available tools.",
+        description: "Science highlights, and an overview of the main science plugins.",
         icon: "Atom",
         tint: "text-foreground",
         provider: "Official",
@@ -978,540 +997,58 @@ export const CATALOG: readonly CatalogCategory[] = [
       },
       {
         name: "scientific-literature",
-        slug: "literature",
+        slug: "Scientific Literature",
         title: "Scientific Literature",
-        description: "Search, synthesize, and review scientific literature.",
+        description: "Search, synthesize, and review scientific literature, clinical trials, and preprints.",
         icon: "BookOpen",
-        tint: "text-[#d6a85a]",
+        tint: "text-[#eab308]",
         provider: "Official",
-        capabilities: ["Skills", "Literature", "Preprints"],
+        capabilities: ["Skills", "MCP server", "UI Plugins", "Literature", "Preprints"],
       },
       {
         name: "structural-biology",
-        slug: "structural-biology",
+        slug: "Structural Biology",
         title: "Structural Biology",
-        description: "Tools to analyze protein sequence, structure, and function.",
+        description: "Tools to analyze protein sequence, structure, function, interactions, and pathways.",
         icon: "Dna",
-        tint: "text-[#a78bfa]",
+        tint: "text-[#a855f7]",
         provider: "Official",
-        capabilities: ["Skills", "Proteins"],
+        capabilities: ["Skills", "MCP server", "Rules", "UI Plugins", "Proteins"],
       },
       {
         name: "genomics",
-        slug: "genomics",
+        slug: "Genomics",
         title: "Genomics",
-        description: "AlphaGenome and major genetics databases together.",
+        description: "AlphaGenome and major genetics databases to analyze DNA variants, gene regulation, and links between genes and disease.",
         icon: "Microscope",
-        tint: "text-[#3ecf8e]",
+        tint: "text-[#4ade80]",
         provider: "Official",
-        capabilities: ["Skills", "Databases"],
+        capabilities: ["Skills", "Databases", "Genomics"],
       },
       {
         name: "chemistry",
-        slug: "chemistry",
+        slug: "Chemistry",
         title: "Chemistry",
-        description: "Tools to work with molecules, their properties, and reactions.",
+        description: "Tools to work with molecules, their properties, and the data associated with them.",
         icon: "FlaskConical",
-        tint: "text-[#4aa3ff]",
+        tint: "text-[#60a5fa]",
         provider: "Official",
-        capabilities: ["Skills", "Molecules"],
+        capabilities: ["Skills", "Molecules", "Cheminformatics"],
       },
       {
         name: "mass-spectrometry",
-        slug: "mass-spec",
+        slug: "Mass Spectrometry",
         title: "Mass Spectrometry",
-        description: "Collection of tools for tandem mass spectrometry.",
+        description:
+          "Collection of tools for tandem mass spectrometry (MS/MS) analysis, including spectrum preprocessing, GNPS and MoNA spectral library search, SIRIUS formula prediction, and MetFrag and MAGMa fragment annotation.",
         icon: "TestTubes",
-        tint: "text-[#e9a820]",
+        tint: "text-[#f87171]",
         provider: "Official",
-        capabilities: ["Skills", "Spectrometry"],
+        capabilities: ["Skills", "Spectrometry", "MS/MS"],
       },
     ],
   },
-  {
-    id: "productivity",
-    title: "Productivity & Project Management",
-    subtitle: "Plan work, track issues, sign documents, and manage your notes and files.",
-    preview: 6,
-    items: [
-      {
-        name: "atlassian-teamwork",
-        slug: "atlassian",
-        title: "Atlassian Teamwork Graph CLI",
-        description: "Teamwork Graph CLI is Atlassian's agent-first interface for Jira, Confluence, and Bitbucket.",
-        icon: "Workflow",
-        tint: "text-[#2684ff]",
-        provider: "Atlassian",
-        capabilities: ["Skills", "CLI", "Issues"],
-      },
-      {
-        name: "clickup",
-        slug: "clickup",
-        title: "ClickUp",
-        description: "Connect to your ClickUp workspace to manage tasks and track time.",
-        icon: "CheckSquare",
-        tint: "text-[#ff5c9d]",
-        provider: "ClickUp",
-        capabilities: ["MCP server", "Tasks"],
-      },
-      {
-        name: "linear",
-        slug: "linear",
-        title: "Linear",
-        description: "Issues, projects, cycles, and comments from Linear.",
-        icon: "CircleDot",
-        tint: "text-[#7d84f5]",
-        provider: "Linear",
-        capabilities: ["MCP server", "OAuth", "Issues"],
-        mcp: MCP_BY_NAME.linear,
-      },
-      {
-        name: "notion",
-        slug: "notion",
-        title: "Notion",
-        description: "Search, read, and update pages and databases in Notion.",
-        icon: "NotebookText",
-        tint: "text-foreground",
-        provider: "Notion",
-        capabilities: ["MCP server", "OAuth", "Docs"],
-        mcp: MCP_BY_NAME.notion,
-      },
-      {
-        name: "slack",
-        slug: "slack",
-        title: "Slack",
-        description: "Read channels, search threads, and post team updates.",
-        icon: "Hash",
-        tint: "text-[#e9a820]",
-        provider: "Slack",
-        capabilities: ["MCP server", "OAuth", "Messaging"],
-        mcp: MCP_BY_NAME.slack,
-      },
-      {
-        name: "docusign",
-        slug: "docusign",
-        title: "Docusign",
-        description: "Prepare, send, and track documents for e-signature.",
-        icon: "FileSignature",
-        tint: "text-[#ffd84d]",
-        provider: "Docusign",
-        capabilities: ["MCP server", "E-signature"],
-      },
-      {
-        name: "dropbox",
-        slug: "dropbox",
-        title: "Dropbox",
-        description: "Search, read, and organize files in your Dropbox.",
-        icon: "Package",
-        tint: "text-[#0061ff]",
-        provider: "Dropbox",
-        capabilities: ["MCP server", "Files"],
-      },
-      {
-        name: "zapier",
-        slug: "zapier",
-        title: "Zapier",
-        description: "Automate workflows across 10,000+ apps and services.",
-        icon: "Zap",
-        tint: "text-[#ff4f00]",
-        provider: "Zapier",
-        capabilities: ["MCP server", "Automation"],
-      },
-    ],
-  },
-  {
-    id: "cloud-hosting",
-    title: "Cloud Hosting & Deployment",
-    subtitle: "Deploy and host your apps, sites, and their backends.",
-    preview: 6,
-    items: [
-      {
-        name: "cloudflare",
-        slug: "cloudflare",
-        title: "Cloudflare",
-        description: "Build, deploy and manage apps on Cloudflare Workers, storage, and AI.",
-        icon: "Cloud",
-        tint: "text-[#f6821f]",
-        provider: "Cloudflare",
-        capabilities: ["Skills", "MCP server", "Edge"],
-      },
-      {
-        name: "netlify",
-        slug: "netlify",
-        title: "Netlify",
-        description: "Build and deploy on Netlify: functions, edge functions, blobs, and databases.",
-        icon: "Globe",
-        tint: "text-[#32e6e2]",
-        provider: "Netlify",
-        capabilities: ["Skills", "MCP server", "Hosting"],
-      },
-      {
-        name: "vercel",
-        slug: "vercel",
-        title: "Vercel",
-        description: "Build and deploy web apps and AI agents on Vercel.",
-        icon: "Triangle",
-        tint: "text-foreground",
-        provider: "Vercel",
-        capabilities: ["MCP server", "OAuth", "Deployments"],
-        mcp: MCP_BY_NAME.vercel,
-      },
-      {
-        name: "railway",
-        slug: "railway",
-        title: "Railway",
-        description: "Deploy, configure, monitor, and troubleshoot apps.",
-        icon: "TrainFront",
-        tint: "text-foreground",
-        provider: "Railway",
-        capabilities: ["Skills", "CLI", "Hosting"],
-      },
-      {
-        name: "spacefast",
-        slug: "spacefast",
-        title: "Spacefast",
-        description: "Turn an idea into a website, dashboard, report, and more.",
-        icon: "Rocket",
-        tint: "text-[#3ecf8e]",
-        provider: "Spacefast",
-        capabilities: ["MCP server", "Publishing"],
-      },
-      {
-        name: "wix",
-        slug: "wix",
-        title: "Wix",
-        description: "Build Wix apps and headless sites, and manage content.",
-        icon: "LayoutTemplate",
-        tint: "text-foreground",
-        provider: "Wix",
-        capabilities: ["MCP server", "CMS"],
-      },
-      {
-        name: "render",
-        slug: "render",
-        title: "Render",
-        description: "Deploy services, cron jobs, and databases on Render.",
-        icon: "Server",
-        tint: "text-[#46e3b7]",
-        provider: "Render",
-        capabilities: ["MCP server", "Hosting"],
-      },
-    ],
-  },
-  {
-    id: "developer-tools",
-    title: "Developer Tools",
-    subtitle: "APIs, services, and tools to build, test, secure, and run your apps.",
-    preview: 6,
-    items: [
-      {
-        name: "github",
-        slug: "github",
-        title: "GitHub",
-        description: "Repos, issues, pull requests, and code reviews on GitHub.",
-        icon: "Github",
-        tint: "text-foreground",
-        provider: "GitHub",
-        capabilities: ["MCP server", "Bearer token", "Git"],
-        mcp: MCP_BY_NAME.github,
-      },
-      {
-        name: "arize-ax",
-        slug: "arize-ax",
-        title: "Arize AX",
-        description: "Query Arize AX projects, traces, datasets, and evaluations.",
-        icon: "Activity",
-        tint: "text-[#a78bfa]",
-        provider: "Arize",
-        capabilities: ["Skills", "Tracing", "Evals"],
-      },
-      {
-        name: "auth0",
-        slug: "auth0",
-        title: "Auth0",
-        description: "Add Auth0 authentication to any app: login, MFA, SSO, and RBAC.",
-        icon: "ShieldCheck",
-        tint: "text-foreground",
-        provider: "Auth0",
-        capabilities: ["Skills", "Auth", "Security"],
-      },
-      {
-        name: "sentry",
-        slug: "sentry",
-        title: "Sentry",
-        description: "Inspect errors, release health, and traces from Sentry.",
-        icon: "Bug",
-        tint: "text-[#a78bfa]",
-        provider: "Sentry",
-        capabilities: ["MCP server", "OAuth", "Observability"],
-        mcp: MCP_BY_NAME.sentry,
-      },
-      {
-        name: "supabase",
-        slug: "supabase",
-        title: "Supabase",
-        description: "Tables, SQL queries, migrations, and edge functions in Supabase.",
-        icon: "Database",
-        tint: "text-[#3ecf8e]",
-        provider: "Supabase",
-        capabilities: ["MCP server", "OAuth", "Database"],
-        mcp: MCP_BY_NAME.supabase,
-      },
-      {
-        name: "playwright",
-        slug: "playwright",
-        title: "Playwright",
-        description: "Drive a real browser for testing and inspection from the agent.",
-        icon: "Drama",
-        tint: "text-[#2ead33]",
-        provider: "Playwright",
-        capabilities: ["MCP server", "Browser", "Testing"],
-        mcp: MCP_BY_NAME.playwright,
-      },
-      {
-        name: "base44",
-        slug: "base44",
-        title: "Base44",
-        description: "Build and deploy Base44 full-stack apps: CLI projects and SDK.",
-        icon: "Blocks",
-        tint: "text-[#ff5a1f]",
-        provider: "Base44",
-        capabilities: ["Skills", "CLI", "Full-stack"],
-      },
-      {
-        name: "better-stack",
-        slug: "better-stack",
-        title: "Better Stack",
-        description: "Investigate incidents, query logs and traces, and check on-call.",
-        icon: "Bell",
-        tint: "text-[#8b5cf6]",
-        provider: "Better Stack",
-        capabilities: ["MCP server", "Incidents", "Logs"],
-      },
-      {
-        name: "browserbase",
-        slug: "browserbase",
-        title: "Browserbase",
-        description: "Give your agent a cloud browser: navigate, click, type, and extract.",
-        icon: "AppWindow",
-        tint: "text-[#f6511d]",
-        provider: "Browserbase",
-        capabilities: ["MCP server", "Browser"],
-      },
-      {
-        name: "clerk",
-        slug: "clerk",
-        title: "Clerk",
-        description: "Add authentication and user management with Clerk.",
-        icon: "Fingerprint",
-        tint: "text-[#6c47ff]",
-        provider: "Clerk",
-        capabilities: ["Skills", "Auth"],
-      },
-      {
-        name: "neon",
-        slug: "neon",
-        title: "Neon",
-        description: "Serverless Postgres branches, schemas, and SQL queries.",
-        icon: "DatabaseZap",
-        tint: "text-[#34d59a]",
-        provider: "Neon",
-        capabilities: ["MCP server", "OAuth", "Postgres"],
-        mcp: MCP_BY_NAME.neon,
-      },
-      {
-        name: "posthog",
-        slug: "posthog",
-        title: "PostHog",
-        description: "Product analytics, insights, and feature flags from PostHog.",
-        icon: "ChartLine",
-        tint: "text-[#f9bd2b]",
-        provider: "PostHog",
-        capabilities: ["MCP server", "OAuth", "Analytics"],
-        mcp: MCP_BY_NAME.posthog,
-      },
-      {
-        name: "datadog",
-        slug: "datadog",
-        title: "Datadog",
-        description: "Monitors, logs, metrics, and incidents from Datadog.",
-        icon: "Activity",
-        tint: "text-[#a78bfa]",
-        provider: "Datadog",
-        capabilities: ["MCP server", "OAuth", "Observability"],
-        mcp: MCP_BY_NAME.datadog,
-      },
-      {
-        name: "firecrawl",
-        slug: "firecrawl",
-        title: "Firecrawl",
-        description: "Fetch, crawl, and extract clean markdown from web pages.",
-        icon: "Flame",
-        tint: "text-[#ff6b35]",
-        provider: "Firecrawl",
-        capabilities: ["MCP server", "Web"],
-        mcp: MCP_BY_NAME.firecrawl,
-      },
-    ],
-  },
-  {
-    id: "business",
-    title: "Business",
-    subtitle: "Payments, CRM, accounting, data, identity, customer support, marketing, and workflow automation.",
-    preview: 6,
-    items: [
-      {
-        name: "bigin",
-        slug: "bigin",
-        title: "Bigin",
-        description: "Manage your Bigin CRM: review deals, contacts, and pipelines.",
-        icon: "Filter",
-        tint: "text-[#1fae5a]",
-        provider: "Zoho",
-        capabilities: ["MCP server", "CRM"],
-      },
-      {
-        name: "databricks",
-        slug: "databricks",
-        title: "Databricks",
-        description: "Databricks skills for the CLI, Apps, Lakebase, and Lakeflow Jobs.",
-        icon: "Database",
-        tint: "text-[#ff3621]",
-        provider: "Databricks",
-        capabilities: ["Skills", "Data", "SQL"],
-      },
-      {
-        name: "stripe",
-        slug: "stripe",
-        title: "Stripe",
-        description: "Accept payments, manage customers, invoices, and logs with Stripe.",
-        icon: "CreditCard",
-        tint: "text-[#7a73ff]",
-        provider: "Stripe",
-        capabilities: ["MCP server", "OAuth", "Payments"],
-        mcp: MCP_BY_NAME.stripe,
-      },
-      {
-        name: "intercom",
-        slug: "intercom",
-        title: "Intercom",
-        description: "Search Intercom conversations, contacts, and companies.",
-        icon: "MessageCircle",
-        tint: "text-foreground",
-        provider: "Intercom",
-        capabilities: ["MCP server", "Support"],
-      },
-      {
-        name: "levels-fyi",
-        slug: "levels-fyi",
-        title: "Levels.fyi",
-        description: "Salaries, jobs & career advice from Levels.fyi.",
-        icon: "TrendingUp",
-        tint: "text-[#4aa3ff]",
-        provider: "Levels.fyi",
-        capabilities: ["MCP server", "Career"],
-      },
-      {
-        name: "semrush",
-        slug: "semrush",
-        title: "Semrush",
-        description: "SEO workflows on live Semrush data: keyword research and audits.",
-        icon: "Search",
-        tint: "text-[#ff642d]",
-        provider: "Semrush",
-        capabilities: ["MCP server", "SEO"],
-      },
-      {
-        name: "hubspot",
-        slug: "hubspot",
-        title: "HubSpot",
-        description: "Contacts, deals, and tickets from your HubSpot CRM.",
-        icon: "CircleUser",
-        tint: "text-[#ff7a59]",
-        provider: "HubSpot",
-        capabilities: ["MCP server", "CRM"],
-      },
-      {
-        name: "quickbooks",
-        slug: "quickbooks",
-        title: "QuickBooks",
-        description: "Invoices, expenses, and reports from QuickBooks.",
-        icon: "Scale",
-        tint: "text-[#2ca01c]",
-        provider: "Intuit",
-        capabilities: ["MCP server", "Accounting"],
-      },
-    ],
-  },
-  {
-    id: "more-plugins",
-    title: "More Plugins",
-    subtitle: "Explore other marketplace customizations.",
-    preview: 6,
-    items: [
-      {
-        name: "looker",
-        slug: "looker",
-        title: "Looker",
-        description: "Connect to your managed Looker MCP server to query data and LookML.",
-        icon: "LineChart",
-        tint: "text-[#4285f4]",
-        provider: "Google",
-        capabilities: ["MCP server", "BI", "Analytics"],
-      },
-      {
-        name: "harvey",
-        slug: "harvey",
-        title: "Harvey",
-        description: "Connect Harvey's legal AI for generation, Vault Q&A, and review.",
-        icon: "Scale",
-        tint: "text-foreground",
-        provider: "Harvey",
-        capabilities: ["MCP server", "Legal"],
-      },
-      {
-        name: "n8n",
-        slug: "n8n",
-        title: "n8n",
-        description: "Build, test, and manage n8n workflows and agents.",
-        icon: "Workflow",
-        tint: "text-[#ea4b71]",
-        provider: "n8n",
-        capabilities: ["Skills", "MCP server", "Workflows"],
-      },
-      {
-        name: "adspirer",
-        slug: "adspirer",
-        title: "Adspirer Marketing Analytics",
-        description: "Read-only marketing analytics: report spend, clicks, and performance.",
-        icon: "BarChart3",
-        tint: "text-foreground",
-        provider: "Adspirer",
-        capabilities: ["MCP server", "Marketing"],
-      },
-      {
-        name: "any-do",
-        slug: "any-do",
-        title: "Any.do",
-        description: "Manage your Any.do personal tasks, workspace boards, and lists.",
-        icon: "CheckSquare",
-        tint: "text-[#2563eb]",
-        provider: "Any.do",
-        capabilities: ["MCP server", "Tasks"],
-      },
-      {
-        name: "boardwise",
-        slug: "boardwise",
-        title: "BoardWise",
-        description: "General guidance for licensed professionals facing board matters.",
-        icon: "ClipboardList",
-        tint: "text-foreground",
-        provider: "BoardWise",
-        capabilities: ["Skills", "Compliance"],
-      },
-    ],
-  },
-  */
+  ...REMAINING_MARKETPLACE_CATEGORIES,
 ];
 
 /** Flat lookup of every active catalog plugin (including Featured when enabled). */
@@ -1519,6 +1056,11 @@ export const ALL_CATALOG_ITEMS: readonly CatalogItem[] = [
   ...(FEATURED ? [FEATURED] : []),
   ...CATALOG.flatMap((category) => category.items),
 ];
+
+/** Plugin names belonging to the Google Workspace shelf (footer shows Version + Links only). */
+export const GOOGLE_WORKSPACE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
+  CATALOG.find((category) => category.id === "google-workspace")?.items.map((item) => item.name) ?? [],
+);
 
 /** Plugin names belonging to the Build with Google shelf (synced locally via Rust). */
 export const BUILD_WITH_GOOGLE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
@@ -1528,6 +1070,11 @@ export const BUILD_WITH_GOOGLE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
 /** Plugin names belonging to the Design, Creative & Media shelf (synced locally via Rust). */
 export const DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES: ReadonlySet<string> = new Set(
   CATALOG.find((category) => category.id === "design-creative-media")?.items.map((item) => item.name) ?? [],
+);
+
+/** Plugin names belonging to the Science shelf (synced locally via Rust). */
+export const SCIENCE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
+  CATALOG.find((category) => category.id === "science")?.items.map((item) => item.name) ?? [],
 );
 
 /**

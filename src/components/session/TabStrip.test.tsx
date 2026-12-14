@@ -123,18 +123,19 @@ describe("the new-tab menu's shared picker (P8, new)", () => {
     const picker = await openSub("new-tab-picker");
     // A new tab offers no Fast of its own here: the chat's composer sets it once open.
     expect(within(picker).queryByText("Fast")).toBeNull();
-    fireEvent.click(within(picker).getByTestId("favourite-row-0"));
+    fireEvent.click(within(picker).getByTestId("model-picker-favorite-codex-gpt-5.4"));
     await flush();
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
     fireEvent.click(screen.getByRole("button", { name: "New tab" }));
     await openSub("new-tab-picker");
-    // Another agent starts on what its new chats start with: the first favourite when it is that
+    // Another agent starts on what its new chats start with: a pinned default when it is that
     // agent's (Default models Slot 1), ahead of the agent's last pick.
+    setPrefs({ favouriteModelSlots: [{ agent: "codex", model: "gpt-5.4", effort: "high", fast: false }, null, null, null, null] });
     fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
     await flush();
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
-    // Without a favourite for it, the agent's last pick.
-    setPrefs({ favourites: [] });
+    // Without one for it, the agent's last pick; a star alone does not pin it.
+    setPrefs({ favouriteModelSlots: [null, null, null, null, null] });
     fireEvent.click(screen.getByRole("button", { name: "New tab" }));
     await openSub("new-tab-picker");
     fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
@@ -572,7 +573,7 @@ describe("the saved model a new cloud tab starts with (#1580)", () => {
     expect(cloudTabModel([entry("gpt-6.2-astra", "codex")], false, "codex", prefs)).toEqual({ model: "gpt-6.2-astra", effort: "high" });
     expect(cloudTabModel([entry("gpt-6.1-sol", "codex")], false, "codex", prefs)).toEqual({ model: undefined, effort: "high" });
   });
-  it("shows the first favourite as the starting model for its harness in newChatStartsWith", async () => {
+  it("shows Slot 1 as the starting model for its harness in newChatStartsWith", async () => {
     const { newChatStartsWith } = await import("./TabStrip");
     const models = [
       { ...entry("opus", "claude", true), label: "Opus", isDefault: true },
@@ -580,7 +581,7 @@ describe("the saved model a new cloud tab starts with (#1580)", () => {
     ];
     expect(newChatStartsWith(models, "claude", {
       ...prefs,
-      favourites: [{ provider: "claude", model: "sonnet", effort: "medium", fast: false }],
+      favouriteModelSlots: [{ agent: "claude", model: "sonnet", effort: "medium", fast: false }, null, null, null, null],
     })).toBe("Sonnet Medium");
   });
 });

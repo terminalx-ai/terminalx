@@ -255,7 +255,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
       </SidebarVisibilityContext.Provider>
 
       <AnnouncementCard />
-      <SidebarBulkBar sessions={store.sessions} />
+      <SidebarBulkBar sessions={store.sessions} listRef={navRef} showLocal={showLocal} />
       {!showArchived && showLocal && (
         <ArchivedFooterEntry count={archived.length} onOpen={openArchivedSubView} />
       )}

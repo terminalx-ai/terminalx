@@ -48,7 +48,7 @@ import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalo
 import { cloudSessionKey, cloudWorkspaceKey } from "@/types/target";
 import { errorCode } from "@/lib/cloudTerminals";
 import { offeredOn, useModels } from "@/lib/models";
-import { AgentModelField } from "@/components/chat/AgentModelField";
+import { AgentModelField } from "@/components/models/AgentModelField";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { cn } from "@/lib/cn";
 
@@ -894,9 +894,8 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
         <div className={cn(AUTOMATION_LABEL, "col-span-full")}>
           <span>Agent and model</span>
-          {/* The shared picker (P8). A scheduled run stores no Fast, so none is offered here. */}
+          {/* The shared model picker. A scheduled run stores no Fast, so none is offered here. */}
           <AgentModelField
-            context="automation"
             testIdPrefix="cloud-schedule-agent"
             value={{ agent: form.agent, model: form.model, effort: form.effort }}
             onChange={(next) => setForm((current) => ({ ...current, agent: next.agent, model: next.model, effort: next.effort }))}

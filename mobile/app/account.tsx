@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { ChevronRight } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { accountDeletionText } from "@mobile/account/deletion";
@@ -9,6 +9,7 @@ import { organizationRoleName } from "@mobile/cloud/words";
 import { useApp } from "@mobile/state/AppProvider";
 import { Button, Card, SectionTitle } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
+import { OrganizationDeleteBulk } from "@mobile/ui/OrganizationDeleteBulk";
 import { useTheme } from "@mobile/ui/theme";
 
 /**
@@ -22,8 +23,22 @@ export default function AccountScreen() {
   const router = useRouter();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
-  const organizations = useCatalogSnapshot(useCloudCatalog()).organizations.map((entry) => entry.organization);
+  const connectedCatalog = useCloudCatalog();
   const user = app.session?.user;
+  const accountId = user?.userId ?? user?.email ?? null;
+  // Provider teardown follows render. Never display or act on the previous
+  // person's catalog during that transition, even before its close runs.
+  const catalogOwners = useRef(new WeakMap<object, string>());
+  if (connectedCatalog && accountId && !catalogOwners.current.has(connectedCatalog)) catalogOwners.current.set(connectedCatalog, accountId);
+  const changedAccount = !!connectedCatalog && catalogOwners.current.get(connectedCatalog) !== accountId;
+  const catalog = changedAccount ? null : connectedCatalog;
+  const snapshot = useCatalogSnapshot(catalog);
+  const organizations = changedAccount ? [] : snapshot.organizations.map((entry) => entry.organization);
+  useFocusEffect(useCallback(() => {
+    if (!user || !catalog) return;
+    void catalog.refresh?.();
+    return catalog.watch?.();
+  }, [catalog, accountId]));
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const signOut = async () => {
@@ -54,9 +69,13 @@ export default function AccountScreen() {
         {user.displayName ? <Text selectable style={[styles.name, { color: palette.ink }]}>{user.displayName}</Text> : null}
         <Text selectable style={[styles.detail, { color: palette.muted }]}>{user.email}</Text>
       </Card>
-      {organizations.length ? <>
+      <>
         <SectionTitle>Organizations</SectionTitle>
-        <Card>{organizations.map((organization, index) =>
+        <Text style={[styles.note, { color: palette.muted }]}>All organizations on your account, including those without cloud workspaces.</Text>
+        <Button label={snapshot.loading ? "Refreshing organizations…" : "Refresh organizations"} kind="secondary" disabled={!catalog || snapshot.loading} onPress={() => void catalog?.refresh()} />
+        {snapshot.error ? <Text accessibilityRole="alert" style={[styles.note, { color: palette.danger }]}>Could not refresh organizations. Check your connection or sign in again, then retry.</Text> : null}
+        {snapshot.saved ? <Text style={[styles.note, { color: palette.muted }]}>Showing saved organizations. Refresh to check your current access.</Text> : null}
+        {!organizations.length ? <Text style={[styles.note, { color: palette.muted }]}>{!catalog || snapshot.loading ? "Loading organizations…" : snapshot.error ? "Organizations are unavailable until the list can be refreshed." : "No organizations are listed for this account."}</Text> : <Card>{organizations.map((organization, index) =>
           <Pressable key={organization.orgId} accessibilityRole="button" accessibilityLabel={`${organization.name}, ${organizationRoleName(organization.role)}`}
             onPress={() => router.push({ pathname: "/organization/[orgId]", params: { orgId: organization.orgId } })}
             style={({ pressed }) => [styles.row, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}>
@@ -65,8 +84,9 @@ export default function AccountScreen() {
               <Text style={[styles.detail, { color: palette.muted }]}>{organization.isPersonal ? `Personal · ${organizationRoleName(organization.role)}` : organizationRoleName(organization.role)}</Text>
             </View>
             <ChevronRight size={18} color={palette.faint} />
-          </Pressable>)}</Card>
-      </> : null}
+          </Pressable>)}</Card>}
+        {catalog ? <OrganizationDeleteBulk key={user.userId ?? user.email} catalog={catalog} snapshot={snapshot} /> : null}
+      </>
       <Text style={[styles.note, { color: palette.muted }]}>Signing out removes the machines this phone paired through your account, and the conversations it saved. Machines you paired with a QR code stay.</Text>
       {signOutError ? <Text accessibilityRole="alert" style={[styles.note, { color: palette.danger }]}>{signOutError}</Text> : null}
       <Button label={signingOut ? "Signing out…" : "Sign out"} kind="danger" disabled={signingOut} accessibilityState={{ disabled: signingOut, busy: signingOut }} onPress={askSignOut} />

@@ -12,8 +12,8 @@ import { describe, expect, it } from "vitest";
  */
 const SRC = join(__dirname, "..");
 const PICKERS = [
-  "components/chat/AgentModelMenu.tsx",
-  "components/chat/AgentModelField.tsx",
+  "components/models/AgentModelMenu.tsx",
+  "components/models/AgentModelField.tsx",
   "components/chat/Composer.tsx",
   "components/dashboard/AgentDashboard.tsx",
   "components/layout/SidebarTree.tsx",

@@ -150,7 +150,7 @@ describe("the shortcut registry", () => {
         const chord = mac ? `mod+ctrl+${digit}` : `alt+${digit}`;
         const owners = SHORTCUT_ACTIONS.filter((action) => keymap[action.id].includes(chord)).map((action) => action.id);
         expect(owners).toEqual([`composer.favouriteModel${digit}`]);
-        expect(SHORTCUT_ACTIONS.find((action) => action.id === `composer.favouriteModel${digit}`)?.label).toBe(`Apply favourite ${digit}`);
+        expect(SHORTCUT_ACTIONS.find((action) => action.id === `composer.favouriteModel${digit}`)?.label).toBe(`Use favourite model ${digit}`);
       }
     }
   });

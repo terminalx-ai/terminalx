@@ -1,27 +1,19 @@
-/**
- * The Favourites store (P7): one list of `{provider, model, effort, fast}`
- * kept in the preferences, shown at the top of every model picker. The first
- * five carry the Alt+1–5 shortcuts; the first is also what new chats start with.
- */
 import { useSyncExternalStore } from "react";
-import { getPrefs, setPrefs, subscribePrefs, type FavouriteSlot } from "@/lib/prefs";
+import { subscribePrefs } from "@/lib/prefs";
 import {
-  FAVOURITE_SHORTCUT_COUNT,
-  favouriteKey,
-  moveIn,
-  normalizeFavourites,
-  sameModel,
-  toggleStarIn,
-  type Favourite,
-} from "@/lib/favouriteList";
+  addFavourite,
+  getFavourites,
+  makeDefaultFavourite,
+  moveFavourite,
+  removeFavourite,
+  updateFavourite,
+  type FavouriteModel,
+} from "@/lib/favourites";
 
-export type { Favourite } from "@/lib/favouriteList";
-export { FAVOURITE_SHORTCUT_COUNT } from "@/lib/favouriteList";
+export const FAVOURITE_SLOT_COUNT = 5;
 
-/** The agents review and second-opinion tabs can run. */
 export type FavouriteAgent = "claude" | "codex";
 
-/** A favourite as review reads it: only Claude and Codex. */
 export interface FavouriteModelSlot {
   agent: FavouriteAgent;
   model: string;
@@ -62,116 +54,111 @@ export const FAVOURITE_SHORTCUT_IDS = [
 
 export type FavouriteShortcutId = (typeof FAVOURITE_SHORTCUT_IDS)[number];
 
-const NONE: Favourite[] = [];
-const read = (): Favourite[] => getPrefs().favourites ?? NONE;
-
-export function getFavourites(): readonly Favourite[] {
-  return read();
+export function emptyFavouriteSlots(): (FavouriteModelSlot | null)[] {
+  // Literal 5 avoids TDZ when `prefs.ts` initializes `DEFAULTS` during a circular import.
+  return Array.from({ length: 5 }, () => null);
 }
 
-export function useFavourites(): readonly Favourite[] {
-  return useSyncExternalStore(subscribePrefs, read, read);
+/** Sanitize persisted slots into a fixed 5-slot array. */
+export function normalizeFavouriteSlots(raw: unknown): (FavouriteModelSlot | null)[] {
+  const out = emptyFavouriteSlots();
+  if (!Array.isArray(raw)) return out;
+  for (let i = 0; i < out.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const agent = record.agent === "claude" || record.agent === "codex" ? record.agent : null;
+    const model = typeof record.model === "string" && record.model.trim() ? record.model.trim() : null;
+    if (!agent || !model) continue;
+    const effort = typeof record.effort === "string" && record.effort.trim() ? record.effort.trim() : null;
+    const fast = agent === "claude" && record.fast === true;
+    out[i] = { agent, model, effort, fast };
+  }
+  return out;
 }
 
-/**
- * Equipped team slots follow the first five favourites, so a teammate's set
- * and the list never disagree. A slot keeps its mode while its model stays the
- * same. Nothing is written while no set is equipped.
- */
-function mirroredTeamSlots(list: readonly Favourite[]): { favouriteSlots?: (FavouriteSlot | null)[] } {
-  const current = getPrefs().favouriteSlots ?? [];
-  if (!current.length) return {};
-  const next = Array.from({ length: FAVOURITE_SHORTCUT_COUNT }, (_, index): FavouriteSlot | null => {
-    const fav = list[index];
-    if (!fav) return null;
-    const before = current[index];
-    const mode = before && before.agent === fav.provider && before.model === fav.model ? before.mode : null;
-    return { agent: fav.provider, model: fav.model, effort: fav.effort, mode, fast: fav.provider === "claude" && fav.fast };
-  });
-  return { favouriteSlots: next };
+let slotsSource: readonly FavouriteModel[] | null = null;
+let slotsView: (FavouriteModelSlot | null)[] = emptyFavouriteSlots();
+
+/** @deprecated Read-only view of the first 5 favourites; use `getFavourites` from `@/lib/favourites`. */
+function readSlots(): (FavouriteModelSlot | null)[] {
+  const list = getFavourites();
+  if (list !== slotsSource) {
+    slotsSource = list;
+    slotsView = Array.from({ length: FAVOURITE_SLOT_COUNT }, (_, idx) => {
+      const entry = list[idx];
+      return entry && isFavouriteAgent(entry.provider)
+        ? {
+            agent: entry.provider,
+            model: entry.model,
+            effort: entry.effort,
+            fast: entry.provider === "claude" && entry.fast,
+          }
+        : null;
+    });
+  }
+  return slotsView;
 }
 
-/** Save the list; a new first favourite becomes what new chats start with. */
-export function setFavourites(next: readonly Favourite[]): void {
-  const list = normalizeFavourites(next);
-  const before = read()[0];
-  const first = list[0];
-  const team = mirroredTeamSlots(list);
-  if (!first || (before && favouriteKey(before) === favouriteKey(first))) {
-    setPrefs({ favourites: list, ...team });
+/** @deprecated Use `getFavourites` from `@/lib/favourites`. */
+export function getFavouriteSlots(): (FavouriteModelSlot | null)[] {
+  return readSlots();
+}
+
+/** @deprecated Use `useFavourites` from `@/lib/favourites`. */
+export function useFavouriteSlots(): (FavouriteModelSlot | null)[] {
+  return useSyncExternalStore(subscribePrefs, readSlots, readSlots);
+}
+
+/** @deprecated Use `addFavourite`, `updateFavourite`, or `removeFavourite` from `@/lib/favourites`. */
+export function setFavouriteSlot(index: number, slot: FavouriteModelSlot | null): void {
+  if (index < 0 || index >= FAVOURITE_SLOT_COUNT) return;
+  if (!slot) {
+    removeFavourite(index);
     return;
   }
-  const prefs = getPrefs();
-  const nextEffort = { ...prefs.lastEffort };
-  if (first.effort) nextEffort[first.provider] = first.effort;
-  else delete nextEffort[first.provider];
-  setPrefs({
-    favourites: list,
-    ...team,
-    lastAgent: first.provider,
-    lastAgentChosen: true,
-    lastModel: { ...prefs.lastModel, [first.provider]: first.model },
-    lastEffort: nextEffort,
+  const entry = {
+    provider: slot.agent,
+    model: slot.model,
+    effort: slot.effort ?? null,
+    fast: slot.agent === "claude" && slot.fast === true,
+  };
+  if (index < getFavourites().length) {
+    updateFavourite(index, entry);
+    return;
+  }
+  const added = addFavourite(entry);
+  if (added === 0 && index === 0) makeDefaultFavourite(0);
+}
+
+/** @deprecated Use `removeFavourite` from `@/lib/favourites`. */
+export function clearFavouriteSlot(index: number): void {
+  setFavouriteSlot(index, null);
+}
+
+/** @deprecated Use `addFavourite` from `@/lib/favourites`. */
+export function addFavouriteSlot(slot: FavouriteModelSlot): number {
+  return addFavourite({
+    provider: slot.agent,
+    model: slot.model,
+    effort: slot.effort ?? null,
+    fast: slot.agent === "claude" && slot.fast === true,
   });
 }
 
-export function isStarred(provider: string, model: string): boolean {
-  return read().some((fav) => sameModel(fav, provider, model));
+/** @deprecated Use `moveFavourite` from `@/lib/favourites`. */
+export function reorderFavouriteSlots(fromIndex: number, toIndex: number): void {
+  moveFavourite(fromIndex, toIndex);
 }
 
-export function toggleStar(target: { provider: string; model: string }): void {
-  setFavourites(toggleStarIn(read(), target));
+/** @deprecated Use `makeDefaultFavourite` from `@/lib/favourites`. */
+export function makeDefaultFavouriteSlot(index: number): void {
+  if (index <= 0 || index >= getFavourites().length) return;
+  makeDefaultFavourite(index);
 }
 
-/** Pin a model with its effort and Fast; returns its index (the existing one when already pinned), or -1 when the list is full. */
-export function addFavourite(fav: Favourite): number {
-  const [clean] = normalizeFavourites([fav]);
-  if (!clean) return -1;
-  const list = read();
-  const existing = list.findIndex((item) => favouriteKey(item) === favouriteKey(clean));
-  if (existing !== -1) return existing;
-  const next = normalizeFavourites([...list, clean]);
-  if (next.length === list.length) return -1;
-  setFavourites(next);
-  return next.length - 1;
-}
-
-export function updateFavourite(index: number, fav: Favourite): void {
-  const list = read();
-  if (index < 0 || index >= list.length) return;
-  const next = [...list];
-  next[index] = fav;
-  setFavourites(next);
-}
-
-export function removeFavourite(index: number): void {
-  const list = read();
-  if (index < 0 || index >= list.length) return;
-  setFavourites(list.filter((_, i) => i !== index));
-}
-
-export function moveFavourite(from: number, to: number): void {
-  const list = read();
-  const next = moveIn(list, from, to);
-  if (next !== list) setFavourites(next);
-}
-
-/** Move a favourite to the top: new chats start with it. */
-export function makeDefaultFavourite(index: number): void {
-  moveFavourite(index, 0);
-}
-
-/** Index 0–4 when this favourite has a shortcut, else -1. */
-export function favouriteShortcutIndex(fav: Favourite): number {
-  const index = read().findIndex((item) => favouriteKey(item) === favouriteKey(fav));
-  return index < FAVOURITE_SHORTCUT_COUNT ? index : -1;
-}
-
-/** The first favourite, for review, when it is an agent review can run. */
 export function defaultFavouriteSlot(): FavouriteModelSlot | null {
-  const first = read()[0];
-  if (!first || !isFavouriteAgent(first.provider)) return null;
-  return { agent: first.provider, model: first.model, effort: first.effort, fast: first.fast };
+  return readSlots()[0] ?? null;
 }
 
 export function isFavouriteAgent(harness: string): harness is FavouriteAgent {

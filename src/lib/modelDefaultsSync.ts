@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FAVOURITE_SHORTCUT_COUNT } from "@/lib/favouriteList";
+import {
+  getModelLoadoutSlot,
+  getModelLoadoutSlots,
+  LOADOUT_SLOT_COUNT,
+  subscribeModelLoadouts,
+  type ModelLoadoutSlot,
+} from "@/lib/modelLoadouts";
 import { getPrefs, subscribePrefs, type Prefs } from "@/lib/prefs";
 
 export interface ResolvedDefaultSlot {
@@ -28,15 +34,16 @@ export interface ModelLoadoutsSyncPayload {
 
 function resolveSlotAt(
   index: number,
-  prefs: Pick<Partial<Prefs>, "favourites" | "favouriteSlots">,
+  prefs: Pick<Partial<Prefs>, "favouriteModelSlots" | "favouriteSlots">,
+  loadoutSlots: readonly (ModelLoadoutSlot | null)[],
 ): PersistedLoadoutSlotPayload | null {
-  const favourite = prefs.favourites?.[index] ?? null;
-  if (favourite) {
+  const settingsSlot = prefs.favouriteModelSlots?.[index] ?? null;
+  if (settingsSlot) {
     return {
-      agent: favourite.provider,
-      model: favourite.model,
-      effort: favourite.effort ?? null,
-      fast: favourite.provider === "claude" && favourite.fast === true,
+      agent: settingsSlot.agent,
+      model: settingsSlot.model,
+      effort: settingsSlot.effort ?? null,
+      fast: settingsSlot.agent === "claude" && settingsSlot.fast === true,
     };
   }
   const sharedSlot = prefs.favouriteSlots?.[index] ?? null;
@@ -48,31 +55,43 @@ function resolveSlotAt(
       fast: sharedSlot.agent === "claude" && sharedSlot.fast === true,
     };
   }
+  const quickSlot = loadoutSlots[index] ?? null;
+  if (quickSlot) {
+    return {
+      agent: quickSlot.provider,
+      model: quickSlot.model,
+      effort: quickSlot.effort ?? null,
+      fast: false,
+    };
+  }
   return null;
 }
 
 /**
- * What new chats start with: the first favourite, else the first slot of an
- * equipped teammate's set. Null when neither is set.
+ * Resolve the effective Slot 1 default across all three desktop slot stores:
+ * 1. Settings › Default models (`prefs.favouriteModelSlots[0]`)
+ * 2. Equipped shared team slots (`prefs.favouriteSlots[0]`)
+ * 3. In-composer Quick Slots (`modelLoadouts` Slot 1)
  */
 export function effectiveDefaultSlot(
-  prefs: Pick<Partial<Prefs>, "favourites" | "favouriteSlots">,
+  prefs: Pick<Partial<Prefs>, "favouriteModelSlots" | "favouriteSlots">,
+  loadoutSlot1: ModelLoadoutSlot | null = getModelLoadoutSlot(1),
 ): ResolvedDefaultSlot | null {
-  const slot = resolveSlotAt(0, prefs);
+  const slot = resolveSlotAt(0, prefs, [loadoutSlot1]);
   return slot ? { agent: slot.agent, model: slot.model, effort: slot.effort } : null;
 }
 
 /**
  * Build the 5-slot + defaultLaunch payload written to `$TERMINALX_HOME/model-loadouts.json`
  * so mobile RPC (`sessions.options` and `models.loadouts`) observes desktop's defaults.
- * The slots are the first five favourites, each falling back to the equipped set's slot.
  */
 export function buildModelLoadoutsPayload(
-  prefs: Pick<Prefs, "favourites" | "favouriteSlots" | "lastAgent" | "lastAgentChosen" | "lastModel" | "lastEffort">,
+  prefs: Pick<Prefs, "favouriteModelSlots" | "favouriteSlots" | "lastAgent" | "lastAgentChosen" | "lastModel" | "lastEffort">,
+  loadoutSlots: readonly (ModelLoadoutSlot | null)[] = getModelLoadoutSlots(),
 ): ModelLoadoutsSyncPayload {
   const slots: (PersistedLoadoutSlotPayload | null)[] = Array.from(
-    { length: FAVOURITE_SHORTCUT_COUNT },
-    (_, idx) => resolveSlotAt(idx, prefs),
+    { length: LOADOUT_SLOT_COUNT },
+    (_, idx) => resolveSlotAt(idx, prefs, loadoutSlots),
   );
 
   const chosen = slots[0];
@@ -99,7 +118,7 @@ export function buildModelLoadoutsPayload(
 }
 
 /**
- * Subscribe once on desktop startup to mirror the favourites and launch defaults
+ * Subscribe once on desktop startup to mirror model slots and launch defaults
  * to `$TERMINALX_HOME/model-loadouts.json` in strict order, coalescing rapid
  * updates and skipping unrelated preference writes.
  */
@@ -143,7 +162,7 @@ export function startDesktopModelDefaultsSync(
 
   const schedule = () => {
     if (disposed) return;
-    const payload = buildModelLoadoutsPayload(getPrefs());
+    const payload = buildModelLoadoutsPayload(getPrefs(), getModelLoadoutSlots());
     const serialized = JSON.stringify(payload);
     if (serialized === lastSerialized && !queued) return;
     if (queued?.serialized === serialized) return;
@@ -153,9 +172,11 @@ export function startDesktopModelDefaultsSync(
 
   schedule();
   const stopPrefs = subscribePrefs(schedule);
+  const stopLoadouts = subscribeModelLoadouts(schedule);
   return () => {
     disposed = true;
     queued = null;
     stopPrefs();
+    stopLoadouts();
   };
 }

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { PageElement } from "@/lib/browserAnnotations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { PageInputEvent } from "@/lib/browserInput";
+import type { ColorSchemeEmulation, NetworkThrottlePreset, PageInputEvent } from "@/lib/browserInput";
 import { browser as browserApi, type BrowserPage } from "@/lib/api";
 import { clearSelectedBrowser, setSelectedBrowser } from "@/lib/terminal";
 import { showPanelTab } from "@/lib/panelTab";
@@ -16,11 +16,58 @@ import { showPanelTab } from "@/lib/panelTab";
  * the one view that asked for them.
  */
 export type ScreencastState = "starting" | "live" | "ended" | "error";
+export type ScreencastFormat = "png" | "jpeg";
+
+export interface ScreencastViewport {
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+  mobile: boolean;
+  screenWidth?: number;
+  screenHeight?: number;
+}
+
+export interface ScreencastOptions {
+  viewport?: ScreencastViewport;
+  format?: ScreencastFormat;
+  quality?: number;
+}
+
+export interface BrowserPageState {
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  error?: string | null;
+}
+
+export interface BrowserConsoleEntry {
+  pageId: string;
+  kind: "console" | "exception" | "network";
+  level: "error" | "warning" | "info";
+  text: string;
+  url?: string | null;
+  line?: number | null;
+  status?: number | null;
+  method?: string | null;
+  timestamp: number;
+}
+
+export const MAX_CONSOLE_ENTRIES = 100;
+
+interface PreviewSettings {
+  format: ScreencastFormat;
+  colorScheme: ColorSchemeEmulation;
+  networkPreset: NetworkThrottlePreset;
+}
 
 export interface BrowserState {
   loaded: boolean;
   pages: BrowserPage[];
-  screencast: Record<string, { state: ScreencastState; message?: string }>;
+  screencast: Record<string, { state: ScreencastState; message?: string; format?: ScreencastFormat }>;
+  /** Selections belong to the page, including while its stream is starting or between views. */
+  previewSettings: Record<string, Partial<PreviewSettings>>;
+  pageState: Record<string, BrowserPageState>;
+  consoleEntries: Record<string, BrowserConsoleEntry[]>;
   /** Browser page IDs opened inside the Right Panel (kept out of the main chat tab strip). */
   panelPageIds: ReadonlySet<string>;
   /** Most recent page explicitly focused in the Right Panel via CLI/MCP (`browser_ui_focus`). */
@@ -30,8 +77,13 @@ export interface BrowserState {
 
 export interface Frame {
   data: string;
+  format?: ScreencastFormat;
   width: number;
   height: number;
+  pageScaleFactor?: number;
+  offsetTop?: number;
+  scrollOffsetX?: number;
+  scrollOffsetY?: number;
 }
 
 const PANEL_PAGE_IDS_KEY = "terminalx.browser.panelPageIds";
@@ -62,6 +114,9 @@ let state: BrowserState = {
   loaded: false,
   pages: [],
   screencast: {},
+  previewSettings: {},
+  pageState: {},
+  consoleEntries: {},
   panelPageIds: readSavedPanelPageIds(),
   focusedPanelPageId: null,
   focusedPanelSeq: 0,
@@ -83,6 +138,11 @@ export function useBrowser(): BrowserState {
 
 export function getBrowserState(): BrowserState {
   return state;
+}
+
+export function setPreviewSettings(pageId: string, patch: Partial<PreviewSettings>) {
+  const settings = { ...state.previewSettings[pageId], ...patch };
+  set({ previewSettings: { ...state.previewSettings, [pageId]: settings } });
 }
 
 /** Whether a browser page belongs to the Right Panel rather than the main session tab strip. */
@@ -157,11 +217,44 @@ export function lastFrame(pageId: string): Frame | undefined {
   return lastFrames.get(pageId);
 }
 
+/** Append a console/exception/network entry to a page's bounded ring buffer (max 100). */
+export function recordConsoleEntry(entry: BrowserConsoleEntry): void {
+  if (!entry || !entry.pageId) return;
+  const prev = state.consoleEntries[entry.pageId] ?? [];
+  const next = prev.length >= MAX_CONSOLE_ENTRIES
+    ? [...prev.slice(prev.length - MAX_CONSOLE_ENTRIES + 1), entry]
+    : [...prev, entry];
+  set({
+    consoleEntries: {
+      ...state.consoleEntries,
+      [entry.pageId]: next,
+    },
+  });
+}
+
+/** Clear all recorded console and network entries for a page. */
+export function clearBrowserConsole(pageId: string): void {
+  if (!state.consoleEntries[pageId]?.length) return;
+  const consoleEntries = { ...state.consoleEntries };
+  delete consoleEntries[pageId];
+  set({ consoleEntries });
+}
+
+export function getBrowserConsoleEntries(pageId: string): BrowserConsoleEntry[] {
+  return state.consoleEntries[pageId] ?? [];
+}
+
 function receivePages(pages: BrowserPage[]) {
   const prevIds = new Set(state.pages.map((page) => page.id));
   const ids = new Set(pages.map((page) => page.id));
   const screencast = { ...state.screencast };
   for (const id of Object.keys(screencast)) if (!ids.has(id)) delete screencast[id];
+  const previewSettings = { ...state.previewSettings };
+  for (const id of Object.keys(previewSettings)) if (!ids.has(id)) delete previewSettings[id];
+  const pageState = { ...state.pageState };
+  for (const id of Object.keys(pageState)) if (!ids.has(id)) delete pageState[id];
+  const consoleEntries = { ...state.consoleEntries };
+  for (const id of Object.keys(consoleEntries)) if (!ids.has(id)) delete consoleEntries[id];
   for (const id of [...lastFrames.keys()]) if (!ids.has(id)) lastFrames.delete(id);
   let panelPageIds = state.panelPageIds;
   if (panelPageIds.size > 0) {
@@ -177,7 +270,7 @@ function receivePages(pages: BrowserPage[]) {
       savePanelPageIds(panelPageIds);
     }
   }
-  set({ loaded: true, pages, screencast, panelPageIds });
+  set({ loaded: true, pages, screencast, previewSettings, pageState, consoleEntries, panelPageIds });
 }
 
 let booted: Promise<void> | null = null;
@@ -193,16 +286,47 @@ async function boot() {
   }
   try {
     await listen<{ pages: BrowserPage[] }>("browser_pages_changed", (e) => receivePages(e.payload.pages));
-    await listen<{ pageId: string; data: string; width: number; height: number }>("browser_frame", (e) => {
-      const { pageId, data, width, height } = e.payload;
-      const frame = { data, width, height };
+    await listen<{
+      pageId: string;
+      data: string;
+      format?: ScreencastFormat;
+      width: number;
+      height: number;
+      pageScaleFactor?: number;
+      offsetTop?: number;
+      scrollOffsetX?: number;
+      scrollOffsetY?: number;
+    }>("browser_frame", (e) => {
+      const { pageId, data, format, width, height, pageScaleFactor, offsetTop, scrollOffsetX, scrollOffsetY } = e.payload;
+      const frame: Frame = {
+        data,
+        ...(format ? { format } : {}),
+        width,
+        height,
+        ...(pageScaleFactor != null ? { pageScaleFactor } : {}),
+        ...(offsetTop != null ? { offsetTop } : {}),
+        ...(scrollOffsetX != null ? { scrollOffsetX } : {}),
+        ...(scrollOffsetY != null ? { scrollOffsetY } : {}),
+      };
       lastFrames.set(pageId, frame);
       const subs = frameListeners.get(pageId);
       if (subs) for (const cb of subs) cb(frame);
     });
     await listen<{ pageId: string; state: ScreencastState; message?: string }>("browser_screencast_state", (e) => {
       const { pageId, state: next, message } = e.payload;
-      set({ screencast: { ...state.screencast, [pageId]: { state: next, message } } });
+      set({ screencast: { ...state.screencast, [pageId]: { ...state.screencast[pageId], state: next, message } } });
+    });
+    await listen<{ pageId: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string | null }>("browser_page_state", (e) => {
+      const { pageId, loading, canGoBack, canGoForward, error } = e.payload;
+      set({
+        pageState: {
+          ...state.pageState,
+          [pageId]: { loading: Boolean(loading), canGoBack: Boolean(canGoBack), canGoForward: Boolean(canGoForward), error: error ?? null },
+        },
+      });
+    });
+    await listen<BrowserConsoleEntry>("browser_console_entry", (e) => {
+      recordConsoleEntry(e.payload);
     });
     await listen<{ sessionId?: string | null; pageId?: string | null; url?: string | null }>("browser_ui_focus", (e) => {
       const pageId = e.payload.pageId ?? null;
@@ -268,14 +392,36 @@ export async function activateBrowserPage(sessionId: string, pageId: string, foc
   await browserApi.activatePage(pageId, focus).catch((error) => console.error("browser activate failed", error));
 }
 
-export async function navigateBrowserPage(pageId: string, action: "goto" | "back" | "forward" | "reload", url?: string | null) {
+export async function navigateBrowserPage(
+  pageId: string,
+  action: "goto" | "back" | "forward" | "reload" | "hardReload" | "stop",
+  url?: string | null,
+) {
+  if (action === "hardReload" || action === "stop") {
+    return invoke("browser_navigate", { pageId, action, url: null });
+  }
   return browserApi.navigate(pageId, action, url ?? null);
 }
 
-export async function setScreencast(pageId: string, live: boolean) {
-  if (live) set({ screencast: { ...state.screencast, [pageId]: { state: "starting" } } });
+export async function setScreencast(pageId: string, live: boolean, options?: ScreencastOptions) {
+  if (live) {
+    // State events omit the format. Keep the format sent to this stream separate
+    // from the user's selection, which can change before the first live event.
+    const next = state.screencast[pageId]?.state === "live" ? "live" : "starting";
+    set({ screencast: { ...state.screencast, [pageId]: { state: next, format: options?.format ?? "png" } } });
+  }
   try {
-    await browserApi.screencast(pageId, live);
+    if (options && (options.viewport || options.format || options.quality != null)) {
+      await invoke("browser_screencast", {
+        pageId,
+        live,
+        viewport: options.viewport ?? null,
+        format: options.format ?? null,
+        quality: options.quality ?? null,
+      });
+    } else {
+      await browserApi.screencast(pageId, live);
+    }
     if (!live) set({ screencast: { ...state.screencast, [pageId]: { state: "ended" } } });
   } catch (error) {
     set({ screencast: { ...state.screencast, [pageId]: { state: "error", message: error instanceof Error ? error.message : String(error) } } });
@@ -295,7 +441,7 @@ const STOP_GRACE_MS = 400;
  * and starting at once raced in the backend (a start that saw the old stream
  * still live did nothing, then the stop ended it).
  */
-export function watchScreencast(pageId: string): () => void {
+export function watchScreencast(pageId: string, options?: ScreencastOptions): () => void {
   const pending = pendingStops.get(pageId);
   if (pending) {
     clearTimeout(pending);
@@ -303,7 +449,7 @@ export function watchScreencast(pageId: string): () => void {
   }
   const count = watchers.get(pageId) ?? 0;
   watchers.set(pageId, count + 1);
-  if (count === 0 && !pending) void setScreencast(pageId, true);
+  if (count === 0 && !pending) void setScreencast(pageId, true, options);
   let done = false;
   return () => {
     if (done) return;
@@ -356,6 +502,21 @@ export async function elementInfoAtPagePoint(pageId: string, x: number, y: numbe
   } catch {
     return null;
   }
+}
+
+/** Capture a full scrolling PNG screenshot of the live page (base64 PNG). */
+export async function captureFullPageScreenshot(pageId: string): Promise<string> {
+  return invoke<string>("browser_full_screenshot", { pageId });
+}
+
+/** Clear cookies, storage, and cache for the live page's origin. */
+export async function clearBrowserSiteData(pageId: string): Promise<void> {
+  await invoke("browser_clear_site_data", { pageId });
+}
+
+/** Resolve the live DevTools inspector URL for the page. */
+export async function getBrowserDevtoolsUrl(pageId: string): Promise<string> {
+  return invoke<string>("browser_devtools_url", { pageId });
 }
 
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

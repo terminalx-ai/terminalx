@@ -103,6 +103,21 @@ pub struct PageTarget {
     pub title: String,
     #[serde(rename = "webSocketDebuggerUrl", default)]
     pub ws_url: String,
+    #[serde(rename = "devtoolsFrontendUrl", default)]
+    pub devtools_frontend_url: String,
+}
+
+pub fn format_devtools_url(port: u16, frontend_url: &str) -> String {
+    let trimmed = frontend_url.trim();
+    if trimmed.is_empty() {
+        format!("http://127.0.0.1:{port}/json")
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else if trimmed.starts_with('/') {
+        format!("http://127.0.0.1:{port}{trimmed}")
+    } else {
+        format!("http://127.0.0.1:{port}/{trimmed}")
+    }
 }
 
 /// The DevTools port of the browser behind a page, from agent-browser.
@@ -440,11 +455,26 @@ mod tests {
 
     #[test]
     fn page_targets_deserialize_from_json_list() {
-        let raw = r#"[{"id":"A","type":"page","url":"https://x","title":"X","webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/page/A"},{"id":"B","type":"browser_ui","url":"chrome://x","webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/page/B"}]"#;
+        let raw = r#"[{"id":"A","type":"page","url":"https://x","title":"X","webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/page/A","devtoolsFrontendUrl":"/devtools/inspector.html?ws=127.0.0.1:1/devtools/page/A"},{"id":"B","type":"browser_ui","url":"chrome://x","webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/page/B"}]"#;
         let targets: Vec<PageTarget> = serde_json::from_str(raw).unwrap();
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].ws_url, "ws://127.0.0.1:1/devtools/page/A");
+        assert_eq!(targets[0].devtools_frontend_url, "/devtools/inspector.html?ws=127.0.0.1:1/devtools/page/A");
         assert_eq!(targets[1].kind, "browser_ui");
+        assert_eq!(targets[1].devtools_frontend_url, "");
+    }
+
+    #[test]
+    fn formats_devtools_frontend_url_with_fallback() {
+        assert_eq!(
+            format_devtools_url(9222, "/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/A"),
+            "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/A"
+        );
+        assert_eq!(
+            format_devtools_url(9222, "https://chrome-devtools-frontend.appspot.com/serve_rev/@abc/inspector.html"),
+            "https://chrome-devtools-frontend.appspot.com/serve_rev/@abc/inspector.html"
+        );
+        assert_eq!(format_devtools_url(9222, ""), "http://127.0.0.1:9222/json");
     }
 
     #[test]
@@ -526,9 +556,9 @@ mod tests {
     fn diff_new_target_id_identifies_newly_created_page_target() {
         let before: HashSet<String> = ["t1".into(), "t2".into()].into_iter().collect();
         let after = vec![
-            PageTarget { id: "t1".into(), kind: "page".into(), url: String::new(), title: String::new(), ws_url: "ws://1".into() },
-            PageTarget { id: "t2".into(), kind: "page".into(), url: String::new(), title: String::new(), ws_url: "ws://2".into() },
-            PageTarget { id: "t3".into(), kind: "page".into(), url: String::new(), title: String::new(), ws_url: "ws://3".into() },
+            PageTarget { id: "t1".into(), kind: "page".into(), url: String::new(), title: String::new(), ws_url: "ws://1".into(), devtools_frontend_url: String::new() },
+            PageTarget { id: "t2".into(), kind: "page".into(), url: String::new(), title: String::new(), ws_url: "ws://2".into(), devtools_frontend_url: String::new() },
+            PageTarget { id: "t3".into(), kind: "page".into(), url: String::new(), title: String::new(), ws_url: "ws://3".into(), devtools_frontend_url: String::new() },
         ];
         assert_eq!(diff_new_target_id(&before, &after).as_deref(), Some("t3"));
         assert_eq!(diff_new_target_id(&before, &after[..2]), None);

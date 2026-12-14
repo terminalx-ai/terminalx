@@ -4,8 +4,8 @@ import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { agentName } from "@/components/AgentMark";
-import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
-import { useFormAgentPicker } from "@/components/chat/useFormAgentPicker";
+import { AgentModelMenu } from "@/components/models/AgentModelMenu";
+import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { PieceStateMark } from "@/components/orchestration/PieceStateMark";
 import { ProcessingMark, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
@@ -1429,7 +1429,7 @@ const NAMED_TIER: Record<string, Tier | undefined> = { Haiku: "small", Sonnet: "
  */
 function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabled: boolean; onChange: (patch: Partial<RunPlanPiece>) => void }) {
   const models = useModels(piece.agent);
-  const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.menu.picker.setQuery(""); } });
+  const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.resetQuery(); } });
   const current = modelForTab(models, piece.model);
   const efforts = effortChoices(current, piece.effort);
   // The empty choice is "not named by the plan": the piece's kind decides, and it shows what that came to.
@@ -1449,10 +1449,9 @@ function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabl
   const chooseEffort = (effort: string) => {
     if (effort !== effortValue) onChange({ effort: effort || undefined });
   };
-  // The shared picker (P8, dialog) over the piece's own agent; a plan stores no Fast, so none is offered.
+  // The shared model picker over the piece's own agent; a plan stores no Fast, so none is offered.
   const agents = useMemo(() => [{ id: piece.agent, name: agentName(piece.agent) }], [piece.agent]);
   const picker = useFormAgentPicker({
-    context: "dialog",
     value: { agent: piece.agent, model: modelValue, effort: effortValue },
     onChange: (next, changed) => {
       if (changed === "model") chooseModel(next.model);

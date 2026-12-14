@@ -184,4 +184,12 @@ describe("BrowserAnnotationOverlay: the Element tool (7.6)", () => {
     expect(saved[0]).toMatchObject({ tool: "element", start: { x: 0.25, y: 0.3 }, end: { x: 0.25, y: 0.3 } });
     expect(saved[0].element ?? null).toBeNull();
   });
+
+  it("keeps the annotation toolbar single-row (flex-nowrap) and uses max-h-full for the frozen screenshot", () => {
+    render(<Harness />);
+    const closeBtn = screen.getByTestId("annotation-close");
+    const toolbar = closeBtn.closest("div.border-b")!;
+    expect(toolbar.className).toContain("flex-nowrap");
+    expect(screen.getByTestId("annotation-frozen-image").className).toContain("max-h-full");
+  });
 });

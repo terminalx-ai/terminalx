@@ -16,6 +16,7 @@ import {
   MAX_SWARM_WORKERS,
   notifySwarmLaunched,
   parseSwarmCommand,
+  runningAgentsBeforeSwarmLaunch,
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
@@ -25,7 +26,6 @@ import { useRowMenu } from "@/components/ui/useRowMenu";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
@@ -35,7 +35,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { matchesShortcut, joinKeycaps } from "@/lib/shortcuts";
-import { EFFORT_LABEL, PERMISSION_MODES, aliasRuns, effortChoices, modeLabel, modelForTab, modelNote, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
+import { EFFORT_LABEL, PERMISSION_MODES, aliasRuns, effortChoices, modeLabel, modelForTab, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
 import { usePickerModels } from "@/lib/cloudModels";
 import { ModelPickerEmpty } from "@/components/chat/ModelPickerEmpty";
 import { TranscriptionInputPicker } from "./TranscriptionInputPicker";
@@ -56,16 +56,14 @@ import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marke
 import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
-import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
-import { AgentModelMenu, type AgentOption } from "./AgentModelMenu";
-import { useAgentModelPicker, type AgentModelPicker, type PickTarget } from "./useAgentModelPicker";
-import type { Favourite } from "@/lib/favouriteModels";
+import { FastModeChip, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
+import type { FavouriteModelSlot } from "@/lib/favouriteModels";
+import type { ModelSwitchRequest } from "@/lib/favourites";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
-import { ComposerAiEditor } from "./ComposerAiEditor";
-import type { DraftSelection } from "@/lib/aiEdit";
-import { replaceUndoable } from "@/lib/undoableReplace";
+import { ComposerAiEditor, type AiEditorRangeEdit, type AiEditorSelection } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
 import { ComposerPermissionMenu } from "./ComposerPermissionMenu";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
@@ -112,7 +110,11 @@ import {
   turnTrackUsesAlternate,
   type TurnTrackMode,
 } from "./TurnTrackPill";
-import type { UnifiedModelChoice } from "@/lib/unifiedModels";
+import type {
+  LoadoutSlotIndex,
+  ModelLoadoutSlot,
+  UnifiedModelChoice,
+} from "@/lib/modelLoadouts";
 import { cancelSideQuestionThread, formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
 
@@ -199,7 +201,8 @@ export function Composer({
   onCycleMode,
   onSetFastMode,
   onDismissFastModeNotice,
-  onApplyFavourite,
+  onApplyFavouriteSlot,
+  onSwitchModel,
   planMode = true,
   agentHandoff,
   hasConversation = false,
@@ -247,6 +250,7 @@ export function Composer({
   onSendWithTrack,
   pasteAsChip = false,
   threadLabels,
+  onApplyModelLoadout,
   unifiedModels,
   onAskSideQuestion,
   onCancelSideQuestion,
@@ -288,7 +292,9 @@ export function Composer({
   pasteAsChip?: boolean;
   /** Optional map of thread ids/slugs to titles for `#thread` inline chip tooltips (PRO-611). */
   threadLabels?: Readonly<Record<string, string>>;
-  /** Every provider's models, for the picker's search and All providers. */
+  /** Apply a provider-agnostic 5-slot model loadout (`1..5`, PRO-611). */
+  onApplyModelLoadout?: (slot: ModelLoadoutSlot, slotNumber: LoadoutSlotIndex) => void;
+  /** Optional cross-provider model choices shown inside the unified loadouts picker. */
   unifiedModels?: readonly UnifiedModelChoice[];
   /** Responder powering the ephemeral Side Question drawer without interrupting the main turn (PRO-611). */
   onAskSideQuestion?: SideQuestionResponder;
@@ -346,12 +352,11 @@ export function Composer({
   onSetFastMode?: (enabled: boolean) => void;
   /** Dismiss a Fast mode credit warning notice (PRO-216). */
   onDismissFastModeNotice?: () => void;
-  /**
-   * Apply a favourite, or another provider's model, from the picker (P6/P7):
-   * the tab switches live for its own agent and offers a choice for another.
-   */
-  onApplyFavourite?: (fav: Favourite) => void;
-  /** This agent has a Plan mode it enforces (G23): off, Shift+Tab offers no Plan and nothing is called read-only. */
+  /** Apply a favourite model slot from the model picker (PRO-219). */
+  onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
+  /** Unified model switch request from the shared AgentModelMenu (P6/P8). */
+  onSwitchModel?: (req: ModelSwitchRequest) => void;
+  /** This agent has a Plan mode it enforces: off, Shift+Tab offers no Plan and nothing is called read-only. */
   planMode?: boolean;
   /**
    * Counterpart agent info used by `ModelPickerEmpty` to note when another agent's models still work.
@@ -467,14 +472,13 @@ export function Composer({
     };
   }, []);
   // The model and permission pickers open on a click and an accessibility press too.
-  const pickerRef = useRef<AgentModelPicker | null>(null);
-  const modelSearchRef = useRef<HTMLInputElement>(null);
+  const { query: modelQuery, setQuery: setModelQuery, searchInputRef: modelSearchRef, resetQuery: resetModelQuery } = useAgentModelMenu();
   const modelMenu = useRowMenu({
     onOpenChange: (open) => {
       if (open) {
         void refreshPickerModels();
       } else {
-        pickerRef.current?.setQuery("");
+        resetModelQuery();
       }
     },
   });
@@ -625,16 +629,6 @@ export function Composer({
 
   const dictationContext = useDictationContext(tab.id, cwd, remote, draft, caret);
   const dictation = useDictationInto(tab.id, draft, onDraftChange, ref, dictationContext);
-  // Dictated text is offered the AI Editor's Fix once dictation stops; nothing is applied unasked.
-  const [offerDictationFix, setOfferDictationFix] = useState(false);
-  const wasDictating = useRef(false);
-  useEffect(() => {
-    if (wasDictating.current && !dictation.dictating && draft.trim()) setOfferDictationFix(true);
-    wasDictating.current = dictation.dictating;
-  }, [dictation.dictating, draft]);
-  useEffect(() => {
-    if (!draft.trim()) setOfferDictationFix(false);
-  }, [draft]);
   useDictationShortcuts(dictation, !!autoFocus);
   // A send asked for while dictating, held until the mic has closed (see `send`).
   const [sendAfterDictation, setSendAfterDictation] = useState<{ alternate: boolean; stage: "waiting" | "ready" } | null>(null);
@@ -959,15 +953,76 @@ export function Composer({
     onCaret: setCaret,
   });
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
-  // Selection first: with text selected in the plain field, the AI Editor works on that text only.
-  const [aiSelection, setAiSelection] = useState<DraftSelection | null>(null);
-  const openAiEditor = () => {
-    const field = ref.current;
-    setAiSelection(!useRichEditor && field && field.selectionEnd > field.selectionStart ? { start: field.selectionStart, end: field.selectionEnd } : null);
-    setAiEditorOpen(true);
-  };
+  const [aiEditorSelection, setAiEditorSelection] = useState<AiEditorSelection | null>(null);
+  const lastSelectionRef = useRef<AiEditorSelection | null>(null);
   // What Apply replaced, for its one step of Undo while the draft is still what it wrote.
-  const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string } | null>(null);
+  const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string; nativeUndo?: boolean } | null>(null);
+  // After dictation finishes, offer Fix with AI Editor without ever auto-applying.
+  const [dictationFixOffer, setDictationFixOffer] = useState(false);
+  const prevDictatingRef = useRef(false);
+  useEffect(() => {
+    const wasDictating = prevDictatingRef.current;
+    prevDictatingRef.current = dictation.dictating;
+    if (wasDictating && !dictation.dictating && draft.trim() && showAiEditor && aiEditor) {
+      setDictationFixOffer(true);
+    }
+    if (dictation.dictating) setDictationFixOffer(false);
+  }, [dictation.dictating, draft, showAiEditor, aiEditor]);
+
+  const captureAiEditorSelection = useCallback((): AiEditorSelection | null => {
+    const el = ref.current;
+    if (el) {
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? start;
+      if (end > start && end <= draft.length) {
+        const text = draft.slice(start, end);
+        if (text.trim()) return { start, end, text };
+      }
+    }
+    const cached = lastSelectionRef.current;
+    if (cached && cached.end <= draft.length && draft.slice(cached.start, cached.end) === cached.text && cached.text.trim()) {
+      return cached;
+    }
+    return null;
+  }, [draft]);
+
+  const setAiEditorOpenWithSelection = useCallback((next: boolean) => {
+    if (next) {
+      setAiEditorSelection(captureAiEditorSelection());
+      setDictationFixOffer(false);
+    } else {
+      setAiEditorSelection(null);
+    }
+    setAiEditorOpen(next);
+  }, [captureAiEditorSelection]);
+
+  /**
+   * Apply an AI Editor change through the editor's own undo history so Ctrl+Z
+   * restores the original draft natively (execCommand("insertText") for textarea,
+   * CodeMirror transaction for rich composer).
+   */
+  const applyAiEditToComposer = useCallback((fullText: string, range?: AiEditorRangeEdit): boolean => {
+    const el = ref.current as (HTMLTextAreaElement & { replaceRange?: (start: number, end: number, insert: string) => boolean }) | null;
+    const start = range ? range.start : 0;
+    const end = range ? range.end : draft.length;
+    const replacement = range ? range.replacement : fullText;
+    let nativeUndo = false;
+    if (el) {
+      el.focus({ preventScroll: true });
+      if (typeof el.replaceRange === "function") {
+        nativeUndo = el.replaceRange(start, end, replacement);
+      } else if (el instanceof HTMLTextAreaElement && typeof document.execCommand === "function") {
+        el.setSelectionRange(start, end);
+        try {
+          nativeUndo = document.execCommand("insertText", false, replacement) && el.value === fullText;
+        } catch {
+          nativeUndo = false;
+        }
+      }
+    }
+    if (!nativeUndo) onDraftChange(fullText);
+    return nativeUndo;
+  }, [draft.length, onDraftChange]);
   // PRO-611: per-session paste-as-chip snippets, stashed drafts, turn track, and side questions.
   const [pasteChips, setPasteChips] = useState<PastedSnippetChip[]>(() => loadSessionDraftSnapshot(tab.id)?.pasteChips ?? []);
   const [expandedPasteId, setExpandedPasteId] = useState<string | null>(null);
@@ -1004,7 +1059,9 @@ export function Composer({
 
   useEffect(() => {
     setAiEditorOpen(false);
+    setAiEditorSelection(null);
     setAiApplied(null);
+    setDictationFixOffer(false);
     setHistoryOpen(false);
     setSnippetsOpen(false);
     setFilling(null);
@@ -1068,6 +1125,27 @@ export function Composer({
     });
   }, [disabled, tab.id, onDraftChange]);
 
+  const handleApplyModelLoadout = useCallback(
+    (slot: ModelLoadoutSlot, slotNumber: LoadoutSlotIndex) => {
+      if (onApplyModelLoadout) {
+        onApplyModelLoadout(slot, slotNumber);
+        return;
+      }
+      if (onApplyFavouriteSlot && (slot.provider === "claude" || slot.provider === "codex")) {
+        onApplyFavouriteSlot({
+          agent: slot.provider,
+          model: slot.model,
+          effort: slot.effort,
+          fast: false,
+        });
+        return;
+      }
+      onSetModel(slot.model);
+      if (slot.effort !== null) onSetEffort(slot.effort);
+    },
+    [onApplyModelLoadout, onApplyFavouriteSlot, onSetModel, onSetEffort],
+  );
+
   const unifiedModelChoices = useMemo<UnifiedModelChoice[]>(() => {
     if (unifiedModels && unifiedModels.length > 0) return [...unifiedModels];
     return models.map((m) => ({
@@ -1113,52 +1191,77 @@ export function Composer({
         return;
       }
       setSwarmError(null);
-      try {
-        const store = getSessionStore();
-        const sessionId =
-          store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id))?.id ??
-          store.selectedSessionId ??
-          undefined;
-        const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
-        const rootDir = cwd || ".";
-        const snapshot = await createSwarm({
-          title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
-          goal: parsedSwarm.goal,
-          rootDir,
-          ...(coordinatorModel ? { coordinatorModel } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          tabId: tab.id,
-        });
-        notifySwarmLaunched(snapshot);
-        onSwarmCreated?.(snapshot);
-
-        const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
-          swarmId: snapshot.swarmId,
-          tabModel: coordinatorModel ?? null,
-          title: snapshot.title,
-          rootDir,
-        });
-        const images = attach.setAside();
-        onDraftChange("");
-        if (pasteChips.length > 0) {
-          setPasteChips([]);
-          setExpandedPasteId(null);
-        }
-        ref.current?.focus({ preventScroll: true });
+      const store = getSessionStore();
+      const session = store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
+      const sessionId = session?.id ?? store.selectedSessionId ?? undefined;
+      const launchSwarm = async () => {
         try {
-          if (images.files.length) {
-            await onSend(coordinatorPrompt, images.images, false, images.files);
-          } else {
-            await onSend(coordinatorPrompt, images.images);
+          const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+          const rootDir = parsedSwarm.rootDir || cwd || ".";
+          const snapshot = await createSwarm({
+            title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+            goal: parsedSwarm.goal,
+            rootDir,
+            ...(coordinatorModel ? { coordinatorModel } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            tabId: tab.id,
+          });
+          notifySwarmLaunched(snapshot);
+          onSwarmCreated?.(snapshot);
+
+          const effectiveRootDir = snapshot.rootDir || rootDir;
+          const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
+            swarmId: snapshot.swarmId,
+            tabModel: coordinatorModel ?? null,
+            title: snapshot.title,
+            rootDir: effectiveRootDir,
+          });
+          const images = attach.setAside();
+          onDraftChange("");
+          if (pasteChips.length > 0) {
+            setPasteChips([]);
+            setExpandedPasteId(null);
           }
-          images.settle(true);
-        } catch (sendError) {
-          images.settle(false);
-          throw sendError;
+          ref.current?.focus({ preventScroll: true });
+          try {
+            if (images.files.length) {
+              await onSend(coordinatorPrompt, images.images, false, images.files);
+            } else {
+              await onSend(coordinatorPrompt, images.images);
+            }
+            images.settle(true);
+          } catch (sendError) {
+            images.settle(false);
+            throw sendError;
+          }
+        } catch (error) {
+          showError("Couldn't start swarm", error);
         }
-      } catch (error) {
-        showError("Couldn't start swarm", error);
+      };
+
+      const running = runningAgentsBeforeSwarmLaunch(
+        session?.tabs ?? [tab],
+        tab.id,
+        busy || tab.status === "in_progress",
+      );
+      if (running.currentTabRunning || running.otherRunningTabs.length > 0) {
+        const otherCount = running.otherRunningTabs.length;
+        const detail =
+          running.currentTabRunning && otherCount > 0
+            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer.`
+            : running.currentTabRunning
+              ? "This tab is still running an active turn. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer."
+              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. Your /swarm command is still in the composer.`;
+        showError(detail, undefined, {
+          title: "Agents are still running",
+          copy: false,
+          key: `swarm-running-agents:${tab.id}`,
+          actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(); } }],
+        });
+        return;
       }
+
+      await launchSwarm();
       return;
     }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
@@ -1376,9 +1479,23 @@ export function Composer({
       onSetFastMode(!(tab.fastMode === true));
       return;
     }
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === "z" &&
+      aiApplied &&
+      aiApplied.after === draft &&
+      !aiApplied.nativeUndo
+    ) {
+      e.preventDefault();
+      onDraftChange(aiApplied.before);
+      setAiApplied(null);
+      return;
+    }
     if (showAiEditor && aiEditor && draft.trim() && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.aiEditor")) {
       e.preventDefault();
-      openAiEditor();
+      setAiEditorOpenWithSelection(true);
       return;
     }
     if (onAskSideQuestion && !disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.sideQuestion")) {
@@ -1475,6 +1592,23 @@ export function Composer({
     editingHeldIndex,
   });
   const currentHarnessLower = tab.harness.trim().toLowerCase();
+  const menuAgents = useMemo<AgentModelMenuAgent[]>(() => {
+    const seen = new Set<string>();
+    const out: AgentModelMenuAgent[] = [];
+    const add = (id: string) => {
+      const lower = id.trim().toLowerCase();
+      if (!lower || seen.has(lower)) return;
+      seen.add(lower);
+      out.push({ id: lower, name: agentName(lower), available: true });
+    };
+    add(tab.harness);
+    for (const c of unifiedModelChoices) add(c.provider);
+    return out;
+  }, [tab.harness, unifiedModelChoices]);
+  const listedModelIds = useMemo(
+    () => (modelsAreLocal ? null : new Set(listed.map((choice) => choice.id))),
+    [modelsAreLocal, listed],
+  );
   const modelSearchHint = joinKeycaps(keysOf("composer.openModelPicker"));
   const sideQuestionShortcutHint = joinKeycaps(keysOf("composer.sideQuestion"));
   const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
@@ -1547,44 +1681,30 @@ export function Composer({
     if (midChat) setConfirmModel(id);
     else onSetModel(id);
   };
-  // One picker (P8): this agent's own model goes through the usual switch; a favourite, or another agent's model, to the tab (P6).
-  const pickTarget = (target: PickTarget) => {
-    const own = target.provider === currentHarnessLower;
-    const plainModel = own && target.effort === null && !target.fast;
-    if (plainModel || !onApplyFavourite) {
-      if (own) pickModel(target.model);
-    } else {
-      onApplyFavourite(target);
+  const handleSwitchModel = (req: ModelSwitchRequest) => {
+    if (onSwitchModel) {
+      onSwitchModel(req);
+      return;
     }
-    modelMenu.root.onOpenChange(false);
+    const normalizedProvider = req.provider.trim().toLowerCase();
+    if (normalizedProvider === currentHarnessLower) {
+      if (req.model) pickModel(req.model);
+      if (req.effort !== null) onSetEffort(req.effort);
+      if (req.fast !== undefined && onSetFastMode && normalizedProvider === "claude") {
+        onSetFastMode(req.fast);
+      }
+      return;
+    }
+    handleApplyModelLoadout(
+      {
+        provider: normalizedProvider,
+        model: req.model,
+        effort: req.effort,
+        label: prettyModelId(req.model),
+      },
+      1,
+    );
   };
-  const picker = useAgentModelPicker({
-    context: "running",
-    agentId: tab.harness,
-    modelId: model?.id ?? tab.model ?? null,
-    effort: tab.effort ?? model?.defaultEffort ?? null,
-    fast: tab.fastMode === true,
-    catalog: unifiedModelChoices,
-    onPick: pickTarget,
-  });
-  pickerRef.current = picker;
-  // The running agent, and every other agent with models: "Continue in…" opens the P6 choice.
-  const agentOptions: AgentOption[] = [
-    { id: currentHarnessLower, name: agentName(tab.harness), hint: "current", onSelect: () => {} },
-    ...[...new Set(unifiedModelChoices.map((choice) => choice.provider.trim().toLowerCase()))]
-      .filter((id) => id !== currentHarnessLower)
-      .map((id) => {
-        const first = unifiedModelChoices.find((choice) => choice.provider.trim().toLowerCase() === id);
-        return {
-          id,
-          name: `Continue in ${agentName(id)}…`,
-          disabled: !onApplyFavourite || !first,
-          onSelect: () => {
-            if (first) picker.pickChoice(first);
-          },
-        };
-      }),
-  ];
   const confirmSwitch = () => {
     if (!confirmModel) return;
     setSwitched({ to: confirmModel, from: model?.id ?? tab.model ?? "" });
@@ -1910,7 +2030,11 @@ export function Composer({
               if (swarmError && !swarmCommandProblem(e.target.value, !!sendable.length)) setSwarmError(null);
             }}
             onSelect={(e) => {
-              setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0);
+              const target = e.target as HTMLTextAreaElement;
+              const start = target.selectionStart ?? 0;
+              const end = target.selectionEnd ?? start;
+              setCaret(start);
+              lastSelectionRef.current = end > start ? { start, end, text: target.value.slice(start, end) } : null;
               commandChip.onSelect(e);
             }}
             onScroll={commandChip.onScroll}
@@ -1949,8 +2073,10 @@ export function Composer({
             onMentionFile={fileSource || mentioning ? startMention : undefined}
             mentionLabel={mentioning ? "Mention a person or file" : "Mention a file"}
             onAttachFiles={() => void attach.chooseFiles()}
-            onOpenAiEditor={showAiEditor && aiEditor ? openAiEditor : undefined}
+            onOpenAiEditor={showAiEditor ? () => setAiEditorOpenWithSelection(true) : undefined}
             aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+            aiEditorShortcut={joinKeycaps(keysOf("composer.aiEditor")) || undefined}
+            aiEditorReason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
             onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
             dictating={dictation.dictating}
             onStashDraft={draft.trim() || pasteChips.length > 0 ? stashCurrentDraft : undefined}
@@ -1999,7 +2125,7 @@ export function Composer({
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
               {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). */}
               <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
-                <AgentMark id={tab.harness} className="size-3.5 shrink-0" brand />
+                <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative brand />
                 <span className="min-w-0 truncate text-foreground/90">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
@@ -2012,22 +2138,31 @@ export function Composer({
               className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin"
             >
               <AgentModelMenu
-                picker={picker}
-                lock={modelLock}
-                searchRef={modelSearchRef}
+                context="running"
+                current={{
+                  provider: tab.harness,
+                  model: model?.id ?? tab.model,
+                  effort: tab.effort ?? null,
+                  fast: tab.fastMode === true,
+                }}
+                agents={menuAgents}
+                models={noModels ? [] : models}
+                listedModelIds={listedModelIds}
+                allChoices={unifiedModelChoices}
+                efforts={model ? efforts : []}
+                defaultEffort={model?.defaultEffort ?? null}
+                requestedModel={tab.requestedModel}
+                requestedEffort={tab.requestedEffort}
+                requestedFast={tab.requestedFastMode}
+                reportedRuns={runs}
+                modelRowValue={modelRowValue}
+                modelRowError={noModelsFound}
+                fastSupported={!!onSetFastMode && supportsFastMode(tab.harness, model?.id ?? tab.model)}
                 searchHint={modelSearchHint}
-                agent={{ name: agentName(tab.harness), options: agentOptions }}
-                model={{
-                  label: modelRowValue,
-                  error: noModelsFound,
-                  models,
-                  value: model?.id ?? "",
-                  onSelect: pickModel,
-                  // The ticked alias says what this session reported; the rest, what the CLI listed.
-                  note: (m) => (m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models)),
-                  disabled: (m) => !modelsAreLocal && !listed.some((choice) => choice.id === m.id),
-                  // The card stands beside the Model row, where the models would be.
-                  empty: noModels ? (
+                cycleEffortHint={cycleEffortHint}
+                disabled={!!modelLock}
+                emptyModelsSlot={
+                  noModels ? (
                     <ModelPickerEmpty
                       agent={agentName(tab.harness)}
                       signIn={SIGN_INS[tab.harness]}
@@ -2037,41 +2172,17 @@ export function Composer({
                       onRetry={retryModels}
                       onOpenSettings={requestAgentSettings}
                     />
-                  ) : undefined,
-                }}
-                effort={
-                  model && efforts.length
-                    ? {
-                        label: effortName ?? (model.defaultEffort ? (EFFORT_LABEL[model.defaultEffort] ?? model.defaultEffort) : "Default"),
-                        options: efforts,
-                        value: tab.effort ?? model.defaultEffort ?? "",
-                        onSelect: (v) => onSetEffort(v),
-                        note: (e) => (e === tab.requestedEffort ? "switching…" : null),
-                        footer: cycleEffortHint ? (
-                          <>
-                            <DropdownMenuSeparator />
-                            <div className="flex items-center justify-between px-2 py-1 text-2xs text-faint" data-testid="model-picker-cycle-effort-hint">
-                              <span>Cycle effort</span>
-                              <span className="font-mono">{cycleEffortHint}</span>
-                            </div>
-                          </>
-                        ) : null,
-                      }
-                    : null
+                  ) : undefined
                 }
-                fast={
-                  onSetFastMode ? (
-                    <FastModeMenuRow
-                      harness={tab.harness}
-                      modelId={model?.id ?? tab.model}
-                      modelLabel={modelName}
-                      effective={tab.fastMode}
-                      requested={tab.requestedFastMode}
-                      disabled={!!modelLock}
-                      onToggle={onSetFastMode}
-                    />
-                  ) : null
-                }
+                query={modelQuery}
+                onQueryChange={setModelQuery}
+                searchInputRef={modelSearchRef}
+                onPickAgent={() => {}}
+                onPickModel={pickModel}
+                onPickEffort={(v) => onSetEffort(v)}
+                onToggleFast={onSetFastMode}
+                onSwitch={handleSwitchModel}
+                onClose={() => modelMenu.root.onOpenChange(false)}
               />
             </DropdownMenuContent>
           </DropdownMenu>
@@ -2119,26 +2230,26 @@ export function Composer({
             {showAiEditor && (
               <ComposerAiEditor
                 draft={draft}
+                selection={aiEditorSelection}
                 backend={aiEditor}
-                selection={aiSelection}
                 open={aiEditorOpen}
-                onOpenChange={(next) => (next ? openAiEditor() : setAiEditorOpen(false))}
+                onOpenChange={setAiEditorOpenWithSelection}
                 // Its own button where it fits; a narrow composer keeps it in the + menu only.
                 hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
-                onApply={(text) => {
-                  setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
-                  setOfferDictationFix(false);
-                  // One native edit: Ctrl+Z in the field brings the original back, as the Undo below does.
-                  replaceUndoable(useRichEditor ? null : ref.current, text, onDraftChange);
-                  setAiEditorOpen(false);
+                onApply={(text, range) => {
+                  const before = draft;
+                  setAiEditorOpenWithSelection(false);
+                  const nativeUndo = applyAiEditToComposer(text, range);
+                  setAiApplied({ before, after: text, label: "AI Editor changed your draft.", nativeUndo });
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
                 onApplyAndSend={(text) => {
-                  setAiEditorOpen(false);
+                  setAiEditorOpenWithSelection(false);
                   setAiApplied(null);
+                  setDictationFixOffer(false);
                   void send(false, text);
                 }}
               />
@@ -2236,25 +2347,23 @@ export function Composer({
           }}
         />
       )}
-      {offerDictationFix && showAiEditor && aiEditor && !aiEditorOpen && !dictation.dictating && (
+      {dictationFixOffer && draft.trim() && showAiEditor && aiEditor && !aiEditorOpen && (!aiApplied || aiApplied.after !== draft) && (
         <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="dictation-fix-offer">
-          Check the dictated text?
+          <span>Dictated text added.</span>
           <button
             type="button"
             className="rounded px-0.5 underline underline-offset-2 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-            onClick={() => {
-              setOfferDictationFix(false);
-              openAiEditor();
-            }}
+            onClick={() => setAiEditorOpenWithSelection(true)}
           >
-            Check with AI Editor
+            Fix with AI Editor
           </button>
           <button
             type="button"
-            className="rounded px-0.5 underline underline-offset-2 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-            onClick={() => setOfferDictationFix(false)}
+            aria-label="Dismiss dictation fix offer"
+            className="ml-1 rounded px-1 text-faint hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            onClick={() => setDictationFixOffer(false)}
           >
-            Dismiss
+            ×
           </button>
         </div>
       )}

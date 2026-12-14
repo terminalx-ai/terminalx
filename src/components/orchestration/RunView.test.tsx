@@ -503,8 +503,8 @@ describe("a run's cost and what it waits on (PRO-281)", () => {
   });
 
   it("sets a piece's model and effort from a favourite of its own agent; another agent's cannot be picked (P8)", async () => {
-    const { setFavourites } = await import("@/lib/favouriteModels");
-    setFavourites([{ provider: "claude", model: "opus", effort: "high", fast: false }, { provider: "codex", model: "gpt-5.6-sol", effort: null, fast: false }]);
+    const { setPrefs } = await import("@/lib/prefs");
+    setPrefs({ favourites: [{ provider: "claude", model: "opus", effort: "high", fast: false }, { provider: "codex", model: "gpt-5.6-sol", effort: null, fast: false }], favouritesMigrated: true });
     try {
       const saved: RunPlan[] = [];
       answers.orchestration_update_plan = ({ plan }: { plan: RunPlan }) => {
@@ -515,12 +515,12 @@ describe("a run's cost and what it waits on (PRO-281)", () => {
       await waitFor(() => expect(pill("store", "Typed store module").textContent).toBe("Sonnet 5.5 Medium"));
       fireEvent.click(pill("store", "Typed store module"));
       // A piece runs on its own agent: another agent's favourite is shown but cannot be picked.
-      expect(screen.getByTestId("favourite-row-1").getAttribute("aria-disabled")).toBe("true");
-      fireEvent.click(screen.getByTestId("favourite-row-0"));
+      expect((screen.getByTestId("model-picker-favorite-codex-gpt-5.6-sol") as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByTestId("model-picker-favorite-claude-opus"));
       await waitFor(() => expect(saved).toHaveLength(1));
       expect([saved[0].pieces[1].model, saved[0].pieces[1].effort]).toEqual(["opus", "high"]);
     } finally {
-      setFavourites([]);
+      setPrefs({ favourites: [] });
     }
   });
 

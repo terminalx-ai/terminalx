@@ -241,13 +241,13 @@ it("offers the AI Editor's Fix on dictated text and never applies it on its own"
   await act(async () => {});
   await record("fix teh prompt");
   const offer = await screen.findByTestId("dictation-fix-offer");
-  expect(offer.textContent).toContain("Check the dictated text?");
+  expect(offer.textContent).toContain("Dictated text added.");
   expect(aiEditor.run).not.toHaveBeenCalled();
   expect(box().value).toContain("fix teh prompt");
-  fireEvent.click(within(offer).getByRole("button", { name: "Dismiss" }));
+  fireEvent.click(within(offer).getByRole("button", { name: "Dismiss dictation fix offer" }));
   expect(screen.queryByTestId("dictation-fix-offer")).toBeNull();
 
   await record(" again");
-  fireEvent.click(within(await screen.findByTestId("dictation-fix-offer")).getByRole("button", { name: "Check with AI Editor" }));
+  fireEvent.click(within(await screen.findByTestId("dictation-fix-offer")).getByRole("button", { name: "Fix with AI Editor" }));
   expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
 });

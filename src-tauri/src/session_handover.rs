@@ -370,7 +370,7 @@ fn take<'a, T>(lock: &'a Mutex<T>, deadline: Instant, what: &str) -> Result<Mute
 
 impl SessionManager {
     /// The agents this format cannot hand over now, by name: one driven over
-    /// its standard input and output, while its process runs. Read without
+    /// its standard input and output, while it has work. Read without
     /// holding anything, to ask about before a handover begins.
     pub(crate) fn unadoptable(&self) -> Vec<Work> {
         let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
@@ -388,15 +388,19 @@ impl SessionManager {
     }
 
     fn unadoptable_tab(rt: &TabRuntime) -> Option<Work> {
-        match &rt.engine {
-            Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) if rt.child_pid.is_some_and(crate::harness::host::group_or_process_alive) => {
+        // Keep this exhaustive so every new transport has to decide how its
+        // live work survives exec. Both planning and the locked check use it.
+        let kind = match &rt.engine {
+            Engine::Cli(_) | Engine::None => return None,
+            Engine::StructuredStdio(_) => rt.structured_work()?,
+            Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => {
                 // A drained leader can leave descendants behind. These native
                 // process groups are not among the PTYs the record carries.
-                let kind = if rt.turn_open || matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) { WorkKind::Turn } else { WorkKind::Processes };
-                Some(Work { kind, session_id: Some(rt.session_id.clone()), tab_id: Some(rt.tab_id.clone()), harness: Some(rt.harness.clone()), title: None, pane: None })
+                if !rt.child_pid.is_some_and(crate::harness::host::group_or_process_alive) { return None; }
+                if rt.turn_open || matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) { WorkKind::Turn } else { WorkKind::Processes }
             }
-            _ => None,
-        }
+        };
+        Some(Work::of(kind, rt))
     }
 
     /// Hold every tab still, read each, and give `then` what was read; the

@@ -487,10 +487,22 @@ pub fn parse_antigravity_usage_output(raw: &str) -> Vec<AntigravityAllowance> {
                 } else {
                     round_percent(pct)
                 };
-                let reset_raw = rhs[pct_idx + 1..].find("reset").map(|idx| {
-                    rhs[pct_idx + 1 + idx..]
-                        .trim_matches(|c| c == ')' || c == ' ')
-                        .to_string()
+                let tail = &rhs[pct_idx + 1..];
+                // Prefer a bare RFC 3339 timestamp anywhere in the trailing text (e.g.
+                // `17% used 2026-12-12T21:51:22Z` or `(resets 2026-12-07T08:26:19Z)`),
+                // falling back to free-form `reset...` text like `resets in 3h`.
+                let bare_rfc3339 = tail.split_whitespace().find_map(|tok| {
+                    let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '.'));
+                    chrono::DateTime::parse_from_rfc3339(clean)
+                        .ok()
+                        .map(|_| clean.to_string())
+                });
+                let reset_raw = bare_rfc3339.or_else(|| {
+                    tail.find("reset").map(|idx| {
+                        tail[idx..]
+                            .trim_matches(|c| c == ')' || c == ' ')
+                            .to_string()
+                    })
                 });
                 let (reset_at, resets_at_ms) = parse_reset_time(reset_raw.as_deref());
                 let window = infer_window_kind(None, Some(label), None);
@@ -1093,6 +1105,95 @@ Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z
         assert_eq!(parsed[3].label, "Claude & GPT · 5h");
         assert_eq!(parsed[3].used_percent, 0.0);
         assert_eq!(parsed[3].reset_at, None);
+        assert_eq!(parsed[3].resets_at_ms, None);
+    }
+
+    /// P3: when the envelope has no `command.data.groups`, the bare reset
+    /// timestamps in the `response` TSV must still become reset deadlines.
+    #[test]
+    fn parses_bare_reset_timestamps_from_envelope_response_without_groups() {
+        let envelope = r#"{
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "response": "Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-12T21:51:22Z\nGemini Models\tFive Hour Limit Remaining\t97%\t2026-12-07T08:26:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n",
+      "duration_seconds": 0,
+      "num_turns": 0
+    }"#;
+        let parsed = parse_antigravity_usage_output(envelope);
+        assert_eq!(parsed.len(), 4);
+
+        let weekly_ms = chrono::DateTime::parse_from_rfc3339("2026-12-12T21:51:22Z")
+            .unwrap()
+            .timestamp_millis();
+        let five_hour_ms = chrono::DateTime::parse_from_rfc3339("2026-12-07T08:26:19Z")
+            .unwrap()
+            .timestamp_millis();
+
+        assert_eq!(parsed[0].label, "Gemini · Weekly");
+        assert_eq!(parsed[0].reset_at.as_deref(), Some("2026-12-12T21:51:22Z"));
+        assert_eq!(parsed[0].resets_at_ms, Some(weekly_ms));
+        assert_eq!(parsed[1].label, "Gemini · 5h");
+        assert_eq!(parsed[1].reset_at.as_deref(), Some("2026-12-07T08:26:19Z"));
+        assert_eq!(parsed[1].resets_at_ms, Some(five_hour_ms));
+        assert_eq!(parsed[2].resets_at_ms, None);
+        assert_eq!(parsed[3].resets_at_ms, None);
+
+        let windows = to_usage_windows(
+            &AntigravityUsageSnapshot {
+                available: true,
+                raw_output: None,
+                allowances: parsed,
+                error: None,
+            },
+            1_796_631_900_000,
+        );
+        assert_eq!(windows[0].resets_at, Some(weekly_ms));
+        assert_eq!(windows[1].resets_at, Some(five_hour_ms));
+    }
+
+    /// P3: Windows `agy` output ends lines with CRLF; the bare reset in the
+    /// last column must still parse (no stray `\r` breaking RFC 3339).
+    #[test]
+    fn parses_bare_reset_timestamps_from_crlf_tsv() {
+        let tsv = "Gemini Models\tWeekly Limit Remaining\t26%\t2026-12-14T04:12:37Z\r\n\
+Gemini Models\tFive Hour Limit Remaining\t94%\t2026-12-11T10:05:00Z\r\n";
+        let parsed = parse_antigravity_usage_output(tsv);
+        assert_eq!(parsed.len(), 2);
+        assert!((parsed[0].used_percent - 74.0).abs() < 0.01);
+        assert_eq!(parsed[0].reset_at.as_deref(), Some("2026-12-14T04:12:37Z"));
+        assert_eq!(
+            parsed[0].resets_at_ms,
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-14T04:12:37Z")
+                    .unwrap()
+                    .timestamp_millis()
+            )
+        );
+        assert_eq!(parsed[1].reset_at.as_deref(), Some("2026-12-11T10:05:00Z"));
+        assert!(parsed[1].resets_at_ms.is_some());
+    }
+
+    /// P3: the line-text fallback used to keep only the words after "reset",
+    /// so a bare RFC 3339 reset (or one after "resets") never became a deadline.
+    #[test]
+    fn parses_bare_reset_timestamps_in_line_text_fallback() {
+        let weekly_ms = chrono::DateTime::parse_from_rfc3339("2026-12-12T21:51:22Z")
+            .unwrap()
+            .timestamp_millis();
+        let parsed = parse_antigravity_usage_output(
+            "Gemini Models Weekly: 17% used 2026-12-12T21:51:22Z\n\
+Gemini Models Five Hour: 3% used (resets 2026-12-07T08:26:19Z)\n\
+Claude and GPT models Weekly: 0% used 1970-01-01T00:00:00Z\n\
+Gemini 4 Neon: 42.5% used (resets in 3h)",
+        );
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].reset_at.as_deref(), Some("2026-12-12T21:51:22Z"));
+        assert_eq!(parsed[0].resets_at_ms, Some(weekly_ms));
+        assert_eq!(parsed[1].reset_at.as_deref(), Some("2026-12-07T08:26:19Z"));
+        assert!(parsed[1].resets_at_ms.is_some());
+        assert_eq!(parsed[2].reset_at, None);
+        assert_eq!(parsed[2].resets_at_ms, None);
+        assert_eq!(parsed[3].reset_at.as_deref(), Some("resets in 3h"));
         assert_eq!(parsed[3].resets_at_ms, None);
     }
 

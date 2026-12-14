@@ -169,7 +169,7 @@ export function ConversationsSettingsTab() {
 
         <SettingsCardRow
           label="Spell check while typing"
-          description="Underlines misspelled words in the composer; right-click one to fix it. On macOS this also turns on smart quotes and dashes, which can change code such as --dry-run."
+          description="Underline misspelled words in the conversation composer. On macOS this also turns on smart quotes and dashes."
           control={
             <Switch
               aria-label="Spell check while typing"
@@ -181,10 +181,10 @@ export function ConversationsSettingsTab() {
 
         <SettingsCardRow
           label="AI Editor"
-          description="Fixes, restyles or translates your draft, or only the selected text, with your Claude Code sign-in. Nothing changes until you accept the suggestions."
+          description="Check, restyle or translate your draft on demand, then accept or reject each change."
           control={
             <Switch
-              aria-label="AI Editor"
+              aria-label="Conversation AI Editor"
               checked={prefs.aiEditor}
               onCheckedChange={(aiEditor) => setPrefs({ aiEditor })}
             />

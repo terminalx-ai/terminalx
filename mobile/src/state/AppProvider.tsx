@@ -424,9 +424,11 @@ export function AppProvider({ children }: PropsWithChildren) {
       await loadHosts();
       return null;
     }
+    if (outcome.status === "unavailable" && !outcome.session) return stored;
+    const nextSession = outcome.session ?? stored;
     // Refreshed here or elsewhere: the copy in state is the stored one again, or it would be refreshed with a spent token.
-    if (outcome.session.accessToken !== stored.accessToken || outcome.session.refreshToken !== stored.refreshToken) setSession(outcome.session);
-    return outcome.session;
+    if (nextSession.accessToken !== stored.accessToken || nextSession.refreshToken !== stored.refreshToken) setSession(nextSession);
+    return nextSession;
   }, [api, connection, hostPool, loadHosts, setAccountHosts, setSession, setSessions]);
 
   const restoringSessions = useRef<Promise<void> | null>(null);
@@ -649,7 +651,7 @@ export function AppProvider({ children }: PropsWithChildren) {
           await signOutPairing(storedSession);
           effectiveSession = null;
           storedHosts = await readHosts();
-        } else {
+        } else if (outcome.session) {
           effectiveSession = outcome.session;
         }
       }

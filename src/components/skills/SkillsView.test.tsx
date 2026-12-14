@@ -4,7 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { SkillsView } from "./SkillsView";
 import type { DiscoveredSkill } from "@/types/skills";
 import type { McpListing } from "@/lib/mcpServers";
-import type { GoogleOAuthConfig, GooglePluginAccount } from "@/lib/googlePluginAuth";
+import type { GoogleOAuthConfig, GooglePluginAccount, PluginApiKeyAccount } from "@/lib/googlePluginAuth";
 
 const list = vi.hoisted(() => vi.fn(async (): Promise<DiscoveredSkill[]> => []));
 const detail = vi.hoisted(() => vi.fn(async () => ({
@@ -47,6 +47,10 @@ const googleSignOut = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAccou
 const googleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
 const buildWithGoogleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
 const designCreativeMediaSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const scienceSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const apiKeysList = vi.hoisted(() => vi.fn(async (): Promise<PluginApiKeyAccount[]> => []));
+const apiKeysSave = vi.hoisted(() => vi.fn(async (): Promise<PluginApiKeyAccount[]> => []));
+const apiKeysRemove = vi.hoisted(() => vi.fn(async (): Promise<PluginApiKeyAccount[]> => []));
 const openNewSessionWithPrompt = vi.hoisted(() => vi.fn());
 const revealItemInDir = vi.hoisted(() => vi.fn(async () => {}));
 const openUrl = vi.hoisted(() => vi.fn(async () => {}));
@@ -67,6 +71,12 @@ vi.mock("@/lib/googlePluginAuth", () => ({
     syncRuntime: googleSyncRuntime,
     syncBuildWithGoogleRuntime: buildWithGoogleSyncRuntime,
     syncDesignCreativeMediaRuntime: designCreativeMediaSyncRuntime,
+    syncScienceRuntime: scienceSyncRuntime,
+  },
+  pluginApiKeys: {
+    list: apiKeysList,
+    save: apiKeysSave,
+    remove: apiKeysRemove,
   },
 }));
 vi.mock("@/lib/api", async (original) => ({
@@ -129,6 +139,10 @@ beforeEach(() => {
   googleSyncRuntime.mockReset().mockResolvedValue(undefined);
   buildWithGoogleSyncRuntime.mockReset().mockResolvedValue(undefined);
   designCreativeMediaSyncRuntime.mockReset().mockResolvedValue(undefined);
+  scienceSyncRuntime.mockReset().mockResolvedValue(undefined);
+  apiKeysList.mockReset().mockResolvedValue([]);
+  apiKeysSave.mockReset().mockResolvedValue([]);
+  apiKeysRemove.mockReset().mockResolvedValue([]);
   openNewSessionWithPrompt.mockReset();
   revealItemInDir.mockReset().mockResolvedValue(undefined);
   openUrl.mockReset().mockResolvedValue(undefined);
@@ -877,4 +891,361 @@ it("renders Design, Creative & Media plugins with brand logos, MCP/Skills detail
     "/gdocs Summarize this design doc and list the open questions",
     { projectPath: "/repo" },
   );
+}, 15_000);
+
+it("renders all 6 Science plugins with periodic-table logos, Antigravity tabs, UI Plugins, and local runtime sync", async () => {
+  const { container } = render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+
+  expect(screen.getByRole("heading", { name: "Science", level: 2 })).toBeTruthy();
+
+  for (const slug of [
+    "science-overview",
+    "scientific-literature",
+    "structural-biology",
+    "genomics",
+    "chemistry",
+    "mass-spectrometry",
+  ]) {
+    expect(container.querySelector(`[data-plugin-logo="${slug}"]`), slug).toBeTruthy();
+  }
+
+  // Science Overview: Overview + Skills only, no prompt card, v1.0.2, Version-only footer.
+  fireEvent.click(screen.getByRole("button", { name: /^Science Overview/ }));
+  const overviewDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(overviewDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(overviewDetail).getByText("1.0.2")).toBeTruthy();
+  expect(within(overviewDetail).queryByText("Developer")).toBeNull();
+  expect(within(overviewDetail).getByText("/science-overview")).toBeTruthy();
+
+  // Scientific Literature: Overview, Skills (19), MCP (2), UI Plugins (2), v1.1.0.
+  fireEvent.click(within(overviewDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Scientific Literature/ }));
+  const litDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(litDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "UI Plugins",
+  ]);
+  expect(within(litDetail).getByText("1.1.0")).toBeTruthy();
+  expect(within(litDetail).getByText("/citation-checker")).toBeTruthy();
+  expect(within(litDetail).getByText("Citations Viewer")).toBeTruthy();
+  fireEvent.click(within(litDetail).getByRole("button", { name: /^Add$/ }));
+  await waitFor(() => expect(scienceSyncRuntime).toHaveBeenCalledWith(["scientific-literature"]));
+
+  // Once Added, Scientific Literature reveals Accounts + Permissions tabs (matching Antigravity).
+  expect(within(litDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Accounts",
+    "Skills",
+    "MCP",
+    "Permissions",
+    "UI Plugins",
+  ]);
+  fireEvent.click(within(litDetail).getByRole("tab", { name: "Accounts" }));
+  const apiKeyList = within(litDetail).getByTestId("plugin-apikey-accounts");
+  expect(within(apiKeyList).getByTestId("plugin-apikey-card-ncbi")).toBeTruthy();
+  expect(within(apiKeyList).getByTestId("plugin-apikey-card-openalex")).toBeTruthy();
+  expect(within(apiKeyList).getByTestId("plugin-apikey-card-openfda")).toBeTruthy();
+
+  apiKeysSave.mockResolvedValueOnce([
+    { providerId: "ncbi", maskedKey: "ncbi…9999", connectedAtMs: 1_700_000_000_000 },
+  ]);
+  const ncbiCard = within(apiKeyList).getByTestId("plugin-apikey-card-ncbi");
+  fireEvent.change(within(ncbiCard).getByLabelText("Paste ncbi API key"), {
+    target: { value: "ncbi_secret_key_9999" },
+  });
+  fireEvent.click(within(ncbiCard).getByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(apiKeysSave).toHaveBeenCalledWith("ncbi", "ncbi_secret_key_9999"));
+  expect(within(ncbiCard).getByText("CONNECTED")).toBeTruthy();
+  expect(within(ncbiCard).getByText("ncbi…9999")).toBeTruthy();
+
+  // Structural Biology: Overview, Skills (17), MCP (1), Rules (1), UI Plugins (1), v1.2.0.
+  fireEvent.click(within(litDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Structural Biology/ }));
+  const sbDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(sbDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "Rules",
+    "UI Plugins",
+  ]);
+  expect(within(sbDetail).getByText("1.2.0")).toBeTruthy();
+  expect(within(sbDetail).getByText("Biomolecular Structure Viewer")).toBeTruthy();
+  fireEvent.click(within(sbDetail).getByRole("tab", { name: "Rules" }));
+  expect(within(within(sbDetail).getByTestId("plugin-rules-tab")).getByText("AGENTS.md")).toBeTruthy();
+
+  // Genomics & Chemistry: Overview + Skills, v1.0.2.
+  fireEvent.click(within(sbDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Genomics/ }));
+  const genomicsDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(genomicsDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(genomicsDetail).getByText("/alphagenome-variant-impact-score")).toBeTruthy();
+
+  fireEvent.click(within(genomicsDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Chemistry/ }));
+  const chemDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(chemDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(chemDetail).getByText("/rdkit-general")).toBeTruthy();
+
+  // Clicking /chembl-database opens the command detail modal with full docs and closes cleanly.
+  fireEvent.click(within(chemDetail).getByRole("button", { name: /^\/chembl-database/ }));
+  const chemblModal = screen.getByTestId("plugin-command-modal");
+  expect(within(chemblModal).getByRole("heading", { name: "/chembl-database" })).toBeTruthy();
+  expect(within(chemblModal).getByText("ChEMBL Database Query")).toBeTruthy();
+  expect(within(chemblModal).getByText("1. Check API Status")).toBeTruthy();
+  expect(within(chemblModal).getByText("10. Other Endpoints")).toBeTruthy();
+  fireEvent.click(within(chemblModal).getByRole("button", { name: "Close command details" }));
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+
+  // Clicking any command inside the Skills tab also opens the command detail modal (and Escape closes only the modal).
+  fireEvent.click(within(chemDetail).getByRole("tab", { name: "Skills" }));
+  fireEvent.click(within(within(chemDetail).getByTestId("plugin-skills-tab")).getByRole("button", { name: /^\/rdkit-general/ }));
+  const rdkitModal = screen.getByTestId("plugin-command-modal");
+  expect(within(rdkitModal).getByRole("heading", { name: "/rdkit-general" })).toBeTruthy();
+  expect(within(rdkitModal).getByText("RDKIT General")).toBeTruthy();
+  fireEvent.keyDown(rdkitModal, { key: "Escape" });
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+  expect(screen.getByTestId("plugin-detail-page")).toBeTruthy();
+
+  // Mass Spectrometry: Overview doc + Skills (13), v1.0.2, clickable starter prompt redirects to chat.
+  fireEvent.click(within(chemDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Mass Spectrometry/ }));
+  const msDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(msDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(msDetail).getByText("1.0.2")).toBeTruthy();
+  expect(within(msDetail).getByText("Data Handling and External Online Services")).toBeTruthy();
+  expect(within(msDetail).getByText("/spectrum-preprocessing")).toBeTruthy();
+  fireEvent.click(
+    within(msDetail).getByRole("button", {
+      name: /Predict the top candidate molecular formulas and fragment-peak formulas/,
+    }),
+  );
+  expect(openNewSessionWithPrompt).toHaveBeenCalledWith(
+    "/mass-spectrometry Predict the top candidate molecular formulas and fragment-peak formulas for the Q-TOF MS2 spectrum in spectrum.json (precursor m/z 395.1387, [M-H]-) using SIRIUS.",
+    { projectPath: "/repo" },
+  );
+}, 15_000);
+
+it("renders all 5 remaining Marketplace shelves with brand logos, See more expansion, official Spacefast SKILL.md modal, and UI Plugins", async () => {
+  list.mockResolvedValue([]);
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+
+  // All 5 remaining shelf headings render cleanly.
+  expect(screen.getByRole("heading", { name: "Productivity & Project Management", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Cloud Hosting & Deployment", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Developer Tools", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Business", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "More Plugins", level: 2 })).toBeTruthy();
+
+  // Productivity shelf shows 6 preview items + "See 5 more" -> reveals Linear, Notion, Trello.
+  expect(screen.getByRole("button", { name: "See 5 more" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "See 5 more" }));
+  expect(screen.getByText("Linear")).toBeTruthy();
+  expect(screen.getByText("Notion")).toBeTruthy();
+  expect(screen.getByText("Trello")).toBeTruthy();
+
+  // Cloud Hosting shelf shows 6 preview items + "See 1 more" -> reveals WordPress.
+  expect(screen.getByRole("button", { name: "See 1 more" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "See 1 more" }));
+  expect(screen.getByText("WordPress")).toBeTruthy();
+
+  // Brand logos render for newly added shelves (e.g. Any.do, Spacefast, Arize AX, Bigin, CAD and Simulation).
+  expect(document.querySelector('[data-plugin-logo="any-do"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="spacefast"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="arize-ax"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="bigin"]')).toBeTruthy();
+  expect(document.querySelector('[data-plugin-logo="cad-and-simulation"]')).toBeTruthy();
+
+  // Spacefast detail page exposes all 13 official commands and opens official SKILL.md modal on click.
+  fireEvent.click(screen.getByRole("button", { name: /^Spacefast/ }));
+  const sfDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(sfDetail).getByText("1.2.0")).toBeTruthy();
+  expect(within(sfDetail).getByText("Developer")).toBeTruthy();
+  fireEvent.click(within(sfDetail).getByRole("button", { name: /^\/build-website/ }));
+  const sfModal = screen.getByTestId("plugin-command-modal");
+  expect(within(sfModal).getByRole("heading", { name: "/build-website" })).toBeTruthy();
+  expect(within(sfModal).getByText(/Create and publish a new Spacefast website/)).toBeTruthy();
+  fireEvent.click(within(sfModal).getByRole("button", { name: "Close command details" }));
+  expect(screen.queryByTestId("plugin-command-modal")).toBeNull();
+
+  // CAD and Simulation exposes Overview, Skills, MCP, and UI Plugins (3D CAD Viewer).
+  fireEvent.click(within(sfDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^CAD and Simulation/ }));
+  const cadDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(cadDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "UI Plugins",
+  ]);
+  expect(within(cadDetail).getByText("3D CAD Viewer")).toBeTruthy();
+  fireEvent.click(within(cadDetail).getByRole("button", { name: /^\/cad-parametric/ }));
+  const cadModal = screen.getByTestId("plugin-command-modal");
+  expect(within(cadModal).getByText("Parametric 3D CAD")).toBeTruthy();
+  fireEvent.click(within(cadModal).getByRole("button", { name: "Close command details" }));
+
+  // Parallel (MCP-only) shows only Overview + MCP tabs (no fake Skills tab) and full Overview README.
+  fireEvent.click(within(cadDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /See 27 more/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Parallel/ }));
+  const parallelDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(parallelDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "MCP",
+  ]);
+  expect(within(parallelDetail).getByText("Parallel for Antigravity")).toBeTruthy();
+  expect(within(parallelDetail).getByText("Install from a local checkout")).toBeTruthy();
+}, 15_000);
+
+it("installs no-auth Parallel MCP via mcp.save, derives enabled tools from configured row, and handles failed save cleanly", async () => {
+  list.mockResolvedValue([]);
+  mcpList.mockResolvedValue({ servers: [], callbackUrl: "http://127.0.0.1:4321/callback", problems: [] });
+
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: /See 27 more/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Parallel/ }));
+
+  const detailPage = screen.getByTestId("plugin-detail-page");
+
+  // Before Add on an empty MCP list: MCP tab does NOT claim tools are enabled.
+  fireEvent.click(within(detailPage).getByRole("tab", { name: "MCP" }));
+  const mcpTabBefore = within(detailPage).getByTestId("plugin-mcp-tab");
+  expect(within(mcpTabBefore).queryByText(/tools enabled/i)).toBeNull();
+  expect(within(mcpTabBefore).getByText("NOT CONFIGURED")).toBeTruthy();
+  expect(within(mcpTabBefore).getByRole("button", { name: "Configure MCP…" })).toBeTruthy();
+
+  // Case 1: Failed mcp.save must NOT mark Parallel added or claim tools are enabled.
+  mcpSave.mockRejectedValueOnce(new Error("mcp_servers_unavailable"));
+  fireEvent.click(within(detailPage).getByRole("button", { name: /^Add$/ }));
+
+  await waitFor(() => expect(mcpSave).toHaveBeenCalledWith(expect.objectContaining({
+    name: "parallel",
+    target: "https://mcp.parallel.ai/mcp",
+    auth: "none",
+  })));
+  await waitFor(() => expect(within(screen.getByTestId("plugin-detail-page")).getByRole("alert")).toBeTruthy());
+  const failedDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(failedDetail).queryByTestId("plugin-detail-status")).toBeNull();
+  expect(within(failedDetail).getByTestId("plugin-mcp-status").textContent).toBe("NOT CONFIGURED");
+  expect(within(failedDetail).getByRole("button", { name: "Configure MCP…" })).toBeTruthy();
+
+  fireEvent.click(within(failedDetail).getByRole("tab", { name: "MCP" }));
+  expect(within(within(failedDetail).getByTestId("plugin-mcp-tab")).queryByText(/tools enabled/i)).toBeNull();
+
+  // Case 2: Successful mcp.save installs the no-auth row, enables tools from the configured row, and exposes Edit MCP.
+  const savedParallel = {
+    key: "local/parallel",
+    name: "parallel",
+    target: "https://mcp.parallel.ai/mcp",
+    auth: "none" as const,
+    headerNames: [],
+    agents: { claudeCode: true, codex: true },
+    sharedBy: null,
+    off: false,
+    shadowed: false,
+    offer: null,
+    clash: false,
+    hasSecret: false,
+    clientId: null,
+  };
+  mcpSave.mockResolvedValueOnce({
+    servers: [savedParallel],
+    callbackUrl: "http://127.0.0.1:4321/callback",
+    problems: [],
+  });
+  fireEvent.click(within(failedDetail).getByRole("button", { name: /^Add$/ }));
+
+  await waitFor(() => expect(within(screen.getByTestId("plugin-detail-page")).getByTestId("plugin-detail-status").textContent).toContain("Added"));
+  const addedDetail = screen.getByTestId("plugin-detail-page");
+  const mcpTabAfter = within(addedDetail).getByTestId("plugin-mcp-tab");
+  expect(within(mcpTabAfter).getByRole("button", { name: /2 tools enabled/ })).toBeTruthy();
+  expect(within(mcpTabAfter).getByRole("button", { name: "Edit MCP…" })).toBeTruthy();
+
+  fireEvent.click(within(addedDetail).getByRole("tab", { name: "Accounts" }));
+  const mcpCard = within(addedDetail).getByTestId("plugin-mcp-card");
+  expect(within(mcpCard).getByTestId("plugin-mcp-status").textContent).toBe("CONNECTED");
+  expect(within(mcpCard).getByRole("button", { name: "Edit MCP…" })).toBeTruthy();
+}, 15_000);
+
+it("retains and matches Any.do saved MCP server (anydo) after closing and reopening Accounts", async () => {
+  list.mockResolvedValue([]);
+  mcpList.mockResolvedValue({ servers: [], callbackUrl: "http://127.0.0.1:4321/callback", problems: [] });
+
+  const savedAnydo = {
+    key: "local/anydo",
+    name: "anydo",
+    target: "https://mcp.any.do/mcp",
+    auth: "oauth" as const,
+    headerNames: [],
+    agents: { claudeCode: true, codex: true },
+    sharedBy: null,
+    off: false,
+    shadowed: false,
+    offer: null,
+    clash: false,
+    hasSecret: false,
+    clientId: null,
+  };
+  const signedAnydo = { ...savedAnydo, hasSecret: true };
+  mcpSave.mockResolvedValueOnce({
+    servers: [savedAnydo],
+    callbackUrl: "http://127.0.0.1:4321/callback",
+    problems: [],
+  });
+  mcpSignIn.mockResolvedValueOnce({
+    servers: [signedAnydo],
+    callbackUrl: "http://127.0.0.1:4321/callback",
+    problems: [],
+  });
+
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Any\.do/ }));
+
+  const firstDetail = screen.getByTestId("plugin-detail-page");
+  fireEvent.click(within(firstDetail).getByRole("button", { name: /^Add$/ }));
+
+  await waitFor(() => expect(mcpSave).toHaveBeenCalledWith(expect.objectContaining({
+    name: "anydo",
+    target: "https://mcp.any.do/mcp",
+    auth: "oauth",
+  })));
+  await waitFor(() => expect(within(screen.getByTestId("plugin-detail-page")).getByTestId("plugin-mcp-status").textContent).toBe("CONNECTED"));
+
+  // Close Any.do detail view, reopen Any.do, and inspect Accounts: must STILL match the saved `anydo` row (not NOT CONFIGURED or Add).
+  fireEvent.click(within(screen.getByTestId("plugin-detail-page")).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Any\.do/ }));
+
+  const reopenedDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(reopenedDetail).getByTestId("plugin-detail-status").textContent).toContain("Added");
+  expect(within(reopenedDetail).queryByRole("button", { name: /^Add$/ })).toBeNull();
+
+  fireEvent.click(within(reopenedDetail).getByRole("tab", { name: "Accounts" }));
+  const accountsCard = within(reopenedDetail).getByTestId("plugin-mcp-card");
+  expect(within(accountsCard).getByTestId("plugin-mcp-status").textContent).toBe("CONNECTED");
+  expect(within(accountsCard).queryByText("NOT CONFIGURED")).toBeNull();
+  expect(within(accountsCard).getByRole("button", { name: "Edit MCP…" })).toBeTruthy();
 }, 15_000);

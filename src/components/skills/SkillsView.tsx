@@ -29,6 +29,7 @@ import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { McpPage } from "@/components/settings/McpSettings";
 import { McpServerDialog, type McpDialogRequest } from "@/components/settings/McpServerDialog";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
@@ -36,7 +37,13 @@ import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage, fs, skills } from "@/lib/api";
 import { invalidateLocalCommands } from "@/lib/localCommands";
-import { googlePluginAuth, type GoogleOAuthConfig, type GooglePluginAccount } from "@/lib/googlePluginAuth";
+import {
+  googlePluginAuth,
+  pluginApiKeys,
+  type GoogleOAuthConfig,
+  type GooglePluginAccount,
+  type PluginApiKeyAccount,
+} from "@/lib/googlePluginAuth";
 import {
   addMarketplacePlugin,
   removeMarketplacePlugin,
@@ -45,6 +52,7 @@ import {
 } from "@/lib/marketplacePlugins";
 import { AUTH_LABELS, agentsLabel, checkedOnOpen, mcp, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { openNewSessionWithPrompt } from "@/lib/sessions";
+import { resolveCommandModalDoc } from "@/lib/pluginCommandDocs";
 import {
   ALL_CATALOG_ITEMS,
   BUILD_WITH_GOOGLE_PLUGIN_NAMES,
@@ -52,12 +60,17 @@ import {
   CONTEXT_TOKEN_BUDGET,
   DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
   FEATURED,
+  GOOGLE_WORKSPACE_PLUGIN_NAMES,
+  SCIENCE_PLUGIN_NAMES,
   getPrimaryPluginCommand,
   resolvePluginDetail,
   type CatalogCategory,
   type CatalogItem,
   type FeaturedPlugin,
+  type PluginApiKeySpec,
   type PluginAuthConfig,
+  type PluginCommand,
+  type ResolvedPluginDetail,
 } from "@/lib/pluginCatalog";
 import type { DiscoveredSkill, SkillDetail, SkillSource } from "@/types/skills";
 
@@ -66,7 +79,15 @@ type CustomizationsTab = "marketplace" | "installed";
 type InstalledCategory = "all" | "skills" | "plugins" | "mcp";
 type PluginDetailTab = "overview" | "accounts" | "skills" | "mcp" | "agents" | "rules" | "hooks" | "ui-plugins" | "permissions";
 
-function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
+function PluginDocCodeBlock({
+  lang,
+  code,
+  iconOnlyCopy = false,
+}: {
+  lang: string;
+  code: string;
+  iconOnlyCopy?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
     void copyText(code).then(() => {
@@ -76,16 +97,17 @@ function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
   };
   return (
     <div className="my-2.5 overflow-hidden rounded-lg border border-hairline bg-well">
-      <div className="flex items-center justify-between border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-hairline px-3.5 py-1.5 text-2xs text-muted-foreground">
         <span className="font-mono">{lang || "text"}</span>
         <button
           type="button"
-          aria-label={`Copy ${lang || "code"} snippet`}
+          title={copied ? "Copied" : "Copy"}
+          aria-label={copied ? "Copied snippet" : `Copy ${lang || "code"} snippet`}
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex items-center gap-1 rounded p-1 text-2xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {copied ? <Check className="size-3 text-add" aria-hidden /> : <Copy className="size-3" aria-hidden />}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          {copied ? <Check className="size-3.5 text-add" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+          {!iconOnlyCopy && <span>{copied ? "Copied" : "Copy"}</span>}
         </button>
       </div>
       <pre className="overflow-x-auto px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground/95">
@@ -96,10 +118,10 @@ function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 /**
- * Renders plugin README markdown while extracting fenced code blocks into lightweight
+ * Renders plugin README / SKILL.md markdown while extracting fenced code blocks into lightweight
  * copyable cards so plugin detail pages never rely on Streamdown's lazy syntax-highlighter chunk.
  */
-function PluginDocContent({ text }: { text: string }) {
+function PluginDocContent({ text, iconOnlyCopy = false }: { text: string; iconOnlyCopy?: boolean }) {
   const parts = useMemo(() => {
     const out: Array<{ kind: "md"; text: string } | { kind: "code"; lang: string; code: string }> = [];
     const fence = /```([\w-]*)\r?\n([\s\S]*?)```/g;
@@ -124,7 +146,7 @@ function PluginDocContent({ text }: { text: string }) {
     <div className="flex flex-col gap-2">
       {parts.map((part, index) =>
         part.kind === "code" ? (
-          <PluginDocCodeBlock key={`code-${index}`} lang={part.lang} code={part.code} />
+          <PluginDocCodeBlock key={`code-${index}`} lang={part.lang} code={part.code} iconOnlyCopy={iconOnlyCopy} />
         ) : (
           <Markdown key={`md-${index}`} text={part.text} webLinksOnly remoteImages={false} />
         ),
@@ -200,6 +222,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const [selectedPlugin, setSelectedPlugin] = useState<{ item: CatalogItem; tab: PluginDetailTab } | null>(null);
   const [mcpDialog, setMcpDialog] = useState<McpDialogRequest | null>(null);
   const [pendingMcpPlugin, setPendingMcpPlugin] = useState<string | null>(null);
+  const [savedMcpKeys, setSavedMcpKeys] = useState<Record<string, string>>({});
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<Record<string, McpStatus | "checking">>({});
@@ -209,6 +232,9 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const [googleOAuthConfigBusy, setGoogleOAuthConfigBusy] = useState(false);
   const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
   const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
+  const [apiKeyAccounts, setApiKeyAccounts] = useState<PluginApiKeyAccount[]>([]);
+  const [apiKeyBusyProvider, setApiKeyBusyProvider] = useState<string | null>(null);
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null);
 
   const [pluginsOpen, setPluginsOpen] = useState(true);
   const [skillsOpen, setSkillsOpen] = useState(false);
@@ -234,6 +260,13 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       void Promise.resolve(googlePluginAuth.getOAuthConfig())
         .then((config) => {
           if (live && config) setGoogleOAuthConfig(config);
+        })
+        .catch(() => {});
+    }
+    if (typeof pluginApiKeys?.list === "function") {
+      void Promise.resolve(pluginApiKeys.list())
+        .then((keys) => {
+          if (live && Array.isArray(keys)) setApiKeyAccounts(keys);
         })
         .catch(() => {});
     }
@@ -317,6 +350,30 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       .then(() => invalidateLocalCommands())
       .catch(() => {});
   }, [enabledDesignCreativeMediaKey]);
+
+  // Sync managed Science SKILL.md files locally into ~/.claude and ~/.codex whenever enabled plugins change.
+  const enabledScienceKey = useMemo(() => {
+    const disabledSet = new Set(marketplaceState.disabled);
+    const active = marketplaceState.added
+      .filter((name) => SCIENCE_PLUGIN_NAMES.has(name) && !disabledSet.has(name))
+      .sort();
+    return active.join(",");
+  }, [marketplaceState.added, marketplaceState.disabled]);
+
+  const syncedScienceKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof googlePluginAuth?.syncScienceRuntime !== "function") return;
+    if (syncedScienceKeyRef.current === null && enabledScienceKey === "") {
+      syncedScienceKeyRef.current = "";
+      return;
+    }
+    if (syncedScienceKeyRef.current === enabledScienceKey) return;
+    syncedScienceKeyRef.current = enabledScienceKey;
+    const enabledList = enabledScienceKey ? enabledScienceKey.split(",") : [];
+    void Promise.resolve(googlePluginAuth.syncScienceRuntime(enabledList))
+      .then(() => invalidateLocalCommands())
+      .catch(() => {});
+  }, [enabledScienceKey]);
 
   useEffect(() => {
     let live = true;
@@ -443,14 +500,36 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   );
   const mcpServers = mcpListing?.servers ?? [];
 
-  const findMatchingMcpServerIn = (item: CatalogItem, servers: readonly McpServerRow[]): McpServerRow | undefined => {
-    if (item.mcp) {
-      const norm = (target: string) => target.trim().replace(/\/+$/, "").toLowerCase();
-      const byTarget = servers.find((row) => norm(row.target) === norm(item.mcp!.target));
+  const findMatchingMcpServerIn = (
+    item: CatalogItem,
+    servers: readonly McpServerRow[],
+    keyMap: Readonly<Record<string, string>> = savedMcpKeys,
+  ): McpServerRow | undefined => {
+    const rememberedKey = keyMap[item.name];
+    if (rememberedKey) {
+      const byKey = servers.find((row) => row.key === rememberedKey);
+      if (byKey) return byKey;
+    }
+
+    const normTarget = (target: string) => target.trim().replace(/\/+$/, "").toLowerCase();
+    const detail = resolvePluginDetail(item);
+    const candidateTargets = new Set<string>();
+    if (item.mcp?.target) candidateTargets.add(normTarget(item.mcp.target));
+    for (const spec of detail.mcpServers) {
+      if (spec.url) candidateTargets.add(normTarget(spec.url));
+    }
+    if (candidateTargets.size > 0) {
+      const byTarget = servers.find((row) => candidateTargets.has(normTarget(row.target)));
       if (byTarget) return byTarget;
     }
-    const key = item.name.toLocaleLowerCase();
-    return servers.find((server) => server.name.toLocaleLowerCase() === key);
+
+    const candidateNames = new Set<string>([item.name.toLocaleLowerCase()]);
+    if (item.slug) candidateNames.add(item.slug.toLocaleLowerCase());
+    if (item.mcp?.name) candidateNames.add(item.mcp.name.toLocaleLowerCase());
+    for (const spec of detail.mcpServers) {
+      if (spec.name) candidateNames.add(spec.name.toLocaleLowerCase());
+    }
+    return servers.find((server) => candidateNames.has(server.name.toLocaleLowerCase()));
   };
 
   const findMatchingMcpServer = (item: CatalogItem): McpServerRow | undefined =>
@@ -502,8 +581,8 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     }
   };
 
-  const installMcpPreset = async (item: CatalogItem, preset: RecommendedServer) => {
-    if (mcpBusy || typeof mcp?.save !== "function") return;
+  const installMcpPreset = async (item: CatalogItem, preset: RecommendedServer): Promise<boolean> => {
+    if (mcpBusy || typeof mcp?.save !== "function") return false;
     setMcpBusy(true);
     setMcpError(null);
     try {
@@ -519,15 +598,25 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       });
       if (next) setMcpListing(next);
       const saved = next ? findMatchingMcpServerIn(item, next.servers) : undefined;
-      if (saved && preset.auth === "oauth" && typeof mcp?.signIn === "function") {
+      if (!saved) {
+        setMcpError(`Could not install MCP server "${preset.name}". Use Configure MCP… to set it up manually.`);
+        setSelectedPlugin({ item, tab: "accounts" });
+        return false;
+      }
+      setSavedMcpKeys((prev) => ({ ...prev, [item.name]: saved.key }));
+      addMarketplacePlugin(item.name);
+      if (preset.auth === "oauth" && typeof mcp?.signIn === "function") {
         const signed = await mcp.signIn(saved.key);
         if (signed) setMcpListing(signed);
         checkMcpServer(saved.key);
-      } else if (saved && checkedOnOpen(saved)) {
+      } else if (checkedOnOpen(saved)) {
         checkMcpServer(saved.key);
       }
+      return true;
     } catch (reason) {
       setMcpError(friendlyMcpError(reason));
+      setSelectedPlugin({ item, tab: "accounts" });
+      return false;
     } finally {
       setMcpBusy(false);
     }
@@ -535,10 +624,11 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
   const isCatalogAdded = (item: CatalogItem): boolean => {
     if (marketplaceState.added.includes(item.name)) return true;
+    if (findMatchingMcpServer(item)) return true;
     if (item.mcp && recommendedAdded(item.mcp, mcpServers)) return true;
     const key = item.name.toLocaleLowerCase();
     const slug = (item.slug ?? item.name).toLocaleLowerCase();
-    return installedSkillNames.has(key) || installedSkillNames.has(slug) || mcpServers.some((server) => server.name.toLocaleLowerCase() === key);
+    return installedSkillNames.has(key) || installedSkillNames.has(slug);
   };
 
   const isCatalogDisabled = (item: CatalogItem): boolean => {
@@ -583,7 +673,6 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
         setMcpDialog({ kind: "add", recommended: item.mcp });
         return;
       }
-      addMarketplacePlugin(item.name);
       if (item.mcp.auth === "oauth") {
         setSelectedPlugin({ item, tab: "accounts" });
       }
@@ -649,6 +738,36 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     }
   };
 
+  const handleSaveApiKey = async (providerId: string, rawKey: string): Promise<boolean> => {
+    if (apiKeyBusyProvider || typeof pluginApiKeys?.save !== "function") return false;
+    setApiKeyBusyProvider(providerId);
+    setApiKeyError(null);
+    try {
+      const next = await pluginApiKeys.save(providerId, rawKey);
+      if (Array.isArray(next)) setApiKeyAccounts(next);
+      return true;
+    } catch (reason) {
+      setApiKeyError(errorMessage(reason));
+      return false;
+    } finally {
+      setApiKeyBusyProvider(null);
+    }
+  };
+
+  const handleRemoveApiKey = async (providerId: string) => {
+    if (apiKeyBusyProvider || typeof pluginApiKeys?.remove !== "function") return;
+    setApiKeyBusyProvider(providerId);
+    setApiKeyError(null);
+    try {
+      const next = await pluginApiKeys.remove(providerId);
+      if (Array.isArray(next)) setApiKeyAccounts(next);
+    } catch (reason) {
+      setApiKeyError(errorMessage(reason));
+    } finally {
+      setApiKeyBusyProvider(null);
+    }
+  };
+
   const handleToggleDisablePlugin = (item: CatalogItem) => {
     const nextDisabled = !isCatalogDisabled(item);
     setMarketplacePluginDisabled(item.name, nextDisabled);
@@ -662,6 +781,12 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
   const handleRemovePlugin = (item: CatalogItem) => {
     removeMarketplacePlugin(item.name);
+    setSavedMcpKeys((prev) => {
+      if (!(item.name in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.name];
+      return next;
+    });
     const mcpRow = findMatchingMcpServer(item);
     if (mcpRow && typeof mcp?.remove === "function") {
       void Promise.resolve(mcp.remove(mcpRow.key))
@@ -762,6 +887,9 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           oauthConfigBusy={googleOAuthConfigBusy}
           signingIn={googleAuthBusy}
           authError={googleAuthError}
+          apiKeyAccounts={apiKeyAccounts}
+          apiKeyBusyProvider={apiKeyBusyProvider}
+          apiKeyError={apiKeyError}
           mcpRow={matchedMcpRow}
           mcpStatus={matchedMcpStatus}
           mcpBusy={mcpBusy}
@@ -781,6 +909,8 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           onSignOutAccount={(email) => void handleSignOutGoogleAccount(email)}
           onSaveOAuthConfig={handleSaveGoogleOAuthConfig}
           onClearOAuthConfig={() => void handleClearGoogleOAuthConfig()}
+          onSaveApiKey={handleSaveApiKey}
+          onRemoveApiKey={(providerId) => void handleRemoveApiKey(providerId)}
           onMcpSignIn={() => matchedMcpRow && void startMcpSignIn(matchedMcpRow)}
           onMcpSignOut={() => matchedMcpRow && void startMcpSignOut(matchedMcpRow)}
           onMcpCheck={() => matchedMcpRow && checkMcpServer(matchedMcpRow.key)}
@@ -808,7 +938,11 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
             onSaved={(next, savedKey) => {
               setMcpListing(next);
               setMcpDialog(null);
+              setMcpError(null);
               if (pendingMcpPlugin) {
+                if (savedKey) {
+                  setSavedMcpKeys((prev) => ({ ...prev, [pendingMcpPlugin]: savedKey }));
+                }
                 addMarketplacePlugin(pendingMcpPlugin);
                 setPendingMcpPlugin(null);
               }
@@ -1270,7 +1404,11 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           onSaved={(next, savedKey) => {
             setMcpListing(next);
             setMcpDialog(null);
+            setMcpError(null);
             if (pendingMcpPlugin) {
+              if (savedKey) {
+                setSavedMcpKeys((prev) => ({ ...prev, [pendingMcpPlugin]: savedKey }));
+              }
               addMarketplacePlugin(pendingMcpPlugin);
               setPendingMcpPlugin(null);
             }
@@ -1505,7 +1643,7 @@ function PluginCard({
         className="flex min-w-0 flex-1 items-center gap-3.5 rounded-lg py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <span className={cn("flex size-10 shrink-0 items-center justify-center", disabled && "opacity-50")}>
-          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-8" />
+          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-9" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -1588,7 +1726,8 @@ function CatalogSection({
           onClick={onToggle}
           className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
-          {expanded ? "See less" : `See ${hidden} more`}
+          <span aria-hidden className="text-sm leading-none">{expanded ? "−" : "+"}</span>
+          <span>{expanded ? "See less" : `See ${hidden} more`}</span>
         </button>
       )}
     </section>
@@ -2150,6 +2289,159 @@ function PluginMcpCard({
   );
 }
 
+/** Bordered API-key provider card (e.g. ncbi, openalex, openfda) shown in the Accounts tab. */
+function PluginApiKeyCard({
+  spec,
+  saved,
+  busy,
+  onSave,
+  onRemove,
+}: {
+  spec: PluginApiKeySpec;
+  saved: PluginApiKeyAccount | undefined;
+  busy: boolean;
+  onSave: (providerId: string, apiKey: string) => Promise<boolean>;
+  onRemove: (providerId: string) => void;
+}) {
+  const [draftKey, setDraftKey] = useState("");
+  const connected = !!saved;
+
+  const submit = async () => {
+    const trimmed = draftKey.trim();
+    if (!trimmed || busy) return;
+    const ok = await onSave(spec.providerId, trimmed);
+    if (ok) setDraftKey("");
+  };
+
+  return (
+    <div
+      data-testid={`plugin-apikey-card-${spec.providerId}`}
+      className="flex flex-col gap-4 rounded-xl border border-hairline bg-veil-card/40 p-4 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-semibold text-foreground">{spec.label}</span>
+          <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+            API KEY
+          </span>
+          {connected && (
+            <span className="rounded bg-add/15 px-1.5 py-0.5 font-mono text-3xs font-medium uppercase tracking-wide text-add">
+              CONNECTED
+            </span>
+          )}
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">{spec.summary}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{spec.instructions}</p>
+        <button
+          type="button"
+          onClick={() => openExternalLink(spec.getKeyUrl)}
+          className="inline-flex w-fit items-center gap-1 text-xs font-medium text-accent outline-none hover:underline focus-visible:underline"
+        >
+          <span>Get API key</span>
+          <ExternalLink aria-hidden className="size-3" />
+        </button>
+        <p className="text-xs text-faint">Domains: {spec.domains.join(", ")}</p>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2">
+        {connected ? (
+          <>
+            <span className="rounded-full border border-hairline bg-veil-raised/60 px-3 py-1 font-mono text-xs text-muted-foreground">
+              {saved.maskedKey}
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRemove(spec.providerId)}
+              className="inline-flex h-8 items-center rounded-full border border-hairline bg-transparent px-3.5 text-xs font-medium text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+            >
+              Sign out
+            </button>
+          </>
+        ) : (
+          <>
+            <input
+              type="password"
+              value={draftKey}
+              onChange={(event) => setDraftKey(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void submit();
+                }
+              }}
+              placeholder="Paste key"
+              aria-label={`Paste ${spec.label} API key`}
+              disabled={busy}
+              className="h-8 w-40 rounded-full border border-hairline bg-background/60 px-3 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/30 disabled:opacity-50"
+            />
+            <Button
+              size="sm"
+              disabled={busy || !draftKey.trim()}
+              onClick={() => void submit()}
+              className="h-8 rounded-full px-3.5 text-xs font-medium"
+            >
+              {busy ? "Saving…" : "Sign in"}
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Modal showing full SKILL.md command documentation when clicking any command row. */
+function PluginCommandModal({
+  item,
+  detail,
+  cmd,
+  onClose,
+}: {
+  item: CatalogItem;
+  detail: ResolvedPluginDetail;
+  cmd: PluginCommand;
+  onClose: () => void;
+}) {
+  const doc = useMemo(() => resolveCommandModalDoc(item, detail, cmd), [item, detail, cmd]);
+  const description = doc.description ?? cmd.description;
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        showClose={false}
+        layout="pinned"
+        width="max-w-[44rem]"
+        overlayClassName="bg-black/65 backdrop-blur-[2px]"
+        data-testid="plugin-command-modal"
+        className="flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-hairline bg-popover p-0 shadow-2xl"
+      >
+        <header className="shrink-0 border-b border-hairline px-6 pt-5 pb-4">
+          <div className="flex items-start justify-between gap-4">
+            <DialogTitle className="font-mono text-base font-semibold text-foreground">
+              {cmd.command}
+            </DialogTitle>
+            <button
+              type="button"
+              aria-label="Close command details"
+              onClick={onClose}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-hairline bg-transparent text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <X aria-hidden className="size-4" />
+            </button>
+          </div>
+          <DialogDescription className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </DialogDescription>
+        </header>
+
+        <div className="plugin-command-doc min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+          <PluginDocContent text={doc.markdown} iconOnlyCopy />
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** In-page plugin detail screen with breadcrumb, prompts, Overview/Accounts/Skills/Permissions tabs, context usage, and three-dot Disable/Remove menu. */
 function PluginDetailPage({
   item,
@@ -2161,6 +2453,9 @@ function PluginDetailPage({
   oauthConfigBusy,
   signingIn,
   authError,
+  apiKeyAccounts,
+  apiKeyBusyProvider,
+  apiKeyError,
   mcpRow,
   mcpStatus,
   mcpBusy,
@@ -2174,6 +2469,8 @@ function PluginDetailPage({
   onSignOutAccount,
   onSaveOAuthConfig,
   onClearOAuthConfig,
+  onSaveApiKey,
+  onRemoveApiKey,
   onMcpSignIn,
   onMcpSignOut,
   onMcpCheck,
@@ -2190,6 +2487,9 @@ function PluginDetailPage({
   oauthConfigBusy: boolean;
   signingIn: boolean;
   authError: string | null;
+  apiKeyAccounts: readonly PluginApiKeyAccount[];
+  apiKeyBusyProvider: string | null;
+  apiKeyError: string | null;
   mcpRow: McpServerRow | null;
   mcpStatus?: McpStatus | "checking";
   mcpBusy: boolean;
@@ -2203,6 +2503,8 @@ function PluginDetailPage({
   onSignOutAccount: (email: string) => void;
   onSaveOAuthConfig: (clientId: string, clientSecret: string | null) => Promise<boolean>;
   onClearOAuthConfig: () => void;
+  onSaveApiKey: (providerId: string, apiKey: string) => Promise<boolean>;
+  onRemoveApiKey: (providerId: string) => void;
   onMcpSignIn: () => void;
   onMcpSignOut: () => void;
   onMcpCheck: () => void;
@@ -2215,28 +2517,52 @@ function PluginDetailPage({
   const [agentsOpen, setAgentsOpen] = useState(true);
   const [rulesOpen, setRulesOpen] = useState(true);
   const [hooksOpen, setHooksOpen] = useState(true);
+  const [uiPluginsOpen, setUiPluginsOpen] = useState(true);
   const [mcpServersOpen, setMcpServersOpen] = useState(true);
   const [skillsBreakdownOpen, setSkillsBreakdownOpen] = useState(false);
   const [rulesBreakdownOpen, setRulesBreakdownOpen] = useState(false);
   const [mcpBreakdownOpen, setMcpBreakdownOpen] = useState(false);
   const [expandedMcpServers, setExpandedMcpServers] = useState<Record<string, boolean>>({});
-  const [expandedSkillCmd, setExpandedSkillCmd] = useState<string | null>(null);
+  const [activeCommandModal, setActiveCommandModal] = useState<PluginCommand | null>(null);
   const [expandedRuleName, setExpandedRuleName] = useState<string | null>(null);
 
   const detail = useMemo(() => resolvePluginDetail(item), [item]);
+  const openCommandByName = (rawName: string, fallbackDescription: string) => {
+    const normalized = rawName.trim().replace(/^\//, "").toLowerCase();
+    const matched = detail.commands.find(
+      (entry) => entry.command.replace(/^\//, "").toLowerCase() === normalized,
+    );
+    if (matched) {
+      setActiveCommandModal(matched);
+      return;
+    }
+    setActiveCommandModal({
+      command: rawName.trim().startsWith("/") ? rawName.trim() : `/${rawName.trim()}`,
+      description: fallbackDescription,
+      tokens: 180,
+    });
+  };
   const hasMcpTab = detail.mcpServers.length > 0 || !!mcpRow;
   const hasRemoteMcp = detail.mcpServers.some(
     (server) => server.url.startsWith("http://") || server.url.startsWith("https://"),
   );
-  const hasAccountsTab = !!detail.auth || item.name === "gemini-api" || (added && hasRemoteMcp) || !!item.mcp || !!mcpRow;
+  const hasAccountsTab =
+    !!detail.auth ||
+    item.name === "gemini-api" ||
+    (added && (hasRemoteMcp || detail.apiKeys.length > 0)) ||
+    !!mcpRow ||
+    (!!mcpError && (hasRemoteMcp || !!item.mcp)) ||
+    initialTab === "accounts";
   const hasSkillsTab = detail.commands.length > 0;
   const hasAgentsTab = detail.agents.length > 0;
   const hasRulesTab = detail.rules.length > 0;
   const hasHooksTab = detail.hooks.length > 0;
   const hasUiPluginsTab = detail.uiPlugins.length > 0;
-  const hasPermissionsTab = !!detail.auth || item.name === "gemini-api" || (added && hasMcpTab);
+  const hasPermissionsTab =
+    !!detail.auth || item.name === "gemini-api" || (added && (hasMcpTab || detail.apiKeys.length > 0));
   const showDeveloper =
-    (BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(item.name) || DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(item.name)) &&
+    !GOOGLE_WORKSPACE_PLUGIN_NAMES.has(item.name) &&
+    !SCIENCE_PLUGIN_NAMES.has(item.name) &&
     !!detail.developer;
   const skillPctNum = (detail.skillTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const rulePctNum = (detail.ruleTokens / CONTEXT_TOKEN_BUDGET) * 100;
@@ -2258,8 +2584,8 @@ function PluginDetailPage({
         ...(hasAgentsTab ? ([["agents", "Agents"]] as const) : []),
         ...(hasRulesTab ? ([["rules", "Rules"]] as const) : []),
         ...(hasHooksTab ? ([["hooks", "Hooks"]] as const) : []),
-        ...(hasUiPluginsTab ? ([["ui-plugins", "UI Plugins"]] as const) : []),
         ...(hasPermissionsTab ? ([["permissions", "Permissions"]] as const) : []),
+        ...(hasUiPluginsTab ? ([["ui-plugins", "UI Plugins"]] as const) : []),
       ] as const),
     [hasAccountsTab, hasSkillsTab, hasMcpTab, hasAgentsTab, hasRulesTab, hasHooksTab, hasUiPluginsTab, hasPermissionsTab],
   );
@@ -2348,7 +2674,7 @@ function PluginDetailPage({
               className={cn(
                 "rounded-full px-3.5 py-1.5 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 subTab === tab
-                  ? "bg-selected/70 text-foreground shadow-[inset_0_0_0_1px_var(--ring)]"
+                  ? "bg-veil-raised text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -2378,21 +2704,21 @@ function PluginDetailPage({
                         <h3 className="text-base font-semibold text-foreground">{sec.heading}</h3>
                         {sec.variant === "warning" ? (
                           <div className="mt-2.5 rounded-lg border border-warning/35 bg-warning/10 px-4 py-3 text-sm leading-relaxed text-foreground/95">
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : sec.variant === "tip" ? (
                           <div className="mt-2.5 border-l-2 border-add pl-4 py-1 text-sm leading-relaxed text-foreground/90">
                             <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-add">TIP</p>
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : sec.variant === "note" ? (
                           <div className="mt-2.5 border-l-2 border-accent pl-4 py-1 text-sm leading-relaxed text-foreground/90">
                             <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-accent">NOTE</p>
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         ) : (
                           <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
-                            <PluginDocContent text={sec.body} />
+                            <PluginDocContent text={sec.body} iconOnlyCopy />
                           </div>
                         )}
                       </section>
@@ -2413,11 +2739,22 @@ function PluginDetailPage({
                         </thead>
                         <tbody className="divide-y divide-hairline">
                           {detail.overviewDoc.commandRefTable.map((row) => (
-                            <tr key={row.command}>
+                            <tr
+                              key={row.command}
+                              onClick={() => openCommandByName(row.command, row.description)}
+                              className="cursor-pointer transition-colors hover:bg-surface-hover/60"
+                            >
                               <td className="px-4 py-3 align-middle">
-                                <code className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent">
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openCommandByName(row.command, row.description);
+                                  }}
+                                  className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+                                >
                                   {row.command}
-                                </code>
+                                </button>
                               </td>
                               <td className="px-4 py-3 align-top text-sm leading-relaxed text-foreground/90">
                                 <Markdown text={row.description} webLinksOnly remoteImages={false} />
@@ -2447,11 +2784,22 @@ function PluginDetailPage({
                             </thead>
                             <tbody className="divide-y divide-hairline">
                               {detail.overviewDoc.skillsTable.map((row) => (
-                                <tr key={row.skill}>
+                                <tr
+                                  key={row.skill}
+                                  onClick={() => openCommandByName(row.skill, row.description)}
+                                  className="cursor-pointer transition-colors hover:bg-surface-hover/60"
+                                >
                                   <td className="px-4 py-3.5 align-middle">
-                                    <code className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent">
+                                    <button
+                                      type="button"
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        openCommandByName(row.skill, row.description);
+                                      }}
+                                      className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+                                    >
                                       {row.skill}
-                                    </code>
+                                    </button>
                                   </td>
                                   <td className="px-4 py-3.5 align-top text-sm leading-relaxed text-foreground/90">
                                     <Markdown text={row.description} webLinksOnly remoteImages={false} />
@@ -2547,12 +2895,17 @@ function PluginDetailPage({
                 </button>
 
                 {commandsOpen && (
-                  <div className="mt-3 flex flex-col gap-3">
+                  <div className="mt-3 flex flex-col gap-1">
                     {detail.commands.map((cmd) => (
-                      <div key={cmd.command} className="flex items-baseline gap-3 text-sm">
+                      <button
+                        key={cmd.command}
+                        type="button"
+                        onClick={() => setActiveCommandModal(cmd)}
+                        className="-mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                      >
                         <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
                         <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.description}</span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -2694,6 +3047,39 @@ function PluginDetailPage({
               </section>
             )}
 
+            {/* Collapsible UI plugins section */}
+            {detail.uiPlugins.length > 0 && (
+              <section className="mt-7" aria-label="UI plugins">
+                <button
+                  type="button"
+                  aria-expanded={uiPluginsOpen}
+                  onClick={() => setUiPluginsOpen((open) => !open)}
+                  className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="text-base font-semibold text-foreground">UI plugins</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    {detail.uiPlugins.length}
+                  </span>
+                  {uiPluginsOpen ? (
+                    <ChevronDown aria-hidden className="size-4 text-faint" />
+                  ) : (
+                    <ChevronRight aria-hidden className="size-4 text-faint" />
+                  )}
+                </button>
+
+                {uiPluginsOpen && (
+                  <div className="mt-3 flex flex-col gap-3">
+                    {detail.uiPlugins.map((panel) => (
+                      <div key={panel.name} className="flex items-baseline gap-3 text-sm">
+                        <span className="shrink-0 font-semibold text-foreground">{panel.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{panel.description}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Multi-segment Context usage bar (shown when plugin is added or on Gemini API reference) */}
             {(added || item.name === "gemini-api") && (
             <section className="mt-8" aria-label="Context usage">
@@ -2750,12 +3136,17 @@ function PluginDetailPage({
                     </button>
                   </div>
                   {skillsBreakdownOpen && (
-                    <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-xs">
+                    <div className="mt-2 flex flex-col gap-1 rounded-xl border border-hairline bg-veil-card/40 px-2.5 py-2 text-xs">
                       {detail.commands.map((cmd) => (
-                        <div key={cmd.command} className="flex items-center justify-between gap-2">
+                        <button
+                          key={cmd.command}
+                          type="button"
+                          onClick={() => setActiveCommandModal(cmd)}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                        >
                           <span className="font-mono text-foreground">{cmd.command}</span>
                           <span className="tabular-nums text-muted-foreground">{cmd.tokens.toLocaleString()} tokens</span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -2867,6 +3258,37 @@ function PluginDetailPage({
                 onSaveOAuthConfig={onSaveOAuthConfig}
                 onClearOAuthConfig={onClearOAuthConfig}
               />
+            ) : detail.apiKeys.length > 0 ? (
+              <div className="flex flex-col gap-3" data-testid="plugin-apikey-accounts">
+                {detail.apiKeys.map((spec) => (
+                  <PluginApiKeyCard
+                    key={spec.providerId}
+                    spec={spec}
+                    saved={apiKeyAccounts.find((entry) => entry.providerId === spec.providerId)}
+                    busy={apiKeyBusyProvider === spec.providerId}
+                    onSave={onSaveApiKey}
+                    onRemove={onRemoveApiKey}
+                  />
+                ))}
+                {apiKeyError && (
+                  <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    {apiKeyError}
+                  </p>
+                )}
+              </div>
+            ) : item.mcp || mcpRow ? (
+              <PluginMcpCard
+                item={item}
+                mcpRow={mcpRow}
+                mcpStatus={mcpStatus}
+                busy={mcpBusy}
+                error={mcpError}
+                onAdd={onAdd}
+                onSignIn={onMcpSignIn}
+                onSignOut={onMcpSignOut}
+                onCheck={onMcpCheck}
+                onConfigureMcp={onConfigureMcp}
+              />
             ) : hasNoSignInMcp ? (
               <div className="flex flex-col gap-2.5">
                 {detail.mcpServers.map((server) => (
@@ -2894,19 +3316,6 @@ function PluginDetailPage({
                   </div>
                 ))}
               </div>
-            ) : item.mcp || mcpRow ? (
-              <PluginMcpCard
-                item={item}
-                mcpRow={mcpRow}
-                mcpStatus={mcpStatus}
-                busy={mcpBusy}
-                error={mcpError}
-                onAdd={onAdd}
-                onSignIn={onMcpSignIn}
-                onSignOut={onMcpSignOut}
-                onCheck={onMcpCheck}
-                onConfigureMcp={onConfigureMcp}
-              />
             ) : detail.mcpServers.length > 0 ? (
               <div className="flex flex-col gap-2.5">
                 {detail.mcpServers.map((server) => (
@@ -3033,31 +3442,18 @@ function PluginDetailPage({
         )}
 
         {subTab === "skills" && (
-          <div className="mt-6 flex flex-col gap-2.5" data-testid="plugin-skills-tab">
-            {detail.commands.map((cmd) => {
-              const expanded = expandedSkillCmd === cmd.command;
-              return (
-                <button
-                  key={cmd.command}
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedSkillCmd((cur) => (cur === cmd.command ? null : cmd.command))}
-                  className="flex flex-col rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                >
-                  <span className="flex w-full items-baseline gap-3 text-sm">
-                    <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
-                    <span className={cn("min-w-0 flex-1 text-muted-foreground", !expanded && "truncate")}>
-                      {cmd.description}
-                    </span>
-                  </span>
-                  {expanded && (
-                    <span className="mt-1 text-xs tabular-nums text-faint">
-                      Context budget: {cmd.tokens.toLocaleString()} tokens
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="mt-6 flex flex-col gap-1.5" data-testid="plugin-skills-tab">
+            {detail.commands.map((cmd) => (
+              <button
+                key={cmd.command}
+                type="button"
+                onClick={() => setActiveCommandModal(cmd)}
+                className="-mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-baseline gap-3 rounded-lg px-2 py-2 text-left text-sm outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              >
+                <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.description}</span>
+              </button>
+            ))}
             {!detail.overviewDoc && (
               <div className="mt-3 flex items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -3088,7 +3484,10 @@ function PluginDetailPage({
                   ? "bg-warning"
                   : "bg-add";
               const toolCount = server.tools.length;
-              const showLiveTools = (added || !!mcpRow || item.name === "gemini-api") && toolCount > 0;
+              const isConfiguredMcpEnabled = !!mcpRow && !mcpRow.off && !disabled;
+              const showLiveTools = item.mcp
+                ? isConfiguredMcpEnabled && toolCount > 0
+                : (added || isConfiguredMcpEnabled || item.name === "gemini-api") && toolCount > 0;
               return (
                 <div key={server.name} className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2.5 text-sm">
@@ -3118,9 +3517,16 @@ function PluginDetailPage({
                         </button>
                       </>
                     ) : (
-                      <span className="min-w-0 truncate text-muted-foreground">{server.url}</span>
+                      <>
+                        <span className="min-w-0 truncate text-muted-foreground">{server.url}</span>
+                        {item.mcp && !mcpRow && (
+                          <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium uppercase tracking-wide text-faint">
+                            NOT CONFIGURED
+                          </span>
+                        )}
+                      </>
                     )}
-                    {mcpRow && (
+                    {mcpRow ? (
                       <div className="ml-auto flex items-center gap-1.5">
                         {!mcpRow.off && (
                           <button
@@ -3140,7 +3546,17 @@ function PluginDetailPage({
                           Edit MCP…
                         </button>
                       </div>
-                    )}
+                    ) : item.mcp ? (
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onConfigureMcp}
+                          className="inline-flex h-6 items-center rounded-full border border-hairline px-2.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                        >
+                          Configure MCP…
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
 
                   {isOpen && toolCount > 0 && (
@@ -3235,6 +3651,15 @@ function PluginDetailPage({
           )}
         </footer>
       </div>
+
+      {activeCommandModal && (
+        <PluginCommandModal
+          item={item}
+          detail={detail}
+          cmd={activeCommandModal}
+          onClose={() => setActiveCommandModal(null)}
+        />
+      )}
     </div>
   );
 }

@@ -40,6 +40,10 @@ let state: AccountState = { status: signedOut, ready: false, busy: false };
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 let refreshTimer: number | null = null;
+let refreshTimerTransient = false;
+let transientRefreshRetries = 0;
+const TRANSIENT_RETRY_BASE_MS = 5_000;
+const TRANSIENT_RETRY_MAX_MS = 60_000;
 
 function set(patch: Partial<AccountState>) {
   state = { ...state, ...patch };
@@ -332,15 +336,44 @@ export function cloudChange(before: AccountStatus, after: AccountStatus): { kind
 
 function scheduleRefresh(status: AccountStatus) {
   if (typeof window === "undefined") return;
-  if (refreshTimer != null) window.clearTimeout(refreshTimer);
-  refreshTimer = null;
-  if (privacyEnabled() || status.state !== "signed-in" || status.expiresAt == null) return;
+  if (privacyEnabled() || status.state !== "signed-in" || status.expiresAt == null) {
+    if (refreshTimer != null) window.clearTimeout(refreshTimer);
+    refreshTimer = null;
+    refreshTimerTransient = false;
+    transientRefreshRetries = 0;
+    return;
+  }
 
   const untilRefresh = status.expiresAt - Date.now() - 60_000;
-  // An offline expired session remains visible and retries gently rather than
-  // turning a transient network failure into a local sign-out.
-  const delay = Math.min(Math.max(untilRefresh, 60_000), 2_147_000_000);
-  refreshTimer = window.setTimeout(() => void refreshAccount(), delay);
+  if (untilRefresh > 0) {
+    if (refreshTimer != null) window.clearTimeout(refreshTimer);
+    refreshTimer = null;
+    refreshTimerTransient = false;
+    transientRefreshRetries = 0;
+    const delay = Math.min(untilRefresh, 2_147_000_000);
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = null;
+      refreshTimerTransient = false;
+      void refreshAccount();
+    }, delay);
+    return;
+  }
+
+  // Keep an already-scheduled transient retry timer instead of resetting it on
+  // unrelated status updates (such as a role-refresh poll).
+  if (refreshTimer != null && refreshTimerTransient) return;
+  if (refreshTimer != null) window.clearTimeout(refreshTimer);
+  // Retry promptly with bounded exponential backoff (5s -> 10s -> 20s -> 40s -> 60s)
+  // so transient server-restart drops recover well inside the server replay window,
+  // without turning a transient failure into a local sign-out.
+  const delay = Math.min(TRANSIENT_RETRY_BASE_MS * 2 ** transientRefreshRetries, TRANSIENT_RETRY_MAX_MS);
+  refreshTimerTransient = true;
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = null;
+    refreshTimerTransient = false;
+    transientRefreshRetries = Math.min(transientRefreshRetries + 1, 4);
+    void refreshAccount();
+  }, delay);
 }
 
 /** For stores outside React (the cloud catalog). */

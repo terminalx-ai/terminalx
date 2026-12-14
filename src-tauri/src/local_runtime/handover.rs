@@ -325,6 +325,25 @@ pub fn formats() -> Value {
     json!({ "version": env!("CARGO_PKG_VERSION"), "formats": FORMATS })
 }
 
+// Older senders do not check structured chats under the tab locks. Decline
+// their probe while a published turn is active so the desktop reattaches
+// to the old runtime. New senders check live state again just before exec.
+const CHECKS_WORK: &str = "--checks-structured-work";
+
+pub(crate) fn probe_formats(args: &[String]) -> Value {
+    if args.get(1).map(String::as_str) == Some(CHECKS_WORK) { return formats(); }
+    // Installed as <home>/runtime/<digest>/terminalx-serve.
+    let installed = std::env::current_exe().ok().and_then(|binary| {
+        let dir = binary.ancestors().nth(2)?;
+        if !dir.ends_with("runtime") { return None; }
+        dir.parent().map(Path::to_owned)
+    });
+    if installed.is_some_and(|home| crate::store::index::active_structured_turn(&home).unwrap_or(true)) {
+        return json!({ "version": env!("CARGO_PKG_VERSION"), "formats": [] });
+    }
+    formats()
+}
+
 // --------------------------------------------------------------- the old side
 
 /// What a runtime hands over, once it is serving.
@@ -833,7 +852,7 @@ fn opened(path: &Path, digest: &str) -> Result<(std::fs::File, (u64, u64))> {
 /// Ask `binary` which records it reads, as `handover-formats` says.
 fn ask(binary: &Path) -> Result<Value> {
     use std::io::Read;
-    let mut child = std::process::Command::new(binary).arg(FORMATS_COMMAND)
+    let mut child = std::process::Command::new(binary).arg(FORMATS_COMMAND).arg(CHECKS_WORK)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .spawn().with_context(|| format!("run {}", binary.display()))?;
     let deadline = std::time::Instant::now() + ASK_WITHIN;

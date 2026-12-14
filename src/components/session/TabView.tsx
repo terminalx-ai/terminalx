@@ -8,7 +8,7 @@ import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
-import { localAiEditor } from "@/lib/aiEdit";
+import { draftAiEditor, localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -44,9 +44,14 @@ import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
 import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
-import { getFavourites, type Favourite } from "@/lib/favouriteModels";
-import { buildUnifiedModelChoices, providerDisplayName } from "@/lib/unifiedModels";
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
+import {
+  buildUnifiedModelChoices,
+  getModelLoadoutSlot,
+  providerDisplayName,
+  type LoadoutSlotIndex,
+} from "@/lib/modelLoadouts";
+import { CrossAgentSwitchDialog } from "./CrossAgentSwitchDialog";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
@@ -82,7 +87,7 @@ import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
-import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, prettyModelId, useModels } from "@/lib/models";
+import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { usePickerModels, useRuntimeModels } from "@/lib/cloudModels";
@@ -482,6 +487,9 @@ export function TabView({
   const canReset = !!turnActions?.reset && !readOnly && backend.caps.write && !byHand && !tab.history?.length && !tab.conversation
     && !(local && session.worktreeRemoved);
   const live = !readOnly && (tab.status === "in_progress" || tab.status === "waiting");
+  // Actively running a turn: the composer's working placeholder, TurnTrackPill (Steer/Queue/Interrupt),
+  // and Stop button belong only to an in-progress turn, never to a stopped/waiting/Needs-attention tab.
+  const working = !readOnly && tab.status === "in_progress" && !recovery;
   // Fork from a turn (PRO-379): native fork stays gated to Claude and Codex PTY sessions.
   const canFork = canReset && !tab.transport && (tab.harness === "claude" || tab.harness === "codex");
   const turnSettings = useMemo(() => ({ effort: tab.effort, permissionMode: tab.permissionMode }), [tab.effort, tab.permissionMode]);
@@ -653,10 +661,13 @@ export function TabView({
       setBusyRefused(null);
       setStopped(false);
 
+      // Local structured Codex accepts image input on turn/steer. The
+      // remote steer RPC still accepts only text.
+      const canSteerImages = local && tab.transport === "structuredStdio" && tab.harness === "codex" && backend.caps.images;
       if (
         track === "steer"
         && backend.caps.steer
-        && !images.length
+        && (!images.length || canSteerImages)
         && !files?.length
         && !/^\s*[/!]/.test(text)
         && goalCommand(text) === null
@@ -695,7 +706,7 @@ export function TabView({
 
       await send(text, images, track === "interrupt", files);
     },
-    [backend, tab.id, send, setError],
+    [backend, local, tab.id, tab.harness, tab.transport, send, setError],
   );
 
   const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
@@ -1068,23 +1079,57 @@ export function TabView({
   // since a disabled picker's own reason is only a tooltip.
   const handLock = useMemo(() => byHandLock(tab, agentLabel), [tab, agentLabel]);
 
-  // One rule for a favourite, a shortcut, or another provider's model from the picker (P6, P7):
-  // the tab's own agent switches live; another agent replaces a tab with no conversation yet,
-  // and otherwise asks whether to continue this chat there or open a new empty tab.
-  // Nothing is refused without saying why (G22).
-  const [agentChoice, setAgentChoice] = useState<Favourite | null>(null);
-  const hasHistory = transcript.turns.length > 0 || live;
-  const favouriteLabel = useCallback((fav: Favourite) => {
-    const provider = fav.provider.trim().toLowerCase();
-    const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
-    const info = catalog.find((m) => m.harness?.trim().toLowerCase() === provider && m.id === fav.model) ?? models.find((m) => m.id === fav.model);
-    return info?.label ?? prettyModelId(fav.model);
-  }, [allLocalModels, local, models, runtimeModels]);
-  const refuseFavourite = useCallback((fav: Favourite, why: string) => {
-    const effort = fav.effort ? ` ${EFFORT_LABEL[fav.effort] ?? fav.effort}` : "";
-    showError(`Couldn't switch to ${favouriteLabel(fav)}${effort}`, why, { key: `favourite-refused:${tab.id}`, tone: "warning", title: "Model not changed" });
-  }, [favouriteLabel, tab.id]);
-  const favouriteBlocker = useCallback((): string | null => {
+  const [pendingCrossAgentSwitch, setPendingCrossAgentSwitch] = useState<{
+    provider: string;
+    model: string;
+    effort: string | null;
+    fast: boolean;
+  } | null>(null);
+
+  const openCrossAgentTab = useCallback(
+    async (
+      target: { provider: string; model: string; effort: string | null; fast: boolean },
+      replaceEmptyTab: boolean,
+    ) => {
+      const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
+      try {
+        if (local) {
+          rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
+          const created = await addTab(session.id, target.provider, target.model, target.effort, mode);
+          if (target.provider === "claude" && target.fast && backend.setFastMode && created?.id) {
+            void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+          }
+          if (replaceEmptyTab && created?.id) {
+            void removeTab(session.id, tab.id).catch(() => {});
+          }
+        } else {
+          const opened = await openRemoteAgentTab({
+            agent: target.provider,
+            model: target.model,
+            effort: target.effort,
+            mode,
+            // A remote tab with no conversation yet is replaced too, not left behind empty.
+            ...(replaceEmptyTab ? { replaceTabId: tab.id } : {}),
+          });
+          if (!opened) {
+            setError(`Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`);
+          }
+        }
+      } catch (e) {
+        setError(local ? safeError(e) : commandError(e));
+      }
+    },
+    [backend, local, openRemoteAgentTab, rememberLocalLaunch, session.id, tab.id, tab.permissionMode],
+  );
+
+  // A favourite or shortcut that cannot apply says why, rather than doing nothing.
+  const refuseSwitch = useCallback((req: ModelSwitchRequest, why: string) => {
+    const provider = req.provider.trim().toLowerCase();
+    const label = req.model ? modelLabel(provider, req.model) : providerDisplayName(provider);
+    const effort = req.effort ? ` ${EFFORT_LABEL[req.effort] ?? req.effort}` : "";
+    showError(`Couldn't switch to ${label}${effort}`, why, { key: `model-switch-refused:${tab.id}`, tone: "warning", title: "Model not changed" });
+  }, [tab.id]);
+  const switchBlocker = useCallback((): string | null => {
     if (blockedRef.current) return blockedRef.current;
     if (optimistic) return "This session is still being created. Try again in a moment.";
     if (readOnly) return "This tab is read-only here, so its model can't change.";
@@ -1093,92 +1138,149 @@ export function TabView({
     return null;
   }, [backend.caps.write, backend.readOnlyReason, gate, local, optimistic, readOnly]);
 
-  const openFavouriteTab = useCallback(async (fav: Favourite, replace: boolean) => {
-    const provider = fav.provider.trim().toLowerCase();
-    const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
-    const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
-    const info = catalog.find((m) => m.harness?.trim().toLowerCase() === provider && m.id === fav.model);
-    const effort = info && info.efforts.length === 0 ? null : fav.effort;
-    try {
+  // Unified model switch handler (P6 / P7 / P8):
+  // - same agent: switches model/effort/fast live;
+  // - another agent on a tab with history (or a turn running): asks whether to continue the chat or open a new empty tab;
+  // - another agent on a tab with no turns yet: replaces the empty tab in place, local or remote.
+  const switchModel = useCallback(
+    async (req: ModelSwitchRequest) => {
+      const blocker = switchBlocker();
+      if (blocker) {
+        refuseSwitch(req, blocker);
+        return;
+      }
+      const provider = req.provider.trim().toLowerCase();
+      if (!provider) return;
+      const currentProvider = tab.harness.trim().toLowerCase();
+      if (provider === currentProvider) {
+        const targetModelInfo = models.find((m) => m.id === req.model);
+        if (handLock.model) {
+          refuseSwitch(req, handLock.model);
+          return;
+        }
+        if (!req.model && !targetModelInfo?.isDefault) return;
+        rememberLocalLaunch(provider, { model: req.model, effort: req.effort ?? null });
+        if (recovery) {
+          await retryRef.current(req.model, "chat", req.effort ?? null);
+          return;
+        }
+        const supportsEffort = targetModelInfo
+          ? targetModelInfo.efforts.length > 0
+          : models.some((m) => m.efforts.length > 0) || provider === "claude" || provider === "codex";
+        let modelUpdated = false;
+        try {
+          if (req.model !== tab.model) {
+            await backend.setModel(tab.id, req.model);
+            modelUpdated = true;
+          }
+        } catch (e) {
+          setError(local ? safeError(e) : commandError(e));
+          return;
+        }
+        const nextEffort = req.effort ?? null;
+        if (nextEffort !== (tab.effort ?? null) && (nextEffort === null || supportsEffort)) {
+          try {
+            await backend.setEffort(tab.id, nextEffort);
+          } catch (e) {
+            if (!modelUpdated || !/no effort setting/i.test(String(e))) {
+              setError(local ? safeError(e) : commandError(e));
+            }
+          }
+        }
+        if (
+          provider === "claude" &&
+          backend.setFastMode &&
+          req.fast !== undefined &&
+          req.fast !== (tab.fastMode === true)
+        ) {
+          try {
+            await backend.setFastMode(tab.id, req.fast);
+          } catch (e) {
+            setError(local ? safeError(e) : commandError(e));
+          }
+        }
+        return;
+      }
+
       if (local) {
         if (!harnesses.some((h) => h.id.trim().toLowerCase() === provider && h.available)) {
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
-        rememberLocalLaunch(provider, { model: fav.model, effort });
-        const created = await addTab(session.id, provider, fav.model, effort, mode);
-        if (provider === "claude" && fav.fast && backend.setFastMode && created?.id) {
-          void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
-        }
-        // A tab with no conversation yet is replaced, not left behind empty.
-        if (replace) await removeTab(session.id, tab.id);
-      } else {
-        const opened = await openRemoteAgentTab({ agent: provider, model: fav.model, effort, mode, ...(replace ? { replaceTabId: tab.id } : {}) });
-        if (!opened) setError(`Cannot switch to ${providerDisplayName(provider)} in this remote workspace.`);
       }
-    } catch (e) {
-      setError(local ? safeError(e) : commandError(e));
-    }
-  }, [allLocalModels, backend, harnesses, local, openRemoteAgentTab, rememberLocalLaunch, runtimeModels, session.id, tab.id, tab.permissionMode]);
 
-  const applyFavourite = useCallback(async (fav: Favourite) => {
-    const blocker = favouriteBlocker();
-    if (blocker) {
-      refuseFavourite(fav, blocker);
-      return;
-    }
-    const provider = fav.provider.trim().toLowerCase();
-    if (!provider || !fav.model) return;
-    if (provider !== tab.harness.trim().toLowerCase()) {
-      if (hasHistory) setAgentChoice(fav);
-      else await openFavouriteTab(fav, true);
-      return;
-    }
-    if (handLock.model) {
-      refuseFavourite(fav, handLock.model);
-      return;
-    }
-    rememberLocalLaunch(provider, { model: fav.model, effort: fav.effort });
-    if (recovery) {
-      await retryRef.current(fav.model, "chat", fav.effort);
-      return;
-    }
-    const targetModelInfo = models.find((m) => m.id === fav.model);
-    const supportsEffort = targetModelInfo
-      ? targetModelInfo.efforts.length > 0
-      : models.some((m) => m.efforts.length > 0) || provider === "claude" || provider === "codex";
-    let modelUpdated = false;
-    try {
-      if (fav.model !== tab.model) {
-        await backend.setModel(tab.id, fav.model);
-        modelUpdated = true;
-      }
-    } catch (e) {
-      setError(local ? safeError(e) : commandError(e));
-      return;
-    }
-    if (fav.effort !== null && fav.effort !== (tab.effort ?? null) && supportsEffort) {
-      try {
-        await backend.setEffort(tab.id, fav.effort);
-      } catch (e) {
-        if (!modelUpdated || !/no effort setting/i.test(String(e))) setError(local ? safeError(e) : commandError(e));
-      }
-    }
-    if (provider === "claude" && backend.setFastMode && fav.fast !== (tab.fastMode === true)) {
-      try {
-        await backend.setFastMode(tab.id, fav.fast);
-      } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
-      }
-    }
-  }, [backend, favouriteBlocker, handLock.model, hasHistory, local, models, openFavouriteTab, recovery, refuseFavourite, rememberLocalLaunch, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model]);
+      const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
+      const providerModels = catalog.filter((m) => m.harness?.trim().toLowerCase() === provider);
+      const targetModelInfo = req.model
+        ? providerModels.find((m) => m.id === req.model)
+        : (providerModels.find((m) => m.isDefault) ?? providerModels[0]);
+      const targetModel = req.model || targetModelInfo?.id || "";
+      const targetEffort =
+        targetModelInfo && targetModelInfo.efforts.length === 0 ? null : (req.effort ?? null);
 
-  const applyFavouriteByIndex = useCallback((index: number) => {
-    const fav = getFavourites()[index];
-    if (!fav) return false;
-    void applyFavourite(fav);
-    return true;
-  }, [applyFavourite]);
+      const target = {
+        provider,
+        model: targetModel,
+        effort: targetEffort,
+        fast: provider === "claude" && req.fast === true,
+      };
+
+      if (transcript.turns.length > 0 || live) {
+        setPendingCrossAgentSwitch(target);
+        return;
+      }
+      await openCrossAgentTab(target, true);
+    },
+    [
+      allLocalModels,
+      backend,
+      handLock.model,
+      harnesses,
+      live,
+      local,
+      models,
+      openCrossAgentTab,
+      recovery,
+      refuseSwitch,
+      rememberLocalLaunch,
+      runtimeModels,
+      switchBlocker,
+      tab.effort,
+      tab.fastMode,
+      tab.harness,
+      tab.id,
+      tab.model,
+      transcript.turns.length,
+    ],
+  );
+
+  const applyFavouriteByIndex = useCallback(
+    (index: number) => {
+      const fav = getFavourites()[index];
+      if (fav) {
+        void switchModel({
+          provider: fav.provider,
+          model: fav.model,
+          effort: fav.effort,
+          fast: fav.fast,
+          source: "shortcut",
+        });
+        return true;
+      }
+      const slotNumber = (index + 1) as LoadoutSlotIndex;
+      const loadout = getModelLoadoutSlot(slotNumber);
+      if (!loadout) return false;
+      void switchModel({
+        provider: loadout.provider,
+        model: loadout.model,
+        effort: loadout.effort,
+        fast: false,
+        source: "shortcut",
+      });
+      return true;
+    },
+    [switchModel],
+  );
 
   const canConfigureTab = !optimistic && !readOnly && !gate?.blocked && (!gate || gate.mayConfigure) && (backend.caps.write || !!backend.sendHeldReason);
   const canAppSlashCommands = (local && ptyFirst) || (!local && canConfigureTab);
@@ -1573,6 +1675,7 @@ export function TabView({
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
+        onOpenTerminal={placement === "composer" && ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
         inlineSignIn={inlineSignInView}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
@@ -1820,7 +1923,14 @@ export function TabView({
 
   const harnessCanSteer = harnesses.find((h) => h.id === tab.harness)?.caps?.steer ?? true;
   const composerCanSteer = !!(backend.caps.steer && harnessCanSteer && backend.caps.write && !gate?.blocked);
-  const canSteer = !!(composerCanSteer && live && (!backend.changeHeldQueue || followUps === "hold"));
+  const canSteer = !!(composerCanSteer && working && (!backend.changeHeldQueue || followUps === "hold"));
+  const heldReplacedSeqs = useMemo(() => {
+    const seqs = new Set<number>();
+    for (const item of heldQueue.items) {
+      if (item.replaces != null) seqs.add(item.replaces);
+    }
+    return seqs.size > 0 ? seqs : undefined;
+  }, [heldQueue.items]);
 
   // What the worktree's branch changes, over the composer: a local chat on its own branch.
 
@@ -1873,7 +1983,7 @@ export function TabView({
           onSendAgain={!readOnly && !gate?.blocked ? resendCommand : undefined}
           onRemove={!readOnly ? removeCommand : undefined}
           // Escape for the running turn; the runtime then sends what it holds.
-          onSendNow={interrupts && live && !readOnly && !gate?.blocked ? interrupt : undefined}
+          onSendNow={interrupts && working && !readOnly && !gate?.blocked ? interrupt : undefined}
         />
       )}
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
@@ -1881,6 +1991,7 @@ export function TabView({
       onRetryInNewChat={onRetryInNewChat}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
+      heldReplacedSeqs={heldReplacedSeqs}
       onRetry={backend.resendMessage && !gate?.blocked && !readOnly ? sendAgain : undefined}
       onSecondOpinion={onSecondOpinion}
       secondOpinionAgent={(counterpart ?? remoteCounterpart)?.name}
@@ -1927,8 +2038,9 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={live}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working}
             onEditingChange={setEditingHeldIndex}
+            onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
             attachmentDraft,
@@ -1944,8 +2056,8 @@ export function TabView({
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
-            aiEditor: local ? localAiEditor(session.id, tab.id) : null,
-            aiEditorUnavailable: "The AI Editor works in local tabs for now",
+            aiEditor: local ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd)) : null,
+            aiEditorUnavailable: local ? "Sign in to Claude Code to use the AI Editor" : "The AI Editor works in local tabs for now",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,
@@ -1959,7 +2071,7 @@ export function TabView({
             prs: local ? null : backend.prs?.(),
             remote: !local,
             attachFiles: backend.caps.files,
-            busy: live,
+            busy: working,
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
             onSendWithTrack: sendWithTrack,
@@ -2006,9 +2118,9 @@ export function TabView({
             onDismissFastModeNotice: backend.dismissFastModeNotice ? () => {
               void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? safeError(e) : commandError(e)));
             } : undefined,
-            onApplyFavourite: local || canConfigureTab ? (fav) => { void applyFavourite(fav); } : undefined,
             // Only an agent that takes permission modes enforces Plan (G23).
             planMode: harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
+            onSwitchModel: local || canConfigureTab ? (req) => { void switchModel(req); } : undefined,
             unifiedModels,
             reportedModel: transcript.model,
             turns: transcript.turns,
@@ -2224,31 +2336,6 @@ export function TabView({
       <GitFork className="size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{forkNotice(tab)}</span>
     </div>}
-    {agentChoice && (() => {
-      const agent = agentName(agentChoice.provider);
-      const label = favouriteLabel(agentChoice);
-      const handOff = local && mayHandOff && harnesses.some((h) => h.id === agentChoice.provider && h.available);
-      return (
-        <ConfirmDialog
-          open
-          title={`${label} runs in ${agent}`}
-          action={handOff ? `Continue this chat in ${agent} · ${label}` : `New empty ${agent} tab`}
-          alternative={handOff ? `New empty ${agent} tab` : undefined}
-          onAction={() => {
-            setAgentChoice(null);
-            if (handOff) openAgentHandoff(session, tab, agentChoice.provider, undefined, undefined, undefined, { model: agentChoice.model, effort: agentChoice.effort });
-            else void openFavouriteTab(agentChoice, false);
-          }}
-          onAlternative={() => {
-            setAgentChoice(null);
-            void openFavouriteTab(agentChoice, false);
-          }}
-          onCancel={() => setAgentChoice(null)}
-        >
-          {`This tab runs ${agentName(tab.harness)}. Continuing carries this chat's context into a new ${agent} tab; a new empty tab starts fresh. This chat stays as it is.`}
-        </ConfirmDialog>
-      );
-    })()}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
     {local && (
       <LinkDirectoryDialog
@@ -2259,6 +2346,33 @@ export function TabView({
         onLink={async (dir) => {
           await filesApi.addTabDirectory(session.id, tab.id, dir);
         }}
+      />
+    )}
+    {pendingCrossAgentSwitch && (
+      <CrossAgentSwitchDialog
+        open
+        fromAgent={agentLabel}
+        toAgent={harnesses.find((h) => h.id.toLowerCase() === pendingCrossAgentSwitch.provider)?.name ?? agentName(pendingCrossAgentSwitch.provider)}
+        toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
+        canContinue={local ? mayHandOff : !!handoff}
+        onContinue={() => {
+          const target = pendingCrossAgentSwitch;
+          setPendingCrossAgentSwitch(null);
+          if (local) {
+            openAgentHandoff(session, tab, target.provider, undefined, undefined, undefined, {
+              model: target.model || undefined,
+              effort: target.effort,
+            });
+          } else if (handoff) {
+            setRemoteHandoff({ agent: target.provider, purpose: { kind: "continue" }, actions: handoff });
+          }
+        }}
+        onNewTab={() => {
+          const target = pendingCrossAgentSwitch;
+          setPendingCrossAgentSwitch(null);
+          void openCrossAgentTab(target, false);
+        }}
+        onCancel={() => setPendingCrossAgentSwitch(null)}
       />
     )}
     {remoteHandoff && (
