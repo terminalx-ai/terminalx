@@ -3,6 +3,8 @@ import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 
+export * from "./swarmLinks";
+
 /** Turns an event log into the platform-neutral transcript model. */
 export interface ToolCall {
   callId: string;

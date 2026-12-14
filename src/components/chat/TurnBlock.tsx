@@ -13,7 +13,7 @@ import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { compactionStatus, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
@@ -81,6 +81,8 @@ export interface EditMessageRequest {
 
 interface TurnProps {
   turn: Turn;
+  /** Chat selects one turn for the whole transcript. Standalone blocks resolve their own board. */
+  swarmBoardId?: string | null;
   liveSteps?: ReturnType<typeof extractTurnSteps>;
   sessionId: string;
   tabId?: string;
@@ -151,6 +153,7 @@ interface TurnProps {
 function TurnBody({
   agent,
   turn,
+  swarmBoardId,
   liveSteps,
   sessionId,
   tabId,
@@ -281,13 +284,10 @@ function TurnBody({
       !turn.live &&
       (hasFoldableWork || ((hasAnswer || turn.completed) && hasCompletedDuration)),
   );
-  const turnSwarmHref = useMemo(() => swarmHrefOfTurn(turn), [turn]);
-  const assistantHasSwarmLink = useMemo(() => {
-    if (!turnSwarmHref) return false;
-    if (work.some((w) => w.kind === "text" && w.text.includes("terminalx://swarm/"))) return true;
-    if (streamText.some((s) => s.text.includes("terminalx://swarm/"))) return true;
-    return false;
-  }, [turnSwarmHref, work, streamText]);
+  const boardId = useMemo(() => {
+    if (swarmBoardId !== undefined) return swarmBoardId;
+    return streamedSwarmId(streamText) ?? latestSwarmLink([turn])?.id;
+  }, [turn, swarmBoardId, streamText]);
   const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn, cwd) : []), [prefs.turnChanges, turn, cwd]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
@@ -387,9 +387,13 @@ function TurnBody({
   const hasActiveTool = hasVisibleRunningTool || !!effectiveStreamingTool;
   const renderWorkItem = (w: WorkItem, compact = false) => {
     if (!isVisibleWorkItem(w)) return null;
-    const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
-      ? { ...w, text: stripSycophanticOpener(w.text) }
-      : w;
+    let item = w;
+    if (w.kind === "text") {
+      const update = swarmUpdate(w.text).text;
+      const text = prefs.hideSycophanticOpener && w.key === firstTextKey ? stripSycophanticOpener(update) : update;
+      if (!text) return null;
+      if (text !== w.text) item = { ...w, text };
+    }
     const row = (
       <WorkRow
         key={w.key}
@@ -499,12 +503,6 @@ function TurnBody({
     );
   };
 
-  const openSwarmLinkNode = turnSwarmHref && !assistantHasSwarmLink ? (
-    <div className="mb-2 text-sm" data-testid="turn-open-swarm">
-      <ChatLink href={turnSwarmHref} context={linkContext}>Open Swarm</ChatLink>
-    </div>
-  ) : null;
-
   const hasActiveChecklistStep = useMemo(
     () => Boolean(turnSteps?.items.some((step) => step.status === "in_progress")),
     [turnSteps],
@@ -602,7 +600,6 @@ function TurnBody({
               status the unfolded Working line gives, there while it is. */}
           {isLiveActivelyWorking && <span role="status" className="sr-only" data-testid="working-live-status">Working</span>}
           {leadingOutside.map(row)}
-          {openSwarmLinkNode}
           {!latestSteering && runningStepsNode}
           <button
             type="button"
@@ -657,7 +654,6 @@ function TurnBody({
         </div>
       ) : foldable ? (
         <div className="mb-3.5">
-          {openSwarmLinkNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -710,7 +706,6 @@ function TurnBody({
         </div>
       ) : (
         <>
-          {openSwarmLinkNode}
           {!latestSteering && runningStepsNode}
           <div className="mb-3.5 space-y-1">
             {orderContiguousActivityRuns(turn.live ? work.filter((w) => w.kind !== "queued") : work).map(row)}
@@ -721,9 +716,11 @@ function TurnBody({
       )}
 
       {streamText.map((s, index) => {
+        const update = swarmUpdate(s.text).text;
         const text = prefs.hideSycophanticOpener && index === 0 && firstTextKey === null
-          ? stripSycophanticOpener(s.text)
-          : s.text;
+          ? stripSycophanticOpener(update)
+          : update;
+        if (!text) return null;
         return (
           <StreamingMarkdownBlock
             key={`${s.ref.messageId}:${s.ref.index}`}
@@ -734,6 +731,12 @@ function TurnBody({
           />
         );
       })}
+
+      {boardId && !webLinksOnly && (
+        <div className="mb-2 text-sm" data-testid="turn-open-swarm">
+          <ChatLink href={`terminalx://swarm/${boardId}`} context={linkContext}>Open Swarm</ChatLink>
+        </div>
+      )}
 
       {showWorkingLine ? (
         <div role="status" className="mb-3.5 inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
@@ -892,41 +895,6 @@ function AgentSaid({ text, searchPart }: { text: string; searchPart: string }) {
       <span {...section}>{text}</span>
     </p>
   );
-}
-
-/** Resolve a `terminalx://swarm/<id>` link for a swarm turn from its prompt or swarm tool calls. */
-function swarmHrefOfTurn(turn: Turn): string | null {
-  const fromPrompt = turn.prompt ? parseSwarmUserPrompt(turn.prompt.text)?.swarmHref : undefined;
-  if (fromPrompt) return fromPrompt;
-
-  for (const w of turn.work) {
-    if (w.kind !== "tool") continue;
-    if (!swarmMcpToolName(w.call.name)) continue;
-    const input = w.call.input && typeof w.call.input === "object" ? (w.call.input as Record<string, unknown>) : null;
-    const inputId =
-      typeof input?.swarm_id === "string"
-        ? input.swarm_id.trim()
-        : typeof input?.swarmId === "string"
-          ? input.swarmId.trim()
-          : "";
-    if (inputId) return `terminalx://swarm/${inputId}`;
-    const rawResult = w.call.result?.text?.trim();
-    if (rawResult && rawResult.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(rawResult) as Record<string, unknown>;
-        const resultId =
-          typeof parsed.swarmId === "string"
-            ? parsed.swarmId.trim()
-            : typeof parsed.swarm_id === "string"
-              ? parsed.swarm_id.trim()
-              : "";
-        if (resultId) return `terminalx://swarm/${resultId}`;
-      } catch {
-        // Ignore non-JSON tool output.
-      }
-    }
-  }
-  return null;
 }
 
 /** The steps a fold is for: a turn with none of these has nothing to fold. */

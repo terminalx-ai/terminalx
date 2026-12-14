@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { ArrowDown, ChevronRight, Loader2, TriangleAlert } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { COMPACTING_LINE, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
+import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock, type EditMessageRequest } from "./TurnBlock";
@@ -258,6 +258,9 @@ export const Chat = memo(function Chat({
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
   const turns = transcript.turns;
+  const board = useMemo(() => latestSwarmLink(turns), [turns]);
+  const streamingBoard = useMemo(() => live ? streamedSwarmId(stream) : undefined, [live, stream]);
+  const boardTurn = streamingBoard ? turns.at(-1) : board?.turn;
   const liveSteps = useMemo(() => stepsForLiveTurn(turns, extractTurnSteps), [turns]);
   const terminalsState = useTerminals();
   const activeBackgroundTasks = useMemo<Transcript["tasks"]>(() => {
@@ -897,6 +900,7 @@ export const Chat = memo(function Chat({
               <TurnBlock
                 key={t.key}
                 turn={t}
+                swarmBoardId={t === boardTurn ? streamingBoard ?? board?.id : null}
                 liveSteps={isLast && t.live ? liveSteps : undefined}
                 cwd={cwd}
                 sessionId={sessionId}
