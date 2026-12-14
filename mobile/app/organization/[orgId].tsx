@@ -25,7 +25,7 @@ import { useTheme } from "@mobile/ui/theme";
 /**
  * One organization of the signed-in account (#1292), opened from Account:
  * its name, this person's role in it, member & ownership administration
- * (PRO-643), and, for its owner, deleting it. Its compute and agent logins
+ * (PRO-643), and, for owners and admins, deleting it. Its compute and agent logins
  * are here too (25.02), where they are changed after the first setup: each
  * row opens its own page.
  */

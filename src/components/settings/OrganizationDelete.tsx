@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { organizationDeletionError, organizationDeletionText as text, organizationNameConfirmed } from "@terminalx/portable/organizationDeletion";
+import { organizationDeletionOffered, organizationDeletionError, organizationDeletionText as text, organizationNameConfirmed } from "@terminalx/portable/organizationDeletion";
 import { Check, Copy, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { api, type OrganizationSummary } from "@/lib/api";
@@ -24,6 +24,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   if (organization.isPersonal && !unavailableReason) unavailableReason = "Personal organizations cannot be deleted.";
   const [confirmation, setConfirmation] = useState<OrganizationDeleteConfirmation | null>(null);
   const [typed, setTyped] = useState("");
+  const [cleanupQueued, setCleanupQueued] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCleanup, setShowCleanup] = useState(false);
@@ -41,16 +42,18 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
     setShowCleanup(false);
     setCopied(false);
     setBusy(false);
+    setCleanupQueued(false);
     flight.current = false;
     return () => { epoch.current += 1; };
   }, [organization.id, organization.name, organization.role, contextRevision, unavailableReason]);
 
-  if (organization.role !== "owner") return null;
+  if (organization.role !== "owner" && organization.role !== "admin") return null;
+  if (!unavailableReason && !organizationDeletionOffered(organization)) return null;
 
   const submit = async () => {
     const latest = current.current;
     if (flight.current || latest.pending || !confirmation || !organizationNameConfirmed(typed, confirmation.confirmationName) ||
-        latest.unavailableReason || latest.organization.role !== "owner" ||
+        latest.unavailableReason || !organizationDeletionOffered(latest.organization) ||
         latest.organization.id !== confirmation.organizationId || latest.organization.name !== confirmation.confirmationName ||
         latest.contextRevision !== confirmation.contextRevision) return;
     const attempt = epoch.current;
@@ -64,6 +67,12 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
     } catch (failure) {
       if (epoch.current === attempt) {
         const code = failure && typeof failure === "object" && "code" in failure ? String(failure.code) : "";
+        if (code === "organization_delete_pending") {
+          setCleanupQueued(true);
+          setConfirmation(null);
+          setTyped("");
+          return;
+        }
         setError(organizationDeletionError(failure));
         setShowCleanup(code === "organization_delete_blocked" || code === "organization_delete_busy");
       }
@@ -88,7 +97,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
     <section className="rounded-lg border border-destructive/30 p-3" aria-label={text.title}>
       <h4 className="text-sm font-medium">{text.title}</h4>
       <p className="mt-1 text-xs text-muted-foreground">{text.warning(organization.name)}</p>
-      {unavailableReason ? <p className="mt-2 text-xs text-muted-foreground">{unavailableReason}</p> : (
+      {cleanupQueued ? <p role="status" className="mt-2 text-xs">{text.pending}</p> : unavailableReason ? <p className="mt-2 text-xs text-muted-foreground">{unavailableReason}</p> : (
         confirmation ? (
           <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
             <p className="text-xs">{text.prompt}</p>
