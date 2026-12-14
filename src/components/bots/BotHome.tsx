@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Circle, CircleAlert, Clock, ListChecks, Loader2, Plus } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { itemRunChip } from "@/lib/botRuns";
 import { errorMessage } from "@/lib/api";
@@ -127,7 +128,7 @@ export function StateIcon({ item, className }: { item: Pick<BotItem, "state">; c
     case "needsYou":
       return <CircleAlert aria-label="Needs you" className={cn("text-warning", className)} />;
     case "inProgress":
-      return <Loader2 aria-label="In progress" className={cn("animate-spin text-info", className)} />;
+      return <WorkingIndicator label="In progress" className={cn("text-info", className)} />;
     case "waiting":
       return <Clock aria-label="Waiting" className={cn("text-muted-foreground", className)} />;
     case "done":

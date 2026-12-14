@@ -1,7 +1,7 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Hourglass, LoaderCircle, ScanSearch, SkipForward, Sparkles, Square } from "@/icons";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { PIECE_STATE_LABEL, type ShownPieceState } from "@/lib/orchestration";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import type { PieceState } from "@/types/orchestration";
 
 /** One glyph and colour per piece state: the Run view's labels and the sidebar's worker rows (PRO-281) draw the same. */
@@ -23,11 +23,12 @@ export const PIECE_STATE_STYLE: Record<ShownPieceState, { icon: typeof CircleChe
 
 /** A piece's state as the Run view labels it: its mark and its name. */
 export function PieceStateMark({ state }: { state: ShownPieceState }) {
-  const reduced = useReducedMotion();
   const { icon: Icon, className } = PIECE_STATE_STYLE[state];
   return (
     <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", className)}>
-      <Icon aria-hidden className={cn("size-3.5 shrink-0", state === "running" && !reduced && "animate-spin")} />
+      {state === "running"
+        ? <WorkingIndicator decorative className="text-current" />
+        : <Icon aria-hidden className="size-3.5 shrink-0" />}
       {PIECE_STATE_LABEL[state]}
     </span>
   );
@@ -35,11 +36,12 @@ export function PieceStateMark({ state }: { state: ShownPieceState }) {
 
 /** The mark alone, as a worker row leads with it; the state is its name. */
 export function PieceStateIcon({ state, className }: { state: PieceState; className?: string }) {
-  const reduced = useReducedMotion();
   const { icon: Icon, className: colour } = PIECE_STATE_STYLE[state];
   return (
     <span role="img" aria-label={PIECE_STATE_LABEL[state]} title={PIECE_STATE_LABEL[state]} data-piece-mark={state} className={cn("inline-flex shrink-0", colour, className)}>
-      <Icon aria-hidden className={cn("size-3.5", state === "running" && !reduced && "animate-spin")} />
+      {state === "running"
+        ? <WorkingIndicator decorative className="text-current" />
+        : <Icon aria-hidden className="size-3.5" />}
     </span>
   );
 }

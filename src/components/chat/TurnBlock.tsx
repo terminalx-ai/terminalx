@@ -38,7 +38,7 @@ import { ShellBlock } from "./ShellBlock";
 import { usePrefs } from "@/lib/prefs";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { TurnChanges } from "./TurnChanges";
-import { DisclosureScope, useDisclosure, useSearchSection } from "./disclosures";
+import { DisclosureScope, useAnySearchRevealed, useDisclosure, useSearchSection } from "./disclosures";
 import { ActivityList } from "./ActivityList";
 import { ChatMedia } from "./ChatMedia";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
@@ -491,8 +491,19 @@ function TurnBody({
                   (item.kind === "tool" && !item.call.result && !item.call.abandoned) ||
                   (item.kind === "tool_group" && item.calls.some((c) => !c.result && !c.abandoned)),
               ));
+          const revealNames: string[] = [];
+          for (const item of ordered) {
+            if (item.kind === "reasoning") {
+              revealNames.push(item.key);
+            } else if (item.kind === "tool") {
+              revealNames.push(`call:${item.call.callId}`);
+            } else if (item.kind === "tool_group" && item.calls.length > 0) {
+              revealNames.push(`group:${item.calls[0].callId}`);
+              for (const call of item.calls) revealNames.push(`call:${call.callId}`);
+            }
+          }
           return (
-            <ActivityGroupRow key={`ag:${segment.key}`} name={`ag:${segment.key}`} label={label} running={groupHasRunning}>
+            <ActivityGroupRow key={`ag:${segment.key}`} name={`ag:${segment.key}`} label={label} running={groupHasRunning} revealNames={revealNames}>
               {ordered.map((item) => renderWorkItem(item, true))}
               {attachStreamToLastGroup && index === segments.length - 1 ? trailingStreamTool : null}
             </ActivityGroupRow>
@@ -2075,16 +2086,20 @@ function ActivityGroupRow({
   name,
   label,
   running = false,
-  defaultOpen = true,
+  defaultOpen = false,
+  revealNames,
   children,
 }: {
   name: string;
   label: string;
   running?: boolean;
   defaultOpen?: boolean;
+  revealNames?: readonly string[];
   children: ReactNode;
 }) {
-  const [open, setOpen] = useDisclosure(name, defaultOpen);
+  const [disclosureOpen, setOpen] = useDisclosure(name, defaultOpen);
+  const searchOpen = useAnySearchRevealed(revealNames);
+  const open = disclosureOpen || searchOpen;
   return (
     <div className="min-w-0" data-testid="activity-group">
       <div className="sticky top-0 z-10 bg-chat">

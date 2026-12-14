@@ -28,6 +28,13 @@ export function useSearchRevealed(name: string): boolean {
   return useContext(Revealed).has(`${useContext(Scope)}/${name}`);
 }
 
+export function useAnySearchRevealed(names?: readonly string[]): boolean {
+  const revealed = useContext(Revealed);
+  const scope = useContext(Scope);
+  if (!names?.length || revealed.size === 0) return false;
+  return names.some((name) => revealed.has(`${scope}/${name}`));
+}
+
 export function useSearchSection(part: string) {
   const id = searchId(useContext(Scope), part);
   return { id, "data-chat-search": id };

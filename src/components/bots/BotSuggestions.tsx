@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { CalendarClock, Eraser, Loader2, Play, Telescope, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
@@ -121,7 +122,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground" data-testid="bot-look-status">
       <p className="min-w-0 break-words">
-        {look?.running && <Loader2 className="mr-1 inline size-3 animate-spin align-[-2px] text-info" aria-hidden />}
+        {look?.running && <WorkingIndicator decorative className="mr-1 inline size-3 align-[-2px] text-info" />}
         {line}
         {bot.paused && " Paused: it does not look while paused."}
       </p>

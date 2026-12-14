@@ -1,5 +1,5 @@
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
-import { pinwheelForStatus, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
+import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
 import { botChatTitle } from "@/components/bots/BotChatRow";
 import { thisComputer, fileManager, isMac } from "@/lib/platform";
@@ -2672,17 +2672,22 @@ export function ConversationRow({
                   {statusPill.label}
                 </span>
               )}
-              {calmMark && (
-                <span
-                  aria-hidden
-                  title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
-                  data-testid="row-status-dot"
-                  data-status-tone={calmMark.tone}
-                  className={cn("inline-flex shrink-0", yieldsToRowActions)}
-                >
-                  <StatusPinwheel state={pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone]} decorative />
-                </span>
-              )}
+              {calmMark && (() => {
+                const pinwheelState = pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone];
+                return (
+                  <span
+                    aria-hidden
+                    title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
+                    data-testid="row-status-dot"
+                    data-status-tone={calmMark.tone}
+                    className={cn("inline-flex shrink-0", yieldsToRowActions)}
+                  >
+                    {pinwheelState === "working"
+                      ? <WorkingIndicator decorative />
+                      : <StatusPinwheel state={pinwheelState} decorative />}
+                  </span>
+                );
+              })()}
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
               {unread && <span role="img" aria-label="Unread" className={cn("size-1.5 shrink-0 rounded-full bg-info", yieldsToRowActions)} />}

@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, BookOpen, FileText, Hourglass, Loader2, Square, TriangleAlert } from "@/icons";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { OnyxSelect } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api";
@@ -163,7 +164,7 @@ function HandoffLine({ handoff, now, busy, onStop }: { handoff: Handoff; now: nu
       </span>
       <span className="min-w-[2.5rem] flex-1 basis-[7rem] truncate text-xs font-medium text-foreground @max-[26rem]/handoffs:basis-0" title={handoff.title}>{handoff.title}</span>
       <Chip className={cn("min-w-0 shrink whitespace-nowrap", handoff.state === "working" ? "text-warning" : "text-muted-foreground")} data-testid="bot-handoff-state" title={waits ? `${state} · ${waits}` : state}>
-        {handoff.state === "working" && <Loader2 className="size-3 shrink-0 animate-spin" />}
+        {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
         <span className="truncate">{state}</span>
       </Chip>
       {waits && (
