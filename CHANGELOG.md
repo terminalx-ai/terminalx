@@ -1,5 +1,11 @@
 # TerminalX changelog
 
+## 0.2.65
+
+- Mobile sessions and bots show live status groups and a four-dot status indicator (#1923).
+- Improve mobile UUID compatibility with Hermes, refresh Codex models, and filter swarm tabs by session (#1923).
+- Support external media previews through the phone runtime (#1923).
+
 ## 0.2.64
 
 - Local mid-turn steering: enabled `Steer` in the desktop Follow-up Mode menu for local sessions (Antigravity, Codex, Claude, Pi) so guidance can be injected into running turns without stopping them (#1919).
