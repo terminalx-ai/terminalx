@@ -71,7 +71,7 @@ function mount(query = "switch") {
 }
 
 describe("organization switching from the palette", () => {
-  it("enables and disables switching on capability refresh without remounting", async () => {
+  it("keeps membership switching available across capability refreshes and disables it on sign-out", async () => {
     const gate = await vi.importActual<typeof import("@/lib/organizationVisibilityGate")>("@/lib/organizationVisibilityGate");
     const { result } = renderHook(gate.useOrganizationSwitchingEnabled);
     const refresh = (phase2Readiness: AccountStatus["phase2Readiness"]) => act(() => {
@@ -79,13 +79,18 @@ describe("organization switching from the palette", () => {
       for (const listener of mocks.accountListeners) listener();
     });
 
-    expect(result.current).toBe(false);
+    expect(result.current).toBe(true);
     refresh({ a: ["team.presence.v1"] });
-    expect(result.current).toBe(false);
+    expect(result.current).toBe(true);
     refresh({ a: ["team.events.v1"] });
     expect(result.current).toBe(true);
     expect(gate.organizationSwitchingEnabled()).toBe(true);
     refresh({});
+    expect(result.current).toBe(true);
+    act(() => {
+      mocks.status = { ...mocks.status, state: "signed-out", identity: null };
+      for (const listener of mocks.accountListeners) listener();
+    });
     expect(result.current).toBe(false);
     expect(gate.organizationSwitchingEnabled()).toBe(false);
     expect(mocks.invoke.mock.calls.flat()).not.toContain("phase2_desktop_contracts_available");
@@ -153,5 +158,5 @@ describe("organization switching from the palette", () => {
 });
 
 function listedIds() {
-  return organizationVisibility(mocks.status, getPrefs(), getSessionStore().selectedSessionId, true).orgs.map(({ id }) => id);
+  return organizationVisibility(mocks.status, getPrefs(), getSessionStore().selectedSessionId).orgs.map(({ id }) => id);
 }

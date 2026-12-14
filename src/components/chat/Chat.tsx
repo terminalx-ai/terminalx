@@ -5,7 +5,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { ArrowDown, ChevronRight, Loader2, TriangleAlert } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
+import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
+import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock, type EditMessageRequest } from "./TurnBlock";
 export type { EditMessageRequest };
@@ -55,9 +56,8 @@ function firstAfter(values: number[], at: number): number {
 }
 
 /** Each turn's top in the list, and, last, the list's end. */
-function topsOf(turns: Transcript["turns"], measured: Map<string, number>): number[] {
-  const tops = [0];
-  for (const turn of turns) tops.push(tops[tops.length - 1] + (measured.get(turn.key) ?? ESTIMATED_TURN_PX));
+function topsOf(turns: Transcript["turns"], measured: Map<string, number>, tops = [0], from = 0): number[] {
+  for (let i = from; i < turns.length; i++) tops[i + 1] = tops[i] + (measured.get(turns[i].key) ?? ESTIMATED_TURN_PX);
   return tops;
 }
 
@@ -258,6 +258,10 @@ export const Chat = memo(function Chat({
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
   const turns = transcript.turns;
+  const board = useMemo(() => latestSwarmLink(turns), [turns]);
+  const streamingBoard = useMemo(() => live ? streamedSwarmId(stream) : undefined, [live, stream]);
+  const boardTurn = streamingBoard ? turns.at(-1) : board?.turn;
+  const liveSteps = useMemo(() => stepsForLiveTurn(turns, extractTurnSteps), [turns]);
   const terminalsState = useTerminals();
   const activeBackgroundTasks = useMemo<Transcript["tasks"]>(() => {
     const merged: Transcript["tasks"] = [...(transcript.tasks ?? [])];
@@ -290,6 +294,7 @@ export const Chat = memo(function Chat({
   const topSpacer = useRef<HTMLDivElement>(null);
   /** Each turn's top and the list's end, on the heights in `heights`: worked out again whenever one changes. */
   const tops = useRef<number[]>([0]);
+  const turnIndices = useRef(new Map<string, number>());
   /** The turns this render drew from, for working `tops` out again between renders. */
   const turnList = useRef(turns);
   const [disclosures] = useState<Disclosures>(() => new Map());
@@ -333,7 +338,12 @@ export const Chat = memo(function Chat({
   // Each turn's top in the list, and the list's end. A fixed estimate for
   // the turns never drawn keeps the spacer above the view from changing
   // while the view stays where it is.
-  const turnTops = topsOf(turns, heights.current);
+  // Stream-only renders keep this array. Measurements update its affected suffix
+  // in place, so readView and the next render share the same current offsets.
+  const turnTops = useMemo(() => {
+    turnIndices.current = new Map(turns.map((turn, index) => [turn.key, index]));
+    return topsOf(turns, heights.current);
+  }, [turns]);
   tops.current = turnTops;
   turnList.current = turns;
   // Re-pin only when the local reader explicitly submits a new prompt, not when
@@ -377,6 +387,7 @@ export const Chat = memo(function Chat({
     const box = el.getBoundingClientRect();
     let shift = 0;
     let changed = false;
+    let firstChanged = turnList.current.length;
     for (const node of c.querySelectorAll<HTMLElement>(":scope > [data-turn]")) {
       const rect = node.getBoundingClientRect();
       const key = node.dataset.turn!;
@@ -384,9 +395,10 @@ export const Chat = memo(function Chat({
       if (rect.height <= 0 || rect.height === was) continue;
       heights.current.set(key, rect.height);
       changed = true;
+      firstChanged = Math.min(firstChanged, turnIndices.current.get(key) ?? turnList.current.length);
       if (rect.bottom <= box.top) shift += rect.height - (was ?? ESTIMATED_TURN_PX);
     }
-    if (changed) tops.current = topsOf(turnList.current, heights.current);
+    if (changed) topsOf(turnList.current, heights.current, tops.current, firstChanged);
     if (shift && !pinned.current) {
       el.scrollTop += shift;
       lastTop.current = el.scrollTop;
@@ -888,6 +900,8 @@ export const Chat = memo(function Chat({
               <TurnBlock
                 key={t.key}
                 turn={t}
+                swarmBoardId={t === boardTurn ? streamingBoard ?? board?.id : null}
+                liveSteps={isLast && t.live ? liveSteps : undefined}
                 cwd={cwd}
                 sessionId={sessionId}
                 tabId={tabId}

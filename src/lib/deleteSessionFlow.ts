@@ -67,35 +67,51 @@ export async function confirmDeleteSession(session: SessionEntry) {
  * Ask once, then delete several sessions (the sidebar's bulk bar, #718). As with one, each session goes and nothing
  * else: every workspace stays on disk, with whatever else runs in it. Removing a workspace too is done one at a time,
  * from its own dialog, which checks its work first. A quick chat's scratch folder goes with it. One that cannot be
- * deleted does not stop the rest; what failed is said once at the end. Resolves to whether anything was asked to go.
+ * deleted does not stop the rest. The result lets the caller retain failed rows for retry. Even one selected row
+ * stays in this session-only flow; it never offers workspace removal.
  */
-export async function confirmDeleteSessions(sessions: SessionEntry[]): Promise<boolean> {
-  if (sessions.length === 0) return false;
-  if (sessions.length === 1) {
-    await confirmDeleteSession(sessions[0]);
-    return true;
-  }
+export interface DeleteSessionsResult {
+  deleted: string[];
+  failed: { id: string; title: string; error: string }[];
+  cancelled: boolean;
+}
+
+export async function confirmDeleteSessions(sessions: SessionEntry[], options: {
+  /** Recheck selection/visibility after every await; pending dialogs grant no authority after leaving the view. */
+  canContinue?: (session: SessionEntry) => boolean;
+  /** Refresh a shared visibility snapshot once per confirmation boundary, never once per target. */
+  refreshSelection?: () => void;
+  onDeleted?: (id: string) => void;
+} = {}): Promise<DeleteSessionsResult> {
+  const result: DeleteSessionsResult = { deleted: [], failed: [], cancelled: false };
+  const current = (session: SessionEntry) => options.canContinue?.(session) ?? true;
+  sessions = [...new Map(sessions.filter((session) => !session.bot?.home).map((session) => [session.id, session])).values()];
+  options.refreshSelection?.();
+  if (sessions.length === 0 || !sessions.every(current)) return { ...result, cancelled: true };
   const scratch = await scratchNotice(sessions.filter(isQuickChat));
+  options.refreshSelection?.();
+  if (!sessions.every(current)) return { ...result, cancelled: true };
   const workspaces = sessions.some((session) => session.worktreeName && !session.worktreeRemoved) ? " Their workspaces stay on disk." : "";
+  const single = sessions.length === 1;
   const yes = await confirmInApp({
-    title: `Delete ${sessions.length} sessions?`,
-    body: `Their transcripts and attachments are removed.${workspaces}\n\n${CONVERSATION_DELETION}${scratch.text}`,
-    action: scratch.files > 0 ? `Delete ${sessions.length} and files` : `Delete ${sessions.length}`,
+    title: single ? `Delete "${sessions[0].title}"?` : `Delete ${sessions.length} sessions?`,
+    body: `${single ? "Its transcript and attachments are removed." : "Their transcripts and attachments are removed."}${workspaces}\n\n${CONVERSATION_DELETION}${scratch.text}`,
+    action: scratch.files > 0 ? single ? "Delete chat and files" : `Delete ${sessions.length} and files` : single ? "Delete" : `Delete ${sessions.length}`,
     destructive: true,
   });
-  if (!yes) return false;
-  const failed: string[] = [];
+  options.refreshSelection?.();
+  if (!yes || !sessions.every(current)) return { ...result, cancelled: true };
   for (const session of sessions) {
+    if (!current(session)) { result.cancelled = true; break; }
     try {
       await deleteSession(session.id);
+      result.deleted.push(session.id);
+      options.onDeleted?.(session.id);
     } catch (error) {
-      failed.push(`${session.title}: ${errorMessage(error)}`);
+      result.failed.push({ id: session.id, title: session.title, error: errorMessage(error) });
     }
   }
-  if (failed.length) {
-    await message(failed.join("\n"), { title: failed.length === 1 ? "Could not delete a session" : `Could not delete ${failed.length} sessions`, kind: "error" }).catch(() => undefined);
-  }
-  return true;
+  return result;
 }
 
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);

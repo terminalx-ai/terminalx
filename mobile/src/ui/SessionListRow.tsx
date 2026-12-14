@@ -22,6 +22,10 @@ export interface SessionListRowProps {
   onLongPressSheet?: () => void;
   /** Optional inline Restore button for archived rows (Driver + sessionLifecycle only). */
   onRestore?: () => void;
+  /** Present in selection mode; activating the row toggles selection instead of opening it. */
+  selected?: boolean;
+  selectionDisabled?: boolean;
+  onToggleSelection?: () => void;
 }
 
 /**
@@ -48,10 +52,14 @@ export const SessionListRow = memo(function SessionListRow({
   actions = [],
   onLongPressSheet,
   onRestore,
+  selected,
+  selectionDisabled = false,
+  onToggleSelection,
 }: SessionListRowProps) {
   const { palette } = useTheme();
   const [open, setOpen] = useState(false);
   const many = row.tabs.length > 1;
+  const selecting = selected !== undefined;
   const color = markColor(row.status.mark, palette, row.status.status, row.unread);
   const words = row.status.mark === "idle" && !row.unread ? palette.muted : color;
   const statusWords = row.liveStatus === "unread" && row.status.status.icon === "none" ? LIVE_STATUS_LABELS.unread : row.status.words;
@@ -90,19 +98,20 @@ export const SessionListRow = memo(function SessionListRow({
       <View style={[styles.rowShell, row.archived && styles.archivedRow, first && styles.top, last && !open && styles.bottom]}>
         <Pressable
           testID={`session-row-${row.session.id}`}
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          accessibilityHint={many ? `${open ? "Hides" : "Shows"} its tabs. ${statusTooltip(row.status.status)}` : statusTooltip(row.status.status)}
-          accessibilityState={many ? { expanded: open } : undefined}
-          {...gestureProps}
-          onPress={() => (many ? setOpen(!open) : onOpen(row.tabId))}
+          accessibilityRole={selecting ? "checkbox" : "button"}
+          accessibilityLabel={selecting ? `Select ${row.title}` : label}
+          accessibilityHint={selecting ? "Selects this session for bulk actions" : many ? `${open ? "Hides" : "Shows"} its tabs. ${statusTooltip(row.status.status)}` : statusTooltip(row.status.status)}
+          accessibilityState={selecting ? { checked: selected, disabled: selectionDisabled } : many ? { expanded: open } : undefined}
+          {...(selecting ? {} : gestureProps)}
+          disabled={selecting && selectionDisabled}
+          onPress={() => selecting ? onToggleSelection?.() : (many ? setOpen(!open) : onOpen(row.tabId))}
           style={({ pressed }) => [
             styles.row,
             pressed && { backgroundColor: palette.raised },
           ]}
         >
           <View style={styles.mark}>
-            {row.archived ? (
+            {selecting ? <Text accessible={false} style={{ color: selected ? palette.accent : palette.muted, fontSize: 20 }}>{selected ? "☑" : "☐"}</Text> : row.archived ? (
               <Archive size={16} color={palette.faint} strokeWidth={1.8} />
             ) : (
               <RowStatusMark mark={row.status.mark} status={row.status.status} unread={row.unread} palette={palette} />
@@ -133,7 +142,7 @@ export const SessionListRow = memo(function SessionListRow({
             ) : null}
           </View>
         </Pressable>
-        {row.archived && onRestore ? (
+        {!selecting && row.archived && onRestore ? (
           <View style={styles.restoreWrap}>
             <Pressable
               testID={`restore-session-${row.session.id}`}
@@ -151,7 +160,7 @@ export const SessionListRow = memo(function SessionListRow({
           </View>
         ) : null}
       </View>
-      {many && open ? row.tabs.map((tab, index) => (
+      {!selecting && many && open ? row.tabs.map((tab, index) => (
         <View key={tab.id}>
           <View style={[styles.divider, { backgroundColor: palette.border }]} />
           <Pressable

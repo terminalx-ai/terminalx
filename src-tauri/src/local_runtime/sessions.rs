@@ -503,6 +503,25 @@ impl Sessions {
         self.quick_tab("setUnread", session, tab, json!({"unread": unread}))
     }
 
+    pub fn set_tabs_unread(&self, tabs: &[crate::store::index::UnreadTab], unread: bool) -> Result<Vec<crate::store::index::SessionEntry>> {
+        let Some(first) = tabs.first() else { return Ok(Vec::new()) };
+        // Older dispatchers require an address before rejecting an unknown
+        // operation. Supply one so only that explicit rejection falls back;
+        // never replay mutations after a timeout or failed save.
+        match self.quick_tab("setUnreadMany", &first.session_id, &first.tab_id, json!({"tabs": tabs, "unread": unread})) {
+            Ok(changed) => Ok(changed),
+            Err(error) if unsupported(&error) => {
+                let mut unique = tabs.to_vec();
+                unique.sort();
+                unique.dedup();
+                for tab in &unique { self.set_tab_unread(&tab.session_id, &tab.tab_id, unread)?; }
+                let ids: std::collections::HashSet<_> = unique.iter().map(|tab| tab.session_id.as_str()).collect();
+                Ok(crate::store::index::load()?.into_iter().filter(|session| ids.contains(session.id.as_str())).collect())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn mark_read(&self, session: &str, tab: &str) -> Result<()> {
         self.quick_tab("markRead", session, tab, json!({}))
     }

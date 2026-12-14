@@ -207,8 +207,12 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(said("compute")).toContain("next");
     expect(step("organization").getAttribute("role")).toBe("button");
     expect(step("compute").getAttribute("role")).toBeNull();
-    // The organization step and the title's + (PRO-530): no step without a page is a button.
-    expect(page.container.querySelectorAll('[role="button"]')).toHaveLength(2);
+    // Organization management remains discoverable independently of setup.
+    expect(button("Manage organizations")).not.toBeNull();
+    await page.press(button("Manage organizations"));
+    expect(mocks.push).toHaveBeenLastCalledWith("/account");
+    // The organization step and the title's +: no step without a page is a button.
+    expect(page.container.querySelectorAll('[role="button"]:not([aria-label="Manage organizations"])')).toHaveLength(2);
     expect(text()).not.toContain("Continue: connect compute");
     mocks.pages = [...mocks.pages, "/cloud/compute"];
     await show(<CloudScreen key="with-compute" />);
@@ -313,7 +317,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(own.textContent).toContain("Connect compute");
     expect(said("compute")).toBe("Step 2 of 4, next: Connect compute. The provider account your workspaces run on.");
     // Beside the title's + (PRO-530).
-    expect(page.container.querySelectorAll('[role="button"]:not([data-testid="launch-workspace"])').length).toBe(2);
+    expect(page.container.querySelectorAll('[role="button"]:not([data-testid="launch-workspace"]):not([aria-label="Manage organizations"])').length).toBe(2);
     expect(button("Continue: connect compute")).toBeNull();
     await page.press(step("compute"));
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/compute", params: { orgId: "org-p" } });

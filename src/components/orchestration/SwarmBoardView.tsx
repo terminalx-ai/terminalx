@@ -1036,6 +1036,7 @@ export function SwarmBoardView({
         : "members.json";
 
   const rawJsonText = useMemo(() => {
+    if (activeTab !== "raw") return "";
     if (rawScope === "board") {
       if (state.messages.length === 0) return "";
       return state.messages.map((m) => JSON.stringify(m)).join("\n");
@@ -1064,9 +1065,12 @@ export function SwarmBoardView({
       tasks: tasks ?? [],
     };
     return JSON.stringify(membersData, null, 2);
-  }, [rawScope, rawPayload, state, effectiveOverview, effectiveHostStats, tasks]);
+  }, [activeTab, rawScope, rawPayload, state, effectiveOverview, effectiveHostStats, tasks]);
 
-  const rawSizeLabel = useMemo(() => formatBytesSize(rawJsonText), [rawJsonText]);
+  const rawSizeLabel = useMemo(
+    () => activeTab === "raw" ? formatBytesSize(rawJsonText) : "",
+    [activeTab, rawJsonText],
+  );
 
   // Actions
   const openComposerWithReply = (targetReply?: SwarmMessage) => {

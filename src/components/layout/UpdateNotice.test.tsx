@@ -109,7 +109,7 @@ describe("the runtime the update comes with (#766)", () => {
     expect(screen.queryByTestId("update-choice")).toBeNull();
   });
 
-  it("lists what moving to it would stop before installing anything, and Update now restarts it", async () => {
+  it("lists work at risk before installation and requires an explicit choice to stop it", async () => {
     runtime.work.mockResolvedValue({ epoch: "owner", work: [turn, terminal], readAt: 1_000 });
     await found();
     // From the sidebar's button, with the corner card closed for this version.
@@ -117,37 +117,38 @@ describe("the runtime the update comes with (#766)", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("sidebar-update")); });
     const card = screen.getByRole("dialog", { name: "Update to TerminalX 9.9.9" });
     expect(card.textContent).toContain("Update to TerminalX 9.9.9");
-    expect(card.textContent).toContain("Moving to it now stops:");
+    expect(card.textContent).toContain("TerminalX can relaunch while this work continues.");
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([turn, terminal]);
-    expect(card.textContent).toContain("Update now restarts them: each agent picks up its conversation again when its tab starts.");
-    expect(card.textContent).toContain("Update when they're done installs the app now, and moves to the new runtime by itself once nothing would be cut short.");
+    expect(card.textContent).toContain("Unfinished turns won’t resume automatically.");
+    expect(card.textContent).toContain("The background runtime updates automatically when the work finishes.");
     expect(updater.install).not.toHaveBeenCalled();
     expect(screen.getByTestId("sidebar-update")).toBeTruthy();
 
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update now" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop work and update" })); });
     await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledOnce());
     expect(steps).toEqual(["install", "plan", "handover", "relaunch"]);
     expect(runtime.planUpdate).toHaveBeenCalledExactlyOnceWith("owner", true, null, []);
   });
 
-  it("Update now for a runtime that is handed over stops only what the card listed (#765 review)", async () => {
+  it("Stop work and update for a runtime that is handed over stops only what the card listed (#765 review)", async () => {
     const shown = { kind: "turn", sessionId: "s1", tabId: "t1", harness: "gemini" };
     runtime.work.mockResolvedValue({ epoch: "owner", work: ["Gemini in “Docs”, in the middle of a turn"], unkept: [shown], readAt: 1_000 });
     await found();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update and relaunch" })); });
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Gemini in “Docs”, in the middle of a turn"]);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update now" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop work and update" })); });
     await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledOnce());
     expect(runtime.planUpdate).toHaveBeenCalledExactlyOnceWith("owner", true, null, [shown]);
     expect(runtime.handOverInstalled).toHaveBeenCalledExactlyOnceWith("owner", [shown]);
   });
 
-  it("Update when they're done installs now and leaves the runtime to move by itself, without asking again", async () => {
-    runtime.work.mockResolvedValue({ epoch: "owner", work: [turn], readAt: 1_000 });
+  it("Keep work running relaunches the app without authorizing any stops", async () => {
+    const shown = { kind: "turn", sessionId: "s1", tabId: "t1", harness: "antigravity" };
+    runtime.work.mockResolvedValue({ epoch: "owner", work: ["Antigravity in “Fix login”, in the middle of a turn"], unkept: [shown], readAt: 1_000 });
     await found();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update and relaunch" })); });
-    expect(screen.getByTestId("update-choice").textContent).toContain("Update now restarts it:");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update when they're done" })); });
+    expect(screen.getByTestId("update-choice").textContent).toContain("Stop work and update interrupts the listed work.");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Keep work running" })); });
     await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledOnce());
     expect(runtime.planUpdate).toHaveBeenCalledExactlyOnceWith("owner", false, null, []);
     // Nothing the reader did not agree to is stopped for it.
@@ -189,7 +190,7 @@ describe("the runtime the update comes with (#766)", () => {
     runtime.planUpdate.mockRejectedValue("disk full");
     await found();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update and relaunch" })); });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update now" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop work and update" })); });
     await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledTimes(2));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("disk full"));
     warn.mockRestore();
@@ -203,6 +204,27 @@ describe("the runtime the update comes with (#766)", () => {
     expect(updates.getUpdateState()).toEqual({ kind: "error", message: expect.stringContaining("signature mismatch") });
     expect(runtime.planUpdate).not.toHaveBeenCalled();
     expect(updater.relaunch).not.toHaveBeenCalled();
+  });
+
+  it("waits for the runtime to confirm idle even when the window shows no active tabs", async () => {
+    await found();
+    const prefs = await import("@/lib/prefs");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    runtime.work.mockRejectedValueOnce(new Error("reconnecting"));
+    vi.useFakeTimers();
+    try {
+      await act(async () => { prefs.setPrefs({ restartToUpdateWhenIdle: true }); });
+      expect(runtime.work).toHaveBeenCalled();
+      expect(updater.install).not.toHaveBeenCalled();
+      runtime.work.mockResolvedValueOnce({ epoch: "owner", work: [turn], readAt: 1_000 });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(updater.install).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(updater.relaunch).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
   });
 
   it("restarts automatically when idle is enabled only after working and queued tabs finish (PRO-304)", async () => {

@@ -136,6 +136,47 @@ function setup(turnCount: number, log = syntheticLog(turnCount, true)) {
 }
 
 describe("chat scroll follow", () => {
+  it.each(["aborted", "new prompt", "absorbed", "queued", "queued then started"])("keeps unfinished steps under the latest follow-up (%s)", (mode) => {
+    const events: AgentEvent[] = [];
+    const push = (payload: AgentEvent["payload"]) => {
+      const seq = events.length + 1;
+      events.push({ id: String(seq), seq, ts: "2026-12-14T07:00:00Z", sessionId: "s", tabId: "t", harness: "codex", payload });
+      return seq;
+    };
+    const plan = (done: number) => {
+      const steps = ["Inspect", "Assign", "Implement", "Verify", "Report"].map((title, i) => ({
+        title, status: i < done ? "done" : i === done ? "in_progress" : "pending",
+      }));
+      const callId = "steps-" + done;
+      push({ type: "tool_call_started", name: "mcp__terminalx__update_steps", toolType: "plan", callId, input: { steps } });
+      push({ type: "tool_call_completed", callId, result: { text: "OK", isError: false } });
+    };
+    push({ type: "user_message", text: "Fix the issue", queued: false });
+    plan(2);
+    if (mode === "aborted") push({ type: "turn_completed", status: "aborted", authFailed: false });
+    const promptSeq = push({ type: "user_message", text: "Include mobile", queued: mode === "absorbed" || mode.startsWith("queued") });
+    if (mode === "absorbed") push({ type: "prompt_absorbed", promptSeq });
+    if (mode === "queued then started") {
+      push({ type: "turn_completed", status: "aborted", authFailed: false });
+      push({ type: "turn_started", promptSeq });
+    }
+    const chat = () => <Chat sessionId="s" transcript={buildTranscript(events, true)} live progressing answering={false}
+      stream={[]} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={null} />;
+    const view = render(chat(), { wrapper: TooltipProvider });
+    const current = () => within(Array.from(view.container.querySelectorAll<HTMLElement>("[data-turn]")).at(-1)!);
+    const box = current().getByTestId("running-steps-box");
+    expect(current().getByText("Include mobile").compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(box).getByTestId("running-steps-progress").textContent).toBe("2/5 done");
+    expect([...box.querySelectorAll("li")].map((li) => li.dataset.stepStatus)).toEqual(["done", "done", "in_progress", "pending", "pending"]);
+    plan(3);
+    view.rerender(chat());
+    expect(current().getByTestId("running-steps-progress").textContent).toBe("3/5 done");
+    push({ type: "turn_completed", status: "ok", authFailed: false });
+    push({ type: "user_message", text: "A new task", queued: false });
+    view.rerender(chat());
+    expect(current().queryByTestId("running-steps-box")).toBeNull();
+  });
+
   it("shows a reported goal above the scroller before the first turn and hides a cleared goal", () => {
     const event: AgentEvent = { id: "goal", seq: 1, sessionId: "s", tabId: "t", harness: "codex", ts: "",
       payload: { type: "goal_updated", goal: { objective: "Finish the migration", status: "active", tokenBudget: 1000, tokensUsed: 0 } } };
@@ -205,6 +246,33 @@ describe("chat scroll follow", () => {
     output();
     expect(distFromBottom()).toBe(0);
     expect(latestShown()).toBe(false);
+  });
+
+  it("does not revisit offscreen turns for streaming deltas, including live height growth", () => {
+    const { transcript, output } = setup(1000);
+    const offscreenKeyReads = vi.fn();
+    for (const turn of transcript.turns.slice(0, 900)) {
+      const key = turn.key;
+      Object.defineProperty(turn, "key", { get: () => { offscreenKeyReads(); return key; } });
+    }
+    expect(content.querySelectorAll("[data-turn]").length).toBeLessThan(25);
+    for (let i = 0; i < 60; i++) output(i % 2 ? 0 : 12);
+    expect(offscreenKeyReads).not.toHaveBeenCalled();
+    expect(distFromBottom()).toBe(0);
+    expect(overSpacer()).toBe(0);
+  });
+
+  it("rebuilds cached offsets when a transcript is shortened", () => {
+    const { view, transcript } = setup(100);
+    expect(heightOf(content.querySelector("[data-spacer]")!)).toBeGreaterThan(1000);
+    const shortened = { ...transcript, turns: transcript.turns.slice(0, 4) };
+    view.rerender(<Chat sessionId="s" transcript={shortened} stream={[]} live answering={false}
+      onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={null} />);
+    frame();
+    expect([...content.querySelectorAll<HTMLElement>("[data-turn]")].map((node) => node.dataset.turn))
+      .toEqual(shortened.turns.map((turn) => turn.key));
+    expect([...content.querySelectorAll("[data-spacer]")].map(heightOf)).toEqual([0, 0]);
+    expect(distFromBottom()).toBe(0);
   });
 
   it.each(["activity", "prompt"])("keeps following the chat while scrolling inside a long %s", (kind) => {

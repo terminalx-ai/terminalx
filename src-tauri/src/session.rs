@@ -2723,6 +2723,24 @@ impl SessionManager {
         use crate::structured_chat::provider::StructuredEvent;
         use crate::structured_chat::structured_event_to_payloads;
 
+        if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running } = event {
+            let mut rt = rt_arc.lock().unwrap();
+            let provisional = tool_use_id.as_ref().and_then(|id| rt.structured_bg_tasks.remove(id));
+            if *running {
+                let task = rt.structured_bg_tasks.entry(task_id.clone()).or_insert_with(|| {
+                    provisional.unwrap_or_else(|| crate::events::BackgroundTask {
+                        id: task_id.clone(),
+                        label: Some("Background task".into()),
+                        kind: Some("background".into()),
+                    })
+                });
+                task.id.clone_from(task_id);
+            } else {
+                rt.structured_bg_tasks.remove(task_id);
+            }
+            self.publish_structured_background_tasks(&mut rt);
+            return;
+        }
         let turn_is_open = rt_arc.lock().unwrap().turn_open;
         match event {
             StructuredEvent::TurnStarted { .. } | StructuredEvent::AssistantMessage { .. } => {
@@ -2853,6 +2871,8 @@ impl SessionManager {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
                 } else if let Some(rest) = output.split("Tool is running as a background task with task id: ").nth(1) {
                     if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+                        // Replace the provisional tool ID. Completion names only the task ID.
+                        rt.structured_bg_tasks.remove(call_id);
                         let label = rt.structured_tool_labels.get(call_id).cloned().or_else(|| Some("Background task".to_string()));
                         rt.structured_bg_tasks.insert(
                             tid.to_string(),
@@ -2966,7 +2986,10 @@ impl SessionManager {
                     let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
-                    rt.structured_active_subagents.clear();
+                    // Independent children can keep working after the parent responds.
+                    if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
+                        rt.structured_active_subagents.clear();
+                    }
                     rt.pending.clear();
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         let next = rt.queued.remove(0);
@@ -5356,7 +5379,8 @@ impl SessionManager {
         let mut roots = Vec::new();
         for tab in tabs {
             let tab = tab.lock().unwrap();
-            if tab.turn_open || !tab.pending.is_empty() || !tab.queued.is_empty() || tab.stop_in_flight || tab.restart_claim.is_some() { return None; }
+            if tab.turn_open || !tab.pending.is_empty() || !tab.queued.is_empty() || tab.stop_in_flight || tab.restart_claim.is_some()
+                || tab.structured_work().is_some() { return None; }
             match &tab.engine {
                 Engine::Cli(cli) => {
                     if cli.by_hand.is_some() || !cli.ready.settled() || cli.awaiting_delivery.is_some() || cli.resend_after_abort.is_some() || !cli.held.is_empty() {
@@ -7441,6 +7465,7 @@ impl SessionManager {
             rt.turn_open = false;
             rt.open_tool_calls.clear();
             rt.pending.clear();
+            rt.structured_active_subagents.clear();
             rt.structured_bg_tasks.clear();
             rt.structured_tool_labels.clear();
             if !rt.last_background_tasks.is_empty() {
@@ -8895,19 +8920,32 @@ impl SessionManager {
     }
 
     pub fn set_tab_unread(&self, session_id: &str, tab_id: &str, unread: bool) -> Result<()> {
-        let rt_arc = self.runtime(session_id, tab_id)?;
-        let mut rt = rt_arc.lock().unwrap();
-        // Save before publishing; a failed write must not acknowledge the reminder.
-        let entry = index::get(session_id)?;
-        let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
-        if tab.marked_unread == unread && (unread || tab.status != TabStatus::Completed) { return Ok(()); }
-        index::set_tab_unread(session_id, tab_id, unread)?;
-        if !unread && rt.status == TabStatus::Completed {
-            // A read is not agent activity and must not reorder the dashboard.
-            self.announce_display_status(&mut rt, TabStatus::Idle);
+        self.set_tabs_unread(&[index::UnreadTab { session_id: session_id.into(), tab_id: tab_id.into() }], unread).map(|_| ())
+    }
+
+    pub fn set_tabs_unread(&self, tabs: &[index::UnreadTab], unread: bool) -> Result<Vec<index::SessionEntry>> {
+        // Read state belongs to the index. Never initialize cold runtimes (and
+        // read their entire transcripts) just to change a sidebar reminder.
+        // Snapshot existing runtimes by unique key, dropping the registry lock
+        // before taking runtime locks in a stable order, then the index lock.
+        let keys: std::collections::BTreeSet<_> = tabs.iter().map(|tab| key_of(&tab.session_id, &tab.tab_id)).collect();
+        let runtimes = {
+            let live = self.tabs.lock().unwrap();
+            keys.iter().filter_map(|key| live.get(key).cloned()).collect::<Vec<_>>()
+        };
+        let mut guards = runtimes.iter().map(|rt| rt.lock().unwrap()).collect::<Vec<_>>();
+        let changed = index::set_tabs_unread(tabs, unread)?;
+        // Save before publishing; a failed write must not acknowledge a read.
+        if !unread {
+            for rt in &mut guards {
+                if rt.status == TabStatus::Completed {
+                    // A read is not agent activity and must not reorder the dashboard.
+                    self.announce_display_status(rt, TabStatus::Idle);
+                }
+            }
         }
-        self.sink.emit("session_updated", &index::get(session_id)?);
-        Ok(())
+        for session in &changed { self.sink.emit("session_updated", session); }
+        Ok(changed)
     }
 
     pub fn kill_all(&self) {

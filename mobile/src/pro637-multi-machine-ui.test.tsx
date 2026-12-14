@@ -674,6 +674,15 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     expect(byTestId("machine-switcher-telemetry")?.textContent).toContain("1 foreground · 2 summary sync");
   });
 
+  it("offers a computer picker before selecting sessions from All machines & Cloud", async () => {
+    setupApp({ dashboardMode: "all" });
+    await render(<SessionsScreen />);
+    expect(byTestId("select-sessions")).toBeNull();
+    await clickTestId("bulk-choose-machine");
+    expect(byTestId("machine-switcher")).not.toBeNull();
+    expect(byTestId("bulk-delete-sessions")).toBeNull();
+  });
+
   it("renders 4 priority lanes (Needs you -> Working -> In review -> Done), By Machine toggle, origin pills, offline banners, and NEVER auto-wakes stopped Cloud Workspaces", async () => {
     setupApp({ dashboardMode: "all" });
     await render(<SessionsScreen />);

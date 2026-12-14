@@ -535,6 +535,12 @@ pub enum StructuredEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
     },
+    /// Provider notification for work that can outlive its parent turn.
+    BackgroundTask {
+        task_id: String,
+        tool_use_id: Option<String>,
+        running: bool,
+    },
     /// Unpersisted live stdout/stderr chunk for a running command tool.
     CommandOutputDelta {
         call_id: String,

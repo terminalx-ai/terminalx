@@ -193,6 +193,14 @@ it.each([["Settings", () => <SettingsScreen />], ["the privacy page", () => <Pri
   for (const banned of [/\bRPC\b/i, /ciphertext/i, /socket/i, /redacted/i]) expect(words).not.toMatch(banned);
 });
 
+it("offers a discoverable organization entry even when no cloud workspaces are listed", async () => {
+  await show(<SettingsScreen />);
+  const organizations = container.querySelector('button[aria-label="Organizations"]') as HTMLButtonElement;
+  expect(organizations).not.toBeNull();
+  await act(async () => organizations.click());
+  expect(mocks.push).toHaveBeenLastCalledWith("/account");
+});
+
 it("shows the account as one row that opens the account screen, with Sign out one step away (22.05)", async () => {
   await show(<SettingsScreen />);
   const row = container.querySelector("button[aria-label='Account, Alex']") as HTMLButtonElement;
