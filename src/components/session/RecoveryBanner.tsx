@@ -31,7 +31,7 @@ export function usageLimitText(limit: UsageLimit, now: number): string | null {
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
 
-export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, inlineSignIn = null, onResend, onPressed, accounts = null, orgLimit = null }: {
+export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null }: {
   /** Above the composer in the chat, or across the top of a terminal. */
   placement?: "top" | "composer";
   transcriptFailure?: string | null;
@@ -67,6 +67,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   inlineSignIn?: InlineSignInState | null;
   /** Unsent: send the last prompt the agent never received again, as it was sent. */
   onResend?: () => void;
+  /** Open the live terminal when recovery advises checking it (`delivery_unconfirmed`, `permission_expired`). */
+  onOpenTerminal?: () => void;
   /** How a control here was pressed, told before its handler runs, for the tab's recovery incidents (#815). */
   onPressed?: (input: ActionInput) => void;
   /**
@@ -154,6 +156,9 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       ))}
       {offer.signIn && onSignIn && <Button size="sm" disabled={busy || signInPending} onClick={pressed(onSignIn)}>Sign in</Button>}
       {offer.resend && onResend && <Button size="sm" disabled={busy} onClick={pressed(onResend)}>Resend last prompt</Button>}
+      {onOpenTerminal && !native && (kind === "delivery_unconfirmed" || kind === "permission_expired") && (
+        <Button size="sm" variant="outline" disabled={busy} onClick={pressed(onOpenTerminal)}>Open terminal</Button>
+      )}
       {offer.retry && <Button size="sm" variant={kind === "signed_out" ? "outline" : undefined} disabled={busy} onClick={pressed(() => onRetry())}>{offer.retry}</Button>}
       {offer.sendContinue && onSendContinue && <Button size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={pressed(onSendContinue)}>Continue here</Button>}
       {offer.chooseModel && (

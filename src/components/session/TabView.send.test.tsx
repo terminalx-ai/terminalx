@@ -230,6 +230,19 @@ describe("sending a message (#727)", () => {
     })));
   });
 
+  it("exits composer working/Steer/Stop mode whenever the tab is waiting on recovery or attention", async () => {
+    session.tabs[0].status = "waiting";
+    upsertSession(session);
+    runtime(false);
+    render(<Tab />);
+
+    const box = field();
+    expect(box.placeholder).not.toContain("Send a follow-up");
+    expect(screen.queryByTestId("turn-track-chip")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  });
+
   // The report's tab held about 490 events; this one holds several thousand.
   // Windows counts a thread's CPU time in steps of about 15 ms, longer than the
   // reference work these two tests measure a send against.

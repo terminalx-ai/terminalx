@@ -728,7 +728,7 @@ export class TranscriptReducer {
         this.touch(from);
         // A message held and delivered again as itself (PRO-310) adds nothing to what was sent.
         this.changeMessage(payload.intoSeq, (into) => (prompt.text === (into.sent ?? into.text) ? {} : { sent: [into.sent ?? into.text, prompt.text].join("\n\n") }));
-        if (!from.prompt && !from.work.length && !from.completed) {
+        if (!from.prompt && !from.work.length && (!from.completed || from.completed.status === "aborted")) {
           this.turns.splice(this.turns.indexOf(from), 1);
           this.versions.delete(from);
           this.shown.delete(from);

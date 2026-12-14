@@ -178,9 +178,12 @@ it("closes the editor and says so when the message went out first", async () => 
 
 it("shows a recovery reason and offers an explicit retry or deletion", async () => {
   const change = vi.fn<(change: HeldQueueChange) => Promise<void>>().mockResolvedValue();
+  const onOpenTerminal = vi.fn();
   const error = "The agent has not confirmed an earlier message. Check its terminal or stop the agent, then use Send now to retry.";
-  render(<HeldQueueTray queue={{ ...initial, paused: true, error }} busy={false} onChange={change} />);
+  render(<HeldQueueTray queue={{ ...initial, paused: true, error }} busy={false} onChange={change} onOpenTerminal={onOpenTerminal} />);
   expect(screen.getByRole("alert").textContent).toBe(error);
+  fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+  expect(onOpenTerminal).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByLabelText("Send follow-up 1 now"));
   await waitFor(() => expect(change).toHaveBeenCalledWith({ type: "sendNow", id: "first" }));
   await waitFor(() => expect((screen.getByLabelText("Delete follow-up 1") as HTMLButtonElement).disabled).toBe(false));
