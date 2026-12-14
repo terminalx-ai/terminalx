@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, ChevronDown, Copy, Gripper, More, Star, Trash2, Zap } from "@/icons";
+import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronDown, Copy, Gripper, More, Plus, Star, Trash2, Zap } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -25,23 +25,30 @@ import {
   CLAUDE_OUTPUT_STYLE_OPTIONS,
   CODEX_PERSONALITY_OPTIONS,
   FAVOURITE_SHORTCUT_IDS,
-  clearFavouriteSlot,
-  makeDefaultFavouriteSlot,
-  reorderFavouriteSlots,
-  setFavouriteSlot,
-  useFavouriteSlots,
   type ClaudeOutputStyle,
   type CodexPersonality,
   type FavouriteAgent,
-  type FavouriteModelSlot,
 } from "@/lib/favouriteModels";
+import {
+  addFavourite,
+  FAVOURITES_MAX,
+  FAVOURITE_SHORTCUT_COUNT,
+  makeDefaultFavourite,
+  moveFavourite,
+  removeFavourite,
+  shareableFavourites,
+  updateFavourite,
+  useFavourites,
+  type FavouriteModel,
+} from "@/lib/favourites";
 import { shareableSlots, slotsLink } from "@/lib/favouriteSlots";
-import { type FavouriteSlot } from "@/lib/prefs";
 import { sharedSetupsApi, useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
+import { providerDisplayName } from "@/lib/modelLoadouts";
 import { setReviewModel, useReviewModel } from "@/lib/onDemandReview";
+import { useSessionStore } from "@/lib/sessions";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -59,15 +66,19 @@ const FALLBACK_MODELS: Record<FavouriteAgent, readonly SlotModelChoice[]> = {
   ],
 };
 
-function agentLabel(agent: FavouriteAgent): string {
-  return agent === "claude" ? "Claude Code" : "Codex";
+function agentLabel(agent: string, harnesses: readonly { id: string; name: string }[] = []): string {
+  const found = harnesses.find((h) => h.id.toLowerCase() === agent.toLowerCase());
+  if (found) return found.name;
+  if (agent === "claude") return "Claude Code";
+  if (agent === "codex") return "Codex";
+  return providerDisplayName(agent);
 }
 
-function SlotEditorRow({
+function FavouriteEditorRow({
   index,
-  slot,
-  claudeModels,
-  codexModels,
+  entry,
+  allModels,
+  providerOptions,
   shortcutText,
   dragActive,
   onDragStart,
@@ -77,9 +88,9 @@ function SlotEditorRow({
   onDragEnd,
 }: {
   index: number;
-  slot: FavouriteModelSlot | null;
-  claudeModels: readonly ModelInfo[];
-  codexModels: readonly ModelInfo[];
+  entry: FavouriteModel;
+  allModels: readonly ModelInfo[];
+  providerOptions: readonly { id: string; name: string }[];
   shortcutText: string;
   dragActive: boolean;
   onDragStart: (e: React.DragEvent) => void;
@@ -88,41 +99,45 @@ function SlotEditorRow({
   onDrop: (e: React.DragEvent) => void;
   onDragEnd: () => void;
 }) {
-  const modelsFor = (agent: FavouriteAgent): readonly SlotModelChoice[] => {
-    const live = agent === "claude" ? claudeModels : codexModels;
-    return live.length > 0 ? live : FALLBACK_MODELS[agent];
+  const modelsFor = (provider: string): readonly SlotModelChoice[] => {
+    const live = allModels.filter((m) => m.harness.toLowerCase() === provider.toLowerCase());
+    if (live.length > 0) return live;
+    if (provider === "claude" || provider === "codex") return FALLBACK_MODELS[provider];
+    return [];
   };
 
-  const activeAgent: FavouriteAgent = slot?.agent ?? "claude";
-  const choices = modelsFor(activeAgent);
-  const currentModelInfo = slot ? choices.find((m) => m.id === slot.model) : null;
-  const modelLabel = slot ? (currentModelInfo?.label ?? prettyModelId(slot.model)) : null;
+  const activeProvider = entry.provider;
+  const choices = modelsFor(activeProvider);
+  const currentModelInfo = choices.find((m) => m.id === entry.model) ?? null;
+  const modelLabel = currentModelInfo?.label ?? entry.label ?? prettyModelId(entry.model);
   const efforts = currentModelInfo?.efforts ?? [];
-  const effortLabel = slot?.effort ? (EFFORT_LABEL[slot.effort] ?? slot.effort) : null;
-  const fastSupported = slot ? supportsFastMode(slot.agent, slot.model) : false;
+  const effortLabel = entry.effort ? (EFFORT_LABEL[entry.effort] ?? entry.effort) : null;
+  const fastSupported = supportsFastMode(entry.provider, entry.model);
 
-  const chooseAgent = (agent: FavouriteAgent) => {
-    const list = modelsFor(agent);
+  const chooseProvider = (provider: string) => {
+    const list = modelsFor(provider);
     const first = list[0];
-    setFavouriteSlot(index, {
-      agent,
-      model: first?.id ?? (agent === "claude" ? "opus" : "gpt-5.6-sol"),
+    updateFavourite(index, {
+      provider,
+      model: first?.id ?? (provider === "claude" ? "opus" : provider === "codex" ? "gpt-5.6-sol" : entry.model),
       effort: first?.defaultEffort ?? first?.efforts[0] ?? null,
       fast: false,
+      label: first?.label,
     });
   };
 
   const chooseModel = (modelId: string) => {
-    const list = modelsFor(activeAgent);
+    const list = modelsFor(activeProvider);
     const chosen = list.find((m) => m.id === modelId);
-    const nextEffort = slot?.effort && chosen?.efforts.includes(slot.effort)
-      ? slot.effort
+    const nextEffort = entry.effort && chosen?.efforts.includes(entry.effort)
+      ? entry.effort
       : (chosen?.defaultEffort ?? chosen?.efforts[0] ?? null);
-    setFavouriteSlot(index, {
-      agent: activeAgent,
+    updateFavourite(index, {
+      provider: activeProvider,
       model: modelId,
       effort: nextEffort,
-      fast: activeAgent === "claude" && supportsFastMode("claude", modelId) && slot?.fast === true,
+      fast: activeProvider === "claude" && supportsFastMode("claude", modelId) && entry.fast === true,
+      label: chosen?.label,
     });
   };
 
@@ -142,86 +157,75 @@ function SlotEditorRow({
     >
       <Gripper aria-hidden className="size-3.5 shrink-0 cursor-grab text-faint" />
       <span className="inline-flex min-w-12 shrink-0 items-center justify-center rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-        {shortcutText || `Slot ${index + 1}`}
+        {shortcutText || `#${index + 1}`}
       </span>
       <div className="min-w-0 flex-1">
-        {slot ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <AgentMark id={slot.agent} decorative className="size-3.5 shrink-0" />
-            <span className="truncate text-xs font-medium text-foreground">{modelLabel}</span>
-            {effortLabel && <span className="text-xs text-muted-foreground">{effortLabel}</span>}
-            {slot.agent === "claude" && slot.fast && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
-                <Zap aria-hidden className="size-2.5" />
-                Fast
-              </span>
-            )}
-            {index === 0 && (
-              <span className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide text-accent" data-testid="slot-default-badge">
-                DEFAULT
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-faint">Empty slot</span>
-            {index === 0 && (
-              <span className="rounded bg-veil px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide text-faint">
-                DEFAULT
-              </span>
-            )}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AgentMark id={entry.provider} decorative brand className="size-3.5 shrink-0" />
+          <span className="truncate text-xs font-medium text-foreground">{modelLabel}</span>
+          {effortLabel && <span className="text-xs text-muted-foreground">{effortLabel}</span>}
+          {entry.provider === "claude" && entry.fast && (
+            <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
+              <Zap aria-hidden className="size-2.5" />
+              Fast
+            </span>
+          )}
+          {index === 0 && (
+            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide text-accent" data-testid="slot-default-badge">
+              DEFAULT
+            </span>
+          )}
+        </div>
         {index === 0 && (
-          <div className="text-2xs text-faint">Slot 1 starts new chats</div>
+          <div className="text-2xs text-faint">First favourite starts new chats</div>
         )}
       </div>
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="xs" aria-label={`Edit slot ${index + 1}`} data-testid={`favourite-slot-menu-${index}`} className="gap-1">
-            <span>{slot ? "Edit" : "Configure"}</span>
+          <Button variant="ghost" size="xs" aria-label={`Edit favourite ${index + 1}`} data-testid={`favourite-slot-menu-${index}`} className="gap-1">
+            <span>Edit</span>
             <More className="size-3.5 text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[14rem]">
-          <DropdownMenuLabel>Slot {index + 1}</DropdownMenuLabel>
+          <DropdownMenuLabel>Favourite {index + 1}</DropdownMenuLabel>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger data-testid={`slot-${index}-agent`}>
               <span className="flex-1">Agent</span>
-              <span className="ml-auto pl-3 text-xs text-faint">{slot ? agentLabel(slot.agent) : "Choose"}</span>
+              <span className="ml-auto pl-3 text-xs text-faint">{agentLabel(entry.provider, providerOptions)}</span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="min-w-[12rem]">
-              <DropdownMenuRadioGroup value={slot?.agent ?? ""} onValueChange={(v) => chooseAgent(v as FavouriteAgent)}>
-                <DropdownMenuRadioItem value="claude">
-                  <AgentMark id="claude" decorative />
-                  Claude Code
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="codex">
-                  <AgentMark id="codex" decorative />
-                  Codex
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-testid={`slot-${index}-model`}>
-              <span className="flex-1">Model</span>
-              <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelLabel ?? "Choose"}</span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-[13rem]">
-              <DropdownMenuRadioGroup value={slot?.model ?? ""} onValueChange={chooseModel}>
-                {choices.map((m) => (
-                  <DropdownMenuRadioItem key={m.id} value={m.id}>
-                    {m.label}
+              <DropdownMenuRadioGroup value={entry.provider} onValueChange={chooseProvider}>
+                {providerOptions.map((p) => (
+                  <DropdownMenuRadioItem key={p.id} value={p.id}>
+                    <AgentMark id={p.id} decorative brand />
+                    {p.name}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
 
-          {slot && efforts.length > 0 && (
+          {choices.length > 0 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger data-testid={`slot-${index}-model`}>
+                <span className="flex-1">Model</span>
+                <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelLabel}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-[13rem]">
+                <DropdownMenuRadioGroup value={entry.model} onValueChange={chooseModel}>
+                  {choices.map((m) => (
+                    <DropdownMenuRadioItem key={m.id} value={m.id}>
+                      {m.label}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
+
+          {efforts.length > 0 && (
             <DropdownMenuSub>
               <DropdownMenuSubTrigger data-testid={`slot-${index}-effort`}>
                 <span className="flex-1">Effort</span>
@@ -229,8 +233,8 @@ function SlotEditorRow({
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[11rem]">
                 <DropdownMenuRadioGroup
-                  value={slot.effort ?? ""}
-                  onValueChange={(effort) => setFavouriteSlot(index, { ...slot, effort })}
+                  value={entry.effort ?? ""}
+                  onValueChange={(effort) => updateFavourite(index, { effort })}
                 >
                   {efforts.map((effort) => (
                     <DropdownMenuRadioItem key={effort} value={effort}>
@@ -242,13 +246,13 @@ function SlotEditorRow({
             </DropdownMenuSub>
           )}
 
-          {slot && slot.agent === "claude" && (
+          {entry.provider === "claude" && (
             <DropdownMenuItem
               disabled={!fastSupported}
               onSelect={(e) => {
                 e.preventDefault();
                 if (!fastSupported) return;
-                setFavouriteSlot(index, { ...slot, fast: !slot.fast });
+                updateFavourite(index, { fast: !entry.fast });
               }}
               data-testid={`slot-${index}-fast`}
               className="flex items-center justify-between gap-2"
@@ -257,61 +261,67 @@ function SlotEditorRow({
                 <Zap aria-hidden className="size-3.5 text-warning" />
                 <span>Fast mode</span>
               </span>
-              <span className="text-xs text-faint">{slot.fast ? "On" : "Off"}</span>
+              <span className="text-xs text-faint">{entry.fast ? "On" : "Off"}</span>
             </DropdownMenuItem>
           )}
 
-          {slot && (
-            <>
-              <DropdownMenuSeparator />
-              {index > 0 && (
-                <DropdownMenuItem
-                  onSelect={() => makeDefaultFavouriteSlot(index)}
-                  data-testid={`slot-${index}-make-default`}
-                  className="gap-2"
-                >
-                  <Star aria-hidden className="size-3.5" />
-                  <span>Make default</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem
-                onSelect={() => clearFavouriteSlot(index)}
-                data-testid={`slot-${index}-clear`}
-                className="gap-2 text-destructive focus:text-destructive"
-              >
-                <Trash2 aria-hidden className="size-3.5" />
-                <span>Clear slot</span>
-              </DropdownMenuItem>
-            </>
+          <DropdownMenuSeparator />
+          {index > 0 && (
+            <DropdownMenuItem
+              onSelect={() => makeDefaultFavourite(index)}
+              data-testid={`slot-${index}-make-default`}
+              className="gap-2"
+            >
+              <Star aria-hidden className="size-3.5" />
+              <span>Make default</span>
+            </DropdownMenuItem>
           )}
+          <DropdownMenuItem
+            onSelect={() => removeFavourite(index)}
+            data-testid={`slot-${index}-clear`}
+            className="gap-2 text-destructive focus:text-destructive"
+          >
+            <Trash2 aria-hidden className="size-3.5" />
+            <span>Remove</span>
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
   );
 }
 
-function toShareableSlots(slots: readonly (FavouriteModelSlot | null)[]): (FavouriteSlot | null)[] {
-  return shareableSlots(
-    slots.map((slot) =>
-      slot ? { agent: slot.agent, model: slot.model, effort: slot.effort ?? null, mode: null, fast: slot.fast === true } : null,
-    ),
-  );
-}
-
 /**
- * Settings › Default models (PRO-219 + PRO-154, designs 04.04, 09.19, 09.20, 09.21):
- * manages the 5 favourite model slots, organization sharing / link export,
- * Claude's default output style, and Codex's default personality.
+ * Settings › Default models (PRO-219 + PRO-154 + P7):
+ * manages the unified Favourites list (first 5 carry shortcuts, index 0 starts new chats),
+ * organization sharing / link export, Claude's default output style, and Codex's default personality.
  */
 export function DefaultModelsSettings() {
-  const slots = useFavouriteSlots();
+  const favourites = useFavourites();
+  const store = useSessionStore();
   const keysOf = useShortcutKeycaps();
   const { status } = useAccount();
   const org = useSharedSetupsOrg();
   const [shared, setShared] = useState<boolean | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
+  const allModels = useModels();
   const claudeModels = useModels("claude");
   const codexModels = useModels("codex");
+  const providerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const h of store.harnesses) {
+      map.set(h.id.toLowerCase(), h.name);
+    }
+    if (!map.has("claude")) map.set("claude", "Claude Code");
+    if (!map.has("codex")) map.set("codex", "Codex");
+    for (const m of allModels) {
+      const id = m.harness.toLowerCase();
+      if (!map.has(id)) map.set(id, providerDisplayName(id));
+    }
+    for (const f of favourites) {
+      if (!map.has(f.provider)) map.set(f.provider, providerDisplayName(f.provider));
+    }
+    return [...map.entries()].map(([id, name]) => ({ id, name }));
+  }, [store.harnesses, allModels, favourites]);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [claudeStyle, setClaudeStyle] = useState<ClaudeOutputStyle>("default");
@@ -320,13 +330,13 @@ export function DefaultModelsSettings() {
   const claudeChoices = claudeModels.length > 0 ? claudeModels : FALLBACK_MODELS.claude;
   const codexChoices = codexModels.length > 0 ? codexModels : FALLBACK_MODELS.codex;
   const activeReviewLabel = reviewModel
-    ? `${agentLabel(reviewModel.agent)} · ${
+    ? `${agentLabel(reviewModel.agent, providerOptions)} · ${
         (reviewModel.agent === "claude" ? claudeChoices : codexChoices).find((m) => m.id === reviewModel.model)?.label ??
         prettyModelId(reviewModel.model)
       }`
     : "Same as default";
 
-  const shareable = toShareableSlots(slots);
+  const shareable = shareableSlots(shareableFavourites());
   const hasShareableSlots = shareable.some(Boolean);
   const shareableKey = JSON.stringify(shareable);
 
@@ -413,49 +423,106 @@ export function DefaultModelsSettings() {
         <section aria-label="Default & Favourite Models">
           <h3 className="mb-2 text-xs font-medium text-foreground">Default &amp; Favourite Models</h3>
           <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-            <div className="px-4 py-3.5">
-              <div className="text-sm font-medium text-foreground">Favourite model slots</div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                Save up to five agent, model, effort and Fast combinations. Drag to reorder; Slot 1 starts new chats.
-              </p>
+            <div className="flex items-start justify-between gap-3 px-4 py-3.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-foreground">Favourites</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Pin your favourite agent, model, effort and Fast combinations. The first five get keyboard shortcuts; drag to reorder.
+                </p>
+              </div>
+              {favourites.length < FAVOURITES_MAX && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="secondary" size="xs" className="shrink-0 gap-1" data-testid="add-favourite-button">
+                      <Plus aria-hidden className="size-3.5" />
+                      <span>Add favourite</span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-[14rem]">
+                    <DropdownMenuLabel>Add a model</DropdownMenuLabel>
+                    {providerOptions.map((provider) => {
+                      const live = allModels.filter((m) => m.harness.toLowerCase() === provider.id);
+                      const list: readonly SlotModelChoice[] =
+                        live.length > 0
+                          ? live
+                          : provider.id === "claude" || provider.id === "codex"
+                            ? FALLBACK_MODELS[provider.id]
+                            : [];
+                      if (list.length === 0) return null;
+                      return (
+                        <DropdownMenuSub key={provider.id}>
+                          <DropdownMenuSubTrigger>
+                            <AgentMark id={provider.id} decorative brand className="size-3.5 shrink-0" />
+                            <span className="flex-1 truncate">{provider.name}</span>
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className="min-w-[13rem]">
+                            {list.map((m) => (
+                              <DropdownMenuItem
+                                key={m.id}
+                                onSelect={() => {
+                                  addFavourite({
+                                    provider: provider.id,
+                                    model: m.id,
+                                    effort: m.defaultEffort ?? m.efforts[0] ?? null,
+                                    fast: false,
+                                    label: m.label,
+                                  });
+                                }}
+                              >
+                                <span className="truncate">{m.label}</span>
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
-            {slots.map((slot, index) => (
-              <SlotEditorRow
-                key={index}
-                index={index}
-                slot={slot}
-                claudeModels={claudeModels}
-                codexModels={codexModels}
-                shortcutText={joinKeycaps(keysOf(FAVOURITE_SHORTCUT_IDS[index]))}
-                dragActive={dragOver === index && dragFrom !== index}
-                onDragStart={(e) => {
-                  setDragFrom(index);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", String(index));
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragOver !== index) setDragOver(index);
-                }}
-                onDragLeave={() => {
-                  if (dragOver === index) setDragOver(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const raw = e.dataTransfer.getData("text/plain");
-                  const from = dragFrom ?? (raw ? Number(raw) : NaN);
-                  if (Number.isInteger(from) && from !== index) {
-                    reorderFavouriteSlots(from, index);
-                  }
-                  setDragFrom(null);
-                  setDragOver(null);
-                }}
-                onDragEnd={() => {
-                  setDragFrom(null);
-                  setDragOver(null);
-                }}
-              />
-            ))}
+            {favourites.length === 0 ? (
+              <div className="px-4 py-4 text-xs text-muted-foreground" data-testid="favourites-empty">
+                Star a model to pin it here
+              </div>
+            ) : (
+              favourites.map((entry, index) => (
+                <FavouriteEditorRow
+                  key={`${entry.provider}::${entry.model}`}
+                  index={index}
+                  entry={entry}
+                  allModels={allModels}
+                  providerOptions={providerOptions}
+                  shortcutText={index < FAVOURITE_SHORTCUT_COUNT ? joinKeycaps(keysOf(FAVOURITE_SHORTCUT_IDS[index])) : ""}
+                  dragActive={dragOver === index && dragFrom !== index}
+                  onDragStart={(e) => {
+                    setDragFrom(index);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", String(index));
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOver !== index) setDragOver(index);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOver === index) setDragOver(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const raw = e.dataTransfer.getData("text/plain");
+                    const from = dragFrom ?? (raw ? Number(raw) : NaN);
+                    if (Number.isInteger(from) && from !== index) {
+                      moveFavourite(from, index);
+                    }
+                    setDragFrom(null);
+                    setDragOver(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragFrom(null);
+                    setDragOver(null);
+                  }}
+                />
+              ))
+            )}
             <div className="flex items-center gap-3 px-4 py-3">
               {org && (
                 <label className="flex items-center gap-2 text-xs text-foreground">

@@ -5,6 +5,7 @@
  * teammate's set, which replaces all five after a confirmation.
  */
 import { isFavouriteAgent, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import { getFavourites, replaceLeadingFavourites, type FavouriteModel } from "@/lib/favourites";
 import { getPrefs, setPrefs, type FavouriteSlot } from "@/lib/prefs";
 import { modelLabel } from "@/lib/models";
 
@@ -64,6 +65,7 @@ function applyDefault(slot: FavouriteSlot | null) {
 export interface EquipUndo {
   slots: (FavouriteSlot | null)[];
   favouriteModelSlots: (FavouriteModelSlot | null)[];
+  favourites: FavouriteModel[];
   lastAgent: string;
   lastAgentChosen: boolean;
   lastModel: Record<string, string>;
@@ -77,6 +79,7 @@ export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo 
   const undo: EquipUndo = {
     slots: mySlots(),
     favouriteModelSlots: [...prefs.favouriteModelSlots],
+    favourites: [...getFavourites()],
     lastAgent: prefs.lastAgent,
     lastAgentChosen: prefs.lastAgentChosen,
     lastModel: prefs.lastModel,
@@ -84,6 +87,19 @@ export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo 
     lastMode: prefs.lastMode,
   };
   const next = padSlots(slots);
+  replaceLeadingFavourites(
+    next.map((slot) =>
+      slot
+        ? {
+            provider: slot.agent,
+            model: slot.model,
+            effort: slot.effort,
+            fast: slot.agent === "claude" && slot.fast === true,
+            mode: slot.mode,
+          }
+        : null,
+    ),
+  );
   setPrefs({ favouriteSlots: next, favouriteModelSlots: toModelSlots(next) });
   applyDefault(next[0] ?? null);
   return undo;
@@ -93,6 +109,8 @@ export function undoEquip(undo: EquipUndo) {
   setPrefs({
     favouriteSlots: undo.slots,
     favouriteModelSlots: undo.favouriteModelSlots,
+    favourites: undo.favourites,
+    favouritesMigrated: true,
     lastAgent: undo.lastAgent,
     lastAgentChosen: undo.lastAgentChosen,
     lastModel: undo.lastModel,

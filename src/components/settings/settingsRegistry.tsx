@@ -397,10 +397,10 @@ export const SETTINGS_ROWS = [
     storage: { kind: "system", location: `Agent CLI installations and credentials; API keys in ${secretStoreThe}, $TERMINALX_HOME/agent-logins.json names which login each agent uses` }, layout: "content",
   }),
   defineSetting({
-    id: "defaultModels.slots", section: "defaultModels", title: "Favourite model slots",
-    description: "Five quick-switch slots bound to Ctrl+Cmd+1–5. Slot 1 starts new chats; drag slots to reorder.",
-    searchTerms: ["default models", "favourite", "favorite", "slots", "model", "effort", "fast", "shortcut"], scope: "user",
-    storage: { kind: "localStorage", location: "raccoon.prefs#favouriteModelSlots" }, layout: "content",
+    id: "defaultModels.slots", section: "defaultModels", title: "Favourites",
+    description: "Pinned models across any agent. The first five get Alt+1–5 (macOS Ctrl+Cmd+1–5); drag to reorder.",
+    searchTerms: ["default models", "favourite", "favorite", "slots", "quick slots", "model", "effort", "fast", "shortcut"], scope: "user",
+    storage: { kind: "localStorage", location: "raccoon.prefs#favourites" }, layout: "content",
   }),
   defineSetting({
     id: "defaultModels.reviewModel", section: "defaultModels", title: "Review model",
