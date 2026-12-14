@@ -250,20 +250,25 @@ export function mount(root) {
   </div></Frame>);
 }
 `,
-  // 06, 09, 10: the real composer of a chat that has a conversation; busy shows the follow-up track.
+  // 06, 09, 10: the real composer of a chat that has a conversation; busy shows the follow-up track. Like the session's
+  // tab, it gets every available agent's models, so another agent's are offered too.
   composer: String.raw`
 import React, { useState } from 'react';
 import { Composer } from '/src/components/chat/Composer.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
+import { buildUnifiedModelChoices } from '/src/lib/unifiedModels.ts';
 import { composerProps } from '/proof-shared.tsx';
+const MODELS = ${JSON.stringify(MODELS)};
+const HARNESSES = ${JSON.stringify(HARNESSES)};
 export function mount(root, { variant = 'idle' }) {
   const busy = variant === 'busy';
   const tab = { id: 'tab-chat', harness: 'claude', model: 'claude-opus-5-5', effort: 'high', permissionMode: 'manual', status: busy ? 'in_progress' : 'idle', created: '', modified: '' };
+  const unifiedModels = buildUnifiedModelChoices(MODELS, { availableHarnesses: HARNESSES.filter((h) => h.available).map((h) => h.id), currentHarness: tab.harness, currentModel: tab.model, currentModelLabel: 'Opus 5.5' });
   window.__proofPicked = [];
   function App() {
     const [draft, setDraft] = useState(busy ? 'Then run the unit tests for the parser.' : '');
     return <div className="flex h-dvh flex-col justify-end bg-background text-foreground">
-      <Composer {...composerProps} tab={tab} busy={busy} hasConversation draft={draft} onDraftChange={setDraft}
+      <Composer {...composerProps} tab={tab} busy={busy} hasConversation draft={draft} onDraftChange={setDraft} unifiedModels={unifiedModels}
         followUps="hold" onTurnTrackChange={() => {}} onApplyFavourite={(fav) => window.__proofPicked.push(fav)} />
     </div>;
   }
@@ -496,7 +501,7 @@ function sidebarSetup() {
     return [id, { tabs: [{ status: session?.tabs[0].status ?? "idle", activity: activity[id] ?? null }], branch: session?.branch, work: "none", started: true }];
   }));
   answers.tab_status = ({ sessionId }) => answers.list_sessions.find((s) => s.id === sessionId)?.tabs[0].status;
-  // The merged workspace the clean-up keeps: its row shows the clean-up marker.
+  // The merged workspace the clean-up keeps: the clean-up line under the projects counts it, with its marker.
   const kept = answers.list_sessions.find((s) => s.id === "kept");
   answers.merged_cleanup_settings = { enabled: true, projects: {}, deleteConversations: false, graceMinutes: 10 };
   answers.merged_cleanup_sweep = { unreadable: [], statuses: [{ projectPath: "/repos/sample", path: kept.cwd, name: "kept", branch: kept.branch, pr: { number: 62, title: "Write the release notes", url: "https://example.test/acme/app/pull/62", head: "a".repeat(40) }, phase: "kept", reason: "2 uncommitted files", detail: null, due: null, fresh: false, sessions: [], record: null }] };
@@ -662,9 +667,12 @@ try {
       const rail = await page.locator('[data-testid="sidebar-rail"]').boundingBox();
       const clip = rail ? { clip: { x: rail.x, y: rail.y, width: rail.width, height: Math.min(rail.height, 460) } } : {};
       await shot(page, "03", "sidebar-rows", theme, clip);
+      // The clean-up line comes once the sweep answers; its absence fails below.
+      await page.getByTestId("sidebar-cleanup-line").waitFor({ timeout: 8_000 }).catch(() => {});
       const facts = await page.evaluate(() => {
         const row = (id) => document.querySelector(`[data-testid="conversation-list"] [data-row-sessions~="${id}"]`);
-        const token = (name) => { const p = document.createElement("span"); p.style.color = `var(${name})`; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+        // A token as a background colour, in the same form as the dot's computed background.
+        const token = (name) => { const p = document.createElement("span"); p.style.backgroundColor = `var(${name})`; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; };
         const fact = (id) => {
           const node = row(id);
           if (!node) return null;
@@ -673,25 +681,28 @@ try {
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.width <= 8 && r.height <= 8;
           });
-          const marker = node.querySelector('[data-testid="branch-cleanup-marker"]');
           return {
             working: node.querySelectorAll('[data-status-pinwheel="working"]').length,
             spin: node.querySelectorAll(".animate-spin").length,
             unread: title?.getAttribute("data-unread") ?? null,
             weight: title ? Number(getComputedStyle(title).fontWeight) : null,
             dots: dots.length,
-            marker: marker ? [...marker.querySelectorAll("path, circle")].map((el) => getComputedStyle(el).color) : null,
           };
         };
-        return { busy: fact("busy"), bg: fact("bg"), unread: fact("unread"), kept: fact("kept"), warning: token("--color-warning"), destructive: token("--color-destructive") };
+        // The clean-up line under the projects: its dot is the marker (N7).
+        const line = document.querySelector('[data-testid="sidebar-cleanup-line"]');
+        const dot = line?.querySelector(".rounded-full");
+        const cleanup = line ? { text: line.textContent.trim(), dot: dot ? getComputedStyle(dot).backgroundColor : null } : null;
+        return { busy: fact("busy"), bg: fact("bg"), unread: fact("unread"), cleanup, warning: token("--color-warning"), destructive: token("--color-destructive") };
       });
       check(facts.busy?.working >= 1 && facts.busy.spin === 0, `running row shows the working mark: ${JSON.stringify(facts.busy)}`);
       check(facts.bg?.working >= 1, `background-task row shows the working mark (P10): ${JSON.stringify(facts.bg)}`);
       check(facts.unread?.unread === "true" && facts.unread.weight >= 600, `unread title is bold (M3): ${JSON.stringify(facts.unread)}`);
       check(facts.unread?.dots === 0, `unread row has no dot (M3): ${facts.unread?.dots}`);
-      if (await need(page.locator('[data-row-sessions~="kept"] [data-testid="branch-cleanup-marker"]'), "clean-up marker", 8_000)) {
-        check(facts.kept.marker.every((c) => c !== facts.warning && c !== facts.destructive), `clean-up marker is neutral (N7): ${JSON.stringify(facts.kept.marker)}`);
-        const marker = page.locator('[data-row-sessions~="kept"] [data-testid="branch-cleanup-marker"]');
+      const marker = page.getByTestId("sidebar-cleanup-line");
+      if (await need(marker, "clean-up marker", 8_000)) {
+        check(facts.cleanup?.text === "Clean up 1 merged workspace", `clean-up line counts the kept workspace: ${JSON.stringify(facts.cleanup)}`);
+        check(!!facts.cleanup?.dot && facts.cleanup.dot !== facts.warning && facts.cleanup.dot !== facts.destructive, `clean-up marker is neutral (N7): ${JSON.stringify(facts.cleanup)} vs warning ${facts.warning}`);
         await marker.hover();
         await page.waitForTimeout(500);
         await shot(page, "03", "sidebar-cleanup-marker-hover", theme, { clip: await around(page, marker, 120) });
@@ -744,10 +755,13 @@ try {
       const box = await chat.boundingBox();
       if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -1500);
-      const latest = page.getByRole("button", { name: /Latest/ });
+      // Its accessible name says what is waiting below: "Jump to latest (streaming response)".
+      const latest = page.getByRole("button", { name: /^Jump to latest/ });
       if (await need(latest, "Latest button", 8_000)) {
         await page.waitForTimeout(300);
         await shot(page, "04", "latest", theme);
+        check((await latest.innerText()).includes("Latest"), "the button reads Latest");
+        check(await latest.getAttribute("data-latest-state") === "streaming" && /streaming response/.test(await latest.getAttribute("aria-label") ?? ""), "Latest says the reply is streaming");
         check(await latest.locator("[data-status-pinwheel]").count() === 1, "Latest shows the mark while the reply streams");
         check(await latest.locator(".animate-spin, .animate-pulse").count() === 0, "no spinning or pulsing dot on Latest");
         await latest.hover();
@@ -965,15 +979,23 @@ try {
 
     const busy = await mountScene(browser, "composer", theme, { viewport: { width: 1280, height: 760 }, stub: MODEL_STUB, options: { variant: "busy" } });
     try {
-      const sendNow = busy.getByText("Send now", { exact: true });
-      await need(sendNow, "Send now on the follow-up track", 10_000);
-      await busy.waitForTimeout(300);
-      await shot(busy, "09", "follow-up-send-now", theme);
-      check(await busy.getByText("Interrupt", { exact: true }).count() === 0, "no Interrupt wording left");
-      if (await sendNow.count()) {
-        await sendNow.first().hover();
+      // The follow-up track in the composer row shows the current mode; its menu has the three choices.
+      const track = busy.getByTestId("turn-track-chip");
+      if (await need(track, "follow-up track", 10_000)) {
+        await track.click();
+        const sendNow = busy.getByTestId("turn-track-chip-interrupt").getByText("Send now", { exact: true });
+        await need(sendNow, "Send now on the follow-up track", 10_000);
+        await busy.waitForTimeout(300);
+        await shot(busy, "09", "follow-up-send-now", theme);
+        check(await busy.getByText("Interrupt", { exact: true }).count() === 0, "no Interrupt wording left");
+        await sendNow.hover();
         await busy.waitForTimeout(300);
         await shot(busy, "09", "follow-up-send-now-hover", theme);
+        await sendNow.click();
+        await busy.waitForTimeout(300);
+        check(await track.getAttribute("aria-label") === "Follow-up mode: Send now" && (await track.innerText()).trim() === "Send now", `the track then reads Send now: ${await track.innerText()}`);
+        check(await busy.getByText("Interrupt", { exact: true }).count() === 0, "no Interrupt wording once picked");
+        await shot(busy, "09", "follow-up-send-now-picked", theme);
       }
       noErrors(busy);
     } finally { await busy.close(); }
