@@ -83,6 +83,8 @@ export const SIDEBAR_STATUS_GROUP_LABELS: Record<SidebarStatusGroup, string> = {
 
 export interface SidebarStatusTab {
   status: DashboardTabStatus;
+  title?: string | null;
+  swarmWorker?: string | null;
   activity?: AgentActivity | null;
   markedUnread?: boolean;
   unread?: boolean;
@@ -159,6 +161,8 @@ export function sidebarStatusOf(
     rowStatus: effectiveRowStatus,
     tabs: tabs.map((tab) => ({
       harness: tab.harness ?? "",
+      title: tab.title,
+      swarmWorker: tab.swarmWorker,
       status: tab.unread === false && tab.status === "completed" ? "idle" : tab.status,
       markedUnread: tab.markedUnread ?? tab.unread,
       hasMessages: tab.hasMessages,

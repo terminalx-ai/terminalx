@@ -3,6 +3,8 @@ export type DashboardTabStatus = "idle" | "in_progress" | "completed" | "waiting
 export interface DashboardTab {
   harness: string;
   status: DashboardTabStatus;
+  title?: string | null;
+  swarmWorker?: string | null;
   markedUnread?: boolean;
   lastMessageAt?: string | null;
   hasMessages?: boolean;
@@ -78,8 +80,21 @@ export function sessionColumn(session: SessionActivityInput): ColumnId {
   return "not-started";
 }
 
+const LEGACY_SWARM_HANDLE_RE = /^@[a-z0-9][a-z0-9_-]*$/i;
+
+function unreadCandidateTabs(tabs: readonly DashboardTab[]): readonly DashboardTab[] {
+  if (tabs.length <= 1) return tabs;
+  const visible = tabs.filter((tab) => {
+    if (tab.swarmWorker?.trim()) return false;
+    const title = tab.title?.trim();
+    return !(title && LEGACY_SWARM_HANDLE_RE.test(title));
+  });
+  return visible.length > 0 ? visible : tabs;
+}
+
 export function isUnread(session: SessionActivityInput): boolean {
-  return session.tabs.some((tab) => tab.markedUnread) || (sessionColumn(session) === "done" && session.tabs.some((tab) => tab.status === "completed"));
+  const tabs = unreadCandidateTabs(session.tabs);
+  return tabs.some((tab) => tab.markedUnread) || (sessionColumn(session) === "done" && tabs.some((tab) => tab.status === "completed"));
 }
 
 export function workspaceName(session: DashboardSession): string {

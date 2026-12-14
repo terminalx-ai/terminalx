@@ -725,9 +725,23 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const [permissionErrors, setPermissionErrors] = useConversationState<Record<string, string>>(`${stateKey}:permissionErrors`, {});
   // In flight as a ref too: a second tap lands before the first one's render.
   const answeringAsk = useRef(false);
+  const currentTab = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId);
+  const tabStatus = currentTab?.status;
+  const tabMarkedUnread = currentTab?.markedUnread;
+  const lastMarkedRef = useRef<{ identity: string; status: string | undefined } | null>(null);
   useEffect(() => {
-    if (connected) void app.api.markRead(sessionId, tabId).catch(() => {});
-  }, [app.api, connected, sessionId, tabId]);
+    if (!connected) {
+      lastMarkedRef.current = null;
+      return;
+    }
+    const identity = `${sessionId}/${tabId}`;
+    const entered = lastMarkedRef.current?.identity !== identity;
+    const completed = tabStatus === "completed" && lastMarkedRef.current?.status !== "completed";
+    lastMarkedRef.current = { identity, status: tabStatus };
+    if (entered || (completed && !tabMarkedUnread)) {
+      void app.api.markRead(sessionId, tabId).catch(() => {});
+    }
+  }, [app.api, connected, sessionId, tabId, tabStatus, tabMarkedUnread]);
   // Evict heavy transcript events from in-memory map on unmount; disk transcript-cache reloads them fast.
   useEffect(() => () => { evictConversationKey(`${stateKey}:events`); }, [stateKey]);
   // Whether this connection's watcher read the Mac's history to its end: only then is a compaction shown as running (#644).
@@ -829,7 +843,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const imagesServed = features?.promptImages === 1;
   const imageSource = useMemo(() => imagesServed ? { scope: `${hostId}:${sessionId}`, load: (url: string) => app.api.promptImage(sessionId, tabId, url) } : null, [app.api, hostId, imagesServed, sessionId, tabId]);
 
-  const harness = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId)?.harness;
+  const harness = currentTab?.harness;
 
   // Opening a conversation shows it, not the keyboard: one still up from the
   // screen before (a new session's first message) goes, and the composer
@@ -855,7 +869,6 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     return extra.length ? history.concat(extra) : history;
   }, [history, queue, pendingSends, connected]);
   const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
-  const tabStatus = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId)?.status;
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 
   // PRO-631 Transcript Tools (ChatFind, Prompt Map, Side Question, Checkpoints/Reset/Fork, Media Preview).
