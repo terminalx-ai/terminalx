@@ -3665,3 +3665,165 @@ fn session_prompt_batch_10() {
     queued_messages_the_cli_sent_as_one_prompt_all_clear();
     a_prompt_an_idle_cli_recorded_shorter_or_edited_is_shown_once_as_changed();
 }
+
+#[test]
+fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
+    let rig = Rig::of(CliKind::Codex, "");
+    let root = rig._dir.path().to_str().unwrap();
+    let kept = rig._dir.path().join(READ_BY_THE_PANE);
+    std::fs::write(&kept, "").unwrap();
+
+    let entry: index::SessionEntry = serde_json::from_value(serde_json::json!({
+        "id": SESSION,
+        "projectPath": root,
+        "cwd": root,
+        "title": "Build Automation",
+        "created": index::now(),
+        "modified": index::now(),
+        "tabs": [{
+            "id": TAB,
+            "harness": "codex",
+            "permissionMode": "bypassPermissions",
+            "created": index::now(),
+        }]
+    }))
+    .unwrap();
+    let tab_pane = entry.tab(TAB).unwrap().pane_id();
+    index::save(&[entry]).unwrap();
+
+    let cmd = format!("cat > '{}'", kept.display());
+    rig.manager
+        .terminals
+        .spawn(
+            Arc::new(crate::sink::BroadcastSink::new(256)),
+            &tab_pane,
+            pty::PaneSpec {
+                cwd: root,
+                cols: 80,
+                rows: 24,
+                command: Some(&cmd),
+                env: &[],
+            },
+        )
+        .unwrap();
+    store::write_json(
+        &store::root().unwrap().join("devices.json"),
+        &serde_json::json!({
+            "devices": [{
+                "id": "driver",
+                "label": "Phone",
+                "platform": "ios",
+                "token": "driver-hash",
+                "scope": "driver",
+                "provenance": "explicit",
+                "bindingGeneration": 0,
+                "createdAt": index::now(),
+            }]
+        }),
+    )
+    .unwrap();
+
+    let lifetime = crate::local_runtime::Lifetime::new(Duration::from_secs(60));
+    let lease = lifetime
+        .command("runtime.attach", serde_json::json!({"protocol": 1}))
+        .unwrap();
+    let actor: crate::local_runtime::mobile::Actor = serde_json::from_value(serde_json::json!({
+        "epoch": lease["epoch"],
+        "lease": lease["lease"],
+        "generation": 1,
+        "userId": null,
+    }))
+    .unwrap();
+    rig.manager
+        .mobile
+        .register(&lifetime, actor.clone(), "phone", "driver")
+        .unwrap();
+    let permit = rig
+        .manager
+        .mobile
+        .permit(&actor, "phone", SESSION, TAB)
+        .unwrap();
+
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        if let Engine::Cli(cli) = &mut rt.engine {
+            cli.pane_id = tab_pane;
+            cli.ready.mark();
+        }
+    }
+
+    // 1. Mid-turn mobile send on a live Codex PTY tab (e.g. Build Automation
+    //    waiting in `request_user_input_async` + `sleep`) writes directly to
+    //    the PTY instead of returning `mobile::Busy` and deadlocking.
+    let outcome = rig
+        .manager
+        .send_mobile(
+            (SESSION, TAB),
+            "Go with Dudhatparesh signing identity".into(),
+            "Go with Dudhatparesh signing identity".into(),
+            Vec::new(),
+            permit.clone(),
+            None,
+        )
+        .expect("mid-turn mobile send should steer running PTY CLI instead of returning Busy");
+    assert!(outcome.queued, "CLI mid-turn prompt starts marked queued until absorbed");
+    let prompt_seq = outcome.events[0].seq;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let typed = loop {
+        let content = std::fs::read_to_string(&kept).unwrap_or_default();
+        if content.contains("Go with Dudhatparesh signing identity") || Instant::now() >= deadline {
+            break content;
+        }
+        std::thread::sleep(MOMENT);
+    };
+    assert!(
+        typed.contains("Go with Dudhatparesh signing identity"),
+        "expected PTY to receive mobile follow-up mid-turn, got: {typed:?}"
+    );
+
+    // 2. Canceling a mid-turn mobile/shared prompt clears both `echoed` and
+    //    `held` without closing the active turn.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rig.manager.cancel_shared_prompt(&mut rt, prompt_seq);
+        assert!(rt.turn_open, "canceling a mid-turn follow-up must keep the active turn open");
+        let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+        assert!(!cli.echoed.iter().any(|echo| echo.seq == prompt_seq));
+        assert!(!cli.held.contains(&prompt_seq));
+    }
+
+    // 3. When a permission ask is pending, mobile still gets `mobile::Busy`
+    //    so it never types a prompt into a live permission dialog.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.pending.insert(
+            "ask-1".into(),
+            PendingAsk {
+                tool_use_id: "tool-1".into(),
+                tool_name: "Bash".into(),
+                input: serde_json::json!({}),
+                suggestions: Vec::new(),
+            },
+        );
+    }
+    let blocked = rig
+        .manager
+        .send_mobile(
+            (SESSION, TAB),
+            "Should wait behind approval".into(),
+            "Should wait behind approval".into(),
+            Vec::new(),
+            permit,
+            None,
+        )
+        .expect_err("mobile send must return Busy while a permission ask is pending");
+    assert!(
+        blocked.is::<crate::local_runtime::mobile::Busy>(),
+        "expected mobile::Busy, got: {blocked:#}"
+    );
+
+    rig.manager.terminals.kill_all();
+    lifetime.command("runtime.detach", lease).unwrap();
+}
