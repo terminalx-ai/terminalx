@@ -1600,6 +1600,25 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     await act(async () => { input().focus(); });
     expect(document.activeElement).toBe(input());
   });
+
+  it("marks the open tab read again when a turn finishes while the reader is viewing it", async () => {
+    const withStatus = (nextStatus: string) =>
+      (mocks.app.sessions as Array<{ id: string; tabs: Array<{ id: string; status: string }> }>).map((s) =>
+        s.id === "worktree"
+          ? { ...s, tabs: s.tabs.map((t) => (t.id === "claude" ? { ...t, status: nextStatus } : t)) }
+          : s,
+      );
+    mocks.app = { ...mocks.app, sessions: withStatus("in_progress") };
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(1);
+    expect(mocks.app.api.markRead).toHaveBeenLastCalledWith("worktree", "claude");
+
+    // Turn finishes while the reader is still looking at this tab.
+    mocks.app = { ...mocks.app, sessions: withStatus("completed") };
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(2);
+    expect(mocks.app.api.markRead).toHaveBeenLastCalledWith("worktree", "claude");
+  });
 });
 
 describe("one quiet connection state in a session (#983)", () => {
