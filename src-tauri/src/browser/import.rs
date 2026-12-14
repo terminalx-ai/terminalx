@@ -535,12 +535,43 @@ fn copy_sqlite_snapshot(source_db: &Path) -> BrowserResult<(tempfile::TempDir, P
     Ok((dir, dest))
 }
 
+fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+fn run_python_script(script: &str, db_path: &Path, sql: &str) -> std::io::Result<std::process::Output> {
+    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
+        &[("python3", &[]), ("python", &[]), ("py", &["-3"])]
+    } else {
+        &[("python3", &[])]
+    };
+    let mut last_err = None;
+    for (bin, prefix) in candidates {
+        let mut cmd = Command::new(bin);
+        hide_console_window(&mut cmd);
+        cmd.args(*prefix).arg("-c").arg(script).arg(db_path).arg(sql);
+        match cmd.output() {
+            Ok(out) => return Ok(out),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "python3 not found")))
+}
+
 /// Execute a fixed read-only SQL query against a copied SQLite file, returning
 /// parsed JSON rows. Prefers the system `sqlite3` CLI (`-json -readonly`) and
 /// falls back to `python3` stdlib `sqlite3`.
 fn query_sqlite_json(db_path: &Path, sql: &str) -> BrowserResult<Vec<Value>> {
     if let Some(sqlite_bin) = find_sqlite3_binary() {
-        let output = Command::new(&sqlite_bin)
+        let mut cmd = Command::new(&sqlite_bin);
+        hide_console_window(&mut cmd);
+        let output = cmd
             .arg("-readonly")
             .arg("-json")
             .arg(db_path)
@@ -577,18 +608,12 @@ for r in cur.fetchall():
     rows.append(d)
 print(json.dumps(rows))
 "#;
-    let output = Command::new("python3")
-        .arg("-c")
-        .arg(py)
-        .arg(db_path)
-        .arg(sql)
-        .output()
-        .map_err(|e| {
-            BrowserError::new(
-                "browser_import_error",
-                format!("Neither sqlite3 nor python3 is available to read browser cookies: {e}"),
-            )
-        })?;
+    let output = run_python_script(py, db_path, sql).map_err(|e| {
+        BrowserError::new(
+            "browser_import_error",
+            format!("Neither sqlite3 nor python3 is available to read browser cookies: {e}"),
+        )
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(BrowserError::new(
@@ -1159,8 +1184,8 @@ Path=/tmp/custom-ff
             assert!(status.success());
         } else {
             let py = "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); con.executescript(sys.argv[2]); con.commit()";
-            let status = Command::new("python3").args(["-c", py]).arg(&db).arg(&setup_sql).status().unwrap();
-            assert!(status.success());
+            let out = run_python_script(py, &db, &setup_sql).unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
 
         let domains = list_domains_from_db(&db, BrowserFamily::Chromium).unwrap();

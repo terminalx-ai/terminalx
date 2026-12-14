@@ -9,15 +9,61 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 
 const watchScreencast = vi.fn(() => () => {});
+const sendPageInput = vi.fn(async () => undefined);
+const navigateBrowserPage = vi.fn(async () => undefined);
+const setScreencast = vi.fn(async () => undefined);
+const clearBrowserConsole = vi.fn();
+const captureFullPageScreenshot = vi.fn(async () => "iVBORw0KGgo=");
+const clearBrowserSiteData = vi.fn(async () => undefined);
+const getBrowserDevtoolsUrl = vi.fn(async () => "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1");
+const openExternalWebUrl = vi.fn(async () => undefined);
+
+const mockLastFrame = vi.hoisted(() => ({ value: null as { data: string; format: "png"; width: number; height: number } | null }));
+const browserStoreState = vi.hoisted(() => ({
+  loaded: true,
+  pages: [] as BrowserPage[],
+  screencast: {} as Record<string, { state: "starting" | "live" | "ended" | "error"; message?: string }>,
+  pageState: {} as Record<string, { loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string | null }>,
+  consoleEntries: {} as Record<
+    string,
+    Array<{
+      pageId: string;
+      kind: "console" | "exception" | "network";
+      level: "error" | "warning" | "info";
+      text: string;
+      url?: string | null;
+      line?: number | null;
+      status?: number | null;
+      method?: string | null;
+      timestamp: number;
+    }>
+  >,
+}));
+
 vi.mock("@/lib/browser", () => ({
-  useBrowser: () => ({ loaded: true, pages: [], screencast: {} }),
+  useBrowser: () => browserStoreState,
   watchScreencast: (...args: unknown[]) => watchScreencast(...(args as [])),
   subscribeFrames: () => () => {},
-  sendPageInput: vi.fn(async () => undefined),
-  navigateBrowserPage: vi.fn(async () => undefined),
-  setScreencast: vi.fn(async () => undefined),
-  lastFrame: () => null,
+  sendPageInput: (...args: unknown[]) => sendPageInput(...(args as [])),
+  navigateBrowserPage: (...args: unknown[]) => navigateBrowserPage(...(args as [])),
+  setScreencast: (...args: unknown[]) => setScreencast(...(args as [])),
+  clearBrowserConsole: (...args: unknown[]) => clearBrowserConsole(...(args as [])),
+  captureFullPageScreenshot: (...args: unknown[]) => captureFullPageScreenshot(...(args as [])),
+  clearBrowserSiteData: (...args: unknown[]) => clearBrowserSiteData(...(args as [])),
+  getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
+  lastFrame: () => mockLastFrame.value,
   elementAtPagePoint: vi.fn(async () => "button.primary"),
+  elementInfoAtPagePoint: vi.fn(async () => ({
+    selector: "button.primary",
+    tag: "button",
+    text: "Submit",
+    html: "<button>Submit</button>",
+    rect: { x: 10, y: 20, width: 100, height: 32 },
+  })),
+}));
+
+vi.mock("@/lib/externalUrl", () => ({
+  openExternalWebUrl: (...args: unknown[]) => openExternalWebUrl(...(args as [])),
 }));
 
 const sessionStoreState = vi.hoisted(() => ({
@@ -54,6 +100,17 @@ const makePage = (url: string): BrowserPage => ({
 
 beforeEach(() => {
   watchScreencast.mockClear();
+  sendPageInput.mockClear();
+  navigateBrowserPage.mockClear();
+  setScreencast.mockClear();
+  clearBrowserConsole.mockClear();
+  captureFullPageScreenshot.mockClear();
+  clearBrowserSiteData.mockClear();
+  getBrowserDevtoolsUrl.mockClear();
+  openExternalWebUrl.mockClear();
+  browserStoreState.screencast = {};
+  browserStoreState.pageState = {};
+  browserStoreState.consoleEntries = {};
   clearDrafts(() => true);
 });
 
@@ -136,7 +193,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     }
   });
 
-  it("keeps a usable minimum width on browser-address-bar and collapses secondary toolbar actions into overflow on narrow panels", () => {
+  it("keeps a usable minimum width on browser-address-bar and progressively collapses secondary actions into overflow on narrow panels", () => {
     render(
       <BrowserView
         session={{ id: "sess-browser" }}
@@ -151,22 +208,340 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     const form = addressBar.closest("form")!;
     expect(form.className).toContain("@container/browser-toolbar");
 
-    // Secondary buttons hide below 420px so the address bar never collapses at 300px Right Panel width.
-    expect(screen.getByRole("button", { name: "Forward" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
+    // Secondary buttons progressively hide at 460px / 580px so the address bar never collapses at 399px Right Panel width.
+    expect(screen.getByRole("button", { name: "Forward" }).className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-viewport-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-screenshot-button").className).toContain("@max-[780px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-copy-url-button").className).toContain("@max-[780px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[780px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[780px]/browser-toolbar:hidden");
 
-    // Overflow trigger reveals below 420px and exposes collapsed actions.
+    // Overflow & developer action menu stays available and exposes collapsed & developer actions.
     const overflow = screen.getByTestId("browser-toolbar-overflow");
-    expect(overflow.className).toContain("@max-[420px]/browser-toolbar:inline-flex");
+    expect(overflow).toBeTruthy();
     fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false, pointerType: "mouse" });
     const menu = screen.getByTestId("browser-toolbar-overflow-menu");
     expect(menu.textContent).toContain("Forward");
+    expect(menu.textContent).toContain("Hard reload");
+    expect(menu.textContent).toContain("Viewport & zoom");
     expect(menu.textContent).toContain("Inspect elements");
     expect(menu.textContent).toContain("Notes");
+    expect(menu.textContent).toContain("Console & network");
+    expect(menu.textContent).toContain("Send screenshot to chat");
+    expect(menu.textContent).toContain("Full-page screenshot to chat");
+    expect(menu.textContent).toContain("Clear site data & reload");
+    expect(menu.textContent).toContain("Open DevTools");
+    expect(menu.textContent).toContain("Copy URL");
     expect(menu.textContent).toContain("Pause preview");
     expect(menu.textContent).toContain("Open in browser");
+  });
+
+  it("normalizes localhost URLs on submit and reverts draft on Escape", () => {
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    const input = screen.getByLabelText("Address") as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "localhost:5173" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("https://example.test/app");
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "localhost:5173" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(navigateBrowserPage).toHaveBeenCalledWith("page-1", "goto", "http://localhost:5173");
+  });
+
+  it("reflects browser_page_state loading bar, Stop button, and disabled-aware Back/Forward", () => {
+    browserStoreState.pageState = {
+      "page-1": { loading: true, canGoBack: false, canGoForward: false, error: null },
+    };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    expect(screen.getByTestId("browser-loading-bar")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId("browser-stop-button"));
+    expect(navigateBrowserPage).toHaveBeenCalledWith("page-1", "stop");
+  });
+
+  it("renders Retry on ended screencast and inline Resume on paused overlay (zero dead-end states)", () => {
+    browserStoreState.screencast = { "page-1": { state: "ended" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    const retry = screen.getByTestId("browser-retry-button");
+    fireEvent.click(retry);
+    expect(setScreencast).toHaveBeenCalledWith("page-1", true, expect.objectContaining({ format: "png" }));
+
+    // Pausing reveals an inline Resume button directly inside the overlay.
+    fireEvent.click(screen.getByRole("button", { name: "Pause preview" }));
+    const resume = screen.getByTestId("browser-resume-button");
+    fireEvent.click(resume);
+    expect(screen.queryByTestId("browser-resume-button")).toBeNull();
+  });
+
+  it("applies viewport presets, rotation, zoom, and stream format switches via the Viewport popover", async () => {
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-viewport-mobile"));
+
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith(
+        "page-1",
+        expect.arrayContaining([
+          expect.objectContaining({
+            method: "Emulation.setDeviceMetricsOverride",
+            params: expect.objectContaining({ width: 390, height: 844, mobile: true }),
+          }),
+          expect.objectContaining({
+            method: "Emulation.setTouchEmulationEnabled",
+            params: { enabled: true },
+          }),
+        ]),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-rotate"));
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith(
+        "page-1",
+        expect.arrayContaining([
+          expect.objectContaining({
+            method: "Emulation.setDeviceMetricsOverride",
+            params: expect.objectContaining({ width: 844, height: 390, mobile: true }),
+          }),
+        ]),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-format-jpeg"));
+    await waitFor(() =>
+      expect(setScreencast).toHaveBeenCalledWith(
+        "page-1",
+        true,
+        expect.objectContaining({ format: "jpeg", quality: 94 }),
+      ),
+    );
+  });
+
+  it("emulates theme (prefers-color-scheme) and network throttling from the Viewport popover", async () => {
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-emulate-theme-dark"));
+
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith("page-1", [
+        {
+          method: "Emulation.setEmulatedMedia",
+          params: { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+        },
+      ]),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-emulate-network-slow3g"));
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith("page-1", [
+        expect.objectContaining({
+          method: "Network.emulateNetworkConditions",
+          params: expect.objectContaining({ offline: false, latency: 400 }),
+        }),
+      ]),
+    );
+  });
+
+  it("shows live console badge, toggles collapsible Console & Network drawer, filters, clears, and sends errors to chat", async () => {
+    const injectedSpy = vi.fn();
+    const unsub = onDraftInjected("tab-agent-1", injectedSpy);
+
+    browserStoreState.consoleEntries = {
+      "page-1": [
+        {
+          pageId: "page-1",
+          kind: "console",
+          level: "error",
+          text: "Uncaught ReferenceError: foo is not defined",
+          url: "https://example.test/app.js",
+          line: 18,
+          timestamp: 1700000000000,
+        },
+        {
+          pageId: "page-1",
+          kind: "network",
+          level: "error",
+          text: "Not Found",
+          method: "GET",
+          status: 404,
+          url: "https://example.test/api/items",
+          timestamp: 1700000001000,
+        },
+        {
+          pageId: "page-1",
+          kind: "console",
+          level: "info",
+          text: "App mounted",
+          timestamp: 1700000002000,
+        },
+      ],
+    };
+
+    try {
+      render(
+        <BrowserView
+          session={{ id: "sess-browser" }}
+          page={makePage("https://example.test/app")}
+          active
+        />,
+      );
+
+      // Badge displays error count (2 errors).
+      expect(screen.getByTestId("browser-console-badge").textContent).toBe("2");
+
+      // Open drawer
+      fireEvent.click(screen.getByTestId("browser-console-button"));
+      expect(screen.getByTestId("browser-console-drawer")).toBeTruthy();
+      expect(screen.getAllByTestId("browser-console-entry")).toHaveLength(3);
+
+      // Filter by Errors
+      fireEvent.click(screen.getByTestId("browser-console-filter-errors"));
+      expect(screen.getAllByTestId("browser-console-entry")).toHaveLength(2);
+
+      // Filter by Network
+      fireEvent.click(screen.getByTestId("browser-console-filter-network"));
+      expect(screen.getAllByTestId("browser-console-entry")).toHaveLength(1);
+      expect(screen.getByTestId("browser-console-list").textContent).toContain("GET 404");
+
+      // Send errors to chat
+      fireEvent.click(screen.getByTestId("browser-console-filter-all"));
+      fireEvent.click(screen.getByTestId("browser-console-send-chat"));
+      await waitFor(() => expect(injectedSpy).toHaveBeenCalledTimes(1));
+      const draft = getDraft("tab-agent-1");
+      expect(draft).toContain("Browser console & network issues from https://example.test/app:");
+      expect(draft).toContain("Uncaught ReferenceError: foo is not defined");
+      expect(draft).toContain("GET https://example.test/api/items (404)");
+      expect(draft).not.toContain("App mounted");
+
+      // Clear button
+      fireEvent.click(screen.getByTestId("browser-console-clear"));
+      expect(clearBrowserConsole).toHaveBeenCalledWith("page-1");
+
+      // Close drawer
+      fireEvent.click(screen.getByTestId("browser-console-close"));
+      expect(screen.queryByTestId("browser-console-drawer")).toBeNull();
+    } finally {
+      unsub();
+    }
+  });
+
+  it("triggers Full-page screenshot, Clear site data & reload, and Open DevTools from the overflow menu", async () => {
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    const openMenu = () => {
+      fireEvent.pointerDown(screen.getByTestId("browser-toolbar-overflow"), {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      });
+    };
+
+    // 1. Full-page screenshot to chat
+    openMenu();
+    fireEvent.click(screen.getByTestId("browser-action-full-screenshot"));
+    await waitFor(() => expect(captureFullPageScreenshot).toHaveBeenCalledWith("page-1"));
+    await waitFor(() => expect(getDraft("tab-agent-1")).toContain("Browser screenshot of https://example.test/app"));
+
+    // 2. Clear site data & reload
+    openMenu();
+    fireEvent.click(screen.getByTestId("browser-action-clear-site-data"));
+    await waitFor(() => expect(clearBrowserSiteData).toHaveBeenCalledWith("page-1"));
+    await waitFor(() => expect(navigateBrowserPage).toHaveBeenCalledWith("page-1", "hardReload"));
+
+    // 3. Open DevTools
+    openMenu();
+    fireEvent.click(screen.getByTestId("browser-action-open-devtools"));
+    await waitFor(() => expect(getBrowserDevtoolsUrl).toHaveBeenCalledWith("page-1"));
+    await waitFor(() =>
+      expect(openExternalWebUrl).toHaveBeenCalledWith(
+        "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1",
+        { allowHttp: true },
+      ),
+    );
+  });
+
+  it("renders zoomed 150% preview with max-w-none + mx-auto and scrollable surface without left-clip justify-center", () => {
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 600, height: 400 };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/zoom")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-zoom-150"));
+
+    const surface = screen.getByTestId("browser-surface");
+    const img = surface.querySelector("img");
+    expect(surface.className).toContain("overflow-auto");
+    expect(surface.className).not.toContain("justify-center");
+    expect(img?.className).toContain("max-w-none");
+    expect(img?.className).toContain("mx-auto");
+    mockLastFrame.value = null;
+  });
+
+  it("suppresses Starting preview overlay while reconnecting when a cached frame is already displayed", () => {
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 600, height: 400 };
+    browserStoreState.screencast = { "page-1": { state: "starting" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/cached")}
+        active
+      />,
+    );
+    expect(screen.queryByText("Starting preview…")).toBeNull();
+    mockLastFrame.value = null;
   });
 });

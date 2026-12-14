@@ -31,6 +31,11 @@ pub struct RunOutput {
 pub fn run(binary: &Path, args: &[&str], env: &ProcessEnvironment, options: RunOptions<'_>) -> std::io::Result<RunOutput> {
     const MAX_OUTPUT: usize = 64 * 1024 * 1024;
     let mut command = Command::new(binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
     command.args(args).stdin(stdin_from(options.stdin)?).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.env("PATH", crate::binpath::login_path());
     for (k, v) in &env.vars {

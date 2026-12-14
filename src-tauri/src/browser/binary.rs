@@ -97,6 +97,23 @@ pub fn detect_browser() -> Option<String> {
         if let Some(home) = dirs::home_dir() {
             candidates.push(home.join("Applications/Google Chrome.app"));
         }
+    } else if cfg!(target_os = "windows") {
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(root) = std::env::var_os(env_key).map(PathBuf::from) {
+                for rel in [
+                    "Google\\Chrome\\Application\\chrome.exe",
+                    "Microsoft\\Edge\\Application\\msedge.exe",
+                    "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+                ] {
+                    candidates.push(root.join(rel));
+                }
+            }
+        }
+        for name in ["chrome", "msedge", "brave", "chromium"] {
+            if let Some(p) = crate::binpath::resolve(name) {
+                candidates.push(p);
+            }
+        }
     } else {
         for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"] {
             if let Some(p) = crate::binpath::resolve(name) {
@@ -109,6 +126,8 @@ pub fn detect_browser() -> Option<String> {
     }
     let caches = if cfg!(target_os = "macos") {
         dirs::home_dir().map(|h| h.join("Library/Caches/ms-playwright"))
+    } else if cfg!(target_os = "windows") {
+        dirs::data_local_dir().map(|d| d.join("ms-playwright"))
     } else {
         dirs::home_dir().map(|h| h.join(".cache/ms-playwright"))
     };

@@ -52,6 +52,8 @@ use profiles::ProfileStore;
 pub const PAGES_CHANGED_EVENT: &str = "browser_pages_changed";
 pub const FRAME_EVENT: &str = "browser_frame";
 pub const SCREENCAST_STATE_EVENT: &str = "browser_screencast_state";
+pub const PAGE_STATE_EVENT: &str = "browser_page_state";
+pub const CONSOLE_ENTRY_EVENT: &str = "browser_console_entry";
 
 /// A browser failure with the typed code agents branch on.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -194,7 +196,12 @@ impl BrowserRuntime {
             // profile, so it shows up somewhere rather than nowhere.
             self.pages.in_profile(&session.profile_id).into_iter().rev().find_map(|p| p.workspace_path)
         });
-        if self.pages.reconcile(&session.profile_id, &listing, fallback.as_deref())? {
+        let outcome = self.pages.reconcile(&session.profile_id, &listing, fallback.as_deref())?;
+        for removed_id in &outcome.removed_ids {
+            self.screencasts.stop(removed_id);
+            cdp::unbind_target_id(removed_id);
+        }
+        if outcome.changed {
             self.announce_pages();
         }
         Ok(listing)

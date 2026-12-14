@@ -45,7 +45,7 @@ fn element(params: &Value) -> BrowserResult<String> {
     Ok(value)
 }
 
-fn validated_url(raw: &str) -> BrowserResult<String> {
+pub(crate) fn validated_url(raw: &str) -> BrowserResult<String> {
     reject_leading_dash("--url", raw)?;
     let url = normalize_url(raw);
     reject_leading_dash("--url", &url)?;
@@ -341,8 +341,12 @@ pub fn type_text(rt: &BrowserRuntime, target: &Target, params: &Value) -> Browse
         reject_leading_dash("--element", e)?;
     }
     let chunks_vec = chunk_text(&text, TYPE_CHUNK_BYTES);
-    for chunk in &chunks_vec {
-        reject_leading_dash("--input", chunk)?;
+    if chunks_vec.iter().any(|chunk| chunk.starts_with('-') || chunk.trim_start().starts_with('-')) {
+        if let Some(ref e) = el {
+            on_page(rt, target, |ctx| ctx.run(&["focus", e], ExecOptions::default()))?;
+        }
+        super::cdp::call_on_page(rt, target, "Input.insertText", json!({ "text": text }))?;
+        return Ok(with_page_id(target, json!({"typed": text.chars().count(), "chunks": 1})));
     }
     let count = on_page(rt, target, |ctx| {
         let mut chunks = 0;
@@ -361,8 +365,9 @@ pub fn type_text(rt: &BrowserRuntime, target: &Target, params: &Value) -> Browse
 pub fn insert_text(rt: &BrowserRuntime, target: &Target, params: &Value) -> BrowserResult<Value> {
     let text = req(params, "text")?;
     let chunks_vec = chunk_text(&text, TYPE_CHUNK_BYTES);
-    for chunk in &chunks_vec {
-        reject_leading_dash("--text", chunk)?;
+    if chunks_vec.iter().any(|chunk| chunk.starts_with('-') || chunk.trim_start().starts_with('-')) {
+        super::cdp::call_on_page(rt, target, "Input.insertText", json!({ "text": text }))?;
+        return Ok(with_page_id(target, json!({"inserted": text.chars().count(), "chunks": 1})));
     }
     let count = on_page(rt, target, |ctx| {
         let mut chunks = 0;
@@ -1125,18 +1130,40 @@ fn is_blank(url: &str) -> bool {
     url.is_empty() || url == "about:blank" || url.starts_with("chrome://newtab") || url.starts_with("chrome://new-tab-page")
 }
 
-/// A bare host becomes https (or http for localhost/127.0.0.1); explicit
-/// schemes are preserved verbatim for `validated_url` to enforce `http:`/`https:`.
+/// A bare host becomes https (or http for localhost, `*.localhost`, `127.0.0.1`,
+/// `0.0.0.0`, `[::1]`, or bare `:port`); explicit schemes are preserved verbatim
+/// for `validated_url` to enforce `http:`/`https:`.
 pub fn normalize_url(input: &str) -> String {
     let trimmed = input.trim();
-    if trimmed.contains("://")
-        || trimmed
-            .split_once(':')
-            .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic()) && !scheme.eq_ignore_ascii_case("localhost"))
+    if let Some(rest) = trimmed.strip_prefix(':') {
+        let port_digits = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if !port_digits.is_empty() && port_digits.chars().all(|c| c.is_ascii_digit()) {
+            return format!("http://localhost{trimmed}");
+        }
+    }
+    if trimmed.contains("://") {
+        return trimmed.to_string();
+    }
+    let host_part = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    let host_only = if host_part.starts_with('[') {
+        host_part.split(']').next().map(|h| format!("{h}]")).unwrap_or_else(|| host_part.to_string())
+    } else {
+        host_part.split(':').next().unwrap_or(host_part).to_string()
+    };
+    let lower_host = host_only.to_ascii_lowercase();
+    if lower_host == "localhost"
+        || lower_host.ends_with(".localhost")
+        || lower_host == "127.0.0.1"
+        || lower_host == "0.0.0.0"
+        || lower_host == "[::1]"
+    {
+        return format!("http://{trimmed}");
+    }
+    if trimmed
+        .split_once(':')
+        .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic()))
     {
         trimmed.to_string()
-    } else if trimmed.starts_with("localhost") || trimmed.starts_with("127.0.0.1") || trimmed.starts_with("[::1]") {
-        format!("http://{trimmed}")
     } else {
         format!("https://{trimmed}")
     }
@@ -1184,6 +1211,11 @@ mod tests {
     fn urls_get_a_scheme_only_when_they_lack_one() {
         assert_eq!(normalize_url("example.com"), "https://example.com");
         assert_eq!(normalize_url("localhost:3000/x"), "http://localhost:3000/x");
+        assert_eq!(normalize_url("LOCALHOST:3000/x"), "http://LOCALHOST:3000/x");
+        assert_eq!(normalize_url("app.localhost:5173/dev"), "http://app.localhost:5173/dev");
+        assert_eq!(normalize_url("0.0.0.0:8080"), "http://0.0.0.0:8080");
+        assert_eq!(normalize_url(":3000"), "http://localhost:3000");
+        assert_eq!(normalize_url(":5173/app"), "http://localhost:5173/app");
         assert_eq!(normalize_url("http://a.b"), "http://a.b");
         assert_eq!(normalize_url("about:blank"), "about:blank");
         assert_eq!(normalize_url("file:///tmp/x.html"), "file:///tmp/x.html");

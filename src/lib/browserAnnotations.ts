@@ -1,5 +1,5 @@
 import { attachments as attachmentsApi, type FileInput } from "@/lib/api";
-import { getDraft, setDraft } from "@/lib/drafts";
+import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 import { getSessionStore } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
 
@@ -161,21 +161,21 @@ export function formatBrowserNotesPrompt({
   return lines.join("\n");
 }
 
-function drawBadge(ctx: CanvasRenderingContext2D, x: number, y: number, num: number) {
-  const r = 13;
+function drawBadge(ctx: CanvasRenderingContext2D, x: number, y: number, num: number, scale = 1) {
+  const r = 13 * scale;
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fillStyle = "#e11d48";
   ctx.fill();
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2 * scale;
   ctx.strokeStyle = "#ffffff";
   ctx.stroke();
   ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 12px -apple-system, BlinkMacSystemFont, sans-serif";
+  ctx.font = `bold ${Math.round(12 * scale)}px -apple-system, BlinkMacSystemFont, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(String(num), x, y + 0.5);
+  ctx.fillText(String(num), x, y + 0.5 * scale);
   ctx.restore();
 }
 
@@ -232,6 +232,8 @@ export async function renderAnnotatedScreenshot(
     ctx.fillRect(0, 0, width, height);
   }
 
+  const dprScale = Math.max(1, Math.min(3, width / Math.max(1, fallbackSize.width || width)));
+
   for (const item of annotations) {
     const sx = item.start.x * width;
     const sy = item.start.y * height;
@@ -241,23 +243,23 @@ export async function renderAnnotatedScreenshot(
     if (item.tool === "box" || item.tool === "element") {
       const left = Math.min(sx, ex);
       const top = Math.min(sy, ey);
-      const boxW = Math.max(8, Math.abs(ex - sx));
-      const boxH = Math.max(8, Math.abs(ey - sy));
+      const boxW = Math.max(8 * dprScale, Math.abs(ex - sx));
+      const boxH = Math.max(8 * dprScale, Math.abs(ey - sy));
       ctx.save();
       ctx.fillStyle = "rgba(225, 29, 72, 0.12)";
       ctx.strokeStyle = "#e11d48";
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * dprScale;
       ctx.fillRect(left, top, boxW, boxH);
       ctx.strokeRect(left, top, boxW, boxH);
       ctx.restore();
-      drawBadge(ctx, left, top, item.number);
+      drawBadge(ctx, left, top, item.number, dprScale);
     } else if (item.tool === "arrow") {
       const angle = Math.atan2(ey - sy, ex - sx);
-      const headLen = 14;
+      const headLen = 14 * dprScale;
       ctx.save();
       ctx.strokeStyle = "#e11d48";
       ctx.fillStyle = "#e11d48";
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * dprScale;
       ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(sx, sy);
@@ -270,9 +272,9 @@ export async function renderAnnotatedScreenshot(
       ctx.closePath();
       ctx.fill();
       ctx.restore();
-      drawBadge(ctx, sx, sy, item.number);
+      drawBadge(ctx, sx, sy, item.number, dprScale);
     } else {
-      drawBadge(ctx, sx, sy, item.number);
+      drawBadge(ctx, sx, sy, item.number, dprScale);
     }
   }
 
@@ -371,6 +373,73 @@ export async function sendBrowserNotesToComposer({
     const existing = getDraft(targetTabId);
     const merged = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
     setDraft(targetTabId, merged);
+    notifyDraftInjected(targetTabId);
+    if (rendered.base64) {
+      enqueueComposerFiles(targetTabId, [fileInput]);
+    }
+    selectSessionTab(sessionId, { kind: "agent", id: targetTabId });
+    requestAnimationFrame(() => {
+      const composer = [...document.querySelectorAll<HTMLTextAreaElement>("[data-composer]")]
+        .find((el) => el.getClientRects().length);
+      composer?.focus({ preventScroll: true });
+    });
+  }
+
+  return { tabId: targetTabId, prompt, storedPath };
+}
+
+/**
+ * One-click Screenshot-to-Chat: persist the current viewport screenshot in the
+ * session's attachments folder and insert it with the page URL into the active
+ * agent tab's composer.
+ */
+export async function sendBrowserScreenshotToComposer({
+  sessionId,
+  tabId,
+  pageUrl,
+  pageTitle,
+  imageSrc,
+  fallbackSize,
+}: {
+  sessionId: string;
+  tabId?: string | null;
+  pageUrl: string;
+  pageTitle?: string | null;
+  imageSrc: string;
+  fallbackSize?: { width: number; height: number };
+}): Promise<{ tabId: string | null; prompt: string; storedPath: string | null }> {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const fileName = `browser-screenshot-${stamp}.png`;
+  const rendered = await renderAnnotatedScreenshot(imageSrc, [], fallbackSize);
+  const fileInput: FileInput = {
+    name: fileName,
+    data: rendered.base64,
+    mediaType: "image/png",
+  };
+
+  let storedPath: string | null = null;
+  if (rendered.base64) {
+    try {
+      const stored = await attachmentsApi.store(sessionId, [fileInput]);
+      storedPath = stored[0]?.path ?? null;
+    } catch {
+      // Fallback: attach directly to composer draft.
+    }
+  }
+
+  const label = pageTitle?.trim() ? `${pageUrl} (${pageTitle.trim()})` : pageUrl;
+  const prompt = storedPath
+    ? `Browser screenshot of ${label}:\n${storedPath}`
+    : `Browser screenshot of ${label}`;
+
+  const session = getSessionStore().sessions.find((s) => s.id === sessionId);
+  const targetTabId = tabId ?? session?.activeTab ?? session?.tabs[0]?.id ?? null;
+
+  if (targetTabId) {
+    const existing = getDraft(targetTabId);
+    const merged = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
+    setDraft(targetTabId, merged);
+    notifyDraftInjected(targetTabId);
     if (rendered.base64) {
       enqueueComposerFiles(targetTabId, [fileInput]);
     }
