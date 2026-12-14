@@ -5322,17 +5322,72 @@ fn structured_stdio_assistant_message_clears_streamed_text_and_persists_before_t
     );
 }
 
+fn codex_automation_entry(rig: &Rig, cwd: &Path) -> index::SessionEntry {
+    serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": cwd,
+        "title": "Build Automation", "created": index::now(), "modified": index::now(),
+        "automation": { "id": "build", "name": "Build", "runId": "run", "runNumber": 29 },
+        "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
+    })).unwrap()
+}
+
+#[test]
+fn codex_automation_manual_edit_waits_for_a_decision() {
+    let (card, _) = permission_card(CliKind::Codex, "manual", "PreToolUse", json!({
+        "tool_name": "Bash", "tool_input": { "command": "echo change > file.txt" }
+    }), Decision::Deny);
+    assert_eq!(card["reason"], "Approval is required because this session is set to Ask every time.");
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_automation_fails_if_the_server_exits_before_opening_the_thread() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::of(CliKind::Codex, "");
+    let entry = codex_automation_entry(&rig, rig._dir.path());
+    let (provider, session_key, mut config, callback) =
+        rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let binary = rig._dir.path().join("codex-fixture");
+    // Accept initialize and thread/start, then exit only after the first prompt
+    // is queued. No stall watcher or configured run timeout is involved.
+    std::fs::write(&binary, r#"#!/bin/sh
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r thread
+while [ ! -f exit-now ] && [ -f codex-fixture ]; do sleep 0.05; done
+exit 1
+"#).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    config.binary = Some(binary);
+    let engine = rig.manager.structured_chat();
+    engine.start_session(config, Some(callback)).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+            session_key, provider, provider_session_id: None,
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    engine.send_prompt(SESSION, TAB, "Build").unwrap();
+    std::fs::write(rig._dir.path().join("exit-now"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.observer.failed.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the pending run never received a failure");
+        std::thread::sleep(MOMENT);
+    }
+    assert_eq!(rig.observer.failed.lock().unwrap().len(), 1);
+    assert!(!rig.rt.lock().unwrap().turn_open);
+    assert!(rig.observer.completed.lock().unwrap().is_empty());
+}
+
 #[test]
 fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
     let rig = Rig::of(CliKind::Codex, "");
     let cwd = rig._dir.path().join(".raccoon").join("build run's workspace");
     std::fs::create_dir_all(&cwd).unwrap();
-    let mut entry: index::SessionEntry = serde_json::from_value(json!({
-        "id": SESSION, "projectPath": rig._dir.path(), "cwd": cwd,
-        "title": "Build Automation", "created": index::now(), "modified": index::now(),
-        "automation": { "id": "build", "name": "Build", "runId": "run", "runNumber": 29 },
-        "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
-    })).unwrap();
+    let mut entry = codex_automation_entry(&rig, &cwd);
     let project_override = |entry: &index::SessionEntry| {
         let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, entry, entry.tab(TAB).unwrap());
         let cmd = crate::structured_chat::codex_pool::build_codex_app_server_command(&config);

@@ -481,6 +481,9 @@ pub struct CodexProtocol {
     pending_thread_req_id: Option<u64>,
     pending_turn_req_ids: std::collections::HashSet<u64>,
     pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    /// Includes a first prompt waiting for thread/start. An idle prewarm
+    /// or an already completed turn must never fail when its server exits.
+    awaiting_completion: bool,
     messages: indexmap::IndexMap<String, CodexMessage>,
     pending_requests: HashMap<String, (Value, String, Value)>,
     initialized: bool,
@@ -508,6 +511,7 @@ impl CodexProtocol {
             pending_thread_req_id: None,
             pending_turn_req_ids: std::collections::HashSet::new(),
             pending_prompt: None,
+            awaiting_completion: false,
             messages: indexmap::IndexMap::new(),
             pending_requests: HashMap::new(),
             initialized: false,
@@ -719,6 +723,30 @@ impl CodexProtocol {
         } else {
             ("on-request", "workspace-write", "workspaceWrite")
         }
+    }
+
+    /// Process stdout in order, including EOF. Only a tab that handed a
+    /// prompt to this server and still expects a result needs a failure.
+    fn receive(&mut self, frame: Option<&Value>, now_ms: u64) -> CodexParseOutput {
+        let Some(frame) = frame else {
+            let mut out = CodexParseOutput::default();
+            if std::mem::take(&mut self.awaiting_completion) {
+                out.events.push(StructuredEvent::TurnFailed {
+                    turn_id: self.active_turn_id.take(),
+                    message: "Codex exited before the turn finished.".into(),
+                    recoverable: true,
+                });
+            }
+            return out;
+        };
+        let parsed = self.parse_frame(frame, now_ms);
+        if parsed.events.iter().any(|event| matches!(event,
+            StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. }
+            | StructuredEvent::AuthRequired { .. }
+        )) {
+            self.awaiting_completion = false;
+        }
+        parsed
     }
 
     /// Process one incoming JSON-RPC frame from `codex app-server`.
@@ -1235,7 +1263,8 @@ struct ServerInitState {
     queued: Vec<Value>,
 }
 
-type RpcListener = Arc<dyn Fn(&Value) + Send + Sync>;
+/// None signals unexpected EOF after the last stdout frame was dispatched.
+type RpcListener = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
 type RpcListenerMap = Arc<Mutex<HashMap<u64, RpcListener>>>;
 
 /// Shared live `codex app-server` child managed inside a [`CodexServerPool`].
@@ -1265,6 +1294,7 @@ impl SharedCodexServer {
             Arc::new(Mutex::new(None));
 
         let listeners_for_reader = Arc::clone(&listeners);
+        let listeners_for_exit = Arc::clone(&listeners);
         let alive_for_exit = Arc::clone(&alive);
         let init_for_reader = Arc::clone(&init_state);
         let stdin_for_reader = Arc::clone(&stdin_slot);
@@ -1309,11 +1339,20 @@ impl SharedCodexServer {
                     .cloned()
                     .collect();
                 for cb in cbs {
-                    cb(&value);
+                    cb(Some(&value));
                 }
             },
             move |_code, _stderr| {
-                alive_for_exit.store(false, Ordering::SeqCst);
+                // Explicit retirement already cleared alive. Notify subscribers
+                // outside the lock since handling a failure can close a tab.
+                if alive_for_exit.swap(false, Ordering::SeqCst) {
+                    let listeners = std::mem::take(
+                        &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
+                    );
+                    for cb in listeners.into_values() {
+                        cb(None);
+                    }
+                }
             },
         )?;
 
@@ -1380,7 +1419,7 @@ impl SharedCodexServer {
         self.send(&frame)
     }
 
-    pub fn subscribe(&self, cb: Arc<dyn Fn(&Value) + Send + Sync>) -> u64 {
+    fn subscribe(&self, cb: RpcListener) -> u64 {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         self.listeners
             .lock()
@@ -1449,7 +1488,7 @@ impl PooledCodexDriver {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
             let parsed = {
                 let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
-                p.parse_frame(frame, now_ms)
+                p.receive(frame, now_ms)
             };
             for out_frame in parsed.outbound_frames {
                 let _ = server_for_cb.send(&out_frame);
@@ -1516,6 +1555,10 @@ impl StructuredProvider for PooledCodexDriver {
     ) -> anyhow::Result<()> {
         let frame = {
             let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
+            // Pair admission with the exit callback under the protocol lock:
+            // either delivery fails here or EOF will see the pending prompt.
+            anyhow::ensure!(self.lease.server.alive.load(Ordering::SeqCst), "Codex exited before receiving the prompt.");
+            p.awaiting_completion = true;
             if p.pending_thread_req_id.is_some() {
                 p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
                 return Ok(());
@@ -1955,6 +1998,28 @@ mod tests {
             gcp_location: None,
             system_prompt_append: None,
             mcp_servers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn codex_exit_only_fails_outstanding_turns_once() {
+        let cfg = identity_cfg("sess", "tab", "ctrl", "20010", "/h/.codex");
+        let mut idle = CodexProtocol::new(&cfg);
+        idle.build_open_thread(None);
+        assert!(idle.receive(None, 1).events.is_empty());
+
+        for completed in [true, false] {
+            let mut p = CodexProtocol::new(&cfg);
+            p.awaiting_completion = true;
+            p.receive(Some(&json!({"method":"turn/started","params":{"turn":{"id":"t"}}})), 2);
+            if completed {
+                p.receive(Some(&json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}})), 3);
+                assert!(p.receive(None, 4).events.is_empty());
+            } else {
+                assert!(matches!(p.receive(None, 4).events.as_slice(),
+                    [StructuredEvent::TurnFailed { turn_id: Some(id), .. }] if id == "t"));
+            }
+            assert!(p.receive(None, 5).events.is_empty());
         }
     }
 
