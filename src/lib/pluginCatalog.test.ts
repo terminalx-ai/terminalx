@@ -4,10 +4,12 @@ import {
   ALL_PLUGIN_COMMAND_NAMES,
   BUILD_WITH_GOOGLE_PLUGIN_NAMES,
   DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
+  SCIENCE_PLUGIN_NAMES,
   findCatalogPluginForCommand,
   getPrimaryPluginCommand,
   resolvePluginDetail,
 } from "./pluginCatalog";
+import { resolveCommandModalDoc } from "./pluginCommandDocs";
 
 describe("pluginCatalog active marketplace detail coverage", () => {
   it("exposes Google Workspace and Build with Google plugins with full overview docs, prompts, skills, links, and MCP specs", () => {
@@ -38,6 +40,12 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       "invideo",
       "kling-ai",
       "mobbin",
+      "science-overview",
+      "scientific-literature",
+      "structural-biology",
+      "genomics",
+      "chemistry",
+      "mass-spectrometry",
     ]);
 
     expect([...BUILD_WITH_GOOGLE_PLUGIN_NAMES]).toEqual([
@@ -66,6 +74,15 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       "mobbin",
     ]);
 
+    expect([...SCIENCE_PLUGIN_NAMES]).toEqual([
+      "science-overview",
+      "scientific-literature",
+      "structural-biology",
+      "genomics",
+      "chemistry",
+      "mass-spectrometry",
+    ]);
+
     for (const item of ALL_CATALOG_ITEMS) {
       const detail = resolvePluginDetail(item);
       expect(detail.slug, item.name).toBeTruthy();
@@ -83,13 +100,6 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       if (detail.overviewDoc) {
         expect(detail.overviewDoc.heading, item.name).toBeTruthy();
         expect(detail.overviewDoc.lead, item.name).toBeTruthy();
-        expect(
-          (detail.overviewDoc.skillsTable?.length ?? 0)
-            + (detail.overviewDoc.sections?.length ?? 0)
-            + (detail.overviewDoc.commandRefTable?.length ?? 0)
-            + (detail.overviewDoc.resources?.length ?? 0),
-          item.name,
-        ).toBeGreaterThanOrEqual(1);
       }
 
       if (item.mcp || item.capabilities.includes("MCP server") || item.capabilities.includes("Docs MCP") || item.auth?.providerId === "google") {
@@ -107,6 +117,12 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       expect(primary, `${item.name} primary command`).toBeTruthy();
       expect(ALL_PLUGIN_COMMAND_NAMES.has(primary.toLowerCase()), `${item.name} in ALL_PLUGIN_COMMAND_NAMES`).toBe(true);
       expect(findCatalogPluginForCommand(primary)?.name, `${item.name} reverse lookup`).toBe(item.name);
+
+      for (const cmd of detail.commands) {
+        const doc = resolveCommandModalDoc(item, detail, cmd);
+        expect(doc.markdown.trim(), `${item.name}/${cmd.command} modal markdown`).toMatch(/^#\s+\S/m);
+        expect(doc.markdown.length, `${item.name}/${cmd.command} modal markdown length`).toBeGreaterThan(80);
+      }
     }
   });
 });

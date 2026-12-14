@@ -19,7 +19,7 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => vi.useRealTimers());
 
 describe("CloudCatalog polling amplification fixes (P-75)", () => {
-  it("skips loading:true on silent background polls, omits the 3rd publish when nothing purged, caches HELD in memory, and writes SAVED_LIST only on diff", async () => {
+  it("keeps unchanged silent polls to one publish, caches HELD in memory, and writes SAVED_LIST only on diff", async () => {
     const secretsMap = new Map<string, string>();
     const blobsMap = new Map<string, string>();
     const secrets = {
@@ -54,11 +54,12 @@ describe("CloudCatalog polling amplification fixes (P-75)", () => {
     });
     await catalog.restored;
 
-    // Initial explicit refresh: publishes loading:true then loaded (2 publishes, not 3 when nothing purged).
+    // Initial read publishes membership before workspace discovery finishes.
+    // Unchanged background polls below still publish only once.
     const initialStates: boolean[] = [];
     const unsubscribe = catalog.subscribe(() => initialStates.push(catalog.getSnapshot().loading));
     await catalog.refresh();
-    expect(initialStates).toEqual([true, false]);
+    expect(initialStates).toEqual([true, true, false]);
     expect(storage.setItem.mock.calls.filter(([k]) => k === SAVED_LIST)).toHaveLength(1);
     const heldReadsAfterFirst = secrets.get.mock.calls.filter(([k]) => k === "terminalx.cloud.held.v1").length;
     expect(heldReadsAfterFirst).toBe(1);

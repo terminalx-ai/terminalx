@@ -915,6 +915,21 @@ describe("a message that never went, or went with others", () => {
     expect(t.turns).toHaveLength(1);
     expect(t.turns[0].prompt).toMatchObject({ seq: first.seq, sent: "also lint\n\nand run the tests" });
   });
+
+  it("drops an empty aborted turn when its withdrawn prompt is joined into a resumed held-queue send", () => {
+    const first = ev({ type: "user_message", text: "review the PRs", queued: false });
+    const resumed = ev({ type: "user_message", text: "review the PRs", queued: false });
+    const t = buildTranscript([
+      first,
+      ev({ type: "turn_completed", status: "aborted", authFailed: false, durationMs: 26_000 }),
+      ev({ type: "prompt_withdrawn", promptSeq: first.seq }),
+      resumed,
+      ev({ type: "prompt_joined", promptSeq: first.seq, intoSeq: resumed.seq }),
+    ], true);
+    expect(t.turns).toHaveLength(1);
+    expect(t.turns[0].prompt).toMatchObject({ seq: resumed.seq, text: "review the PRs" });
+    expect(t.turns[0].completed).toBeUndefined();
+  });
 });
 
 it("preserves completed usage and the turn's model across later model changes and replay", () => {

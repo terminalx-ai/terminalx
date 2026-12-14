@@ -616,6 +616,7 @@ export default function SessionScreen() {
         deviceScope={deviceScope}
         hasComposerExtras={hasComposerExtras}
         hasTranscriptTools={hasTranscriptTools}
+        hasSwarmOrchestration={hasSwarmOrchestration}
         hasVoiceDuplex={hasVoiceDuplex}
       />
     ) : (
@@ -685,7 +686,7 @@ function findRowKeyForSearchHit(items: readonly ConversationItem[], hit: Transcr
   return null;
 }
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasVoiceDuplex }: {
+function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasSwarmOrchestration, hasVoiceDuplex }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -699,6 +700,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   deviceScope: DeviceScope | null;
   hasComposerExtras: boolean;
   hasTranscriptTools: boolean;
+  hasSwarmOrchestration: boolean;
   hasVoiceDuplex: boolean;
 }) {
   const app = useApp();
@@ -992,6 +994,11 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     ({ item }: { item: ConversationItem }) =>
       item.kind === "turn" ? (
         <TranscriptRow row={item.row} />
+      ) : item.kind === "swarm" ? (
+        hasSwarmOrchestration ? <Pressable accessibilityRole="link" hitSlop={8}
+          onPress={() => router.push({ pathname: "/swarm/[sessionId]", params: { sessionId, swarmId: item.swarmId, hostId } })}>
+          <Text style={{ color: palette.accent }}>Open Swarm</Text>
+        </Pressable> : null
       ) : (
         <NoteCard
           note={item.note}
@@ -1002,7 +1009,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
           onPromote={() => void promoteNote(item.note)}
         />
       ),
-    [canDrive, connected, promoteNote, promotingNoteId],
+    [canDrive, connected, promoteNote, promotingNoteId, hasSwarmOrchestration, hostId, sessionId, router, palette.accent],
   );
 
   const openTab = useCallback((next: string) => {

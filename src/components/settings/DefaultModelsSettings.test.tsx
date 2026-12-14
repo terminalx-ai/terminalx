@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
-import { emptyFavouriteSlots, getFavouriteSlots, setFavouriteSlot } from "@/lib/favouriteModels";
+import { addFavourite, getFavourites } from "@/lib/favourites";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -12,7 +12,7 @@ import { DefaultModelsSettings } from "./DefaultModelsSettings";
 
 beforeEach(() => {
   localStorage.clear();
-  setPrefs({ favouriteModelSlots: emptyFavouriteSlots() });
+  setPrefs({ favourites: [], favouritesMigrated: true });
   invokeMock.mockReset();
   invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "agent_settings") {
@@ -46,18 +46,22 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("DefaultModelsSettings (PRO-219)", () => {
-  it("renders 5 favourite slots with Slot 1 DEFAULT badge and reorders via drag-and-drop", async () => {
-    setFavouriteSlot(0, { agent: "claude", model: "opus", effort: "high", fast: true });
-    setFavouriteSlot(1, { agent: "codex", model: "gpt-5.6-sol", effort: "high", fast: false });
+describe("DefaultModelsSettings (PRO-219 + P7)", () => {
+  it("shows empty hint when no favourites are saved", () => {
+    render(<DefaultModelsSettings />);
+    expect(screen.getByTestId("favourites-empty").textContent).toContain("Star a model to pin it here");
+  });
+
+  it("renders unified favourites with DEFAULT badge on index 0 and reorders via drag-and-drop", async () => {
+    addFavourite({ provider: "claude", model: "opus", effort: "high", fast: true });
+    addFavourite({ provider: "codex", model: "gpt-5.6-sol", effort: "high", fast: false });
 
     render(<DefaultModelsSettings />);
 
-    for (let i = 0; i < 5; i++) {
-      expect(screen.getByTestId(`favourite-slot-${i}`)).toBeTruthy();
-    }
+    expect(screen.getByTestId("favourite-slot-0")).toBeTruthy();
+    expect(screen.getByTestId("favourite-slot-1")).toBeTruthy();
     expect(screen.getByTestId("slot-default-badge").textContent).toBe("DEFAULT");
-    expect(screen.getByText("Slot 1 starts new chats")).toBeTruthy();
+    expect(screen.getByText("First favourite starts new chats")).toBeTruthy();
 
     const dt = {
       effectAllowed: "move",
@@ -72,7 +76,7 @@ describe("DefaultModelsSettings (PRO-219)", () => {
     fireEvent.dragStart(screen.getByTestId("favourite-slot-1"), { dataTransfer: dt });
     fireEvent.dragOver(screen.getByTestId("favourite-slot-0"), { dataTransfer: dt });
     fireEvent.drop(screen.getByTestId("favourite-slot-0"), { dataTransfer: dt });
-    expect(getFavouriteSlots()[0]?.agent).toBe("codex");
+    expect(getFavourites()[0]?.provider).toBe("codex");
   });
 
   it("loads and saves Claude output style and Codex personality via Tauri commands", async () => {

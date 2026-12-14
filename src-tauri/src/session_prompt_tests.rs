@@ -209,7 +209,7 @@ fn revoked_sharing_cancels_the_waiting_writer_without_stalling_the_host_tab() {
     // No share survives: this is the delayed writer after the kill switch.
     let permit = crate::local_sharing::WritePermit { privacy:Default::default(), share_generation: String::new(), connection_id: "removed".into(), revision: 0, tab_epoch: 0 };
     rig.manager.type_prompt(&rig.rt, &rig.pane, "Undelivered guest input".into(), vec![], PromptDelivery {
-        collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: Some((permit, SESSION.into(), TAB.into(), seq)), stops: 0,
+        collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: Some((permit, SESSION.into(), TAB.into(), seq)), stops: 0, ..Default::default()
     });
     let deadline = Instant::now() + Duration::from_secs(2);
     while rig.delivery_pending() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(5)); }
@@ -885,7 +885,7 @@ impl Rig {
             (cli.ready.clone(), cli.awaiting_delivery.unwrap(), cli.input.stops)
         };
         ready.mark();
-        self.manager.type_prompt(&self.rt, &self.pane, text.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: None, stops });
+        self.manager.type_prompt(&self.rt, &self.pane, text.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: false, receipt: None, shared: None, stops, ..Default::default() });
         seq
     }
 
@@ -2753,7 +2753,7 @@ sleep 600
         _ => unreachable!(),
     };
     ready.mark();
-    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0 });
+    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0, ..Default::default() });
 
     // The chat says the message is waiting, and why.
     rig.chat_says(&format!("waiting: {QUEUED}"));
@@ -2762,7 +2762,7 @@ sleep 600
     assert!(rig.compose(LATER, 0));
     assert!(rig.said().ends_with(&[format!("queued: {LATER}"), format!("waiting: {LATER}")]), "{:?}", rig.said());
     let later = rig.queued_seq(LATER);
-    rig.manager.type_prompt(&rig.rt, &rig.pane, LATER.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(later), queued: true, receipt: None, shared: None, stops: 0 });
+    rig.manager.type_prompt(&rig.rt, &rig.pane, LATER.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready.clone()), seq: Some(later), queued: true, receipt: None, shared: None, stops: 0, ..Default::default() });
     std::fs::write(&told, b"").unwrap();
     assert_eq!(rig.pane_says(&["BOX-EMPTIED", "TYPED-INTO-RESTORED"]), "BOX-EMPTIED", "nothing is typed into a box that holds a prompt");
     assert_eq!(rig.pane_says(&["PROMPT-SUBMITTED", "CLEARED-A-ROW"]), "PROMPT-SUBMITTED", "an empty box needs no Ctrl+U");
@@ -2881,7 +2881,7 @@ sleep 600
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let rt = rig.rt.lock().unwrap();
-        if rt.recovery == Some(RecoveryKind::DeliveryUnconfirmed) && !rt.held_queue.items.is_empty() {
+        if !rt.held_queue.items.is_empty() && rt.held_queue.paused {
             break;
         }
         drop(rt);
@@ -2890,13 +2890,41 @@ sleep 600
     let rt = rig.rt.lock().unwrap();
     assert_eq!(
         rt.recovery,
-        Some(RecoveryKind::DeliveryUnconfirmed),
-        "occupied input timeout must surface actionable recovery instead of hanging forever"
+        None,
+        "moving an untyped prompt to the paused held queue must not stack a contradictory DeliveryUnconfirmed banner"
     );
+    assert_eq!(rt.status, TabStatus::Idle, "withdrawn prompt settles idle rather than locking the composer in waiting");
     assert!(rt.held_queue.paused, "fallback held queue must be paused");
+    assert!(rt.held_queue.error.as_deref().is_some_and(|e| e.contains("waited on a terminal prompt")));
     assert_eq!(rt.held_queue.items.len(), 1);
     assert_eq!(rt.held_queue.items[0].text, "bounded prompt");
     assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
+    drop(rt);
+
+    // Deleting the last paused/errored held item clears the stale error and pause state.
+    let item_id = rig.rt.lock().unwrap().held_queue.items[0].id.clone();
+    rig.manager.change_held(SESSION, TAB, crate::session::held::Change::Delete { id: item_id }).unwrap();
+    let rt = rig.rt.lock().unwrap();
+    assert!(rt.held_queue.items.is_empty());
+    assert!(!rt.held_queue.paused, "deleting the last held item clears pause");
+    assert_eq!(rt.held_queue.error, None, "deleting the last held item clears the timeout error");
+    drop(rt);
+
+    // A slash command cannot move to the held queue, so it still falls back to DeliveryUnconfirmed.
+    assert!(!rig.compose("/compact", 0), "sent slash command while idle");
+    let _slash_seq = rig.type_composed("/compact");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let rt = rig.rt.lock().unwrap();
+        if rt.recovery == Some(RecoveryKind::DeliveryUnconfirmed) {
+            break;
+        }
+        drop(rt);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let rt = rig.rt.lock().unwrap();
+    assert_eq!(rt.recovery, Some(RecoveryKind::DeliveryUnconfirmed), "unheld slash command still surfaces recovery");
+    assert!(rt.held_queue.items.is_empty(), "slash command is not placed in held queue");
 }
 
 /// Test 2 of #722: a transcript with two prompts that follow the same
@@ -3071,7 +3099,7 @@ fn a_message_waiting_on_the_input_box_is_withdrawn_when_the_reader_stops() {
         _ => unreachable!(),
     };
     ready.mark();
-    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0 });
+    rig.manager.type_prompt(&rig.rt, &rig.pane, QUEUED.into(), vec![], PromptDelivery { collaboration: None, mobile: None, ready: Some(ready), seq: Some(seq), queued: true, receipt: None, shared: None, stops: 0, ..Default::default() });
     rig.chat_says(&format!("waiting: {QUEUED}"));
 
     assert!(rig.manager.interrupt(SESSION, TAB).unwrap(), "Escape went to the agent");

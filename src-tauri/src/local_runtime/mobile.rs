@@ -1401,7 +1401,14 @@ fn lifecycle_and_tools(
             }
             "deletePreflight" => {
                 let session = string("sessionId")?;
-                delete_preflight(session)
+                // A former quick chat can still own scratch files after moving
+                // into a project. Count only for review, not the delete recheck.
+                let mut review = delete_preflight(session)?;
+                let files = crate::store::quick::file_count(session, crate::session_ops::SCRATCH_COUNT_LIMIT);
+                if files > 0 {
+                    review["scratchFiles"] = serde_json::json!(files);
+                }
+                Ok(review)
             }
             "deleteSession" => {
                 let session = string("sessionId")?;

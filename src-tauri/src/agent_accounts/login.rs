@@ -359,6 +359,8 @@ fn device_code_in(line: &str) -> Option<String> {
 
 /// `claude auth login` (or any headless CLI login) running for one account.
 struct HeadlessLogin {
+    /// Only read to validate a `BROWSER=`-captured page, which is Unix-only.
+    #[cfg(unix)]
     cli: LoginCli,
     inner: Arc<Mutex<HeadlessInner>>,
 }
@@ -382,7 +384,10 @@ impl HeadlessLogin {
     }
 
     fn page(&self) -> Option<String> {
+        #[cfg(unix)]
         let mut inner = self.inner.lock().ok()?;
+        #[cfg(not(unix))]
+        let inner = self.inner.lock().ok()?;
         #[cfg(unix)]
         if inner.page.is_none() {
             if let Some(captured) = inner.browser.as_ref().and_then(BrowserInterceptor::read_url) {
@@ -637,7 +642,11 @@ fn start_headless_cli(
         std::thread::sleep(Duration::from_millis(200));
     });
 
-    Ok(HeadlessLogin { cli, inner })
+    Ok(HeadlessLogin {
+        #[cfg(unix)]
+        cli,
+        inner,
+    })
 }
 
 enum Running {

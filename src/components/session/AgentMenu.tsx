@@ -1,10 +1,10 @@
-import { Fragment } from "react";
+import { useCallback, useMemo } from "react";
 import { ChevronDown, ShieldCheck, TriangleAlert } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -16,7 +16,10 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
+import type { ModelSwitchRequest } from "@/lib/favourites";
+import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
+import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
+import { getPrefs, setPrefs } from "@/lib/prefs";
 import type { useSessionAgent } from "@/lib/useSessionAgent";
 import { AccountRadioItems } from "./SessionAgentControls";
 
@@ -37,13 +40,68 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
   onSetup?: (id: string) => void;
 }) {
   const { harnesses, harness, readiness, here, models, refreshModels, model, modelId, effort, mode, selectHarness, selectModel, selectEffort, selectMode, unavailableModel, allowDefaultEffort, accounts, account, selectAccount } = selection;
-  const menu = useRowMenu({ onOpenChange: (open) => open && void refreshModels() });
+  const { query, setQuery, searchInputRef, resetQuery } = useAgentModelMenu();
+  const menu = useRowMenu({
+    onOpenChange: (open) => {
+      if (open) void refreshModels();
+      else resetQuery();
+    },
+  });
   const modeMenu = useRowMenu();
   const modelText = unavailableModel ? `Unavailable: ${unavailableModel}` : (model ? runningModelName(model) : (harness?.name ?? "Agent"));
   const effortText = effort ? (EFFORT_LABEL[effort] ?? effort) : null;
   const permission = PERMISSION_MODES.find((m) => m.id === mode);
   const modeText = permission?.label ?? mode;
   const bypass = modeIsUnguarded(mode);
+  const allCatalogModels = useModels();
+  const menuAgents = useMemo<AgentModelMenuAgent[]>(() => {
+    return harnesses.map((h) => {
+      const state = readiness?.[h.id]?.state;
+      const unavailable = here && (!h.available || (readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
+      const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
+      const setup = unavailable && !!onSetup && (state === "missing" || state === "signed_out");
+      return {
+        id: h.id,
+        name: h.name,
+        available: !here || (h.available && state !== "missing"),
+        state: state === "missing" || state === "signed_out" || state === "ready" || state === "unknown" ? state : undefined,
+        hint: unavailable ? hint : undefined,
+        setup,
+        disabled: unavailable && !setup,
+      };
+    });
+  }, [harnesses, here, onSetup, readiness]);
+  const allChoices = useMemo(() => {
+    const availableHarnesses = here
+      ? harnesses.filter((h) => h.available && readiness?.[h.id]?.state !== "missing").map((h) => h.id)
+      : harnesses.map((h) => h.id);
+    return buildUnifiedModelChoices([...models, ...allCatalogModels], {
+      availableHarnesses,
+      currentHarness: harness?.id ?? null,
+      currentModel: modelId || null,
+      currentModelLabel: modelText,
+    });
+  }, [allCatalogModels, harness?.id, harnesses, here, modelId, modelText, models, readiness]);
+  const handleSwitch = useCallback(
+    (req: ModelSwitchRequest) => {
+      const provider = req.provider.trim().toLowerCase();
+      const currentId = harness?.id?.trim().toLowerCase() ?? "";
+      if (provider && provider !== currentId) {
+        const cur = getPrefs();
+        const nextEffort = { ...cur.lastEffort };
+        if (req.effort) nextEffort[provider] = req.effort;
+        setPrefs({
+          lastModel: req.model ? { ...cur.lastModel, [provider]: req.model } : cur.lastModel,
+          lastEffort: nextEffort,
+        });
+        selectHarness(provider);
+        return;
+      }
+      if (req.model) selectModel(req.model);
+      if (req.effort !== null) selectEffort(req.effort);
+    },
+    [harness?.id, selectEffort, selectHarness, selectModel],
+  );
 
   const modeTone = bypass ? "text-warning" : mode === "plan" ? "text-info" : "text-muted-foreground";
   const modeHint = bypass ? "The agent runs commands and edits files without asking" : permission?.hint;
@@ -84,108 +142,52 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
           <ChevronDown className={cn("shrink-0 text-faint", split ? "size-3" : "size-3.5")} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[15rem]">
-        <ChoiceRow label="Agent" value={harness?.name ?? "Choose an agent"} testId="agent-menu-agent" className="min-w-[14rem]">
-          {(() => {
-            const renderItem = (h: (typeof harnesses)[number]) => {
-              const state = readiness?.[h.id]?.state;
-              const unavailable = here && (!h.available || (readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
-              const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
-              // Only a definite answer offers setup: "checking…" stays off until the check says.
-              const setup = unavailable && !!onSetup && (state === "missing" || state === "signed_out");
-              return <DropdownMenuItem key={h.id} disabled={unavailable && !setup} onSelect={() => setup ? onSetup(h.id) : selectHarness(h.id)}>
-                <AgentMark id={h.id} decorative brand />
-                <span>{h.name}</span>
-                {h.id === harness?.id ? <span className="ml-auto pl-3 text-2xs text-faint">current</span> : unavailable ? <span className="ml-auto pl-3 text-2xs text-faint">{hint}</span> : null}
-              </DropdownMenuItem>;
-            };
-            const installed = harnesses.filter((h) => !here || (h.available && readiness?.[h.id]?.state !== "missing"));
-            const notInstalled = harnesses.filter((h) => here && (!h.available || readiness?.[h.id]?.state === "missing"));
-            if (installed.length === 0 || notInstalled.length === 0) {
-              return harnesses.map(renderItem);
-            }
-            return <>
-              {installed.map(renderItem)}
-              <DropdownMenuSeparator />
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger data-testid="agent-menu-more">
-                  <span className="flex-1 text-muted-foreground">More agents</span>
-                  <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="min-w-[14rem]">
-                  {notInstalled.map(renderItem)}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            </>;
-          })()}
-        </ChoiceRow>
-
-        {/* Only an agent with more than one account offers the choice (#980). */}
-        {harness && accounts && account && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                <span className="flex-1">Account</span>
-                <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{account.label}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[14rem]">
-                <AccountRadioItems accounts={accounts.accounts} value={account.id} onValueChange={selectAccount} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </>
-        )}
-
-        {harness && (model || unavailableModel || allowDefaultEffort) && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                <span className="flex-1">Model</span>
-                <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{modelText}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[12rem]">
-                <DropdownMenuRadioGroup value={modelId} onValueChange={selectModel}>
-                  {modelGroups(models).map((group) => (
-                    <Fragment key={group.title ?? "models"}>
-                      {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
-                      {group.models.map((m) => {
-                        const note = modelNote(m, models);
-                        return (
-                          <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-wrap whitespace-normal">
-                            {m.label}
-                            {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
-                          </DropdownMenuRadioItem>
-                        );
-                      })}
-                    </Fragment>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </>
-        )}
-
-        {harness && model && model.efforts.length > 0 && (
-          <ChoiceRow label="Effort" value={effortText ?? "Default"} testId="agent-menu-effort" className="min-w-[12rem]">
-            <DropdownMenuRadioGroup value={effort ?? ""} onValueChange={selectEffort}>
-              {allowDefaultEffort && <DropdownMenuRadioItem value="">Default</DropdownMenuRadioItem>}
-              {model.efforts.map((e) => (
-                <DropdownMenuRadioItem key={e} value={e}>
-                  {EFFORT_LABEL[e] ?? e}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </ChoiceRow>
-        )}
+      <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+        <AgentModelMenu
+          context="new"
+          current={{
+            provider: harness?.id ?? "",
+            model: modelId || null,
+            effort: effort ?? null,
+            fast: false,
+          }}
+          agents={menuAgents}
+          models={models}
+          allChoices={allChoices}
+          efforts={model?.efforts ?? []}
+          allowDefaultEffort={allowDefaultEffort}
+          defaultEffort={model?.defaultEffort ?? null}
+          modelRowValue={modelText}
+          disabled={disabled}
+          accountSection={
+            harness && accounts && account
+              ? {
+                  label: account.label,
+                  content: <AccountRadioItems accounts={accounts.accounts} value={account.id} onValueChange={selectAccount} />,
+                }
+              : null
+          }
+          query={query}
+          onQueryChange={setQuery}
+          searchInputRef={searchInputRef}
+          onPickAgent={(id) => {
+            const agent = menuAgents.find((a) => a.id === id);
+            if (agent?.setup && onSetup) onSetup(id);
+            else selectHarness(id);
+          }}
+          onPickModel={selectModel}
+          onPickEffort={(v) => selectEffort(v ?? "")}
+          onSwitch={handleSwitch}
+          onClose={() => menu.root.onOpenChange(false)}
+        />
 
         {!split && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <span className="flex-1">Permissions</span>
-                <span className="ml-auto pl-3 text-xs text-faint">{permission?.label ?? mode}</span>
+                <span>Permissions</span>
+                <span className="ml-auto pl-3 text-2xs text-faint">{permission?.label ?? mode}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[14rem]">{permissions}</DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -219,15 +221,4 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
   );
 }
 
-/** The Agent and Effort rows: what is chosen, and its choices in a submenu beside the row. */
-function ChoiceRow({ label, value, testId, className, children }: { label: string; value: string; testId: string; className?: string; children: React.ReactNode }) {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger data-testid={testId}>
-        <span className="flex-1">{label}</span>
-        <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{value}</span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className={className}>{children}</DropdownMenuSubContent>
-    </DropdownMenuSub>
-  );
-}
+

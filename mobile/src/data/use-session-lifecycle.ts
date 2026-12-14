@@ -7,7 +7,7 @@
  * Strictly gated on both Driver scope (`canDrive`) and host capability
  * (`sync.capabilities.sessionLifecycle === 1`).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ManualStatus } from "@terminalx/portable/manualStatus";
 import type {
   AddTabInput,
@@ -33,8 +33,8 @@ export interface DeleteSafetySummary {
 }
 
 /**
- * Mirrors Rust `sessions.delete`: deleting a worktree with dirty files or
- * unpushed commits is refused unless `confirmDirty: true` is passed.
+ * Mirrors Rust `sessions.delete`: deleting a session with dirty files or
+ * unpushed commits in its worktree requires `confirmDirty: true`. The workspace is kept.
  */
 export function requiresDirtyDeleteConfirmation(preflight: SessionDeletePreflight): boolean {
   return preflight.isWorktree && (preflight.dirtyFiles > 0 || preflight.unpushedCommits > 0);
@@ -105,9 +105,12 @@ export function useSessionLifecycle(
   const [checking, setChecking] = useState<boolean>(!!api);
   const [pendingCount, setPendingCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [checkedApi, setCheckedApi] = useState<HostApi | null>(null);
 
   const canDrive = deviceScope !== undefined ? deviceScope === "driver" : resolvedCanDrive;
-  const canMutate = supported && canDrive;
+  const canMutate = !!api && checkedApi === api && !checking && supported && canDrive;
+  const current = useRef({ api, supported, canDrive, checking, checkedApi });
+  current.current = { api, supported, canDrive, checking, checkedApi };
 
   useEffect(() => {
     if (!api) {
@@ -127,6 +130,7 @@ export function useSessionLifecycle(
         if (cancelled) return;
         setSupported(hasLifecycle);
         setResolvedCanDrive(drive);
+        setCheckedApi(api);
       } finally {
         if (!cancelled) setChecking(false);
       }
@@ -142,14 +146,15 @@ export function useSessionLifecycle(
   }, [api, deviceScope]);
 
   const checkGate = useCallback((): { ok: true } | { ok: false; message: string; code: string } => {
-    if (!api || !supported) {
+    const now = current.current;
+    if (!api || now.api !== api || now.checkedApi !== api || now.checking || !now.supported) {
       return { ok: false, message: LIFECYCLE_UNAVAILABLE_MESSAGE, code: "unavailable" };
     }
-    if (!canDrive) {
+    if (!now.canDrive) {
       return { ok: false, message: LIFECYCLE_FORBIDDEN_MESSAGE, code: "forbidden" };
     }
     return { ok: true };
-  }, [api, supported, canDrive]);
+  }, [api]);
 
   const runMutation = useCallback(
     async <T extends { done: boolean; message?: string }>(fn: (host: HostApi) => Promise<T>): Promise<T> => {
@@ -162,6 +167,7 @@ export function useSessionLifecycle(
       setError(null);
       try {
         const result = await fn(api!);
+        if (current.current.api !== api) return result;
         if (result.done) {
           onChanged?.();
         } else if (result.message) {
@@ -170,7 +176,7 @@ export function useSessionLifecycle(
         return result;
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : "The operation could not be completed.";
-        setError(message);
+        if (current.current.api === api) setError(message);
         return { done: false, message } as unknown as T;
       } finally {
         setPendingCount((n) => Math.max(0, n - 1));
@@ -206,7 +212,7 @@ export function useSessionLifecycle(
       setError(null);
       try {
         const result = await api!.deleteSessionPreflight(sessionId);
-        if (!result.ok) setError(result.message);
+        if (current.current.api === api && !result.ok) setError(result.message);
         return result;
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : "Could not check worktree safety before delete.";

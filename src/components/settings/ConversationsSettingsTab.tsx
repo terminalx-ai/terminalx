@@ -168,11 +168,11 @@ export function ConversationsSettingsTab() {
         />
 
         <SettingsCardRow
-          label="Autocorrect"
-          description="Enable system spelling and autocorrection while typing in the conversation composer."
+          label="Spell check while typing"
+          description="Underline misspelled words in the conversation composer. On macOS this also turns on smart quotes and dashes."
           control={
             <Switch
-              aria-label="Conversation autocorrect"
+              aria-label="Spell check while typing"
               checked={prefs.autocorrect}
               onCheckedChange={(autocorrect) => setPrefs({ autocorrect })}
             />
@@ -181,7 +181,7 @@ export function ConversationsSettingsTab() {
 
         <SettingsCardRow
           label="AI Editor"
-          description="Enable inline AI editing assistance inside the conversation and code editor views."
+          description="Check, restyle or translate your draft on demand, then accept or reject each change."
           control={
             <Switch
               aria-label="Conversation AI Editor"

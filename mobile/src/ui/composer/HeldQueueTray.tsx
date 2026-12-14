@@ -42,6 +42,7 @@ export function HeldQueueTray({
   if (items.length === 0) return null;
 
   const busy = pendingItemId !== null;
+  const displayedError = error ?? held?.error ?? null;
 
   const startEdit = (itemId: string, currentText: string) => {
     setEditingId(itemId);
@@ -93,7 +94,9 @@ export function HeldQueueTray({
           <Text style={[styles.countText, { color: palette.accentInk }]}>{items.length}</Text>
         </View>
         <Text style={[styles.headerTitle, { color: palette.ink }]}>Queued Messages</Text>
-        <Text style={[styles.headerMeta, { color: palette.faint }]}>· sent in order</Text>
+        <Text style={[styles.headerMeta, { color: held?.paused ? palette.warning : palette.faint }]}>
+          {held?.paused ? "· paused" : "· sent in order"}
+        </Text>
         {!canEdit ? (
           <Text style={[styles.readOnlyTag, { color: palette.muted }]}>View-only</Text>
         ) : null}
@@ -102,8 +105,8 @@ export function HeldQueueTray({
         </View>
       </Pressable>
 
-      {error ? (
-        <Text accessibilityRole="alert" style={[styles.error, { color: palette.danger }]}>{error}</Text>
+      {displayedError ? (
+        <Text accessibilityRole="alert" style={[styles.error, { color: palette.danger }]}>{displayedError}</Text>
       ) : null}
 
       {expanded ? (

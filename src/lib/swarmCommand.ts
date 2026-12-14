@@ -513,6 +513,35 @@ export interface ParsedSwarmCommand {
   workspaceMode?: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
   title?: string;
+  /** Optional target directory / worktree override (`--dir`, `--cwd`, `--root`, `--worktree`). */
+  rootDir?: string;
+}
+
+export interface RunningAgentsBeforeSwarm {
+  currentTabRunning: boolean;
+  otherRunningTabs: Array<{ id: string; title: string }>;
+}
+
+/**
+ * Inspect tabs in the session before launching `/swarm` (S9) so we warn
+ * instead of silently interrupting an active turn or background agents.
+ */
+export function runningAgentsBeforeSwarmLaunch(
+  tabs: ReadonlyArray<{ id: string; title?: string | null; status?: string | null }>,
+  currentTabId: string,
+  currentTabBusy: boolean,
+): RunningAgentsBeforeSwarm {
+  let currentTabRunning = currentTabBusy;
+  const otherRunningTabs: Array<{ id: string; title: string }> = [];
+  for (const t of tabs) {
+    const running = t.status === "in_progress";
+    if (t.id === currentTabId) {
+      if (running) currentTabRunning = true;
+    } else if (running) {
+      otherRunningTabs.push({ id: t.id, title: t.title?.trim() || t.id });
+    }
+  }
+  return { currentTabRunning, otherRunningTabs };
 }
 
 function parseWorkspaceModeToken(raw: string): SwarmWorkspaceMode | undefined {
@@ -632,6 +661,7 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   let workspaceMode: SwarmWorkspaceMode | undefined;
   let machineTarget: SwarmMachineTarget | undefined;
   let title: string | undefined;
+  let rootDir: string | undefined;
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
@@ -693,6 +723,12 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
       continue;
     }
 
+    if (flag === "--dir" || flag === "--cwd" || flag === "--root" || flag === "--worktree") {
+      const rawVal = takeValue()?.trim();
+      if (rawVal) rootDir = rawVal;
+      continue;
+    }
+
     goalParts.push(token);
   }
 
@@ -705,6 +741,7 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   if (workspaceMode !== undefined) result.workspaceMode = workspaceMode;
   if (machineTarget !== undefined) result.machineTarget = machineTarget;
   if (title !== undefined) result.title = title;
+  if (rootDir !== undefined) result.rootDir = rootDir;
   return result;
 }
 
@@ -793,7 +830,7 @@ export function buildSwarmCoordinatorPrompt(
     "3. Spawn focused workers with `manage_swarm(action: \"add\", ...)` using clear role names and strictly non-overlapping file ownership plus concrete verification criteria in each brief.",
     "4. Publish structured goal, task, and thread facts to the live board via `manage_swarm(action: \"publish_overview\", overview: { version: 1, goal, tasks, threads })` and update task states (`queued` | `active` | `blocked` | `needs_you` | `review` | `done` | `failed`; `needs_you` means the task waits on the person) as verified progress occurs.",
     "5. Coordinate on the board via `post_message`, read updates via `read_board`, and park with `swarm_wait` while waiting for workers instead of polling.",
-    `6. Include the live board link (${swarmLink}) when summarizing status or final results for the user.`,
+    "6. TerminalX shows one Open Swarm link beside your latest update. Do not repeat the board link in progress messages or final replies.",
   ];
 
   return lines.join("\n");
@@ -836,7 +873,7 @@ export async function bootstrapSwarmFromCommand(
   const created = await createSwarm({
     title,
     goal: parsed.goal,
-    rootDir: options.rootDir,
+    rootDir: parsed.rootDir || options.rootDir,
     ...(resolvedCoordinatorModel ? { coordinatorModel: resolvedCoordinatorModel } : {}),
     ...(options.sessionId ? { sessionId: options.sessionId } : {}),
     ...(options.tabId ? { tabId: options.tabId } : {}),

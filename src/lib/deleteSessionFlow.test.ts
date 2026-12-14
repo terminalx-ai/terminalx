@@ -179,7 +179,7 @@ describe("confirmDeleteSessions: several at once (#718)", () => {
     quickChatScratch.mockImplementation(async (id: string) => scratches[id]);
     ask.mockResolvedValue(true);
 
-    expect(await confirmDeleteSessions([chat("a"), chat("b"), atRoot])).toBe(true);
+    expect(await confirmDeleteSessions([chat("a"), chat("b"), atRoot])).toEqual({ deleted: ["a", "b", "s2"], failed: [], cancelled: false });
     const { title, body: text, action } = ask.mock.calls[0][0];
     expect(text).toContain("A quick chat's scratch folder holds 2 files, which are deleted with it:\n/home/.raccoon/quick/a");
     // The empty one needs no mention, and nothing here is unknown or the reader's own.
@@ -198,7 +198,7 @@ describe("confirmDeleteSessions: several at once (#718)", () => {
     });
     ask.mockResolvedValue(false);
 
-    expect(await confirmDeleteSessions([chat("c", "/Users/me/notes"), chat("d"), chat("e")])).toBe(false);
+    expect(await confirmDeleteSessions([chat("c", "/Users/me/notes"), chat("d"), chat("e")])).toEqual({ deleted: [], failed: [], cancelled: true });
     const { title, body: text, action } = ask.mock.calls[0][0];
     expect(text).toContain("2 quick chats' scratch folders hold 4 or more files, which are deleted with them:\n/home/.raccoon/quick/c\n/home/.raccoon/quick/d");
     expect(text).toContain("One quick chat's scratch folder could not be read; it is deleted with whatever is in it.");
@@ -217,5 +217,63 @@ describe("confirmDeleteSessions: several at once (#718)", () => {
     expect(title).toBe("Delete 2 sessions?");
     expect(text).toBe(`Their transcripts and attachments are removed. Their workspaces stay on disk.\n\n${CONVERSATION_DELETION}`);
     expect(action).toBe("Delete 2");
+  });
+});
+
+describe("bulk deletion outcomes and stale confirmations", () => {
+  beforeEach(() => {
+    for (const mock of [ask, choose, message, deleteSession, soleWorkspaceOf, openWorkspaceDelete, quickChatScratch]) mock.mockReset();
+    deleteSession.mockResolvedValue(undefined);
+    ask.mockResolvedValue(true);
+  });
+
+  it("keeps a single bulk target session-only and reports cancellation", async () => {
+    soleWorkspaceOf.mockResolvedValue(cwd);
+    ask.mockResolvedValue(false);
+    expect(await confirmDeleteSessions([session])).toEqual({ deleted: [], failed: [], cancelled: true });
+    expect(choose).not.toHaveBeenCalled();
+    expect(soleWorkspaceOf).not.toHaveBeenCalled();
+    expect(openWorkspaceDelete).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
+    ask.mockResolvedValue(true);
+    expect(await confirmDeleteSessions([session])).toEqual({ deleted: ["s1"], failed: [], cancelled: false });
+    expect(ask.mock.calls[1][0].body).toContain("workspaces stay on disk");
+  });
+
+  it("reports partial failures, continues other targets and deduplicates IDs", async () => {
+    deleteSession.mockImplementation(async (id: string) => { if (id === session.id) throw new Error("locked"); });
+    const onDeleted = vi.fn();
+    expect(await confirmDeleteSessions([session, atRoot, session], { onDeleted })).toEqual({
+      deleted: [atRoot.id], failed: [{ id: session.id, title: session.title, error: "locked" }], cancelled: false,
+    });
+    expect(deleteSession).toHaveBeenCalledTimes(2);
+    expect(onDeleted).toHaveBeenCalledWith(atRoot.id);
+    expect(message).not.toHaveBeenCalled();
+  });
+
+  it("does not include protected standing bot chats", async () => {
+    const standing = { ...session, bot: { id: "bot", home: true } };
+    expect(await confirmDeleteSessions([standing])).toEqual({ deleted: [], failed: [], cancelled: true });
+    expect(ask).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("stops before showing confirmation if selection changes during scratch inspection", async () => {
+    let finish!: (scratch: unknown) => void;
+    quickChatScratch.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    let current = true;
+    const pending = confirmDeleteSessions([{ ...atRoot, kind: "quick" }], { canContinue: () => current });
+    current = false;
+    finish({ path: "/scratch", files: 3, more: false });
+    expect(await pending).toMatchObject({ cancelled: true, deleted: [] });
+    expect(ask).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("stops remaining deletions after cancellation without pretending an in-flight request was cancelled", async () => {
+    let current = true;
+    const onDeleted = vi.fn(() => { current = false; });
+    expect(await confirmDeleteSessions([session, atRoot], { canContinue: () => current, onDeleted })).toEqual({ deleted: [session.id], failed: [], cancelled: true });
+    expect(deleteSession).toHaveBeenCalledTimes(1);
   });
 });

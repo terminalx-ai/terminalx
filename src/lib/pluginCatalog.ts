@@ -3,8 +3,8 @@ import { buildDefaultOverviewDoc, PLUGIN_ENRICHMENT } from "@/lib/pluginEnrichme
 
 /**
  * Marketplace catalog for the Plugins page. Currently enabled for Google Workspace,
- * Build with Google, and Design, Creative & Media; other shelves remain commented
- * out below until their integrations are ready to enable.
+ * Build with Google, Design, Creative & Media, and Science; other shelves remain
+ * commented out below until their integrations are ready to enable.
  */
 
 /*
@@ -108,6 +108,23 @@ export interface PluginAuthConfig {
   signInUrl: string;
 }
 
+export interface PluginApiKeySpec {
+  /** Shared provider identifier stored in OS Keychain (e.g. `ncbi`, `openalex`, `openfda`). */
+  providerId: string;
+  /** Display label shown at the top-left of the Accounts card (e.g. `ncbi`). */
+  label: string;
+  /** Short benefit summary (e.g. "Raises NCBI rate limits from 3 to 10 requests per second."). */
+  summary: string;
+  /** Step-by-step instructions to obtain an API key from the provider. */
+  instructions: string;
+  /** Official external page where the user creates/copies an API key. */
+  getKeyUrl: string;
+  /** Domains this credential is restricted to. */
+  domains: readonly string[];
+  /** Optional environment variable name associated with this key. */
+  envVar?: string;
+}
+
 const GOOGLE_SIGN_IN_URL = "https://accounts.google.com/AccountChooser";
 
 export interface CatalogItem {
@@ -143,6 +160,8 @@ export interface CatalogItem {
   permissions?: readonly string[];
   /** Account / OAuth configuration shown in the Accounts sub-tab and triggered on Add. */
   auth?: PluginAuthConfig;
+  /** Optional API-key service providers configured in the Accounts tab (stored in OS Keychain). */
+  apiKeys?: readonly PluginApiKeySpec[];
   version?: string;
   /** Developer / publisher name shown in the detail footer. */
   developer?: string;
@@ -197,6 +216,7 @@ export interface ResolvedPluginDetail {
   permissions: readonly string[];
   hasDeclaredPermissions: boolean;
   auth: PluginAuthConfig | null;
+  apiKeys: readonly PluginApiKeySpec[];
 }
 
 export const CONTEXT_TOKEN_BUDGET = 20_000;
@@ -233,6 +253,7 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
   const rules: readonly PluginRuleSpec[] = item.rules ?? extra?.rules ?? [];
   const uiPlugins: readonly PluginUiPluginSpec[] = item.uiPlugins ?? extra?.uiPlugins ?? [];
   const hooks: readonly PluginHookSpec[] = item.hooks ?? extra?.hooks ?? [];
+  const apiKeys: readonly PluginApiKeySpec[] = item.apiKeys ?? extra?.apiKeys ?? [];
   const mcpServers: readonly PluginMcpServerSpec[] = item.mcpServers ?? extra?.mcpServers ?? (item.mcp
     ? [
         {
@@ -289,6 +310,7 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
     permissions,
     hasDeclaredPermissions: permissions.length > 0,
     auth: item.auth ?? null,
+    apiKeys,
   };
 }
 
@@ -959,7 +981,6 @@ export const CATALOG: readonly CatalogCategory[] = [
       },
     ],
   },
-  /* Other Marketplace shelves remain commented out until their integrations are ready to enable.
   {
     id: "science",
     title: "Science",
@@ -968,9 +989,9 @@ export const CATALOG: readonly CatalogCategory[] = [
     items: [
       {
         name: "science-overview",
-        slug: "science",
+        slug: "Science Overview",
         title: "Science Overview",
-        description: "Highlights for science, and an overview of the available tools.",
+        description: "Science highlights, and an overview of the main science plugins.",
         icon: "Atom",
         tint: "text-foreground",
         provider: "Official",
@@ -978,56 +999,58 @@ export const CATALOG: readonly CatalogCategory[] = [
       },
       {
         name: "scientific-literature",
-        slug: "literature",
+        slug: "Scientific Literature",
         title: "Scientific Literature",
-        description: "Search, synthesize, and review scientific literature.",
+        description: "Search, synthesize, and review scientific literature, clinical trials, and preprints.",
         icon: "BookOpen",
-        tint: "text-[#d6a85a]",
+        tint: "text-[#eab308]",
         provider: "Official",
-        capabilities: ["Skills", "Literature", "Preprints"],
+        capabilities: ["Skills", "MCP server", "UI Plugins", "Literature", "Preprints"],
       },
       {
         name: "structural-biology",
-        slug: "structural-biology",
+        slug: "Structural Biology",
         title: "Structural Biology",
-        description: "Tools to analyze protein sequence, structure, and function.",
+        description: "Tools to analyze protein sequence, structure, function, interactions, and pathways.",
         icon: "Dna",
-        tint: "text-[#a78bfa]",
+        tint: "text-[#a855f7]",
         provider: "Official",
-        capabilities: ["Skills", "Proteins"],
+        capabilities: ["Skills", "MCP server", "Rules", "UI Plugins", "Proteins"],
       },
       {
         name: "genomics",
-        slug: "genomics",
+        slug: "Genomics",
         title: "Genomics",
-        description: "AlphaGenome and major genetics databases together.",
+        description: "AlphaGenome and major genetics databases to analyze DNA variants, gene regulation, and links between genes and disease.",
         icon: "Microscope",
-        tint: "text-[#3ecf8e]",
+        tint: "text-[#4ade80]",
         provider: "Official",
-        capabilities: ["Skills", "Databases"],
+        capabilities: ["Skills", "Databases", "Genomics"],
       },
       {
         name: "chemistry",
-        slug: "chemistry",
+        slug: "Chemistry",
         title: "Chemistry",
-        description: "Tools to work with molecules, their properties, and reactions.",
+        description: "Tools to work with molecules, their properties, and the data associated with them.",
         icon: "FlaskConical",
-        tint: "text-[#4aa3ff]",
+        tint: "text-[#60a5fa]",
         provider: "Official",
-        capabilities: ["Skills", "Molecules"],
+        capabilities: ["Skills", "Molecules", "Cheminformatics"],
       },
       {
         name: "mass-spectrometry",
-        slug: "mass-spec",
+        slug: "Mass Spectrometry",
         title: "Mass Spectrometry",
-        description: "Collection of tools for tandem mass spectrometry.",
+        description:
+          "Collection of tools for tandem mass spectrometry (MS/MS) analysis, including spectrum preprocessing, GNPS and MoNA spectral library search, SIRIUS formula prediction, and MetFrag and MAGMa fragment annotation.",
         icon: "TestTubes",
-        tint: "text-[#e9a820]",
+        tint: "text-[#f87171]",
         provider: "Official",
-        capabilities: ["Skills", "Spectrometry"],
+        capabilities: ["Skills", "Spectrometry", "MS/MS"],
       },
     ],
   },
+  /* Other Marketplace shelves remain commented out until their integrations are ready to enable.
   {
     id: "productivity",
     title: "Productivity & Project Management",
@@ -1528,6 +1551,11 @@ export const BUILD_WITH_GOOGLE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
 /** Plugin names belonging to the Design, Creative & Media shelf (synced locally via Rust). */
 export const DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES: ReadonlySet<string> = new Set(
   CATALOG.find((category) => category.id === "design-creative-media")?.items.map((item) => item.name) ?? [],
+);
+
+/** Plugin names belonging to the Science shelf (synced locally via Rust). */
+export const SCIENCE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
+  CATALOG.find((category) => category.id === "science")?.items.map((item) => item.name) ?? [],
 );
 
 /**

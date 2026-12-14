@@ -792,17 +792,13 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
     });
     fireEvent.keyDown(plusPopover, { key: "Escape" });
 
-    // Model picker labels the submenu Quick Slots (1–5) and mounts ModelLoadoutsPicker compact (no duplicate search).
+    // Model picker merges Quick Slots into the unified Favourites section (P7).
     mouseClick(screen.getByTestId("model-picker"));
-    const quickSlotsTrigger = await screen.findByTestId("model-picker-loadouts");
-    expect(quickSlotsTrigger.textContent).toContain("Quick Slots (1–5)");
-    fireEvent.keyDown(quickSlotsTrigger, { key: "ArrowRight" });
-    expect(await screen.findByTestId("model-loadouts-picker")).toBeTruthy();
-    expect(screen.queryByTestId("loadout-picker-search")).toBeNull();
-    expect(screen.queryByTestId("loadout-unified-list")).toBeNull();
+    expect(await screen.findByTestId("model-picker-favourites")).toBeTruthy();
+    expect(screen.queryByTestId("model-picker-loadouts")).toBeNull();
   });
 
-  it("surfaces Favorites and collapsible/search-activated All providers directly inside the main Model picker (Option A)", async () => {
+  it("surfaces unified Favourites and search-activated cross-provider models in the main Model picker (P7/P8)", async () => {
     const onSetModel = vi.fn();
     const onApplyModelLoadout = vi.fn();
     listed.models = [
@@ -829,44 +825,42 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
       />,
     );
 
-    // Open main Model picker: All providers starts collapsed until expanded or searched.
+    // Open main Model picker: no All providers expander; empty Favourites hint is shown.
     mouseClick(screen.getByTestId("model-picker"));
-    const allProvidersToggle = await screen.findByTestId("model-picker-all-providers-toggle");
-    expect(allProvidersToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByTestId("model-picker-all-providers")).toBeNull();
+    const favSection = await screen.findByTestId("model-picker-favourites");
+    expect(within(favSection).getByText("Star a model to pin it here")).toBeTruthy();
+    expect(screen.queryByTestId("model-picker-all-providers-toggle")).toBeNull();
 
-    // Expand All providers and star Opus 5.5 -> Favorites section appears in main picker.
-    fireEvent.click(allProvidersToggle);
-    expect(allProvidersToggle.getAttribute("aria-expanded")).toBe("true");
-    const allProvidersList = screen.getByTestId("model-picker-all-providers");
-    expect(within(allProvidersList).getByTestId("unified-model-claude-claude-opus-5-5")).toBeTruthy();
-    expect(within(allProvidersList).getByTestId("unified-model-opencode-deepseek-r1")).toBeTruthy();
+    // Search for a cross-provider model and star it -> appears in Favourites when search clears.
+    const searchInput = await screen.findByTestId("model-picker-search");
+    fireEvent.change(searchInput, { target: { value: "opus" } });
+    fireEvent.click(await screen.findByTestId("favorite-toggle-claude-claude-opus-5-5"));
+    fireEvent.change(searchInput, { target: { value: "" } });
+    expect(within(screen.getByTestId("model-picker-favourites")).getByTestId("model-picker-favorite-claude-claude-opus-5-5")).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId("favorite-toggle-claude-claude-opus-5-5"));
-    const favoritesSection = screen.getByTestId("model-picker-favorites");
-    expect(within(favoritesSection).getByTestId("model-picker-favorite-claude-claude-opus-5-5")).toBeTruthy();
-
-    // Unstarring from Favorites removes the section cleanly.
+    // Unstarring from Favourites restores the empty hint cleanly.
     fireEvent.click(screen.getByTestId("model-picker-favorite-unstar-claude-claude-opus-5-5"));
-    expect(screen.queryByTestId("model-picker-favorites")).toBeNull();
+    expect(within(screen.getByTestId("model-picker-favourites")).getByText("Star a model to pin it here")).toBeTruthy();
 
-    // Re-star DeepSeek R1 and click it from Favorites -> applies cross-provider model loadout.
-    fireEvent.click(screen.getByTestId("favorite-toggle-opencode-deepseek-r1"));
+    // Search for DeepSeek R1, star it, clear search, and click it from Favourites -> applies cross-provider switch.
+    fireEvent.change(searchInput, { target: { value: "deepseek" } });
+    fireEvent.click(await screen.findByTestId("favorite-toggle-opencode-deepseek-r1"));
+    fireEvent.change(searchInput, { target: { value: "" } });
     fireEvent.click(screen.getByTestId("model-picker-favorite-opencode-deepseek-r1"));
     expect(onApplyModelLoadout).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "opencode", model: "deepseek-r1", label: "DeepSeek R1" }),
+      expect.objectContaining({ provider: "opencode", model: "deepseek-r1" }),
       1,
     );
 
-    // Re-open picker and search for a cross-provider model -> auto-expands All providers matches.
+    // Re-open picker and search for a cross-provider model -> clicking applies it directly.
     onApplyModelLoadout.mockClear();
     mouseClick(screen.getByTestId("model-picker"));
-    const searchInput = await screen.findByTestId("model-picker-search");
-    fireEvent.change(searchInput, { target: { value: "opus" } });
+    const searchInput2 = await screen.findByTestId("model-picker-search");
+    fireEvent.change(searchInput2, { target: { value: "opus" } });
     const opusChoice = await screen.findByTestId("unified-model-claude-claude-opus-5-5");
     fireEvent.click(opusChoice);
     expect(onApplyModelLoadout).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "claude", model: "claude-opus-5-5", effort: "high", label: "Opus 5.5" }),
+      expect.objectContaining({ provider: "claude", model: "claude-opus-5-5", effort: "high" }),
       1,
     );
   });

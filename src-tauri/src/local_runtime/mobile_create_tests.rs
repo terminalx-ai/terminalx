@@ -105,6 +105,10 @@ fn phone_create_child() {
             assert_eq!((tab.harness.as_str(), tab.model.as_str(), tab.effort.as_deref(), tab.permission_mode.as_str()), ("codex", "gpt-5", Some("high"), "auto"));
             assert_eq!(tab.transport, store::index::AgentTransport::Pty, "Native Codex is off");
             assert_eq!(quick["native"], false);
+            std::fs::write(store::quick::dir(&session.id).unwrap().join("notes.md"), "scratch").unwrap();
+            let review = call("phone", "deletePreflight", json!({"sessionId": session.id})).unwrap();
+            assert_eq!(review["scratchFiles"], 1);
+            assert_eq!(review["isWorktree"], false);
 
             // A worktree of a Git project, named for the work as the desktop names one.
             let worktree = call("phone", "create", json!({"projectId":store::projects::public_id(&repo.path),"useWorktree":true,"agent":"claude","prompt":"Please fix the login redirect"})).unwrap();

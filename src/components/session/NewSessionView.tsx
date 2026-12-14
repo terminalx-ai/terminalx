@@ -6,7 +6,7 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -19,12 +19,7 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
@@ -57,7 +52,10 @@ import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
+import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
+import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
+import type { ModelSwitchRequest } from "@/lib/favourites";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
@@ -86,7 +84,7 @@ import {
   type ParsedSwarmCommand,
 } from "@/lib/swarmCommand";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { setPrefs, usePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { openLocalProject, openProjectStart } from "@/lib/projectStart";
 import { keycaps, matchesShortcut, useKeymap, joinKeycaps } from "@/lib/shortcuts";
@@ -1591,7 +1589,62 @@ export function NewSessionView({
   );
   const displayError = error ?? externalError ?? null;
   const automated = pipelineLaunch.value.resolveConflicts || pipelineLaunch.value.autoMerge;
-  const modelMenu = useRowMenu({ onOpenChange: (open) => open && void menuSelection.refreshModels() });
+  const { query: modelQuery, setQuery: setModelQuery, searchInputRef: modelSearchRef, resetQuery: resetModelQuery } = useAgentModelMenu();
+  const modelMenu = useRowMenu({
+    onOpenChange: (open) => {
+      if (open) void menuSelection.refreshModels();
+      else resetModelQuery();
+    },
+  });
+  const allCatalogModels = useModels();
+  const newSessionMenuAgents = useMemo<AgentModelMenuAgent[]>(() => {
+    return menuSelection.harnesses.map((h) => {
+      const state = menuSelection.readiness?.[h.id]?.state;
+      const unavailable = menuSelection.here && (!h.available || (menuSelection.readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
+      const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
+      const setup = unavailable && !remote && (state === "missing" || state === "signed_out");
+      return {
+        id: h.id,
+        name: h.name,
+        available: !menuSelection.here || (h.available && state !== "missing"),
+        state: state === "missing" || state === "signed_out" || state === "ready" || state === "unknown" ? state : undefined,
+        hint: unavailable ? hint : undefined,
+        setup,
+        disabled: unavailable && !setup,
+      };
+    });
+  }, [menuSelection.harnesses, menuSelection.here, menuSelection.readiness, remote]);
+  const allNewSessionChoices = useMemo(() => {
+    const availableHarnesses = menuSelection.here
+      ? menuSelection.harnesses.filter((h) => h.available && menuSelection.readiness?.[h.id]?.state !== "missing").map((h) => h.id)
+      : menuSelection.harnesses.map((h) => h.id);
+    return buildUnifiedModelChoices([...menuSelection.models, ...allCatalogModels], {
+      availableHarnesses,
+      currentHarness: menuSelection.harness?.id ?? null,
+      currentModel: menuSelection.modelId || null,
+      currentModelLabel: menuSelection.model?.label ?? null,
+    });
+  }, [allCatalogModels, menuSelection.harness?.id, menuSelection.harnesses, menuSelection.here, menuSelection.model?.label, menuSelection.modelId, menuSelection.models, menuSelection.readiness]);
+  const handleNewSessionSwitch = useCallback(
+    (req: ModelSwitchRequest) => {
+      const provider = req.provider.trim().toLowerCase();
+      const currentId = menuSelection.harness?.id?.trim().toLowerCase() ?? "";
+      if (provider && provider !== currentId) {
+        const cur = getPrefs();
+        const nextEffort = { ...cur.lastEffort };
+        if (req.effort) nextEffort[provider] = req.effort;
+        setPrefs({
+          lastModel: req.model ? { ...cur.lastModel, [provider]: req.model } : cur.lastModel,
+          lastEffort: nextEffort,
+        });
+        menuSelection.selectHarness(provider);
+        return;
+      }
+      if (req.model) menuSelection.selectModel(req.model);
+      if (req.effort !== null) menuSelection.selectEffort(req.effort);
+    },
+    [menuSelection],
+  );
   const modelText = menuSelection.unavailableModel
     ? `Unavailable: ${menuSelection.unavailableModel}`
     : menuSelection.model
@@ -2174,112 +2227,50 @@ export function NewSessionView({
                       <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="min-w-[15rem]">
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger data-testid="agent-menu-agent">
-                        <span className="flex-1">Agent</span>
-                        <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.harness?.name ?? "Choose an agent"}</span>
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="min-w-[14rem]">
-                        {(() => {
-                          const renderItem = (h: (typeof menuSelection.harnesses)[number]) => {
-                            const state = menuSelection.readiness?.[h.id]?.state;
-                            const unavailable = menuSelection.here && (!h.available || (menuSelection.readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
-                            const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
-                            const setup = unavailable && !remote && (state === "missing" || state === "signed_out");
-                            return (
-                              <DropdownMenuItem key={h.id} disabled={unavailable && !setup} onSelect={() => setup ? setSetupPick(h.id) : menuSelection.selectHarness(h.id)}>
-                                <AgentMark id={h.id} decorative brand />
-                                <span>{h.name}</span>
-                                {h.id === menuSelection.harness?.id ? <span className="ml-auto pl-3 text-2xs text-faint">current</span> : unavailable ? <span className="ml-auto pl-3 text-2xs text-faint">{hint}</span> : null}
-                              </DropdownMenuItem>
-                            );
-                          };
-                          const installed = menuSelection.harnesses.filter((h) => !menuSelection.here || (h.available && menuSelection.readiness?.[h.id]?.state !== "missing"));
-                          const notInstalled = menuSelection.harnesses.filter((h) => menuSelection.here && (!h.available || menuSelection.readiness?.[h.id]?.state === "missing"));
-                          if (installed.length === 0 || notInstalled.length === 0) return menuSelection.harnesses.map(renderItem);
-                          return (
-                            <>
-                              {installed.map(renderItem)}
-                              <DropdownMenuSeparator />
-                              <DropdownMenuSub>
-                                <DropdownMenuSubTrigger data-testid="agent-menu-more">
-                                  <span className="flex-1 text-muted-foreground">More agents</span>
-                                  <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
-                                </DropdownMenuSubTrigger>
-                                <DropdownMenuSubContent className="min-w-[14rem]">
-                                  {notInstalled.map(renderItem)}
-                                </DropdownMenuSubContent>
-                              </DropdownMenuSub>
-                            </>
-                          );
-                        })()}
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-
-                    {menuSelection.harness && menuSelection.accounts && menuSelection.account && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <span className="flex-1">Account</span>
-                            <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.account.label}</span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="min-w-[14rem]">
-                            <AccountRadioItems accounts={menuSelection.accounts.accounts} value={menuSelection.account.id} onValueChange={menuSelection.selectAccount} />
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
-
-                    {menuSelection.harness && (menuSelection.model || menuSelection.unavailableModel || menuSelection.allowDefaultEffort) && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <span className="flex-1">Model</span>
-                            <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{modelText}</span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="min-w-[12rem]">
-                            <DropdownMenuRadioGroup value={menuSelection.modelId} onValueChange={menuSelection.selectModel}>
-                              {modelGroups(menuSelection.models).map((group) => (
-                                <Fragment key={group.title ?? "models"}>
-                                  {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
-                                  {group.models.map((m) => {
-                                    const note = modelNote(m, menuSelection.models);
-                                    return (
-                                      <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-wrap whitespace-normal">
-                                        {m.label}
-                                        {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
-                                      </DropdownMenuRadioItem>
-                                    );
-                                  })}
-                                </Fragment>
-                              ))}
-                            </DropdownMenuRadioGroup>
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
-
-                    {menuSelection.harness && menuSelection.model && menuSelection.model.efforts.length > 0 && (
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger data-testid="agent-menu-effort">
-                          <span className="flex-1">Effort</span>
-                          <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{effortText ?? "Default"}</span>
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent className="min-w-[12rem]">
-                          <DropdownMenuRadioGroup value={menuSelection.effort ?? ""} onValueChange={menuSelection.selectEffort}>
-                            {menuSelection.allowDefaultEffort && <DropdownMenuRadioItem value="">Default</DropdownMenuRadioItem>}
-                            {menuSelection.model.efforts.map((e) => (
-                              <DropdownMenuRadioItem key={e} value={e}>
-                                {EFFORT_LABEL[e] ?? e}
-                              </DropdownMenuRadioItem>
-                            ))}
-                          </DropdownMenuRadioGroup>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                    )}
+                  <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+                    <AgentModelMenu
+                      context="new"
+                      current={{
+                        provider: menuSelection.harness?.id ?? "",
+                        model: menuSelection.modelId || null,
+                        effort: menuSelection.effort ?? null,
+                        fast: false,
+                      }}
+                      agents={newSessionMenuAgents}
+                      models={menuSelection.models}
+                      allChoices={allNewSessionChoices}
+                      efforts={menuSelection.model?.efforts ?? []}
+                      allowDefaultEffort={menuSelection.allowDefaultEffort}
+                      defaultEffort={menuSelection.model?.defaultEffort ?? null}
+                      modelRowValue={modelText}
+                      disabled={busy}
+                      accountSection={
+                        menuSelection.harness && menuSelection.accounts && menuSelection.account
+                          ? {
+                              label: menuSelection.account.label,
+                              content: (
+                                <AccountRadioItems
+                                  accounts={menuSelection.accounts.accounts}
+                                  value={menuSelection.account.id}
+                                  onValueChange={menuSelection.selectAccount}
+                                />
+                              ),
+                            }
+                          : null
+                      }
+                      query={modelQuery}
+                      onQueryChange={setModelQuery}
+                      searchInputRef={modelSearchRef}
+                      onPickAgent={(id) => {
+                        const agent = newSessionMenuAgents.find((a) => a.id === id);
+                        if (agent?.setup) setSetupPick(id);
+                        else menuSelection.selectHarness(id);
+                      }}
+                      onPickModel={menuSelection.selectModel}
+                      onPickEffort={(v) => menuSelection.selectEffort(v ?? "")}
+                      onSwitch={handleNewSessionSwitch}
+                      onClose={() => modelMenu.root.onOpenChange(false)}
+                    />
                   </DropdownMenuContent>
                 </DropdownMenu>
 

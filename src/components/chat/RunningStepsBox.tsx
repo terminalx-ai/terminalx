@@ -1,7 +1,8 @@
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { CheckCircle2, Circle, CircleX } from "@/icons";
 import { cn } from "@/lib/cn";
-import type { ToolCall, WorkItem } from "@/lib/transcript";
+import { isFocusToolName, isStepListToolName, type ToolCall, type WorkItem } from "@/lib/transcript";
+export { isFocusToolName, isStepListToolName };
 
 export type RunningStepStatus = "done" | "in_progress" | "pending" | "skipped" | "failed";
 
@@ -43,24 +44,6 @@ export function summarizeTurnSteps(steps: RunningStepItem[]): TurnStepsSummary |
     allDone: done === total,
     label: `${done}/${total} ${total === 1 ? "step" : "steps"}`,
   };
-}
-
-const STEP_TOOL_NAMES = new Set(["update_steps", "TodoWrite", "update_plan", "plan"]);
-const FOCUS_TOOL_NAMES = new Set(["update_focus"]);
-
-function normalizeToolName(name: string): string {
-  const trimmed = name.trim();
-  const idx = trimmed.lastIndexOf("__");
-  const base = idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
-  return base.replace(/^Run\s+/i, "");
-}
-
-export function isStepListToolName(name: string): boolean {
-  return STEP_TOOL_NAMES.has(normalizeToolName(name));
-}
-
-export function isFocusToolName(name: string): boolean {
-  return FOCUS_TOOL_NAMES.has(normalizeToolName(name));
 }
 
 function normalizeStepStatus(raw: unknown): RunningStepStatus {

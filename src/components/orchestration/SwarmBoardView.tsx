@@ -634,9 +634,11 @@ export function SwarmBoardView({
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
 
-  // Graph state (replay scrubber, mentions toggles, inline worker inspector)
+  // Graph state (replay scrubber, pacing/speed, mentions toggles, inline worker inspector)
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
   const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replayPacing, setReplayPacing] = useState<"even" | "realtime">("even");
+  const [replaySpeed, setReplaySpeed] = useState<0.5 | 1 | 2 | 4>(1);
   const [hideInactive, setHideInactive] = useState(false);
   const [expandAllMentions, setExpandAllMentions] = useState(true);
   const [inspectedWorkerName, setInspectedWorkerName] = useState<string | null>(null);
@@ -700,7 +702,7 @@ export function SwarmBoardView({
     if (el) el.scrollTop = el.scrollHeight;
   }, [activeTab, autoFollow, state.messages.length]);
 
-  // Replay playback timer on Graph tab
+  // Replay playback timer on Graph tab (respects pacing mode and speed multiplier)
   useEffect(() => {
     if (!replayPlaying) return;
     const total = state.messages.length;
@@ -708,18 +710,77 @@ export function SwarmBoardView({
       setReplayPlaying(false);
       return;
     }
-    const timer = window.setInterval(() => {
+    const cur = replayIndex === null ? 0 : replayIndex;
+    if (cur >= total) {
+      setReplayPlaying(false);
+      return;
+    }
+    let delayMs = 850;
+    if (replayPacing === "realtime" && cur > 0 && cur < total) {
+      const prevMs = Date.parse(state.messages[cur - 1]?.createdAt ?? "");
+      const nextMs = Date.parse(state.messages[cur]?.createdAt ?? "");
+      if (Number.isFinite(prevMs) && Number.isFinite(nextMs) && nextMs >= prevMs) {
+        delayMs = Math.max(250, Math.min(2200, Math.round((nextMs - prevMs) / 20)));
+      }
+    }
+    const scaledMs = Math.max(150, Math.round(delayMs / replaySpeed));
+    const timer = window.setTimeout(() => {
       setReplayIndex((prev) => {
-        const cur = prev === null ? 0 : prev;
-        if (cur >= total) {
+        const at = prev === null ? 0 : prev;
+        if (at + 1 >= total) {
           setReplayPlaying(false);
-          return null;
+          return total;
         }
-        return cur + 1;
+        return at + 1;
       });
-    }, 850);
-    return () => window.clearInterval(timer);
-  }, [replayPlaying, state.messages.length]);
+    }, scaledMs);
+    return () => window.clearTimeout(timer);
+  }, [replayPlaying, replayIndex, replayPacing, replaySpeed, state.messages]);
+
+  // Keyboard stepping on the Graph tab (ArrowLeft / ArrowRight / Space / Home / End)
+  useEffect(() => {
+    if (activeTab !== "graph" || graphMode === "dag" || state.messages.length === 0) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const total = state.messages.length;
+      const current = replayIndex === null ? total : replayIndex;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(Math.max(0, current - 1));
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(Math.min(total, current + 1));
+      } else if (event.key === " ") {
+        event.preventDefault();
+        if (!replayPlaying && (replayIndex === null || replayIndex >= total)) {
+          setReplayIndex(0);
+        }
+        setReplayPlaying((p) => !p);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(0);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        setReplayPlaying(false);
+        setReplayIndex(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, graphMode, replayIndex, replayPlaying, state.messages.length]);
 
   const handleToggleExpand = () => {
     const next = !isExpanded;
@@ -727,18 +788,43 @@ export function SwarmBoardView({
     onToggleExpand?.(next);
   };
 
+  // Track owners that posted a [done] report after the overview was last published (S1/S2 live sync).
+  const ownersDoneAfterOverview = useMemo(() => {
+    const done = new Set<string>();
+    const cutoffMs = effectiveOverview?.updatedAt ? Date.parse(effectiveOverview.updatedAt) : Number.NaN;
+    if (!Number.isFinite(cutoffMs)) return done;
+    for (const msg of state.messages) {
+      const msgMs = Date.parse(msg.createdAt);
+      if (!Number.isFinite(msgMs) || msgMs <= cutoffMs) continue;
+      if (/\[done\]/i.test(msg.text)) {
+        done.add(normalizeHandle(msg.sender));
+      }
+    }
+    return done;
+  }, [effectiveOverview?.updatedAt, state.messages]);
+
   // Unified tasks & threads for Overview (prefers published overview, falls back to plan tasks & threads)
   const { unifiedTasks, unifiedThreads } = useMemo(() => {
     if (effectiveOverview) {
       const ov = effectiveOverview.overview;
-      const taskList: UnifiedTask[] = ov.tasks.map((t: SwarmOverviewTask) => ({
-        id: t.id,
-        title: t.title,
-        owners: t.owners,
-        state: reconcileOverviewTaskState(t.state, t.owners, workerByHandle),
-        progress: t.progress,
-        note: t.note,
-      }));
+      const taskList: UnifiedTask[] = ov.tasks.map((t: SwarmOverviewTask) => {
+        let reconciled = reconcileOverviewTaskState(t.state, t.owners, workerByHandle);
+        if (
+          (reconciled === "active" || reconciled === "needs_you") &&
+          t.owners.length > 0 &&
+          t.owners.every((o) => ownersDoneAfterOverview.has(normalizeHandle(o)))
+        ) {
+          reconciled = "review";
+        }
+        return {
+          id: t.id,
+          title: t.title,
+          owners: t.owners,
+          state: reconciled,
+          progress: t.progress,
+          note: t.note,
+        };
+      });
       const taskById = new Map(taskList.map((t) => [t.id, t]));
       const assignedIds = new Set<string>();
 
@@ -792,7 +878,7 @@ export function SwarmBoardView({
     });
 
     return { unifiedTasks: planList, unifiedThreads: threadsList };
-  }, [effectiveOverview, tasks, state.threads, workerByHandle]);
+  }, [effectiveOverview, tasks, state.threads, workerByHandle, ownersDoneAfterOverview]);
 
   // Open tasks (active, review, blocked, needs-you, or non-done tasks owned by a working
   // worker), split into Running, Needs you and Blocked groups. Never include tasks whose
@@ -950,6 +1036,7 @@ export function SwarmBoardView({
         : "members.json";
 
   const rawJsonText = useMemo(() => {
+    if (activeTab !== "raw") return "";
     if (rawScope === "board") {
       if (state.messages.length === 0) return "";
       return state.messages.map((m) => JSON.stringify(m)).join("\n");
@@ -978,9 +1065,12 @@ export function SwarmBoardView({
       tasks: tasks ?? [],
     };
     return JSON.stringify(membersData, null, 2);
-  }, [rawScope, rawPayload, state, effectiveOverview, effectiveHostStats, tasks]);
+  }, [activeTab, rawScope, rawPayload, state, effectiveOverview, effectiveHostStats, tasks]);
 
-  const rawSizeLabel = useMemo(() => formatBytesSize(rawJsonText), [rawJsonText]);
+  const rawSizeLabel = useMemo(
+    () => activeTab === "raw" ? formatBytesSize(rawJsonText) : "",
+    [activeTab, rawJsonText],
+  );
 
   // Actions
   const openComposerWithReply = (targetReply?: SwarmMessage) => {
@@ -1406,18 +1496,20 @@ export function SwarmBoardView({
       data-testid="swarm-board-view"
       data-expanded={isExpanded ? "true" : "false"}
       className={cn(
-        "@container flex h-full min-h-0 flex-col bg-background text-foreground",
+        "@container flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-background text-foreground",
         isExpanded && "fixed inset-3 z-(--z-dialog) overflow-hidden rounded-2xl border border-hairline shadow-elevated",
         className,
       )}
     >
       {/* 2-Line Ultra-Clean Sticky Header */}
-      <header className="shrink-0 border-b border-hairline bg-background">
+      <header className="min-w-0 shrink-0 border-b border-hairline bg-background">
         {/* Line 1: Title + Live status + subtle expand icon */}
-        <div className="mx-auto flex max-w-[760px] items-center justify-between gap-2 px-4 pt-3 pb-1">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">Swarm</h2>
+        <div className="mx-auto flex w-full min-w-0 max-w-[760px] items-center justify-between gap-2 px-4 pt-3 pb-1">
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-foreground">
+            {effectiveOverview?.overview.goal?.title || state.title || "Swarm"}
+          </h2>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <span
               data-testid="swarm-live-indicator"
               className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -1478,7 +1570,7 @@ export function SwarmBoardView({
             tabs[nextIdx]?.focus();
             tabs[nextIdx]?.click();
           }}
-          className="mx-auto flex max-w-[760px] items-center gap-5 overflow-x-auto px-4 scrollbar-none"
+          className="mx-auto flex w-full min-w-0 max-w-[760px] items-center gap-3.5 overflow-x-auto px-4 scrollbar-none sm:gap-5"
         >
           {(
             [
@@ -1538,12 +1630,33 @@ export function SwarmBoardView({
                   GOAL
                 </span>
                 {effectiveOverview && (
-                  <span
-                    data-testid="swarm-overview-revision"
-                    className="font-mono text-2xs tabular-nums text-muted-foreground"
-                  >
-                    rev #{effectiveOverview.revision}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground">
+                    {effectiveOverview.updatedAt && (() => {
+                      const updatedMs = Date.parse(effectiveOverview.updatedAt);
+                      if (!Number.isFinite(updatedMs)) return null;
+                      const mins = Math.max(0, Math.floor((Date.now() - updatedMs) / 60_000));
+                      const label =
+                        mins < 1
+                          ? "updated just now"
+                          : mins < 60
+                            ? `updated ${mins}m ago`
+                            : `updated ${Math.floor(mins / 60)}h ago`;
+                      return (
+                        <span
+                          data-testid="swarm-overview-updated"
+                          className="tabular-nums text-muted-foreground"
+                        >
+                          {label}
+                        </span>
+                      );
+                    })()}
+                    <span
+                      data-testid="swarm-overview-revision"
+                      className="font-mono tabular-nums text-muted-foreground"
+                    >
+                      rev #{effectiveOverview.revision}
+                    </span>
+                  </div>
                 )}
               </div>
               <p className="mt-1 text-sm font-semibold leading-snug text-foreground">
@@ -2907,7 +3020,7 @@ export function SwarmBoardView({
                   <button
                     type="button"
                     aria-label="Previous post"
-                    title="Previous post"
+                    title="Previous post (←)"
                     disabled={effectiveReplayCount <= 0}
                     onClick={() => {
                       setReplayPlaying(false);
@@ -2923,7 +3036,9 @@ export function SwarmBoardView({
                     title={replayPlaying ? "Pause" : "Play"}
                     disabled={state.messages.length === 0}
                     onClick={() => {
-                      if (!replayPlaying && replayIndex === null) setReplayIndex(0);
+                      if (!replayPlaying && (replayIndex === null || replayIndex >= state.messages.length)) {
+                        setReplayIndex(0);
+                      }
                       setReplayPlaying((p) => !p);
                     }}
                     className="inline-flex size-7 items-center justify-center rounded-md bg-well text-foreground hover:bg-well/80 disabled:opacity-35"
@@ -2937,12 +3052,12 @@ export function SwarmBoardView({
                   <button
                     type="button"
                     aria-label="Next post"
-                    title="Next post"
+                    title="Next post (→)"
                     disabled={effectiveReplayCount >= state.messages.length}
                     onClick={() => {
                       setReplayPlaying(false);
                       const next = Math.min(state.messages.length, effectiveReplayCount + 1);
-                      setReplayIndex(next >= state.messages.length ? null : next);
+                      setReplayIndex(next);
                     }}
                     className="inline-flex size-7 items-center justify-center rounded-md hover:bg-well hover:text-foreground disabled:opacity-35"
                   >
@@ -2954,14 +3069,15 @@ export function SwarmBoardView({
                   type="range"
                   aria-label="Replay position"
                   min={0}
-                  max={state.messages.length}
-                  value={effectiveReplayCount}
+                  max={state.messages.length > 0 ? state.messages.length : 1}
+                  value={state.messages.length > 0 ? effectiveReplayCount : replayIndex === null ? 1 : 0}
+                  disabled={state.messages.length === 0}
                   onChange={(e) => {
                     setReplayPlaying(false);
                     const val = Number(e.target.value);
                     setReplayIndex(val >= state.messages.length ? null : val);
                   }}
-                  className="h-1 flex-1 cursor-pointer accent-foreground"
+                  className="h-1 min-w-0 flex-1 cursor-pointer accent-foreground disabled:cursor-default disabled:opacity-60"
                 />
 
                 <button
@@ -2989,16 +3105,91 @@ export function SwarmBoardView({
               </div>
             )}
 
-            {/* Sub-toolbar: Post span + Hive | Mentions | DAG segmented control + Export */}
+            {/* Sub-toolbar: Post span / replay telemetry + Pacing & Speed + Hive | Mentions | DAG + Export */}
             <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-              <span className="tabular-nums">
-                <strong className="font-medium text-foreground">
-                  {effectiveReplayCount} {effectiveReplayCount === 1 ? "post" : "posts"}
-                </strong>
-                {replayDuration ? ` ${replayDuration}` : ""}
-              </span>
+              {replayIndex !== null ? (
+                <span data-testid="swarm-replay-telemetry" className="min-w-0 truncate tabular-nums">
+                  {(() => {
+                    const total = state.messages.length;
+                    const last = replayMessages[replayMessages.length - 1];
+                    const first = state.messages[0];
+                    if (!last || effectiveReplayCount === 0) {
+                      return (
+                        <>
+                          <strong className="font-medium text-foreground">0</strong> of {total}
+                        </>
+                      );
+                    }
+                    const firstMs = first ? Date.parse(first.createdAt) : Number.NaN;
+                    const lastMs = Date.parse(last.createdAt);
+                    let elapsed = "+0s";
+                    if (Number.isFinite(firstMs) && Number.isFinite(lastMs) && lastMs >= firstMs) {
+                      const secs = Math.floor((lastMs - firstMs) / 1000);
+                      if (secs < 60) elapsed = `+${secs}s`;
+                      else if (secs < 3600) {
+                        const m = Math.floor(secs / 60);
+                        const s = secs % 60;
+                        elapsed = `+${m}m ${String(s).padStart(2, "0")}s`;
+                      } else {
+                        const h = Math.floor(secs / 3600);
+                        const m = Math.floor((secs % 3600) / 60);
+                        elapsed = `+${h}h ${String(m).padStart(2, "0")}m`;
+                      }
+                    }
+                    const stamp = Number.isFinite(lastMs)
+                      ? new Date(lastMs).toLocaleString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                          hour: "numeric",
+                          minute: "2-digit",
+                        })
+                      : "";
+                    return (
+                      <>
+                        <strong className="font-medium text-foreground">
+                          {effectiveReplayCount}
+                        </strong>{" "}
+                        of {total} · #{last.seq}
+                        {stamp ? ` at ${stamp}` : ""} ({elapsed})
+                      </>
+                    );
+                  })()}
+                </span>
+              ) : (
+                <span data-testid="swarm-replay-telemetry" className="tabular-nums">
+                  <strong className="font-medium text-foreground">
+                    {effectiveReplayCount} {effectiveReplayCount === 1 ? "post" : "posts"}
+                  </strong>
+                  {replayDuration ? ` ${replayDuration}` : ""}
+                </span>
+              )}
 
               <span className="flex-1" />
+
+              {graphMode !== "dag" && (
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    aria-label="Replay pacing"
+                    value={replayPacing}
+                    onChange={(e) => setReplayPacing(e.target.value as "even" | "realtime")}
+                    className="h-6 rounded-md bg-transparent px-1.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <option value="even">Even pacing</option>
+                    <option value="realtime">Real time</option>
+                  </select>
+                  <select
+                    aria-label="Replay speed"
+                    value={String(replaySpeed)}
+                    onChange={(e) => setReplaySpeed(Number(e.target.value) as 0.5 | 1 | 2 | 4)}
+                    className="h-6 rounded-md bg-transparent px-1.5 text-2xs tabular-nums text-muted-foreground outline-none transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <option value="0.5">0.5×</option>
+                    <option value="1">1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                  </select>
+                </div>
+              )}
 
               <div
                 role="group"
@@ -3082,6 +3273,7 @@ export function SwarmBoardView({
                   threads={state.threads}
                   tasks={tasks}
                   overview={effectiveOverview?.overview ?? null}
+                  isReplaying={replayIndex !== null}
                   selectedWorker={inspectedWorkerName}
                   onSelectWorker={handleSelectWorkerAction}
                 />

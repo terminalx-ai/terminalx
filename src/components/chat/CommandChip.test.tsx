@@ -32,6 +32,7 @@ it("renders official plugin brand logo + command name for plugin slash commands"
     { draft: "/canva-brand-check Check against my brand kit", cmd: "canva-brand-check", logo: "canva" },
     { draft: "/gemini-api Build a stateful multi-turn chat script", cmd: "gemini-api", logo: "gemini-api" },
     { draft: "/kling-ai Show my Kling AI models and credit balance.", cmd: "kling-ai", logo: "kling-ai" },
+    { draft: "/chemistry Show me the two-step mechanism for the synthesis of aspirin", cmd: "chemistry", logo: "chemistry" },
   ];
 
   for (const testCase of cases) {
