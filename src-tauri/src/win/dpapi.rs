@@ -57,6 +57,21 @@ pub(crate) fn unprotect(sealed: &[u8], entropy: &[u8]) -> io::Result<Vec<u8>> {
     Ok(take(out))
 }
 
+/// Unprotect DPAPI data sealed without optional entropy (used by Windows
+/// Chromium's `Local State` `os_crypt.encrypted_key`).
+pub(crate) fn unprotect_default(sealed: &[u8]) -> io::Result<Vec<u8>> {
+    let input = blob(sealed)?;
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: input blob borrows a live slice; DPAPI never writes through it.
+    if unsafe {
+        CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +84,19 @@ mod tests {
         assert!(unprotect(&sealed, b"other/account").is_err());
         let large = vec![7u8; 64 * 1024];
         assert_eq!(unprotect(&protect(&large, b"e").unwrap(), b"e").unwrap(), large);
+    }
+
+    #[test]
+    fn unprotect_default_round_trips_null_entropy_blob() {
+        let input = blob(b"chromium-aes-256-master-key-32by").unwrap();
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        assert_ne!(
+            unsafe {
+                CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            },
+            0
+        );
+        let sealed = take(out);
+        assert_eq!(unprotect_default(&sealed).unwrap(), b"chromium-aes-256-master-key-32by");
     }
 }

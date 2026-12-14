@@ -251,6 +251,11 @@ export function insertText(text: string): PageInputEvent {
   return { method: "Input.insertText", params: { text } };
 }
 
+/** Normalize CRLF/CR line endings to LF so multi-line paste works consistently across OSes. */
+export function normalizeClipboardTextForPaste(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
 /** The largest frame side the stream sends; the view's scale keeps under it. */
 export const MAX_FRAME_SIDE = 3840;
 
@@ -387,6 +392,7 @@ export function networkThrottleEvent(preset: NetworkThrottlePreset): PageInputEv
 }
 
 export interface ConsoleEntrySummary {
+  id?: number;
   kind: "console" | "exception" | "network";
   level: "error" | "warning" | "info";
   text: string;
@@ -394,7 +400,33 @@ export interface ConsoleEntrySummary {
   line?: number | null;
   status?: number | null;
   method?: string | null;
+  durationMs?: number | null;
+  resourceType?: string | null;
+  errorText?: string | null;
   timestamp?: number;
+}
+
+/** Format a single console/exception/network entry for clipboard copy. */
+export function formatConsoleEntryForCopy(entry: ConsoleEntrySummary): string {
+  const levelTag = entry.level.toUpperCase();
+  if (entry.kind === "network") {
+    const method = entry.method ? `${entry.method.toUpperCase()} ` : "";
+    const urlPart = entry.url?.trim() ?? "";
+    const statusPart = entry.status != null ? ` (${entry.status})` : "";
+    const durPart = entry.durationMs != null && Number.isFinite(entry.durationMs) ? ` [${Math.round(entry.durationMs)}ms]` : "";
+    const detail = (entry.errorText?.trim() || entry.text.trim());
+    const head = `${method}${urlPart}${statusPart}${durPart}`.trim();
+    const body = head && detail ? `${head} — ${detail}` : head || detail || "Network error";
+    return `[NETWORK ${levelTag}] ${body}`;
+  }
+  const kindTag = entry.kind === "exception" ? "EXCEPTION" : levelTag;
+  const loc = entry.url?.trim()
+    ? entry.line != null
+      ? ` (${entry.url.trim()}:${entry.line})`
+      : ` (${entry.url.trim()})`
+    : "";
+  const detail = entry.text.trim() || "(empty message)";
+  return `[${kindTag}] ${detail}${loc}`;
 }
 
 /** Format captured console/exception/network entries into a concise markdown block for chat. */
@@ -406,25 +438,94 @@ export function formatConsoleEntriesForChat(
   const target = pageUrl.trim() || "current page";
   const lines: string[] = [`Browser console & network issues from ${target}:`, ""];
   for (const entry of entries) {
-    const levelTag = entry.level.toUpperCase();
-    if (entry.kind === "network") {
-      const method = entry.method ? `${entry.method.toUpperCase()} ` : "";
-      const urlPart = entry.url?.trim() ?? "";
-      const statusPart = entry.status != null ? ` (${entry.status})` : "";
-      const detail = entry.text.trim();
-      const head = `${method}${urlPart}${statusPart}`.trim();
-      const body = head && detail ? `${head} — ${detail}` : head || detail || "Network error";
-      lines.push(`- [NETWORK ${levelTag}] ${body}`);
-    } else {
-      const kindTag = entry.kind === "exception" ? "EXCEPTION" : levelTag;
-      const loc = entry.url?.trim()
-        ? entry.line != null
-          ? ` (${entry.url.trim()}:${entry.line})`
-          : ` (${entry.url.trim()})`
-        : "";
-      const detail = entry.text.trim() || "(empty message)";
-      lines.push(`- [${kindTag}] ${detail}${loc}`);
-    }
+    lines.push(`- ${formatConsoleEntryForCopy(entry)}`);
   }
   return lines.join("\n");
+}
+
+/** Export captured console & network entries as a structured JSON debug bundle. */
+export function buildConsoleJsonExport(
+  entries: readonly ConsoleEntrySummary[],
+  pageUrl: string,
+): string {
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      pageUrl: pageUrl.trim() || null,
+      count: entries.length,
+      entries: entries.map((e) => ({
+        kind: e.kind,
+        level: e.level,
+        text: e.text,
+        ...(e.url ? { url: e.url } : {}),
+        ...(e.line != null ? { line: e.line } : {}),
+        ...(e.method ? { method: e.method } : {}),
+        ...(e.status != null ? { status: e.status } : {}),
+        ...(e.durationMs != null ? { durationMs: e.durationMs } : {}),
+        ...(e.resourceType ? { resourceType: e.resourceType } : {}),
+        ...(e.errorText ? { errorText: e.errorText } : {}),
+        ...(e.timestamp ? { timestamp: new Date(e.timestamp).toISOString() } : {}),
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+/** Export captured network entries as a HAR 1.2 JSON document. */
+export function buildNetworkHarExport(
+  entries: readonly ConsoleEntrySummary[],
+  pageUrl: string,
+): string {
+  const networkEntries = entries.filter((e) => e.kind === "network");
+  const startedDateTime = new Date(networkEntries[0]?.timestamp || Date.now()).toISOString();
+  const har = {
+    log: {
+      version: "1.2",
+      creator: { name: "TerminalX", version: "1.0" },
+      pages: [
+        {
+          startedDateTime,
+          id: "page_1",
+          title: pageUrl.trim() || "about:blank",
+          pageTimings: { onContentLoad: -1, onLoad: -1 },
+        },
+      ],
+      entries: networkEntries.map((entry) => {
+        const time = entry.durationMs != null && Number.isFinite(entry.durationMs) ? Math.max(0, entry.durationMs) : 0;
+        const status = entry.status ?? 0;
+        return {
+          pageref: "page_1",
+          startedDateTime: new Date(entry.timestamp || Date.now()).toISOString(),
+          time,
+          request: {
+            method: (entry.method || "GET").toUpperCase(),
+            url: entry.url || pageUrl || "about:blank",
+            httpVersion: "HTTP/1.1",
+            cookies: [],
+            headers: [],
+            queryString: [],
+            headersSize: -1,
+            bodySize: -1,
+          },
+          response: {
+            status,
+            statusText: entry.errorText || entry.text || "",
+            httpVersion: "HTTP/1.1",
+            cookies: [],
+            headers: [],
+            content: { size: 0, mimeType: "x-unknown" },
+            redirectURL: "",
+            headersSize: -1,
+            bodySize: -1,
+          },
+          cache: {},
+          timings: { send: 0, wait: time, receive: 0 },
+          ...(entry.resourceType ? { _resourceType: entry.resourceType } : {}),
+          ...(entry.errorText ? { _errorText: entry.errorText } : {}),
+        };
+      }),
+    },
+  };
+  return JSON.stringify(har, null, 2);
 }

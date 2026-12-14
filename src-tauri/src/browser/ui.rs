@@ -200,6 +200,120 @@ pub fn browser_input(state: State<'_, crate::AppState>, page_id: String, events:
     runtime(&state).screencasts.input(&page_id, events).map_err(err)
 }
 
+/// Extract the currently selected text from the page (checking focused
+/// `<input>`/`<textarea>` controls including inside shadow roots first, then
+/// `window.getSelection()`). When `__CUT__` is true, deletes the selection in
+/// editable controls so `Cmd/Ctrl+X` behaves natively.
+const COPY_SELECTION_SCRIPT: &str = r##"(() => {
+  const cut = __CUT__;
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+    el = el.shadowRoot.activeElement;
+  }
+  if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
+    const start = typeof el.selectionStart === "number" ? el.selectionStart : null;
+    const end = typeof el.selectionEnd === "number" ? el.selectionEnd : null;
+    if (start !== null && end !== null && end > start) {
+      const value = String(el.value || "");
+      const selected = value.slice(start, end);
+      if (cut && !el.readOnly && !el.disabled) {
+        if (typeof el.setRangeText === "function") {
+          el.setRangeText("", start, end, "start");
+        } else {
+          el.value = value.slice(0, start) + value.slice(end);
+          el.selectionStart = start;
+          el.selectionEnd = start;
+        }
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return selected;
+    }
+  }
+  const sel = window.getSelection ? window.getSelection() : null;
+  const text = sel ? String(sel.toString() || "") : "";
+  if (cut && text) {
+    try { document.execCommand("delete"); } catch {}
+  }
+  return text;
+})()"##;
+
+pub(crate) fn copy_selection_script(cut: bool) -> String {
+    COPY_SELECTION_SCRIPT.replace("__CUT__", if cut { "true" } else { "false" })
+}
+
+fn extract_eval_string(val: &Value) -> String {
+    val.get("result")
+        .and_then(|r| r.as_str().or_else(|| r.get("value").and_then(Value::as_str)))
+        .or_else(|| val.get("value").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Read the currently selected text in a browser page (and delete it when
+/// `cut` is true) so the frontend can sync `Cmd/Ctrl+C` / `Cmd/Ctrl+X` with
+/// the host OS clipboard.
+#[tauri::command]
+pub async fn browser_copy_selection(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    cut: Option<bool>,
+) -> CmdResult<String> {
+    let rt = runtime(&state);
+    let expression = copy_selection_script(cut.unwrap_or(false));
+    if rt.screencasts.is_live(&page_id) {
+        match rt.screencasts.eval_live(&page_id, &expression).await {
+            Ok(val) => return Ok(extract_eval_string(&val)),
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let target = rt.target(page).map_err(err)?;
+        let reply = super::cdp::call_on_page(
+            &rt,
+            &target,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        )
+        .map_err(err)?;
+        Ok(extract_eval_string(&reply))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Paste text into the focused element of a browser page over CDP
+/// `Input.insertText` so `Cmd/Ctrl+V` works reliably with multi-line and
+/// non-ASCII clipboard content.
+#[tauri::command]
+pub async fn browser_paste_text(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    text: String,
+) -> CmdResult<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let rt = runtime(&state);
+    let params = serde_json::json!({ "text": text });
+    if rt.screencasts.is_live(&page_id) {
+        match rt.screencasts.call_live(&page_id, "Input.insertText", params.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let target = rt.target(page).map_err(err)?;
+        super::cdp::call_on_page(&rt, &target, "Input.insertText", params).map_err(err)?;
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Extract an `http`/`https` origin (`scheme://host[:port]`) suitable for
 /// `Storage.clearDataForOrigin`. Returns `None` for non-HTTP(S) or opaque URLs.
 pub(crate) fn extract_origin(raw_url: &str) -> Option<String> {
@@ -531,8 +645,10 @@ pub async fn browser_element_info(state: State<'_, crate::AppState>, page_id: St
         .replace("__Y__", &format!("{y:.2}"))
         .replace("__FULL__", if full.unwrap_or(true) { "true" } else { "false" });
     if rt.screencasts.is_live(&page_id) {
-        if let Ok(returned) = rt.screencasts.eval_live(&page_id, &expression).await {
-            return Ok(parse_page_element(&returned));
+        match rt.screencasts.eval_live(&page_id, &expression).await {
+            Ok(returned) => return Ok(parse_page_element(&returned)),
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(_) => return Ok(None),
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -560,15 +676,19 @@ pub async fn browser_element_at(state: State<'_, crate::AppState>, page_id: Stri
         "(() => {{ const el = document.elementFromPoint({x:.2}, {y:.2}); if (!el || !el.tagName) return null; const tag = el.tagName.toLowerCase(); if (el.id) return tag + '#' + el.id; const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join('.') : ''; return cls ? tag + '.' + cls : tag; }})()"
     );
     if rt.screencasts.is_live(&page_id) {
-        if let Ok(val) = rt.screencasts.eval_live(&page_id, &expression).await {
-            let selector = val
-                .get("result")
-                .and_then(Value::as_str)
-                .or_else(|| val.get("value").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 200)
-                .map(str::to_string);
-            return Ok(selector);
+        match rt.screencasts.eval_live(&page_id, &expression).await {
+            Ok(val) => {
+                let selector = val
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .or_else(|| val.get("value").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 200)
+                    .map(str::to_string);
+                return Ok(selector);
+            }
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(_) => return Ok(None),
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -657,5 +777,17 @@ mod tests {
         assert_eq!(extract_origin("file:///tmp/index.html"), None);
         assert_eq!(extract_origin("chrome://settings"), None);
         assert_eq!(extract_origin(""), None);
+    }
+
+    #[test]
+    fn copy_selection_script_toggles_cut_and_extracts_eval_strings() {
+        let copy = copy_selection_script(false);
+        assert!(copy.contains("const cut = false;"));
+        assert!(copy.contains("selectionStart"));
+        let cut = copy_selection_script(true);
+        assert!(cut.contains("const cut = true;"));
+        assert_eq!(extract_eval_string(&json!({ "result": "hello" })), "hello");
+        assert_eq!(extract_eval_string(&json!({ "result": { "value": "nested" } })), "nested");
+        assert_eq!(extract_eval_string(&json!({ "result": null })), "");
     }
 }

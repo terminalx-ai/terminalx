@@ -27,6 +27,10 @@ describe("browser pages in the tab model", () => {
     expect(pagesFor(pages, "/Users/dev/repo").map((p) => p.id)).toEqual(["bp-1"]);
     expect(pagesFor(pages, "/tmp/ws/").map((p) => p.id)).toEqual(["bp-2"]);
     expect(sameWorkspace("/a/b", "/a/c")).toBe(false);
+    // Windows backslashes, extended-length \\?\ prefix, trailing slashes, and drive-letter casing
+    expect(sameWorkspace("C:\\Users\\Dev\\Repo\\", "\\\\?\\c:/Users/Dev/Repo")).toBe(true);
+    expect(sameWorkspace("D:\\work\\app", "d:/work/app/")).toBe(true);
+    expect(sameWorkspace("C:\\work\\a", "C:\\work\\b")).toBe(false);
   });
 
   it("interleaves browser pages with agents and shells by creation time", () => {

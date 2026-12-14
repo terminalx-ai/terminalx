@@ -219,3 +219,33 @@ it("renders the live desktop control bar, toggles interactive input without reop
   );
   expect(screen.getByTestId("cloud-desktop-expand-toggle").textContent).toContain("Side-by-side");
 });
+
+it("pauses interactive input on Shift+Escape and resets stale failure when client changes", () => {
+  const clientA = {
+    connection: { state: "connected" },
+    hasCapability: () => true,
+  } as unknown as CloudSessionModel["client"];
+  const clientB = {
+    connection: { state: "connected" },
+    hasCapability: () => true,
+  } as unknown as CloudSessionModel["client"];
+
+  const { rerender } = render(
+    <CloudDesktopPane client={clientA} asleep={false} control onReconnect={vi.fn()} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+
+  // Shift+Escape pauses input
+  fireEvent.keyDown(screen.getByTestId("cloud-desktop"), { key: "Escape", shiftKey: true });
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("false");
+  expect(screen.getByTestId("cloud-desktop-input-toggle").getAttribute("aria-pressed")).toBe("false");
+
+  // Trigger a failure on clientA, then switch to clientB -> failure resets cleanly
+  act(() => fixture.fail?.({ code: "cloud_desktop_chrome_start_failed" }));
+  expect(screen.getByRole("status").textContent).toBe("Chrome could not start in this workspace image.");
+
+  rerender(<CloudDesktopPane client={clientB} asleep={false} control onReconnect={vi.fn()} />);
+  expect(screen.getByTestId("fixture-vnc")).toBeTruthy();
+  expect(screen.getByTestId("cloud-desktop-reconnect-button")).toBeTruthy();
+});

@@ -98,6 +98,7 @@ export function BrowserImportDialog({
     }
     let active = true;
     setLoadingDomains(true);
+    setError(null);
     setResult(null);
     setSelectedDomains(new Set());
     browserApi
@@ -507,7 +508,7 @@ export function BrowserImportDialog({
         <p className="text-2xs leading-relaxed text-muted-foreground">
           Reads a temporary snapshot copy so your browser can stay open.
           {selectedSource?.requiresKeychain
-            ? " On macOS, Keychain may prompt once to decrypt Chromium cookies."
+            ? " Encrypted Chromium cookies are decrypted locally using your OS credential store (macOS Keychain, Windows DPAPI, or Linux keyring)."
             : ""}
         </p>
 

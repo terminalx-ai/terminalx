@@ -1,3 +1,4 @@
+import { Popover as RadixPopover } from "radix-ui";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import {
   useCallback,
@@ -20,6 +21,7 @@ import {
   Ellipsis,
   ExternalLink,
   Globe,
+  KeyRound,
   MessageSquarePlus,
   Monitor,
   Moon,
@@ -46,11 +48,13 @@ import {
   captureFullPageScreenshot,
   clearBrowserConsole,
   clearBrowserSiteData,
+  copyBrowserSelection,
   elementAtPagePoint,
   elementInfoAtPagePoint,
   getBrowserDevtoolsUrl,
   lastFrame,
   navigateBrowserPage,
+  pasteBrowserText,
   sendPageInput,
   setScreencast,
   subscribeFrames,
@@ -70,6 +74,7 @@ import {
   ZOOM_LEVELS,
   colorSchemeEvent,
   computeViewportMetrics,
+  editingCommand,
   focusEmulationEvent,
   formatConsoleEntriesForChat,
   insertText,
@@ -81,6 +86,7 @@ import {
   networkThrottleEvent,
   nextClickCount,
   normalizeBrowserUrl,
+  normalizeClipboardTextForPaste,
   pageRectToViewportRect,
   toPagePoint,
   touchEmulationEvent,
@@ -116,8 +122,10 @@ function useDevicePixelRatio(): number {
   const [dpr, setDpr] = useState(() => (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1));
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    let disposed = false;
     let mql: MediaQueryList | null = null;
     const listen = () => {
+      if (disposed) return;
       const current = window.devicePixelRatio || 1;
       setDpr(current);
       mql = window.matchMedia(`(resolution: ${current}dppx)`);
@@ -125,11 +133,13 @@ function useDevicePixelRatio(): number {
     };
     const onChange = () => {
       mql?.removeEventListener?.("change", onChange);
-      listen();
+      if (!disposed) listen();
     };
     listen();
     return () => {
+      disposed = true;
       mql?.removeEventListener?.("change", onChange);
+      mql = null;
     };
   }, []);
   return dpr;
@@ -158,6 +168,7 @@ export function BrowserView({
   active,
   compact,
   inspectPoint,
+  onOpenImport,
 }: {
   session: Pick<SessionEntry, "id">;
   page: BrowserPage;
@@ -165,6 +176,8 @@ export function BrowserView({
   compact?: boolean;
   /** Optional custom React-Fiber point inspector passed to `VisualAnnotatorOverlay`. */
   inspectPoint?: VisualAnnotatorOverlayProps["inspectPoint"];
+  /** Optional callback to open the Import Browser Logins dialog. */
+  onOpenImport?: () => void;
 }) {
   const browser = useBrowser();
   const cast = browser.screencast[page.id];
@@ -207,12 +220,19 @@ export function BrowserView({
   const [colorScheme, setColorScheme] = useState<ColorSchemeEmulation>("auto");
   const [networkPreset, setNetworkPreset] = useState<NetworkThrottlePreset>("online");
   const [viewportOpen, setViewportOpen] = useState(false);
+  const [anchorViewportToOverflow, setAnchorViewportToOverflow] = useState(false);
 
   const imgRef = useRef<HTMLImageElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const viewportTriggerRef = useRef<HTMLButtonElement>(null);
+  const pendingViewportOpenRef = useRef(false);
   const justFocusedAddressRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const lastKeyPasteAtRef = useRef(0);
+  const mountedRef = useRef(true);
+  const pageIdRef = useRef(page.id);
+  pageIdRef.current = page.id;
   /** The page's size in CSS pixels, from the last frame: what preview points scale to. */
   const pageSize = useRef(frameDims);
   const effectiveUrl = artifactUrl ?? page.url;
@@ -250,13 +270,40 @@ export function BrowserView({
     };
   }, [dpr, fixedViewport, streamFormat]);
 
+  // Track mount lifetime so in-flight async operations never update state after unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Reset transient view state if this view switches to a different page id in place.
   useEffect(() => {
+    if (frame.current) {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    }
+    queue.current = [];
+    pendingMove.current = null;
+    pendingWheel.current = null;
+    held.current = null;
+    lastPress.current = null;
+    restarts.current = 0;
+    appliedColorSchemeRef.current = "auto";
+    appliedNetworkRef.current = "online";
+
     const cached = lastFrame(page.id);
     setHasFrame(Boolean(cached));
     const dims = cached && cached.width && cached.height ? { width: cached.width, height: cached.height } : { width: 0, height: 0 };
     pageSize.current = dims;
     setFrameDims(dims);
+    setAnnotating(false);
+    setInspecting(false);
+    setNotes([]);
+    setFrozenSrc("");
+    setPaused(false);
+    setBusy(null);
     setError(null);
   }, [page.id]);
 
@@ -324,6 +371,7 @@ export function BrowserView({
   const frame = useRef(0);
   const flush = () => {
     frame.current = 0;
+    const targetPageId = pageIdRef.current;
     const events = queue.current;
     queue.current = [];
     if (pendingMove.current) events.push(pendingMove.current);
@@ -331,7 +379,11 @@ export function BrowserView({
     const wheel = pendingWheel.current;
     pendingWheel.current = null;
     if (wheel) events.push(wheelEvent({ x: wheel.x, y: wheel.y }, wheel.dx, wheel.dy, wheel.modifiers));
-    if (events.length) void sendPageInput(page.id, events).catch((e) => setError(errorMessage(e)));
+    if (events.length) {
+      void sendPageInput(targetPageId, events).catch((e) => {
+        if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
+      });
+    }
   };
   const schedule = () => {
     if (!frame.current) frame.current = requestAnimationFrame(flush);
@@ -482,14 +534,15 @@ export function BrowserView({
   }, []);
 
   const run = async (label: string, action: () => Promise<unknown>) => {
+    const targetPageId = page.id;
     setBusy(label);
     setError(null);
     try {
       await action();
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setBusy(null);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setBusy(null);
     }
   };
 
@@ -575,21 +628,78 @@ export function BrowserView({
       setCaptureKeys(true);
       return;
     }
+    const primary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    const lowerKey = e.key.toLowerCase();
+    // Native OS clipboard sync for Copy (Cmd/Ctrl+C) and Cut (Cmd/Ctrl+X).
+    if (primary && !e.altKey && !e.shiftKey && (lowerKey === "c" || lowerKey === "x")) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cut = lowerKey === "x";
+      const targetPageId = page.id;
+      const fallbackEvent = keyEvents("down", e, isMac);
+      void copyBrowserSelection(targetPageId, cut)
+        .then((selected) => {
+          if (selected) {
+            void navigator.clipboard?.writeText(selected).catch(() => undefined);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && pageIdRef.current === targetPageId) {
+            send(fallbackEvent);
+          }
+        });
+      return;
+    }
+    // Native OS clipboard paste (Cmd/Ctrl+V) works reliably even when WebKit/WebView2
+    // does not fire DOM `paste` on a non-editable div.
+    if (primary && !e.altKey && !e.shiftKey && lowerKey === "v") {
+      if (typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function") {
+        e.preventDefault();
+        e.stopPropagation();
+        lastKeyPasteAtRef.current = Date.now();
+        const targetPageId = page.id;
+        void navigator.clipboard
+          .readText()
+          .then((raw) => {
+            if (!raw || !mountedRef.current || pageIdRef.current !== targetPageId) return;
+            const normalized = normalizeClipboardTextForPaste(raw);
+            return pasteBrowserText(targetPageId, normalized).catch(() => {
+              if (mountedRef.current && pageIdRef.current === targetPageId) {
+                send(insertText(normalized));
+              }
+            });
+          })
+          .catch(() => undefined);
+        return;
+      }
+      // Fall through so DOM `onPaste` can handle paste when `clipboard.readText` is unavailable.
+      return;
+    }
     if (!keyForPage(e, isMac, { captureTab: captureKeys })) return;
     e.preventDefault();
     e.stopPropagation();
     send(keyEvents("down", e, isMac));
   };
   const onKeyUp = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!interactive || !keyForPage(e, isMac, { captureTab: captureKeys })) return;
+    if (!interactive) return;
+    const cmd = editingCommand(e, isMac);
+    if (cmd === "copy" || cmd === "cut") return;
+    if (!keyForPage(e, isMac, { captureTab: captureKeys })) return;
     e.preventDefault();
     send(keyEvents("up", e, isMac));
   };
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
-    const text = e.clipboardData.getData("text/plain");
-    if (!interactive || !text) return;
+    if (Date.now() - lastKeyPasteAtRef.current < 150) return;
+    const raw = e.clipboardData.getData("text/plain");
+    if (!interactive || !raw) return;
     e.preventDefault();
-    send(insertText(text));
+    const normalized = normalizeClipboardTextForPaste(raw);
+    const targetPageId = page.id;
+    void pasteBrowserText(targetPageId, normalized).catch(() => {
+      if (mountedRef.current && pageIdRef.current === targetPageId) {
+        send(insertText(normalized));
+      }
+    });
   };
 
   const submit = (event: FormEvent) => {
@@ -663,6 +773,7 @@ export function BrowserView({
     if (sendingScreenshot) return;
     const src = captureCurrentSrc();
     if (!src) return;
+    const targetPageId = page.id;
     setSendingScreenshot(true);
     setError(null);
     try {
@@ -674,18 +785,20 @@ export function BrowserView({
         fallbackSize: pageSize.current.width ? pageSize.current : undefined,
       });
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setSendingScreenshot(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setSendingScreenshot(false);
     }
   };
 
   const handleSendFullPageScreenshot = async () => {
     if (sendingFullScreenshot) return;
+    const targetPageId = page.id;
     setSendingFullScreenshot(true);
     setError(null);
     try {
-      const raw = await captureFullPageScreenshot(page.id);
+      const raw = await captureFullPageScreenshot(targetPageId);
+      if (!mountedRef.current || pageIdRef.current !== targetPageId) return;
       if (!raw) throw new Error("Empty screenshot returned.");
       const src = raw.startsWith("data:") ? raw : `data:image/png;base64,${raw}`;
       await sendBrowserScreenshotToComposer({
@@ -696,9 +809,9 @@ export function BrowserView({
         fallbackSize: pageSize.current.width ? pageSize.current : undefined,
       });
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setSendingFullScreenshot(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setSendingFullScreenshot(false);
     }
   };
 
@@ -780,6 +893,7 @@ export function BrowserView({
 
   const sendNotes = async () => {
     if (!notes.length || sendingNotes) return;
+    const targetPageId = page.id;
     setSendingNotes(true);
     setError(null);
     try {
@@ -791,13 +905,25 @@ export function BrowserView({
         annotations: notes,
         fallbackSize: frozenSize.width ? frozenSize : pageSize.current.width ? pageSize.current : undefined,
       });
-      setNotes([]);
-      setAnnotating(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) {
+        setNotes([]);
+        setAnnotating(false);
+      }
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setSendingNotes(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setSendingNotes(false);
     }
+  };
+
+  const openViewportPopover = (fromOverflow = false) => {
+    const triggerHidden =
+      fromOverflow ||
+      !viewportTriggerRef.current ||
+      viewportTriggerRef.current.getClientRects().length === 0;
+    setAnchorViewportToOverflow(triggerHidden);
+    if (fromOverflow) pendingViewportOpenRef.current = true;
+    setViewportOpen(true);
   };
 
   const retryScreencast = () => {
@@ -951,17 +1077,26 @@ export function BrowserView({
           )}
         </div>
 
-        {/* Viewport & Zoom Popover */}
+        {/* Viewport & Zoom Popover — wraps toolbar right controls so overflow can anchor it at <460px */}
+        <Popover
+          open={viewportOpen}
+          onOpenChange={(next) => {
+            if (!next) setAnchorViewportToOverflow(false);
+            setViewportOpen(next);
+          }}
+        >
         {!isArtifact && (
-          <Popover open={viewportOpen} onOpenChange={setViewportOpen}>
+          <>
             <WithTooltip label="Viewport size, zoom & stream quality">
               <PopoverTrigger asChild>
                 <Button
+                  ref={viewportTriggerRef}
                   type="button"
                   variant={viewportActive ? "secondary" : "ghost"}
                   size="xs"
                   aria-label="Viewport and zoom"
                   data-testid="browser-viewport-button"
+                  onClick={() => setAnchorViewportToOverflow(false)}
                   className={cn(
                     "h-7 shrink-0 gap-1 rounded-full px-2 font-mono text-2xs tabular-nums @max-[460px]/browser-toolbar:hidden",
                     viewportActive && "bg-selected text-foreground shadow-hairline",
@@ -989,6 +1124,7 @@ export function BrowserView({
                         variant="ghost"
                         size="xs"
                         aria-label="Rotate viewport"
+                        aria-pressed={rotated}
                         data-testid="browser-viewport-rotate"
                         onClick={() => setRotated((r) => !r)}
                         className="h-6 gap-1 rounded-full px-2 text-2xs"
@@ -1001,6 +1137,7 @@ export function BrowserView({
                   <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
+                      aria-pressed={viewportMode === "fit"}
                       data-testid="browser-viewport-fit"
                       onClick={() => {
                         setViewportMode("fit");
@@ -1020,6 +1157,7 @@ export function BrowserView({
                       <button
                         key={preset.id}
                         type="button"
+                        aria-pressed={viewportMode === preset.id}
                         data-testid={`browser-viewport-${preset.id}`}
                         onClick={() => {
                           setViewportMode(preset.id);
@@ -1085,6 +1223,7 @@ export function BrowserView({
                   <div className="flex flex-wrap gap-1">
                     <button
                       type="button"
+                      aria-pressed={zoom === "fit"}
                       data-testid="browser-zoom-fit"
                       onClick={() => setZoom("fit")}
                       className={cn(
@@ -1100,6 +1239,7 @@ export function BrowserView({
                       <button
                         key={level}
                         type="button"
+                        aria-pressed={zoom === level}
                         data-testid={`browser-zoom-${Math.round(level * 100)}`}
                         onClick={() => setZoom(level)}
                         className={cn(
@@ -1122,6 +1262,7 @@ export function BrowserView({
                       <button
                         key={fmt}
                         type="button"
+                        aria-pressed={streamFormat === fmt}
                         data-testid={`browser-format-${fmt}`}
                         onClick={() => setStreamFormat(fmt)}
                         className={cn(
@@ -1150,6 +1291,7 @@ export function BrowserView({
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={colorScheme === opt.id}
                         data-testid={`browser-emulate-theme-${opt.id}`}
                         onClick={() => setColorScheme(opt.id)}
                         className={cn(
@@ -1181,6 +1323,7 @@ export function BrowserView({
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={networkPreset === opt.id}
                         data-testid={`browser-emulate-network-${opt.id}`}
                         onClick={() => setNetworkPreset(opt.id)}
                         className={cn(
@@ -1197,7 +1340,7 @@ export function BrowserView({
                 </div>
               </div>
             </PopoverContent>
-          </Popover>
+          </>
         )}
 
         <WithTooltip label="Inspect React components and send annotations to the composer">
@@ -1364,7 +1507,17 @@ export function BrowserView({
               </Button>
             </DropdownMenuTrigger>
           </WithTooltip>
-          <DropdownMenuContent align="end" className="min-w-48" data-testid="browser-toolbar-overflow-menu">
+          <DropdownMenuContent
+            align="end"
+            className="min-w-48"
+            data-testid="browser-toolbar-overflow-menu"
+            onCloseAutoFocus={(event) => {
+              if (pendingViewportOpenRef.current) {
+                pendingViewportOpenRef.current = false;
+                event.preventDefault();
+              }
+            }}
+          >
             <DropdownMenuItem
               disabled={busy != null || !canGoForward}
               onSelect={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))}
@@ -1379,7 +1532,10 @@ export function BrowserView({
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {!isArtifact && (
-              <DropdownMenuItem onSelect={() => setViewportOpen(true)}>
+              <DropdownMenuItem
+                data-testid="browser-overflow-viewport"
+                onSelect={() => openViewportPopover(true)}
+              >
                 <Monitor /> Viewport &amp; zoom ({viewportBadge})
               </DropdownMenuItem>
             )}
@@ -1432,6 +1588,11 @@ export function BrowserView({
             <DropdownMenuItem onSelect={() => setPaused((v) => !v)}>
               {paused ? <Play /> : <Pause />} {paused ? "Resume preview" : "Pause preview"}
             </DropdownMenuItem>
+            {onOpenImport && (
+              <DropdownMenuItem data-testid="browser-action-import-logins" onSelect={onOpenImport}>
+                <KeyRound /> Import browser logins…
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               disabled={!/^https?:/i.test(page.url)}
               onSelect={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))}
@@ -1440,39 +1601,18 @@ export function BrowserView({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {anchorViewportToOverflow && (
+          <RadixPopover.Anchor
+            data-testid="browser-viewport-overflow-anchor"
+            className="pointer-events-none h-8 w-0 shrink-0"
+          />
+        )}
+        </Popover>
       </form>
 
       <div
-        ref={surfaceRef}
-        tabIndex={0}
-        role="application"
-        aria-label={page.title ? `Page: ${page.title}` : "Page"}
-        aria-roledescription="browser page"
-        aria-description={
-          captureKeys
-            ? "Keyboard input is captured by the page. Press Shift+Escape to return to the address bar."
-            : "Press Enter to capture Tab keys inside the page, Tab to move past it, or Shift+Escape to return to the address bar."
-        }
-        onPointerDown={onPointerDown}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-        onLostPointerCapture={onPointerCancel}
-        onPointerMove={onPointerMove}
-        onContextMenu={(e) => interactive && e.preventDefault()}
-        onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
-        onPaste={onPaste}
-        onFocus={() => setFocused(true)}
-        onBlur={() => {
-          setFocused(false);
-          setCaptureKeys(false);
-        }}
-        className={cn(
-          "relative flex min-h-0 flex-1 items-start bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-          explicitZoomSize ? "overflow-auto scrollbar-thin" : "justify-center overflow-hidden",
-          focused && interactive && "ring-1 ring-inset ring-accent/60",
-        )}
-        data-testid="browser-surface"
+        data-testid="browser-viewport-frame"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         {/* Thin top loading progress bar */}
         {isLoading && !isArtifact && (
@@ -1485,32 +1625,65 @@ export function BrowserView({
           </div>
         )}
 
-        {isArtifact ? (
-          <div className="flex h-full w-full flex-col overflow-hidden p-2.5" data-testid="browser-artifact-frame">
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card shadow-sheet hairline">
-              <ArtifactPreviewSurface
-                url={effectiveUrl}
-                title={page.title || effectiveUrl}
-                compact={compact}
-                className="h-full w-full rounded-none border-0 shadow-none"
-              />
+        <div
+          ref={surfaceRef}
+          tabIndex={0}
+          role="application"
+          aria-label={page.title ? `Page: ${page.title}` : "Page"}
+          aria-roledescription="browser page"
+          aria-description={
+            captureKeys
+              ? "Keyboard input is captured by the page. Press Shift+Escape to return to the address bar."
+              : "Press Enter to capture Tab keys inside the page, Tab to move past it, or Shift+Escape to return to the address bar."
+          }
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
+          onPointerMove={onPointerMove}
+          onContextMenu={(e) => interactive && e.preventDefault()}
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
+          onPaste={onPaste}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            setCaptureKeys(false);
+          }}
+          className={cn(
+            "relative flex min-h-0 flex-1 items-start bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+            explicitZoomSize ? "overflow-auto scrollbar-thin" : "justify-center overflow-hidden",
+            focused && interactive && "ring-1 ring-inset ring-accent/60",
+          )}
+          data-testid="browser-surface"
+        >
+          {isArtifact ? (
+            <div className="flex h-full w-full flex-col overflow-hidden p-2.5" data-testid="browser-artifact-frame">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card shadow-sheet hairline">
+                <ArtifactPreviewSurface
+                  url={effectiveUrl}
+                  title={page.title || effectiveUrl}
+                  compact={compact}
+                  className="h-full w-full rounded-none border-0 shadow-none"
+                />
+              </div>
             </div>
-          </div>
-        ) : (
-          <PrivacyImage
-            ref={imgRef}
-            decoding="sync"
-            alt={page.title ? `Preview of ${page.title}` : "Page preview"}
-            style={explicitZoomSize ?? undefined}
-            className={cn(
-              // Laid out at this view's size, the page fills it cleanly without stretching.
-              explicitZoomSize ? "mx-auto max-w-none shrink-0 select-none" : "h-full w-full select-none object-contain object-top",
-              interactive ? "cursor-default" : "",
-              !hasFrame && "hidden",
-            )}
-            draggable={false}
-          />
-        )}
+          ) : (
+            <PrivacyImage
+              ref={imgRef}
+              decoding="sync"
+              alt={page.title ? `Preview of ${page.title}` : "Page preview"}
+              style={explicitZoomSize ?? undefined}
+              className={cn(
+                // Laid out at this view's size, the page fills it cleanly without stretching.
+                explicitZoomSize ? "mx-auto max-w-none shrink-0 select-none" : "h-full w-full select-none object-contain object-top",
+                interactive ? "cursor-default" : "",
+                !hasFrame && "hidden",
+              )}
+              draggable={false}
+            />
+          )}
+        </div>
 
         {status && !annotating && !inspecting && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/75 text-sm text-muted-foreground backdrop-blur-xs" role="status">
@@ -1561,6 +1734,7 @@ export function BrowserView({
       {consoleOpen && !isArtifact && (
         <BrowserConsoleDrawer
           entries={consoleEntries}
+          pageUrl={effectiveUrl}
           onClear={() => clearBrowserConsole(page.id)}
           onSendToChat={handleSendConsoleToChat}
           onClose={() => setConsoleOpen(false)}
@@ -1591,7 +1765,26 @@ export function BrowserView({
             {page.browserPageId}
           </span>
         )}
-        {!compact && <span className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint">{page.profileId}</span>}
+        {onOpenImport && !isArtifact ? (
+          <WithTooltip label={`Active profile: ${page.profileId} — import browser logins`}>
+            <button
+              type="button"
+              data-testid="browser-profile-pill"
+              onClick={onOpenImport}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <KeyRound className="size-2.5" aria-hidden />
+              <span>{page.profileId}</span>
+            </button>
+          </WithTooltip>
+        ) : (
+          <span
+            data-testid="browser-profile-pill"
+            className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint"
+          >
+            {page.profileId}
+          </span>
+        )}
       </div>
     </div>
   );

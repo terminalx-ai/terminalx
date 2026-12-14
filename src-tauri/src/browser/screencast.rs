@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::cdp::{connect_target_id, resolve_target_id, PageConnection};
+use super::cdp::{connect_target_id, list_page_targets, resolve_target_id, PageConnection};
 use super::{BrowserError, BrowserResult, BrowserRuntime, CONSOLE_ENTRY_EVENT, FRAME_EVENT, PAGE_STATE_EVENT, SCREENCAST_STATE_EVENT};
 
 /// Ceiling on screencast frame dimensions in device pixels, aligned with the
@@ -35,6 +35,9 @@ const MAX_HEIGHT: u32 = 3840;
 const DEFAULT_JPEG_QUALITY: u8 = 94;
 const HIDPI_REFRESH_DELAY: Duration = Duration::from_millis(120);
 const LIVE_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+const NETWORK_REQUEST_CAP: usize = 512;
+const NETWORK_REQUEST_EVICT_BATCH: usize = 128;
+const RECONNECT_BACKOFFS: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(800)];
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +149,12 @@ pub struct ConsoleEntryPayload {
     pub status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_text: Option<String>,
     pub timestamp: u64,
 }
 
@@ -260,12 +269,14 @@ impl Screencasts {
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel();
         let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
-        self.stops.lock().unwrap_or_else(|e| e.into_inner()).insert(page_id.to_string(), (generation, stop_tx));
+        if let Some((_, old_stop)) = self.stops.lock().unwrap_or_else(|e| e.into_inner()).insert(page_id.to_string(), (generation, stop_tx)) {
+            let _ = old_stop.send(true);
+        }
         self.inputs.lock().unwrap_or_else(|e| e.into_inner()).insert(page_id.to_string(), (generation, input_tx));
         let page_id = page_id.to_string();
         let owner = rt.clone();
         tauri::async_runtime::spawn(async move {
-            let outcome = stream(&owner, &page_id, port, &cdp_target_id, config, &mut stop_rx, &mut input_rx).await;
+            let outcome = stream_with_reconnect(&owner, &page_id, port, &cdp_target_id, config, &mut stop_rx, &mut input_rx).await;
             if !owner.screencasts.retire(&page_id, generation) {
                 // A newer stream has the page now; its state is the page's.
                 return;
@@ -324,6 +335,14 @@ impl Screencasts {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrackedNetworkRequest {
+    pub method: String,
+    pub url: String,
+    pub started_ms: u64,
+    pub resource_type: Option<String>,
+}
+
 struct StreamState {
     format: String,
     quality: u8,
@@ -337,7 +356,8 @@ struct StreamState {
     main_frame_id: Option<String>,
     loading: bool,
     hidpi_refresh_at: Option<tokio::time::Instant>,
-    network_requests: HashMap<String, (String, String)>,
+    network_requests: HashMap<String, TrackedNetworkRequest>,
+    network_request_order: VecDeque<String>,
 }
 
 impl StreamState {
@@ -368,6 +388,33 @@ impl StreamState {
             loading: false,
             hidpi_refresh_at: None,
             network_requests: HashMap::new(),
+            network_request_order: VecDeque::new(),
+        }
+    }
+
+    fn track_network_request(&mut self, req_id: &str, req: TrackedNetworkRequest) {
+        if !self.network_requests.contains_key(req_id) {
+            if self.network_requests.len() >= NETWORK_REQUEST_CAP {
+                let mut evicted = 0;
+                while evicted < NETWORK_REQUEST_EVICT_BATCH {
+                    let Some(oldest) = self.network_request_order.pop_front() else {
+                        break;
+                    };
+                    if self.network_requests.remove(&oldest).is_some() {
+                        evicted += 1;
+                    }
+                }
+            }
+            self.network_request_order.push_back(req_id.to_string());
+        }
+        self.network_requests.insert(req_id.to_string(), req);
+    }
+
+    fn remove_network_request(&mut self, req_id: &str) {
+        self.network_requests.remove(req_id);
+        // Compact stale order entries periodically so the deque stays bounded.
+        if self.network_request_order.len() > NETWORK_REQUEST_CAP * 2 {
+            self.network_request_order.retain(|id| self.network_requests.contains_key(id));
         }
     }
 
@@ -561,7 +608,7 @@ pub(crate) fn parse_console_entry(
     page_id: &str,
     method: &str,
     params: &Value,
-    network_requests: &HashMap<String, (String, String)>,
+    network_requests: &HashMap<String, TrackedNetworkRequest>,
 ) -> Option<ConsoleEntryPayload> {
     match method {
         "Runtime.consoleAPICalled" => {
@@ -590,6 +637,9 @@ pub(crate) fn parse_console_entry(
                 line,
                 status: None,
                 method: None,
+                duration_ms: None,
+                resource_type: None,
+                error_text: None,
                 timestamp: cdp_timestamp_ms(params.get("timestamp")),
             })
         }
@@ -633,6 +683,9 @@ pub(crate) fn parse_console_entry(
                 line,
                 status: None,
                 method: None,
+                duration_ms: None,
+                resource_type: None,
+                error_text: None,
                 timestamp: cdp_timestamp_ms(params.get("timestamp")),
             })
         }
@@ -666,6 +719,9 @@ pub(crate) fn parse_console_entry(
                 line,
                 status: None,
                 method: None,
+                duration_ms: None,
+                resource_type: None,
+                error_text: None,
                 timestamp: cdp_timestamp_ms(entry.get("timestamp")),
             })
         }
@@ -684,8 +740,16 @@ pub(crate) fn parse_console_entry(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(String::from)
-                .or_else(|| tracked.map(|(_, u)| u.clone()));
-            let req_method = tracked.map(|(m, _)| m.clone());
+                .or_else(|| tracked.map(|t| t.url.clone()).filter(|s| !s.is_empty()));
+            let req_method = tracked.map(|t| t.method.clone()).filter(|s| !s.is_empty());
+            let now = now_ms();
+            let duration_ms = tracked.map(|t| now.saturating_sub(t.started_ms));
+            let resource_type = params
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| tracked.and_then(|t| t.resource_type.clone()));
             let status_text = response.get("statusText").and_then(Value::as_str).unwrap_or("").trim();
             let mut parts = Vec::new();
             if let Some(m) = &req_method {
@@ -708,10 +772,16 @@ pub(crate) fn parse_console_entry(
                 line: None,
                 status: Some(status),
                 method: req_method,
-                timestamp: now_ms(),
+                duration_ms,
+                resource_type,
+                error_text: None,
+                timestamp: now,
             })
         }
         "Network.loadingFailed" => {
+            if params.get("canceled").and_then(Value::as_bool).unwrap_or(false) {
+                return None;
+            }
             let error_text = params
                 .get("errorText")
                 .and_then(Value::as_str)
@@ -719,8 +789,16 @@ pub(crate) fn parse_console_entry(
                 .unwrap_or("Network request failed");
             let req_id = params.get("requestId").and_then(Value::as_str);
             let tracked = req_id.and_then(|id| network_requests.get(id));
-            let url = tracked.map(|(_, u)| u.clone()).filter(|s| !s.is_empty());
-            let req_method = tracked.map(|(m, _)| m.clone()).filter(|s| !s.is_empty());
+            let url = tracked.map(|t| t.url.clone()).filter(|s| !s.is_empty());
+            let req_method = tracked.map(|t| t.method.clone()).filter(|s| !s.is_empty());
+            let now = now_ms();
+            let duration_ms = tracked.map(|t| now.saturating_sub(t.started_ms));
+            let resource_type = params
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| tracked.and_then(|t| t.resource_type.clone()));
             let text = match (&req_method, &url) {
                 (Some(m), Some(u)) => format!("{m} {u} — {error_text}"),
                 (None, Some(u)) => format!("{u} — {error_text}"),
@@ -735,7 +813,10 @@ pub(crate) fn parse_console_entry(
                 line: None,
                 status: None,
                 method: req_method,
-                timestamp: now_ms(),
+                duration_ms,
+                resource_type,
+                error_text: Some(error_text.to_string()),
+                timestamp: now,
             })
         }
         _ => None,
@@ -746,6 +827,69 @@ fn is_connection_fatal(err: &str) -> bool {
     err.contains("DevTools connection closed")
         || err.contains("DevTools send failed")
         || err.contains("DevTools read failed")
+}
+
+fn is_target_crashed(err: &str) -> bool {
+    err.contains("Browser tab crashed")
+}
+
+/// Returns `true` if `backlog[since_idx..]` received a newer screencast frame
+/// or navigation event while `Page.captureScreenshot` was in flight, meaning
+/// the HiDPI screenshot is already stale and must not overwrite the newer frame.
+pub(crate) fn has_newer_frame_or_navigation(backlog: &VecDeque<(String, Value)>, since_idx: usize) -> bool {
+    backlog.iter().skip(since_idx).any(|(method, _)| {
+        matches!(
+            method.as_str(),
+            "Page.screencastFrame"
+                | "Page.frameStartedLoading"
+                | "Page.frameNavigated"
+                | "Page.navigatedWithinDocument"
+        )
+    })
+}
+
+async fn stream_with_reconnect(
+    rt: &Arc<BrowserRuntime>,
+    page_id: &str,
+    port: u16,
+    cdp_target_id: &str,
+    config: ScreencastConfig,
+    stop: &mut watch::Receiver<bool>,
+    inputs: &mut mpsc::UnboundedReceiver<StreamCommand>,
+) -> Result<(), String> {
+    let mut attempt = 0usize;
+    loop {
+        match stream(rt, page_id, port, cdp_target_id, config.clone(), stop, inputs).await {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if *stop.borrow() || is_target_crashed(&err) || attempt >= RECONNECT_BACKOFFS.len() {
+                    return Err(err);
+                }
+                let delay = RECONNECT_BACKOFFS[attempt];
+                attempt += 1;
+                tokio::select! {
+                    changed = stop.changed() => {
+                        if changed.is_err() || *stop.borrow() {
+                            return Ok(());
+                        }
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                let target_id_owned = cdp_target_id.to_string();
+                let target_alive = tokio::task::spawn_blocking(move || {
+                    list_page_targets(port)
+                        .map(|list| list.iter().any(|t| t.id == target_id_owned))
+                        .unwrap_or(false)
+                })
+                .await
+                .unwrap_or(false);
+                if !target_alive {
+                    return Err(err);
+                }
+                log::debug!("reconnecting screencast for {page_id} (attempt {attempt})");
+            }
+        }
+    }
 }
 
 async fn stream(
@@ -896,7 +1040,11 @@ async fn flush_inputs(
     events: Vec<(String, Value)>,
     backlog: &mut VecDeque<(String, Value)>,
 ) -> Result<(), String> {
+    let mut had_user_input = false;
     for (method, params) in coalesce_input_events(events) {
+        if method.starts_with("Input.") {
+            had_user_input = true;
+        }
         state.track_emulation_params(&method, &params);
         // A refused event (e.g. a key the page rejects) must not end the preview,
         // but a closed WebSocket must terminate the stream as an error.
@@ -905,6 +1053,11 @@ async fn flush_inputs(
                 return Err(err);
             }
         }
+    }
+    // Debounce any pending HiDPI settle capture while the user is actively
+    // scrolling, clicking, or typing so it never fires mid-interaction.
+    if had_user_input && state.hidpi_refresh_at.is_some() {
+        state.arm_hidpi_refresh();
     }
     Ok(())
 }
@@ -916,7 +1069,7 @@ async fn capture_hidpi_frame(
     state: &StreamState,
     backlog: &mut VecDeque<(String, Value)>,
 ) -> Result<(), String> {
-    if state.css_width <= 0.0 || state.css_height <= 0.0 {
+    if state.loading || state.css_width <= 0.0 || state.css_height <= 0.0 {
         return Ok(());
     }
     let mut params = json!({
@@ -926,8 +1079,12 @@ async fn capture_hidpi_frame(
     if state.format == "jpeg" {
         params["quality"] = json!(state.quality);
     }
+    let backlog_before = backlog.len();
     match call_keeping(connection, "Page.captureScreenshot", params, backlog).await {
         Ok(reply) => {
+            if has_newer_frame_or_navigation(backlog, backlog_before) {
+                return Ok(());
+            }
             if let Some(data) = reply.get("data").and_then(Value::as_str).filter(|d| !d.is_empty()) {
                 rt.screencasts.count_frame(page_id);
                 rt.emit(
@@ -1081,20 +1238,33 @@ async fn handle_event(
                 }
             });
         }
+        "Inspector.targetCrashed" => {
+            return Err("Browser tab crashed.".into());
+        }
         "Network.requestWillBeSent" => {
             if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
                 let req = params.get("request").unwrap_or(&Value::Null);
                 let req_method = req.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
                 let req_url = req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-                if state.network_requests.len() >= 512 && !state.network_requests.contains_key(req_id) {
-                    state.network_requests.clear();
-                }
-                state.network_requests.insert(req_id.to_string(), (req_method, req_url));
+                let resource_type = params
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                state.track_network_request(
+                    req_id,
+                    TrackedNetworkRequest {
+                        method: req_method,
+                        url: req_url,
+                        started_ms: now_ms(),
+                        resource_type,
+                    },
+                );
             }
         }
         "Network.loadingFinished" => {
             if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
-                state.network_requests.remove(req_id);
+                state.remove_network_request(req_id);
             }
         }
         "Runtime.consoleAPICalled"
@@ -1107,7 +1277,7 @@ async fn handle_event(
             }
             if method == "Network.loadingFailed" {
                 if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
-                    state.network_requests.remove(req_id);
+                    state.remove_network_request(req_id);
                 }
             }
         }
@@ -1268,8 +1438,25 @@ mod tests {
     #[test]
     fn parses_network_response_received_errors_and_ignores_ok() {
         let mut reqs = HashMap::new();
-        reqs.insert("req-404".into(), ("GET".into(), "https://api.test/missing".into()));
-        reqs.insert("req-500".into(), ("POST".into(), "https://api.test/submit".into()));
+        let started = now_ms().saturating_sub(25);
+        reqs.insert(
+            "req-404".into(),
+            TrackedNetworkRequest {
+                method: "GET".into(),
+                url: "https://api.test/missing".into(),
+                started_ms: started,
+                resource_type: Some("Fetch".into()),
+            },
+        );
+        reqs.insert(
+            "req-500".into(),
+            TrackedNetworkRequest {
+                method: "POST".into(),
+                url: "https://api.test/submit".into(),
+                started_ms: started,
+                resource_type: Some("XHR".into()),
+            },
+        );
 
         let ok_params = json!({
             "requestId": "req-200",
@@ -1279,6 +1466,7 @@ mod tests {
 
         let warn_params = json!({
             "requestId": "req-404",
+            "type": "Fetch",
             "response": { "url": "https://api.test/missing", "status": 404, "statusText": "Not Found" }
         });
         let warn = parse_console_entry("bp-1", "Network.responseReceived", &warn_params, &reqs).unwrap();
@@ -1287,6 +1475,9 @@ mod tests {
         assert_eq!(warn.status, Some(404));
         assert_eq!(warn.method.as_deref(), Some("GET"));
         assert_eq!(warn.url.as_deref(), Some("https://api.test/missing"));
+        assert_eq!(warn.resource_type.as_deref(), Some("Fetch"));
+        assert!(warn.duration_ms.is_some());
+        assert_eq!(warn.error_text, None);
         assert!(warn.text.contains("404"));
 
         let err_params = json!({
@@ -1298,6 +1489,7 @@ mod tests {
         assert_eq!(err.level, "error");
         assert_eq!(err.status, Some(503));
         assert_eq!(err.method.as_deref(), Some("POST"));
+        assert_eq!(err.resource_type.as_deref(), Some("XHR"));
 
         let fail_params = json!({
             "requestId": "req-500",
@@ -1308,7 +1500,63 @@ mod tests {
         assert_eq!(fail.level, "error");
         assert_eq!(fail.url.as_deref(), Some("https://api.test/submit"));
         assert_eq!(fail.method.as_deref(), Some("POST"));
+        assert_eq!(fail.error_text.as_deref(), Some("net::ERR_CONNECTION_REFUSED"));
+        assert_eq!(fail.resource_type.as_deref(), Some("XHR"));
+        assert!(fail.duration_ms.is_some());
         assert!(fail.text.contains("net::ERR_CONNECTION_REFUSED"));
+
+        let canceled_params = json!({
+            "requestId": "req-500",
+            "canceled": true,
+            "errorText": "net::ERR_ABORTED"
+        });
+        assert_eq!(
+            parse_console_entry("bp-1", "Network.loadingFailed", &canceled_params, &reqs),
+            None,
+            "canceled navigation/abort requests must not flood the console drawer"
+        );
+    }
+
+    #[test]
+    fn network_request_map_uses_fifo_eviction_preserving_recent_inflight_requests() {
+        let mut state = StreamState::from_config(&ScreencastConfig::default());
+        for i in 0..(NETWORK_REQUEST_CAP + 10) {
+            state.track_network_request(
+                &format!("req-{i}"),
+                TrackedNetworkRequest {
+                    method: "GET".into(),
+                    url: format!("https://example.test/{i}"),
+                    started_ms: i as u64,
+                    resource_type: Some("Fetch".into()),
+                },
+            );
+        }
+        assert!(state.network_requests.len() <= NETWORK_REQUEST_CAP);
+        assert!(!state.network_requests.contains_key("req-0"), "oldest entries should be evicted");
+        assert!(
+            state.network_requests.contains_key(&format!("req-{}", NETWORK_REQUEST_CAP + 9)),
+            "newest entries must be preserved"
+        );
+        assert!(
+            state.network_requests.contains_key(&format!("req-{}", NETWORK_REQUEST_CAP - 1)),
+            "recent in-flight entries before the cap must survive eviction"
+        );
+    }
+
+    #[test]
+    fn hidpi_staleness_guard_detects_intervening_frames_and_navigations() {
+        let mut backlog = VecDeque::new();
+        backlog.push_back(("Page.screencastFrame".into(), json!({})));
+        let before = backlog.len();
+        backlog.push_back(("Network.loadingFinished".into(), json!({})));
+        assert!(!has_newer_frame_or_navigation(&backlog, before));
+
+        backlog.push_back(("Page.screencastFrame".into(), json!({})));
+        assert!(has_newer_frame_or_navigation(&backlog, before));
+
+        let mut nav_backlog = VecDeque::new();
+        nav_backlog.push_back(("Page.frameNavigated".into(), json!({})));
+        assert!(has_newer_frame_or_navigation(&nav_backlog, 0));
     }
 
     #[test]

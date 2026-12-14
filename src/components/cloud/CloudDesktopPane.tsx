@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Eye, Info, Loader2, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
 import { VncView, type VncState } from "@/components/computer/VncView";
@@ -39,6 +39,12 @@ export function CloudDesktopPane({
   const [watchFallback, setWatchFallback] = useState<typeof client>(null);
   const effectiveControl = control && watchFallback !== client;
   const [failure, setFailure] = useState<"image" | "setup" | "access" | "chrome" | null>(null);
+
+  // Clear stale failure/fallback state whenever the workspace RPC client changes.
+  useEffect(() => {
+    setFailure(null);
+    setWatchFallback(null);
+  }, [client]);
   const open = useCallback(() => new CloudDesktopChannel(client!, effectiveControl, (error) => {
     const code = error && typeof error === "object" && "code" in error ? error.code : null;
     if (code === "cloud_desktop_image_unavailable") setFailure("image");
@@ -97,10 +103,18 @@ export function CloudDesktopPane({
   const barHint = driving
     ? `${driving.agent} is driving`
     : isInteractive
-      ? "Click or type to interact with Chrome & desktop apps"
+      ? "Click or type to interact with Chrome & desktop apps (Shift+Esc to pause)"
       : "Watch-only";
 
-  return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="cloud-desktop">
+  const onPaneKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && e.shiftKey && effectiveControl && !driving && interactive) {
+      e.preventDefault();
+      e.stopPropagation();
+      setInteractive(false);
+    }
+  };
+
+  return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="cloud-desktop" onKeyDown={onPaneKeyDown}>
     {watchOnly && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs text-muted-foreground">
       <Eye className="size-3.5 shrink-0" aria-hidden />
       <span>You need edit access to use the cloud desktop</span>
@@ -164,6 +178,8 @@ export function CloudDesktopPane({
               size="xs"
               variant={interactive ? "outline" : "default"}
               aria-pressed={interactive}
+              aria-label={interactive ? "Pause input" : "Interact"}
+              title={interactive ? "Pause input (Shift+Esc)" : "Enable keyboard & mouse input"}
               data-testid="cloud-desktop-input-toggle"
               onClick={() => setInteractive((on) => !on)}
             >
@@ -171,16 +187,23 @@ export function CloudDesktopPane({
               <span>{interactive ? "Pause input" : "Interact"}</span>
             </Button>
           )}
-          {state === "disconnected" && (
-            <Button size="xs" variant="outline" onClick={reconnect}>
-              <RefreshCw className="size-3" aria-hidden />
-              <span>Reconnect</span>
-            </Button>
-          )}
+          <Button
+            size={state === "disconnected" ? "xs" : "icon-xs"}
+            variant={state === "disconnected" ? "outline" : "ghost"}
+            aria-label={state === "disconnected" ? undefined : "Reconnect cloud desktop"}
+            title="Reconnect cloud desktop"
+            data-testid="cloud-desktop-reconnect-button"
+            onClick={reconnect}
+          >
+            <RefreshCw className="size-3" aria-hidden />
+            {state === "disconnected" && <span>Reconnect</span>}
+          </Button>
           {onToggleExpand && (
             <Button
               size="xs"
               variant="ghost"
+              aria-label={expanded ? "Side-by-side" : "Expand"}
+              title={expanded ? "Return to side-by-side" : "Expand cloud desktop"}
               data-testid="cloud-desktop-expand-toggle"
               onClick={onToggleExpand}
             >

@@ -1721,6 +1721,8 @@ pub fn run() {
             browser::ui::browser_full_screenshot,
             browser::ui::browser_clear_site_data,
             browser::ui::browser_devtools_url,
+            browser::ui::browser_copy_selection,
+            browser::ui::browser_paste_text,
             simulator::ui::simulator_status,
             simulator::ui::simulator_list,
             simulator::ui::simulator_boot,

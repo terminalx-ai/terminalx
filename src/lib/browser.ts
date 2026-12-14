@@ -41,6 +41,8 @@ export interface BrowserPageState {
 }
 
 export interface BrowserConsoleEntry {
+  /** Monotonic local sequence ID assigned on ingest for stable React keys. */
+  id?: number;
   pageId: string;
   kind: "console" | "exception" | "network";
   level: "error" | "warning" | "info";
@@ -49,10 +51,13 @@ export interface BrowserConsoleEntry {
   line?: number | null;
   status?: number | null;
   method?: string | null;
+  durationMs?: number | null;
+  resourceType?: string | null;
+  errorText?: string | null;
   timestamp: number;
 }
 
-export const MAX_CONSOLE_ENTRIES = 100;
+export const MAX_CONSOLE_ENTRIES = 250;
 
 export interface BrowserState {
   loaded: boolean;
@@ -180,8 +185,15 @@ export function pagesFor(pages: BrowserPage[], cwd: string): BrowserPage[] {
 
 export function sameWorkspace(a: string, b: string): boolean {
   if (a === b) return true;
-  const strip = (p: string) => p.replace(/\/+$/, "").replace(/^\/private(?=\/)/, "");
-  return strip(a) === strip(b);
+  const normalize = (p: string) =>
+    p
+      .replace(/^\\\\\?\\/, "")
+      .replace(/^\/\/\?\//, "")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "")
+      .replace(/^\/private(?=\/)/, "")
+      .replace(/^([A-Za-z]):(?=\/|$)/, (_, drive: string) => `${drive.toLowerCase()}:`);
+  return normalize(a) === normalize(b);
 }
 
 const frameListeners = new Map<string, Set<(frame: Frame) => void>>();
@@ -203,13 +215,17 @@ export function lastFrame(pageId: string): Frame | undefined {
   return lastFrames.get(pageId);
 }
 
-/** Append a console/exception/network entry to a page's bounded ring buffer (max 100). */
+let consoleEntrySeq = 0;
+
+/** Append a console/exception/network entry to a page's bounded ring buffer (max 250). */
 export function recordConsoleEntry(entry: BrowserConsoleEntry): void {
   if (!entry || !entry.pageId) return;
+  const stamped: BrowserConsoleEntry =
+    typeof entry.id === "number" ? entry : { ...entry, id: ++consoleEntrySeq };
   const prev = state.consoleEntries[entry.pageId] ?? [];
   const next = prev.length >= MAX_CONSOLE_ENTRIES
-    ? [...prev.slice(prev.length - MAX_CONSOLE_ENTRIES + 1), entry]
-    : [...prev, entry];
+    ? [...prev.slice(prev.length - MAX_CONSOLE_ENTRIES + 1), stamped]
+    : [...prev, stamped];
   set({
     consoleEntries: {
       ...state.consoleEntries,
@@ -411,8 +427,18 @@ export async function setScreencast(pageId: string, live: boolean, options?: Scr
 
 const watchers = new Map<string, number>();
 const pendingStops = new Map<string, ReturnType<typeof setTimeout>>();
+const lastWatchOptionsKey = new Map<string, string>();
 /** How long a stream outlives its last view: a view remounting (React's development double mount, a page moving between a tab and the panel) keeps it. */
 const STOP_GRACE_MS = 400;
+
+function serializeScreencastOptions(options?: ScreencastOptions): string {
+  if (!options) return "";
+  return JSON.stringify({
+    viewport: options.viewport ?? null,
+    format: options.format ?? null,
+    quality: options.quality ?? null,
+  });
+}
 
 /**
  * Keep a page's preview streaming while anything shows it. A page can be in
@@ -430,7 +456,12 @@ export function watchScreencast(pageId: string, options?: ScreencastOptions): ()
   }
   const count = watchers.get(pageId) ?? 0;
   watchers.set(pageId, count + 1);
-  if (count === 0 && !pending) void setScreencast(pageId, true, options);
+  const optionsKey = serializeScreencastOptions(options);
+  const prevKey = lastWatchOptionsKey.get(pageId) ?? "";
+  if (count === 0 && (!pending || (optionsKey !== "" && optionsKey !== prevKey))) {
+    lastWatchOptionsKey.set(pageId, optionsKey);
+    void setScreencast(pageId, true, options);
+  }
   let done = false;
   return () => {
     if (done) return;
@@ -445,7 +476,10 @@ export function watchScreencast(pageId: string, options?: ScreencastOptions): ()
       pageId,
       setTimeout(() => {
         pendingStops.delete(pageId);
-        if (!watchers.has(pageId)) void setScreencast(pageId, false);
+        if (!watchers.has(pageId)) {
+          lastWatchOptionsKey.delete(pageId);
+          void setScreencast(pageId, false);
+        }
       }, STOP_GRACE_MS),
     );
   };
@@ -498,6 +532,18 @@ export async function clearBrowserSiteData(pageId: string): Promise<void> {
 /** Resolve the live DevTools inspector URL for the page. */
 export async function getBrowserDevtoolsUrl(pageId: string): Promise<string> {
   return invoke<string>("browser_devtools_url", { pageId });
+}
+
+/** Read the live page's selected text (and optionally delete it when `cut` is true). */
+export async function copyBrowserSelection(pageId: string, cut = false): Promise<string> {
+  const result = await invoke<string | null>("browser_copy_selection", { pageId, cut });
+  return typeof result === "string" ? result : "";
+}
+
+/** Insert text into the live page's focused element via CDP `Input.insertText`. */
+export async function pasteBrowserText(pageId: string, text: string): Promise<void> {
+  if (!text) return;
+  await invoke("browser_paste_text", { pageId, text });
 }
 
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

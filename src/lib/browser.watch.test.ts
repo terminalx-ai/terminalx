@@ -31,9 +31,11 @@ import {
   captureFullPageScreenshot,
   clearBrowserConsole,
   clearBrowserSiteData,
+  copyBrowserSelection,
   getBrowserConsoleEntries,
   getBrowserDevtoolsUrl,
   getBrowserState,
+  pasteBrowserText,
   setScreencast,
   watchScreencast,
 } from "./browser";
@@ -71,6 +73,30 @@ describe("a page's preview stream", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(screencast.mock.calls).toEqual([["p2", true], ["p2", false]]);
   });
+
+  it("applies updated options when a view remounts within the grace window", async () => {
+    vi.useFakeTimers();
+    const first = watchScreencast("p-grace", { format: "png" });
+    expect(invokeMock).toHaveBeenCalledWith("browser_screencast", {
+      pageId: "p-grace",
+      live: true,
+      viewport: null,
+      format: "png",
+      quality: null,
+    });
+    invokeMock.mockClear();
+    first();
+    const second = watchScreencast("p-grace", { format: "jpeg", quality: 94 });
+    expect(invokeMock).toHaveBeenCalledWith("browser_screencast", {
+      pageId: "p-grace",
+      live: true,
+      viewport: null,
+      format: "jpeg",
+      quality: 94,
+    });
+    second();
+    await vi.advanceTimersByTimeAsync(1000);
+  });
 });
 
 describe("browser console subscription & developer Tauri helpers", () => {
@@ -94,6 +120,8 @@ describe("browser console subscription & developer Tauri helpers", () => {
     const entries = getBrowserConsoleEntries("p-console");
     expect(entries).toHaveLength(MAX_CONSOLE_ENTRIES);
     expect(entries[0]?.text).toBe("msg-12");
+    expect(entries[0]?.id).toBeTypeOf("number");
+    expect(entries[1]!.id!).toBeGreaterThan(entries[0]!.id!);
     expect(entries.at(-1)?.text).toBe(`msg-${MAX_CONSOLE_ENTRIES + 11}`);
 
     clearBrowserConsole("p-console");
@@ -114,6 +142,22 @@ describe("browser console subscription & developer Tauri helpers", () => {
     const url = await getBrowserDevtoolsUrl("page-7");
     expect(url).toContain("devtools/inspector.html");
     expect(invokeMock).toHaveBeenCalledWith("browser_devtools_url", { pageId: "page-7" });
+  });
+
+  it("invokes browser_copy_selection and browser_paste_text", async () => {
+    invokeMock.mockResolvedValueOnce("Selected text");
+    const copied = await copyBrowserSelection("page-clip", false);
+    expect(copied).toBe("Selected text");
+    expect(invokeMock).toHaveBeenCalledWith("browser_copy_selection", { pageId: "page-clip", cut: false });
+
+    invokeMock.mockResolvedValueOnce("Cut text");
+    const cut = await copyBrowserSelection("page-clip", true);
+    expect(cut).toBe("Cut text");
+    expect(invokeMock).toHaveBeenCalledWith("browser_copy_selection", { pageId: "page-clip", cut: true });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await pasteBrowserText("page-clip", "hello\n世界");
+    expect(invokeMock).toHaveBeenCalledWith("browser_paste_text", { pageId: "page-clip", text: "hello\n世界" });
   });
 
   it("keeps screencast state live when reconfiguring format on an already-live page", async () => {

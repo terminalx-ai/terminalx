@@ -52,6 +52,8 @@ pub struct DetectedBrowserSource {
     #[serde(skip_serializing)]
     pub cookie_db_path: PathBuf,
     #[serde(skip_serializing)]
+    pub user_data_dir: Option<PathBuf>,
+    #[serde(skip_serializing)]
     pub keychain_service: Option<String>,
     #[serde(skip_serializing)]
     pub keychain_account: Option<String>,
@@ -396,6 +398,7 @@ fn detect_chromium_profiles(user_data_dir: &Path, spec: &ChromiumBrowserSpec) ->
             profile_label,
             requires_keychain,
             cookie_db_path: cookies_path,
+            user_data_dir: Some(user_data_dir.to_path_buf()),
             keychain_service: Some(spec.mac_keychain_service.to_string()),
             keychain_account: Some(if cfg!(target_os = "linux") {
                 spec.linux_keyring_app.to_string()
@@ -491,6 +494,7 @@ fn detect_firefox_profiles(firefox_root: &Path) -> Vec<DetectedBrowserSource> {
             profile_label: label,
             requires_keychain: false,
             cookie_db_path: cookies_path,
+            user_data_dir: None,
             keychain_service: None,
             keychain_account: None,
         });
@@ -767,8 +771,42 @@ pub(crate) fn derive_chromium_aes_key(password: &[u8], iterations: u32) -> [u8; 
     key
 }
 
-/// Decrypt a Chromium `v10` / `v11` AES-128-CBC encrypted cookie blob and strip
-/// Chromium DB v24+'s 32-byte `SHA256(host_key)` prefix when present.
+#[derive(Clone)]
+pub(crate) enum ChromiumKey {
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    Aes128Cbc([u8; 16]),
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+    Aes256Gcm([u8; 32]),
+}
+
+impl Zeroize for ChromiumKey {
+    fn zeroize(&mut self) {
+        match self {
+            Self::Aes128Cbc(k) => k.zeroize(),
+            Self::Aes256Gcm(k) => k.zeroize(),
+        }
+    }
+}
+
+/// Strip Chromium DB v24+'s 32-byte `SHA256(host_key)` prefix when present.
+fn strip_v24_host_prefix<'a>(decrypted: &'a [u8], host_key: &str, db_version: i64) -> &'a [u8] {
+    let expected_hash = Sha256::digest(host_key.as_bytes());
+    if decrypted.len() >= 32 && decrypted[..32] == expected_hash[..] {
+        &decrypted[32..]
+    } else if db_version >= 24 && decrypted.len() >= 32 {
+        // Guard against an unexpected v24+ prefix mismatch returning binary garbage.
+        if std::str::from_utf8(decrypted).is_ok() {
+            decrypted
+        } else {
+            &decrypted[32..]
+        }
+    } else {
+        decrypted
+    }
+}
+
+/// Decrypt a Chromium `v10` / `v11` AES-128-CBC encrypted cookie blob (macOS / Linux)
+/// and strip Chromium DB v24+'s 32-byte `SHA256(host_key)` prefix when present.
 pub(crate) fn decrypt_chromium_cbc_cookie(
     encrypted: &[u8],
     key: &[u8; 16],
@@ -796,24 +834,67 @@ pub(crate) fn decrypt_chromium_cbc_cookie(
         .decrypt_padded::<Pkcs7>(&mut buf)
         .ok()?;
 
-    let expected_hash = Sha256::digest(host_key.as_bytes());
-    let payload = if decrypted.len() >= 32 && decrypted[..32] == expected_hash[..] {
-        &decrypted[32..]
-    } else if db_version >= 24 && decrypted.len() >= 32 {
-        // Guard against an unexpected v24+ prefix mismatch returning binary garbage.
-        if std::str::from_utf8(decrypted).is_ok() {
-            decrypted
-        } else {
-            &decrypted[32..]
-        }
-    } else {
-        decrypted
-    };
+    let payload = strip_v24_host_prefix(decrypted, host_key, db_version);
     std::str::from_utf8(payload).ok().map(str::to_string)
 }
 
+/// Decrypt a Windows Chromium `v10` / `v11` AES-256-GCM encrypted cookie blob
+/// (`"v10"` || 12-byte nonce || ciphertext+16-byte tag) and strip DB v24+'s
+/// 32-byte `SHA256(host_key)` prefix when present.
+pub(crate) fn decrypt_chromium_gcm_cookie(
+    encrypted: &[u8],
+    key: &[u8; 32],
+    host_key: &str,
+    db_version: i64,
+) -> Option<String> {
+    use aes_gcm::aead::Aead;
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+
+    // 3-byte version prefix + 12-byte GCM nonce + 16-byte GCM auth tag.
+    if encrypted.len() < 3 + 12 + 16 {
+        return None;
+    }
+    let prefix = &encrypted[..3];
+    if prefix != b"v10" && prefix != b"v11" {
+        return None;
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let nonce = Nonce::from_slice(&encrypted[3..15]);
+    let decrypted = cipher.decrypt(nonce, &encrypted[15..]).ok()?;
+    let payload = strip_v24_host_prefix(&decrypted, host_key, db_version);
+    std::str::from_utf8(payload).ok().map(str::to_string)
+}
+
+pub(crate) fn decrypt_chromium_cookie(
+    encrypted: &[u8],
+    key: &ChromiumKey,
+    host_key: &str,
+    db_version: i64,
+) -> Option<String> {
+    match key {
+        ChromiumKey::Aes128Cbc(k) => decrypt_chromium_cbc_cookie(encrypted, k, host_key, db_version),
+        ChromiumKey::Aes256Gcm(k) => decrypt_chromium_gcm_cookie(encrypted, k, host_key, db_version),
+    }
+}
+
+/// Extract the raw DPAPI-protected key blob from Windows Chromium's `Local State`
+/// (`os_crypt.encrypted_key` base64-decoded with its 5-byte `"DPAPI"` prefix stripped).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn parse_windows_local_state_dpapi_blob(content: &str) -> Option<Vec<u8>> {
+    use base64::{engine::general_purpose, Engine};
+    let val: Value = serde_json::from_str(content).ok()?;
+    let b64 = val
+        .get("os_crypt")
+        .and_then(|o| o.get("encrypted_key"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let raw = general_purpose::STANDARD.decode(b64).ok()?;
+    raw.strip_prefix(b"DPAPI").map(|rest| rest.to_vec())
+}
+
 #[cfg(target_os = "macos")]
-fn load_chromium_keys(source: &DetectedBrowserSource) -> BrowserResult<Vec<[u8; 16]>> {
+fn load_chromium_keys(source: &DetectedBrowserSource) -> BrowserResult<Vec<ChromiumKey>> {
     let service = source
         .keychain_service
         .as_deref()
@@ -823,7 +904,7 @@ fn load_chromium_keys(source: &DetectedBrowserSource) -> BrowserResult<Vec<[u8; 
     let mut password = read_macos_keychain_password(service, account)?;
     let key = derive_chromium_aes_key(&password, 1003);
     password.zeroize();
-    Ok(vec![key])
+    Ok(vec![ChromiumKey::Aes128Cbc(key)])
 }
 
 #[cfg(target_os = "macos")]
@@ -852,17 +933,88 @@ fn read_macos_keychain_password(service: &str, account: &str) -> BrowserResult<V
 }
 
 #[cfg(target_os = "linux")]
-fn load_chromium_keys(_source: &DetectedBrowserSource) -> BrowserResult<Vec<[u8; 16]>> {
-    // Linux v10 cookies use the static fallback key ("peanuts", 1 PBKDF2 iteration).
-    let peanuts = derive_chromium_aes_key(b"peanuts", 1);
-    Ok(vec![peanuts])
+fn read_linux_secret_tool_password(app: &str) -> Option<Vec<u8>> {
+    if app.is_empty() {
+        return None;
+    }
+    let queries: &[&[&str]] = &[
+        &["lookup", "application", app],
+        &["lookup", "xdg:schema", "chrome_libsecret_os_crypt_password_v2", "application", app],
+    ];
+    for args in queries {
+        let Ok(output) = Command::new("secret-tool").args(*args).output() else {
+            return None;
+        };
+        if output.status.success() {
+            let trimmed = String::from_utf8_lossy(&output.stdout).trim().as_bytes().to_vec();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn load_chromium_keys(_source: &DetectedBrowserSource) -> BrowserResult<Vec<[u8; 16]>> {
+#[cfg(target_os = "linux")]
+fn load_chromium_keys(source: &DetectedBrowserSource) -> BrowserResult<Vec<ChromiumKey>> {
+    let mut keys = Vec::new();
+    // Try Linux Secret Service (GNOME Keyring / KWallet) for Chromium v11 cookies first.
+    if let Some(app) = source.keychain_account.as_deref() {
+        if let Some(mut secret) = read_linux_secret_tool_password(app) {
+            let v11 = derive_chromium_aes_key(&secret, 1);
+            secret.zeroize();
+            keys.push(ChromiumKey::Aes128Cbc(v11));
+        }
+    }
+    // Always include the static v10 fallback key ("peanuts", 1 PBKDF2 iteration).
+    let peanuts = derive_chromium_aes_key(b"peanuts", 1);
+    keys.push(ChromiumKey::Aes128Cbc(peanuts));
+    Ok(keys)
+}
+
+#[cfg(target_os = "windows")]
+fn load_chromium_keys(source: &DetectedBrowserSource) -> BrowserResult<Vec<ChromiumKey>> {
+    let user_data_dir = source
+        .user_data_dir
+        .as_deref()
+        .ok_or_else(|| BrowserError::new("browser_import_error", "Missing Chromium User Data directory."))?;
+    let local_state_path = user_data_dir.join("Local State");
+    let raw_state = std::fs::read_to_string(&local_state_path).map_err(|e| {
+        BrowserError::new(
+            "browser_import_error",
+            format!("Could not read Chromium Local State ({}): {e}", local_state_path.display()),
+        )
+    })?;
+    let dpapi_blob = parse_windows_local_state_dpapi_blob(&raw_state).ok_or_else(|| {
+        BrowserError::new(
+            "browser_import_error",
+            "Chromium Local State does not contain a DPAPI-encrypted os_crypt key.",
+        )
+    })?;
+    let mut plain = crate::win::dpapi::unprotect_default(&dpapi_blob).map_err(|e| {
+        BrowserError::new(
+            "browser_import_keychain",
+            format!("Windows DPAPI could not decrypt the Chromium cookie key: {e}"),
+        )
+    })?;
+    if plain.len() != 32 {
+        plain.zeroize();
+        return Err(BrowserError::new(
+            "browser_import_error",
+            "Unexpected Chromium AES-256-GCM key length from Windows DPAPI.",
+        ));
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&plain);
+    plain.zeroize();
+    Ok(vec![ChromiumKey::Aes256Gcm(key)])
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn load_chromium_keys(_source: &DetectedBrowserSource) -> BrowserResult<Vec<ChromiumKey>> {
     Err(BrowserError::new(
         "browser_import_unsupported",
-        "Chromium cookie decryption is currently supported on macOS and Linux. Firefox import works on all platforms.",
+        "Chromium cookie decryption is not supported on this platform. Firefox import works on all platforms.",
     ))
 }
 
@@ -876,16 +1028,18 @@ fn samesite_str(code: i64, family: BrowserFamily) -> Option<&'static str> {
 }
 
 /// Extract non-expired cookies from a copied source DB as CDP `CookieParam` JSON values.
+/// Returns `(cookies, domains, skipped_app_bound_v20)`.
 pub(crate) fn extract_cookies_from_db(
     db_path: &Path,
     family: BrowserFamily,
-    chromium_keys: &[[u8; 16]],
+    chromium_keys: &[ChromiumKey],
     selected_domains: &[String],
-) -> BrowserResult<(Vec<Value>, HashSet<String>)> {
+) -> BrowserResult<(Vec<Value>, HashSet<String>, usize)> {
     let (_tmp, copied) = copy_sqlite_snapshot(db_path)?;
     let now_unix = chrono::Utc::now().timestamp();
     let mut cookies = Vec::new();
     let mut domains = HashSet::new();
+    let mut skipped_v20 = 0usize;
 
     match family {
         BrowserFamily::Chromium => {
@@ -929,9 +1083,13 @@ pub(crate) fn extract_cookies_from_db(
                     let Some(blob) = decode_hex(hex_str) else {
                         continue;
                     };
+                    if blob.starts_with(b"v20") {
+                        skipped_v20 += 1;
+                        continue;
+                    }
                     let Some(dec) = chromium_keys
                         .iter()
-                        .find_map(|key| decrypt_chromium_cbc_cookie(&blob, key, host_key, db_version))
+                        .find_map(|key| decrypt_chromium_cookie(&blob, key, host_key, db_version))
                     else {
                         continue;
                     };
@@ -1019,7 +1177,7 @@ pub(crate) fn extract_cookies_from_db(
         }
     }
 
-    Ok((cookies, domains))
+    Ok((cookies, domains, skipped_v20))
 }
 
 /// Import cookies from a discovered desktop browser profile into a managed
@@ -1042,8 +1200,16 @@ pub fn import_cookies(
     for key in &mut keys {
         key.zeroize();
     }
-    let (cookies, domain_set) = extracted?;
+    let (cookies, domain_set, skipped_v20) = extracted?;
     if cookies.is_empty() {
+        if skipped_v20 > 0 {
+            return Err(BrowserError::new(
+                "browser_import_app_bound",
+                format!(
+                    "Skipped {skipped_v20} cookie(s) protected by Windows App-Bound Encryption (v20), which cannot be decrypted without elevation. Import from Firefox or sign in directly in the TerminalX browser."
+                ),
+            ));
+        }
         return Ok(BrowserImportResult {
             source_id: source.id,
             profile_id: profile.id,
@@ -1059,7 +1225,7 @@ pub fn import_cookies(
         source_id: source.id,
         profile_id: profile.id,
         imported,
-        skipped,
+        skipped: skipped + skipped_v20,
         domains_imported: domain_set.len(),
     })
 }
@@ -1193,8 +1359,14 @@ Path=/tmp/custom-ff
         assert!(domains.iter().any(|d| d.domain == "github.com" && d.count == 1));
         assert!(domains.iter().any(|d| d.domain == "localhost" && d.count == 1));
 
-        let (cookies, domain_set) =
-            extract_cookies_from_db(&db, BrowserFamily::Chromium, &[key], &["github.com".into()]).unwrap();
+        let (cookies, domain_set, skipped_v20) = extract_cookies_from_db(
+            &db,
+            BrowserFamily::Chromium,
+            &[ChromiumKey::Aes128Cbc(key)],
+            &["github.com".into()],
+        )
+        .unwrap();
+        assert_eq!(skipped_v20, 0);
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0]["name"], "user_session");
         assert_eq!(cookies[0]["value"], "gh_session_val");
@@ -1202,5 +1374,55 @@ Path=/tmp/custom-ff
         assert_eq!(cookies[0]["httpOnly"], true);
         assert_eq!(cookies[0]["sameSite"], "Lax");
         assert!(domain_set.contains("github.com"));
+    }
+
+    #[test]
+    fn decrypts_windows_chromium_aes_256_gcm_v10_cookies_and_parses_local_state() {
+        use aes_gcm::aead::Aead;
+        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+        use base64::{engine::general_purpose, Engine};
+
+        let key = [0x42u8; 32];
+        let nonce_bytes = [0x11u8; 12];
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+
+        // Legacy (< v24) AES-256-GCM v10 blob.
+        let ct_legacy = cipher.encrypt(Nonce::from_slice(&nonce_bytes), b"win_session_123".as_ref()).unwrap();
+        let mut blob_legacy = b"v10".to_vec();
+        blob_legacy.extend_from_slice(&nonce_bytes);
+        blob_legacy.extend_from_slice(&ct_legacy);
+        assert_eq!(
+            decrypt_chromium_gcm_cookie(&blob_legacy, &key, ".github.com", 20).as_deref(),
+            Some("win_session_123")
+        );
+
+        // Modern (>= v24) AES-256-GCM v10 blob with 32-byte SHA256(host_key) prefix.
+        let mut prefixed = Sha256::digest(b".github.com").to_vec();
+        prefixed.extend_from_slice(b"win_v24_cookie_xyz");
+        let ct_v24 = cipher.encrypt(Nonce::from_slice(&nonce_bytes), prefixed.as_ref()).unwrap();
+        let mut blob_v24 = b"v10".to_vec();
+        blob_v24.extend_from_slice(&nonce_bytes);
+        blob_v24.extend_from_slice(&ct_v24);
+        assert_eq!(
+            decrypt_chromium_cookie(&blob_v24, &ChromiumKey::Aes256Gcm(key), ".github.com", 24).as_deref(),
+            Some("win_v24_cookie_xyz")
+        );
+
+        // App-Bound Encryption v20 blob is rejected cleanly by GCM decryptor.
+        let mut v20_blob = b"v20".to_vec();
+        v20_blob.extend_from_slice(&nonce_bytes);
+        v20_blob.extend_from_slice(&ct_v24);
+        assert_eq!(decrypt_chromium_gcm_cookie(&v20_blob, &key, ".github.com", 24), None);
+
+        // Local State os_crypt.encrypted_key parsing strips "DPAPI" prefix.
+        let mut dpapi_raw = b"DPAPI".to_vec();
+        dpapi_raw.extend_from_slice(b"sealed_bytes");
+        let local_state = json!({
+            "os_crypt": {
+                "encrypted_key": general_purpose::STANDARD.encode(&dpapi_raw)
+            }
+        })
+        .to_string();
+        assert_eq!(parse_windows_local_state_dpapi_blob(&local_state).as_deref(), Some(b"sealed_bytes".as_slice()));
     }
 }

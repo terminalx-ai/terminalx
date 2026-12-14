@@ -16,6 +16,8 @@ const clearBrowserConsole = vi.fn();
 const captureFullPageScreenshot = vi.fn(async () => "iVBORw0KGgo=");
 const clearBrowserSiteData = vi.fn(async () => undefined);
 const getBrowserDevtoolsUrl = vi.fn(async () => "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1");
+const copyBrowserSelection = vi.fn(async () => "Selected page text");
+const pasteBrowserText = vi.fn(async () => undefined);
 const openExternalWebUrl = vi.fn(async () => undefined);
 
 const mockLastFrame = vi.hoisted(() => ({ value: null as { data: string; format: "png"; width: number; height: number } | null }));
@@ -51,6 +53,8 @@ vi.mock("@/lib/browser", () => ({
   captureFullPageScreenshot: (...args: unknown[]) => captureFullPageScreenshot(...(args as [])),
   clearBrowserSiteData: (...args: unknown[]) => clearBrowserSiteData(...(args as [])),
   getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
+  copyBrowserSelection: (...args: unknown[]) => copyBrowserSelection(...(args as [])),
+  pasteBrowserText: (...args: unknown[]) => pasteBrowserText(...(args as [])),
   lastFrame: () => mockLastFrame.value,
   elementAtPagePoint: vi.fn(async () => "button.primary"),
   elementInfoAtPagePoint: vi.fn(async () => ({
@@ -543,5 +547,163 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     );
     expect(screen.queryByText("Starting preview…")).toBeNull();
     mockLastFrame.value = null;
+  });
+
+  it("syncs Ctrl/Cmd+C, Ctrl/Cmd+X, and Ctrl/Cmd+V with the OS clipboard and browser CDP helpers", async () => {
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 800, height: 600 };
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    const writeText = vi.fn(async () => undefined);
+    const readText = vi.fn(async () => "line1\r\nline2 🚀");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText, readText },
+    });
+
+    copyBrowserSelection.mockClear();
+    pasteBrowserText.mockClear();
+
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/clipboard")}
+        active
+      />,
+    );
+
+    const surface = screen.getByTestId("browser-surface");
+    fireEvent.keyDown(surface, { key: "c", ctrlKey: true });
+    await waitFor(() => expect(copyBrowserSelection).toHaveBeenCalledWith("page-1", false));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Selected page text"));
+
+    fireEvent.keyDown(surface, { key: "x", ctrlKey: true });
+    await waitFor(() => expect(copyBrowserSelection).toHaveBeenCalledWith("page-1", true));
+
+    fireEvent.keyDown(surface, { key: "v", ctrlKey: true });
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(pasteBrowserText).toHaveBeenCalledWith("page-1", "line1\nline2 🚀"));
+    mockLastFrame.value = null;
+  });
+
+  it("mounts VisualAnnotatorOverlay and BrowserAnnotationOverlay as siblings of the scrollable surface", () => {
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 800, height: 600 };
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/zoom-overlay")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-inspect-button"));
+    const surface = screen.getByTestId("browser-surface");
+    const inspectOverlay = screen.getByTestId("visual-annotator-overlay");
+    expect(surface.contains(inspectOverlay)).toBe(false);
+    expect(screen.getByTestId("browser-viewport-frame").contains(inspectOverlay)).toBe(true);
+
+    fireEvent.click(screen.getByTestId("browser-notes-button"));
+    const notesOverlay = screen.getByTestId("browser-annotation-overlay");
+    expect(surface.contains(notesOverlay)).toBe(false);
+    expect(screen.getByTestId("browser-viewport-frame").contains(notesOverlay)).toBe(true);
+    mockLastFrame.value = null;
+  });
+
+  it("anchors Viewport popover to the overflow anchor when opened from overflow and exposes compact profile pill", () => {
+    const onOpenImport = vi.fn();
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/narrow")}
+        active
+        compact
+        onOpenImport={onOpenImport}
+      />,
+    );
+
+    // Compact mode still shows profile pill and triggers import callback
+    fireEvent.click(screen.getByTestId("browser-profile-pill"));
+    expect(onOpenImport).toHaveBeenCalledTimes(1);
+
+    // Opening Viewport & zoom from overflow menu anchors cleanly to overflow
+    fireEvent.pointerDown(screen.getByTestId("browser-toolbar-overflow"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(screen.getByTestId("browser-overflow-viewport"));
+    expect(screen.getByTestId("browser-viewport-overflow-anchor")).toBeTruthy();
+    expect(screen.getByTestId("browser-viewport-popover")).toBeTruthy();
+  });
+
+  it("supports per-entry copy, long stack trace expand, and Export JSON/HAR menu in Console drawer", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    browserStoreState.consoleEntries = {
+      "page-1": [
+        {
+          pageId: "page-1",
+          kind: "exception",
+          level: "error",
+          text: "Error: Boom\n  at a.ts:1\n  at b.ts:2\n  at c.ts:3\n  at d.ts:4",
+          url: "https://example.test/a.ts",
+          line: 1,
+          timestamp: 1700000000000,
+        },
+        {
+          pageId: "page-1",
+          kind: "network",
+          level: "error",
+          text: "Server Error",
+          method: "POST",
+          status: 500,
+          url: "https://example.test/api/submit",
+          timestamp: 1700000001000,
+        },
+      ],
+    };
+
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/console")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-console-button"));
+
+    // Long stack trace has Show more / Show less toggle
+    const expandBtn = screen.getByTestId("browser-console-expand-entry");
+    expect(expandBtn.textContent).toContain("Show more");
+    fireEvent.click(expandBtn);
+    expect(expandBtn.textContent).toContain("Show less");
+
+    // Per-entry copy
+    const copyButtons = screen.getAllByTestId("browser-console-copy-entry");
+    fireEvent.click(copyButtons[1]);
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "[NETWORK ERROR] POST https://example.test/api/submit (500) — Server Error",
+      ),
+    );
+
+    // Export dropdown opens and offers Copy debug bundle, Export JSON, Export HAR
+    fireEvent.pointerDown(screen.getByTestId("browser-console-export"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    expect(screen.getByTestId("browser-console-export-json")).toBeTruthy();
+    expect(screen.getByTestId("browser-console-export-har")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("browser-console-copy-bundle"));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("Browser console & network issues from https://example.test/console:"),
+      ),
+    );
   });
 });

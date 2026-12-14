@@ -7,7 +7,7 @@
 //! `targetId` (captured on creation or resolved uniquely from `/json/list`
 //! without trusting any page-writable main-world global).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -22,17 +22,53 @@ use super::{BrowserError, BrowserResult, BrowserRuntime, Target};
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn target_bindings() -> &'static Mutex<HashMap<String, String>> {
-    static BINDINGS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    BINDINGS.get_or_init(|| Mutex::new(HashMap::new()))
+const TARGET_BINDINGS_CAP: usize = 1024;
+const TARGET_BINDINGS_EVICT_BATCH: usize = 256;
+
+#[derive(Default)]
+struct TargetBindings {
+    map: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+impl TargetBindings {
+    fn insert(&mut self, page_id: &str, target_id: &str) {
+        if !self.map.contains_key(page_id) {
+            if self.map.len() >= TARGET_BINDINGS_CAP {
+                let mut evicted = 0;
+                while evicted < TARGET_BINDINGS_EVICT_BATCH {
+                    let Some(oldest) = self.order.pop_front() else {
+                        break;
+                    };
+                    if self.map.remove(&oldest).is_some() {
+                        evicted += 1;
+                    }
+                }
+            }
+            self.order.push_back(page_id.to_string());
+        }
+        self.map.insert(page_id.to_string(), target_id.to_string());
+    }
+
+    fn remove(&mut self, page_id: &str) {
+        self.map.remove(page_id);
+        if self.order.len() > TARGET_BINDINGS_CAP * 2 {
+            self.order.retain(|id| self.map.contains_key(id));
+        }
+    }
+
+    fn get(&self, page_id: &str) -> Option<String> {
+        self.map.get(page_id).cloned()
+    }
+}
+
+fn target_bindings() -> &'static Mutex<TargetBindings> {
+    static BINDINGS: OnceLock<Mutex<TargetBindings>> = OnceLock::new();
+    BINDINGS.get_or_init(|| Mutex::new(TargetBindings::default()))
 }
 
 pub fn bind_target_id(page_id: &str, target_id: &str) {
-    let mut map = target_bindings().lock().unwrap_or_else(|e| e.into_inner());
-    if map.len() >= 1024 && !map.contains_key(page_id) {
-        map.clear();
-    }
-    map.insert(page_id.to_string(), target_id.to_string());
+    target_bindings().lock().unwrap_or_else(|e| e.into_inner()).insert(page_id, target_id);
 }
 
 pub fn unbind_target_id(page_id: &str) {
@@ -40,7 +76,7 @@ pub fn unbind_target_id(page_id: &str) {
 }
 
 pub fn cached_target_id(page_id: &str) -> Option<String> {
-    target_bindings().lock().unwrap_or_else(|e| e.into_inner()).get(page_id).cloned()
+    target_bindings().lock().unwrap_or_else(|e| e.into_inner()).get(page_id)
 }
 
 /// Snapshot currently open page `targetId`s on `port` (used around tab creation
@@ -568,5 +604,24 @@ mod tests {
     async fn block_on_cdp_uses_existing_tokio_runtime_handle() {
         let value = block_on_cdp(async { Ok::<_, String>(42) }).unwrap();
         assert_eq!(value, 42);
+    }
+
+    #[test]
+    fn target_bindings_evict_fifo_without_clearing_recent_live_tabs() {
+        let mut bindings = TargetBindings::default();
+        for i in 0..(TARGET_BINDINGS_CAP + 5) {
+            bindings.insert(&format!("bp-{i}"), &format!("target-{i}"));
+        }
+        assert!(bindings.map.len() <= TARGET_BINDINGS_CAP);
+        assert_eq!(bindings.get("bp-0"), None, "oldest binding should be evicted");
+        assert_eq!(
+            bindings.get(&format!("bp-{}", TARGET_BINDINGS_CAP - 1)).as_deref(),
+            Some(format!("target-{}", TARGET_BINDINGS_CAP - 1).as_str()),
+            "recent live binding must survive eviction"
+        );
+        assert_eq!(
+            bindings.get(&format!("bp-{}", TARGET_BINDINGS_CAP + 4)).as_deref(),
+            Some(format!("target-{}", TARGET_BINDINGS_CAP + 4).as_str())
+        );
     }
 }
