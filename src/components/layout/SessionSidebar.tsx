@@ -2022,7 +2022,7 @@ function BranchRow({
 
 /**
  * A branch row's icon; a merged branch has a tick drawn into its empty corner, in the icon's own stroke. A merged
- * workspace clean-up has not deleted (`cleanup`) has the tick in amber, and its tooltip says why: the row's quiet
+ * workspace clean-up has not deleted (`cleanup`) has the tick in a quiet neutral, and its tooltip says why: the row's
  * marker, where the full story and its buttons are in the session's Branch tab.
  */
 function BranchGlyph({ merged, cleanup }: { merged: boolean; cleanup?: HostedStatus }) {
@@ -2033,7 +2033,7 @@ function BranchGlyph({ merged, cleanup }: { merged: boolean; cleanup?: HostedSta
   return (
     <span className="flex shrink-0" title={title} data-testid={waiting ? "branch-cleanup-marker" : undefined}>
       <GitBranch className="size-4 text-muted-foreground">
-        <path d="M9.25 3.75l1.75 1.75 3.5-3.75" className={waiting && cleanup.phase === "kept" ? "text-warning" : "text-info"} />
+        <path d="M9.25 3.75l1.75 1.75 3.5-3.75" className={waiting && cleanup.phase === "kept" ? "text-faint" : "text-info"} />
       </GitBranch>
       <span className="sr-only">{waiting ? title : "merged"}</span>
     </span>

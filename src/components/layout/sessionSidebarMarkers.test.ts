@@ -20,6 +20,13 @@ describe("sidebar markers", () => {
     expect(line).toMatch(/rounded-full bg-faint/);
   });
 
+  it("draws a kept merged workspace's tick in a neutral colour, never the needs-you colour", () => {
+    const glyph = body("BranchGlyph");
+    expect(glyph).toContain('cleanup.phase === "kept"');
+    expect(glyph).not.toMatch(/text-warning|bg-warning/);
+    expect(glyph).toMatch(/"kept" \? "text-faint"/);
+  });
+
   it("draws no unread dot on a session row", () => {
     expect(sidebar).not.toMatch(/aria-label="Unread"[^>]*rounded-full/);
   });
