@@ -460,8 +460,6 @@ for (const session of [
   await page.getByRole("button", { name: "Notes" }).click();
   await page.getByLabel("Note for teammates").waitFor();
   await page.evaluate(() => window.__PW_RUNTIME__.prompt("ask:rm -rf /tmp/build-cache"));
-  await page.evaluate(() => window.__PW_RUNTIME__.ask());
-  await page.locator('[data-ask-card]').waitFor();
   await page.locator("main [data-composer-toolbar]").getByRole("button", { name: "Stop" }).waitFor();
   for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760 }]) {
     await page.setViewportSize(viewport);
