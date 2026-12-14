@@ -206,7 +206,7 @@ function isTerminalRefreshRejection(status: number, body: unknown): boolean {
 export async function refreshSession(config: AuthConfig, session: CloudSession, fetchImpl: typeof fetch = fetch): Promise<RefreshOutcome> {
   try {
     const response = await postJson(config.refreshEndpoint, { refreshToken: session.refreshToken, clientId: config.clientId }, fetchImpl);
-    if ([400, 401, 403].includes(response.status)) {
+    if (response.status === 401 || response.status === 403) {
       const body = await response.json().catch(() => null);
       if (isTerminalRefreshRejection(response.status, body)) return { status: "rejected" };
       return { status: "unavailable", reason: `refresh_failed_${response.status}` };

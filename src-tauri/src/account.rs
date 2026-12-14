@@ -240,20 +240,28 @@ struct OrganizationTeamsPrice {
 #[serde(rename_all = "lowercase")]
 enum OrganizationPlanInterval { Month }
 
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationSso {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub required: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub provider_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub connection_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub protocol: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub can_bypass: bool,
 }
 
@@ -1621,6 +1629,9 @@ impl AccountManager {
                 inner.session_unreadable = false;
                 inner.set_session(Some(session));
             }
+            Err(CloudError::SessionRejected) => {
+                inner.last_error = Some("That sign-in link was invalid or expired. Try again.".into());
+            }
             Err(error) => {
                 if let CloudError::AccessRevoked(ref org) = error {
                     inner.access_revoked_org = org.clone();
@@ -1672,6 +1683,9 @@ impl AccountManager {
                 inner.set_session(None);
                 inner.last_error = Some("Your TerminalX session expired. Sign in again.".into());
             }
+            Err(CloudError::Http(_)) => {
+                inner.last_error = Some("TerminalX could not reach the account service. Try again.".into());
+            }
             Err(error) => {
                 inner.last_error = Some(friendly_cloud_error(&error));
             }
@@ -1722,24 +1736,28 @@ impl AccountManager {
             Some((generation, changed))
         };
         match crate::store::root() {
-            Ok(root) if Self::runtime_copy_wanted() || crate::machine_account::session_path(&root).exists() => {
+            Ok(root) => {
                 let shared_copy_present = crate::machine_account::session_path(&root).exists();
-                match crate::machine_account::locked(&root, || Ok(rotate())) {
-                    Ok(rotated) => rotated,
-                    Err(error) if shared_copy_present => {
-                        // Never rotate unlocked while the runtime shares this
-                        // token family: a simultaneous rotation can revoke the
-                        // session on the server. Retry on the next refresh tick.
-                        log::warn!("deferring account refresh while the shared session lock is unavailable: {error:#}");
-                        None
+                if Self::runtime_copy_wanted() || shared_copy_present {
+                    match crate::machine_account::locked(&root, || Ok(rotate())) {
+                        Ok(rotated) => rotated,
+                        Err(error) if shared_copy_present => {
+                            // Never rotate unlocked while the runtime shares this
+                            // token family: a simultaneous rotation can revoke the
+                            // session on the server. Retry on the next refresh tick.
+                            log::warn!("deferring account refresh while the shared session lock is unavailable: {error:#}");
+                            None
+                        }
+                        Err(error) => {
+                            log::warn!("could not take the account session's lock: {error:#}");
+                            rotate()
+                        }
                     }
-                    Err(error) => {
-                        log::warn!("could not take the account session's lock: {error:#}");
-                        rotate()
-                    }
+                } else {
+                    rotate()
                 }
             }
-            _ => rotate(),
+            Err(_) => rotate(),
         }
     }
 
@@ -1854,8 +1872,9 @@ impl AccountManager {
     fn adopt_runtime_rotation_now(&self) -> Option<(u64, bool)> {
         let root = crate::store::root().ok()?;
         let saved = crate::machine_account::load(&root).ok().flatten()?;
-        let generation = {
+        let (generation, changed) = {
             let mut inner = self.inner.lock().unwrap();
+            let before = serde_json::to_value(snapshot(&inner)).ok();
             let generation = inner.generation;
             let current = inner.session.as_ref()?;
             if !crate::machine_account::rotated(&current.refresh_token, current.expires_at, &saved) {
@@ -1865,11 +1884,14 @@ impl AccountManager {
             session.access_token = saved.access_token;
             session.refresh_token = saved.refresh_token;
             session.expires_at = saved.expires_at;
+            inner.last_error = None;
+            inner.access_revoked_org = None;
             inner.set_session(Some(session));
-            generation
+            let changed = serde_json::to_value(snapshot(&inner)).ok() != before;
+            (generation, changed)
         };
         log::info!("took the account session the runtime refreshed while this window was closed");
-        self.settle(generation, false, Some(REFRESH_NOT_SAVED));
+        self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
         Some((generation, false))
     }
 
@@ -2315,7 +2337,7 @@ fn request_json<T: DeserializeOwned>(
     let response = match request.send_json(body) {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
-            if matches!(status, 400 | 401 | 403) {
+            if matches!(status, 401 | 403) {
                 let text = read_bounded_body(response, 4096);
                 return Err(parse_cloud_error(status, text.as_deref()));
             }
@@ -2431,33 +2453,23 @@ struct CloudErrorBody {
     provider_name: Option<String>,
 }
 
-const TERMINAL_SESSION_ERRORS: [&str; 6] = [
-    "invalid_grant",
-    "invalid_refresh_token",
-    "invalid_session",
-    "session_revoked",
-    "session_expired",
-    "token_revoked",
-];
-
 fn parse_cloud_error(status: u16, body: Option<&str>) -> CloudError {
     if let Some(parsed) = body.and_then(|raw| serde_json::from_str::<CloudErrorBody>(raw).ok()) {
         if status == 401 && parsed.error.as_deref() == Some("access_revoked") {
             return CloudError::AccessRevoked(trimmed(parsed.organization_name));
-        }
-        if status == 401
-            && parsed
-                .error
-                .as_deref()
-                .is_some_and(|code| TERMINAL_SESSION_ERRORS.contains(&code))
-        {
-            return CloudError::SessionRejected;
         }
         if status == 403 && parsed.error.as_deref() == Some("SSO_REQUIRED") {
             return CloudError::SsoRequired {
                 organization_name: trimmed(parsed.organization_name),
                 provider_name: trimmed(parsed.provider_name),
             };
+        }
+        if parsed
+            .error
+            .as_deref()
+            .is_some_and(|code| crate::machine_account::is_terminal_refresh_refusal(status, code))
+        {
+            return CloudError::SessionRejected;
         }
     }
     CloudError::Http(status)
@@ -3744,13 +3756,51 @@ mod tests {
 
         for status_code in [400, 401, 403, 502, 503] {
             let _ = manager.apply_refresh(generation, &session, Err(CloudError::Http(status_code)));
+            let snap = manager.snapshot();
             assert!(
-                matches!(manager.snapshot().state, AccountPhase::SignedIn),
+                matches!(snap.state, AccountPhase::SignedIn),
                 "unstructured HTTP {status_code} must not sign out the desktop"
+            );
+            assert_eq!(
+                snap.last_error.as_deref(),
+                Some("TerminalX could not reach the account service. Try again."),
+                "transient refresh HTTP {status_code} must report service-unreachable rather than sign-in-link failure"
             );
         }
 
         assert!(manager.apply_refresh(generation, &session, Err(CloudError::SessionRejected)));
         assert!(matches!(manager.snapshot().state, AccountPhase::SignedOut));
+    }
+
+    #[test]
+    fn organization_sso_tolerates_missing_and_null_fields() {
+        let from_missing: OrganizationSso = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(from_missing, OrganizationSso::default());
+
+        let from_nulls: OrganizationSso = serde_json::from_value(json!({
+            "enabled": null,
+            "required": null,
+            "providerName": null,
+            "connectionId": null,
+            "protocol": null,
+            "canBypass": null
+        }))
+        .unwrap();
+        assert_eq!(from_nulls, OrganizationSso::default());
+    }
+
+    #[test]
+    fn apply_exchange_reports_invalid_sign_in_link_on_session_rejected() {
+        let manager = AccountManager::default();
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.generation = 2;
+            inner.signing_in = true;
+        }
+        assert!(manager.apply_exchange(2, Err(CloudError::SessionRejected)));
+        assert_eq!(
+            manager.snapshot().last_error.as_deref(),
+            Some("That sign-in link was invalid or expired. Try again.")
+        );
     }
 }

@@ -304,7 +304,7 @@ impl std::error::Error for RelaySessionRefused {}
 
 /// What `POST /v1/desktop/machine-host/relay-session` answers.
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RelaySessionGrant {
     pub relay_token: String,
     pub expires_at: i64,
@@ -526,7 +526,7 @@ impl Api {
     }
 }
 
-fn is_terminal_refresh_refusal(status: u16, code: &str) -> bool {
+pub(crate) fn is_terminal_refresh_refusal(status: u16, code: &str) -> bool {
     (status == 401
         && matches!(
             code,
@@ -1009,5 +1009,44 @@ pub(crate) mod tests {
             Api::build_path(&["v1", "desktop", "host-account-bindings", "host_1", "revocations"], &[("bindingGeneration", "4".into())]).unwrap(),
             "/v1/desktop/host-account-bindings/host_1/revocations?bindingGeneration=4"
         );
+    }
+
+    #[test]
+    fn relay_session_grant_ignores_unknown_future_fields() {
+        let grant: RelaySessionGrant = serde_json::from_value(json!({
+            "relayToken": "relay-jwt",
+            "expiresAt": 1_900_000_000_000_i64,
+            "runtimeGeneration": 7,
+            "directorUrl": "https://relay.example",
+            "futureRegion": "us-east-1"
+        }))
+        .unwrap();
+        assert_eq!(grant.runtime_generation, 7);
+    }
+
+    #[test]
+    fn refresh_treats_raw_html_401_and_403_from_proxies_as_transient() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for status in [401_u16, 403_u16] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0_u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = "<html><body>Proxy restart</body></html>";
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Error\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let api = Api::new(&base);
+        let session: Session = serde_json::from_value(session_body()).unwrap();
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "HTML 401 must stay transient");
+        assert!(!api.refresh(&session).unwrap_err().is::<SessionEnded>(), "HTML 403 must stay transient");
+        handle.join().unwrap();
     }
 }
