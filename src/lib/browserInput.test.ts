@@ -1,14 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { editingCommand, isFocusEscapeKey, keyEvents, keyForPage, modifiersOf, mouseEvent, nextClickCount, toPagePoint, viewportEvent, wheelPixels } from "./browserInput";
+import {
+  editingCommand,
+  focusEmulationEvent,
+  isFocusEscapeKey,
+  keyEvents,
+  keyForPage,
+  modifiersOf,
+  mouseEvent,
+  nextClickCount,
+  normalizeBrowserUrl,
+  pageRectToViewportRect,
+  toPagePoint,
+  touchEmulationEvent,
+  viewportEvent,
+  wheelPixels,
+} from "./browserInput";
 
 const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 const key = (k: string, code: string, keyCode: number, mods: Partial<typeof none> = {}) => ({ ...none, ...mods, key: k, code, keyCode });
 
 describe("the reader's input on a page preview", () => {
-  it("maps a point on the scaled preview to the page's own pixels, inside the page", () => {
+  it("maps a point on the scaled preview to the page's own pixels, ignoring letterbox margins unless clamped", () => {
     const rect = { left: 100, top: 50, width: 640, height: 400 };
     expect(toPagePoint(420, 250, rect, { width: 1280, height: 800 })).toEqual({ x: 640, y: 400 });
-    expect(toPagePoint(0, 0, rect, { width: 1280, height: 800 })).toEqual({ x: 0, y: 0 });
+    expect(toPagePoint(0, 0, rect, { width: 1280, height: 800 })).toBeNull();
+    expect(toPagePoint(0, 0, rect, { width: 1280, height: 800 }, { clamp: true })).toEqual({ x: 0, y: 0 });
   });
 
   it("sends a click as its button and count, a drag's moves with the button held", () => {
@@ -37,6 +53,8 @@ describe("the reader's input on a page preview", () => {
   it("gives editing shortcuts to the page as commands, and leaves the app its own", () => {
     expect(editingCommand(key("a", "KeyA", 65, { metaKey: true }), true)).toBe("selectAll");
     expect(editingCommand(key("z", "KeyZ", 90, { metaKey: true, shiftKey: true }), true)).toBe("redo");
+    expect(editingCommand(key("y", "KeyY", 89, { ctrlKey: true }), false)).toBe("redo");
+    expect(editingCommand(key("y", "KeyY", 89, { metaKey: true }), true)).toBeNull();
     expect(editingCommand(key("c", "KeyC", 67, { ctrlKey: true }), false)).toBe("copy");
     expect(keyEvents("down", key("c", "KeyC", 67, { metaKey: true }), true).params).toMatchObject({ commands: ["copy"] });
     // ⌘T, ⌘K and the like stay the app's; ⌘V is the paste event's.
@@ -55,19 +73,62 @@ describe("the reader's input on a page preview", () => {
 
 describe("the page's viewport", () => {
   it("is the view's size at the screen's ratio, lowered to keep the frame within bounds", () => {
-    expect(viewportEvent(520, 900, 2).params).toEqual({ width: 520, height: 900, deviceScaleFactor: 2, mobile: false });
+    expect(viewportEvent(520, 900, 2).params).toEqual({
+      width: 520,
+      height: 900,
+      deviceScaleFactor: 2,
+      mobile: false,
+      screenWidth: 520,
+      screenHeight: 900,
+    });
+    expect(viewportEvent(390, 844, 2, { mobile: true }).params).toEqual({
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+      screenWidth: 390,
+      screenHeight: 844,
+    });
     expect(viewportEvent(1400, 900, 2).params).toMatchObject({ width: 1400, deviceScaleFactor: 2 });
     expect(viewportEvent(2600, 900, 2).params).toMatchObject({ width: 2600, deviceScaleFactor: 1.48 });
     expect(viewportEvent(50, 50, 1).params).toMatchObject({ width: 200, height: 200, deviceScaleFactor: 1 });
+    expect(touchEmulationEvent(true)).toEqual({ method: "Emulation.setTouchEmulationEnabled", params: { enabled: true } });
+    expect(focusEmulationEvent(false)).toEqual({ method: "Emulation.setFocusEmulationEnabled", params: { enabled: false } });
+  });
+});
+
+describe("URL normalization & viewport rect mapping", () => {
+  it("normalizes loopback hosts and bare ports to http:// and external hosts to https://", () => {
+    expect(normalizeBrowserUrl("localhost:5173")).toBe("http://localhost:5173");
+    expect(normalizeBrowserUrl(":3000")).toBe("http://localhost:3000");
+    expect(normalizeBrowserUrl("127.0.0.1:8080/app")).toBe("http://127.0.0.1:8080/app");
+    expect(normalizeBrowserUrl("0.0.0.0:8000")).toBe("http://0.0.0.0:8000");
+    expect(normalizeBrowserUrl("web.localhost:4000")).toBe("http://web.localhost:4000");
+    expect(normalizeBrowserUrl("example.com/docs")).toBe("https://example.com/docs");
+    expect(normalizeBrowserUrl("https://already.set")).toBe("https://already.set");
+    expect(normalizeBrowserUrl("artifact://demo/index.html")).toBe("artifact://demo/index.html");
+  });
+
+  it("maps a page-space rect back into client viewport coordinates through drawnArea", () => {
+    const box = { left: 100, top: 50, width: 1000, height: 800 };
+    // 400x800 page drawn centered in 1000x800 box -> drawnArea.left = 400, scale = 1.
+    expect(pageRectToViewportRect({ x: 10, y: 20, width: 80, height: 30 }, box, { width: 400, height: 800 })).toEqual({
+      x: 410,
+      y: 70,
+      width: 80,
+      height: 30,
+    });
   });
 });
 
 describe("where a click lands", () => {
   it("goes through the frame as drawn, not the image box, when their shapes differ", () => {
-    // A 400×800 page drawn in a 1000×800 box: 400 wide, centred.
+    // A 400×800 page drawn in a 1000×800 box: 400 wide, centred (left=300..700).
     const box = { left: 0, top: 0, width: 1000, height: 800 };
+    expect(toPagePoint(299, 0, box, { width: 400, height: 800 })).toBeNull();
     expect(toPagePoint(300, 0, box, { width: 400, height: 800 })).toEqual({ x: 0, y: 0 });
     expect(toPagePoint(500, 400, box, { width: 400, height: 800 })).toEqual({ x: 200, y: 400 });
+    expect(toPagePoint(701, 400, box, { width: 400, height: 800 })).toBeNull();
   });
 
   it("counts presses close in time and place into a double and a triple click", () => {

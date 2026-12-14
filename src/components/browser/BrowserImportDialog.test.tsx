@@ -119,7 +119,7 @@ describe("BrowserImportDialog", () => {
     render(<BrowserImportDialog open onOpenChange={onOpenChange} />);
 
     const dialog = await screen.findByTestId("browser-import-dialog");
-    expect(dialog.className).toContain("rounded-[24px]");
+    expect(dialog.className).toContain("rounded-dialog");
     expect(dialog.querySelectorAll("select").length).toBe(0);
     expect(dialog.querySelectorAll('input[type="checkbox"]').length).toBe(0);
     expect(await screen.findByTestId("import-domain-github.com")).toBeTruthy();

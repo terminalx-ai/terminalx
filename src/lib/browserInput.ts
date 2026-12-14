@@ -4,8 +4,60 @@
  */
 
 export interface PageInputEvent {
-  method: "Input.dispatchMouseEvent" | "Input.dispatchKeyEvent" | "Input.insertText" | "Emulation.setDeviceMetricsOverride";
+  method:
+    | "Input.dispatchMouseEvent"
+    | "Input.dispatchKeyEvent"
+    | "Input.insertText"
+    | "Emulation.setDeviceMetricsOverride"
+    | "Emulation.clearDeviceMetricsOverride"
+    | "Emulation.setTouchEmulationEnabled"
+    | "Emulation.setFocusEmulationEnabled";
   params: Record<string, unknown>;
+}
+
+export type ViewportPresetId = "fit" | "desktop" | "tablet" | "mobile" | "custom";
+
+export interface ViewportPreset {
+  id: Exclude<ViewportPresetId, "fit" | "custom">;
+  label: string;
+  width: number;
+  height: number;
+  mobile: boolean;
+}
+
+export const VIEWPORT_PRESETS: readonly ViewportPreset[] = [
+  { id: "desktop", label: "Desktop", width: 1440, height: 900, mobile: false },
+  { id: "tablet", label: "Tablet", width: 768, height: 1024, mobile: true },
+  { id: "mobile", label: "Mobile", width: 390, height: 844, mobile: true },
+] as const;
+
+export const ZOOM_LEVELS = [0.5, 0.75, 1, 1.25, 1.5] as const;
+export type ZoomMode = "fit" | (typeof ZOOM_LEVELS)[number];
+
+/**
+ * Normalize a user-typed browser address:
+ * - Preserves explicit schemes (`http://`, `https://`, `artifact://`, `about:`, `file://`, `data:`)
+ * - Bare `:3000` -> `http://localhost:3000`
+ * - `localhost`, `*.localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]` -> `http://...`
+ * - Other hostnames -> `https://...`
+ */
+export function normalizeBrowserUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return trimmed;
+  if (/^(about|data|blob|javascript):/i.test(trimmed)) return trimmed;
+  if (/^:\d+(\/|$)/.test(trimmed)) return `http://localhost${trimmed}`;
+  const lower = trimmed.toLowerCase();
+  if (
+    /^localhost(?::\d+)?(?:\/|$|\?|#)/.test(lower) ||
+    /^[a-z0-9-]+\.localhost(?::\d+)?(?:\/|$|\?|#)/.test(lower) ||
+    /^127\.0\.0\.1(?::\d+)?(?:\/|$|\?|#)/.test(lower) ||
+    /^0\.0\.0\.0(?::\d+)?(?:\/|$|\?|#)/.test(lower) ||
+    /^\[::1\](?::\d+)?(?:\/|$|\?|#)/.test(lower)
+  ) {
+    return `http://${trimmed}`;
+  }
+  return `https://${trimmed}`;
 }
 
 type Modifiers = { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
@@ -15,24 +67,75 @@ export function modifiersOf(e: Modifiers): number {
   return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 }
 
+export interface RectBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Where a frame is drawn in an image box that fits it whole (`object-contain`,
  * centred across, at the top): a frame of another shape than the box, as
- * while a resize settles, leaves bands beside or under it.
+ * while a resize settles or in fixed-preset mode, leaves bands beside or under it.
  */
-export function drawnArea(box: { left: number; top: number; width: number; height: number }, page: { width: number; height: number }) {
+export function drawnArea(box: RectBox, page: { width: number; height: number }, align: "top" | "center" = "top"): RectBox {
+  if (box.width <= 0 || box.height <= 0 || page.width <= 0 || page.height <= 0) {
+    return { left: box.left, top: box.top, width: Math.max(0, box.width), height: Math.max(0, box.height) };
+  }
   const scale = Math.min(box.width / Math.max(page.width, 1), box.height / Math.max(page.height, 1));
   const width = page.width * scale;
   const height = page.height * scale;
-  return { left: box.left + (box.width - width) / 2, top: box.top, width, height };
+  return {
+    left: box.left + (box.width - width) / 2,
+    top: align === "center" ? box.top + (box.height - height) / 2 : box.top,
+    width,
+    height,
+  };
 }
 
-/** A point on the preview image in the page's own CSS pixels, through where the frame is drawn in it. */
-export function toPagePoint(clientX: number, clientY: number, box: { left: number; top: number; width: number; height: number }, page: { width: number; height: number }) {
-  const area = drawnArea(box, page);
-  const x = ((clientX - area.left) / Math.max(area.width, 1)) * page.width;
-  const y = ((clientY - area.top) / Math.max(area.height, 1)) * page.height;
+/**
+ * A point on the preview image in the page's own CSS pixels, through where the
+ * frame is drawn in it. Returns `null` when the pointer lies in a letterbox
+ * margin outside `drawnArea` unless `{ clamp: true }` is requested (e.g. while
+ * dragging past an edge).
+ */
+export function toPagePoint(
+  clientX: number,
+  clientY: number,
+  box: RectBox,
+  page: { width: number; height: number },
+  options?: { clamp?: boolean; align?: "top" | "center" },
+): { x: number; y: number } | null {
+  const area = drawnArea(box, page, options?.align ?? "top");
+  if (area.width <= 0 || area.height <= 0) return null;
+  if (
+    !options?.clamp &&
+    (clientX < area.left || clientX > area.left + area.width || clientY < area.top || clientY > area.top + area.height)
+  ) {
+    return null;
+  }
+  const x = ((clientX - area.left) / area.width) * page.width;
+  const y = ((clientY - area.top) / area.height) * page.height;
   return { x: Math.max(0, Math.min(page.width, x)), y: Math.max(0, Math.min(page.height, y)) };
+}
+
+/** Map a page-space CSS rect back into client viewport coordinates through `drawnArea`. */
+export function pageRectToViewportRect(
+  rect: { x: number; y: number; width: number; height: number },
+  box: RectBox,
+  page: { width: number; height: number },
+  align: "top" | "center" = "top",
+): { x: number; y: number; width: number; height: number } {
+  const area = drawnArea(box, page, align);
+  const scaleX = area.width / Math.max(page.width, 1);
+  const scaleY = area.height / Math.max(page.height, 1);
+  return {
+    x: area.left + rect.x * scaleX,
+    y: area.top + rect.y * scaleY,
+    width: rect.width * scaleX,
+    height: rect.height * scaleY,
+  };
 }
 
 /** Presses this close in time and place are one double (or triple) click. */
@@ -41,7 +144,7 @@ export const MULTI_CLICK_PX = 4;
 
 /**
  * Counts a press into a run of clicks. Pointer events carry no click count
- * (their \`detail\` is 0), so a double click is counted here from the last press.
+ * (their `detail` is 0), so a double click is counted here from the last press.
  */
 export function nextClickCount(last: { at: number; x: number; y: number; button: number; count: number } | null, press: { at: number; x: number; y: number; button: number }): number {
   if (!last || last.button !== press.button || press.at - last.at > MULTI_CLICK_MS) return 1;
@@ -92,6 +195,8 @@ export function editingCommand(e: Key, mac: boolean): string | null {
       return e.shiftKey ? null : "copy";
     case "x":
       return e.shiftKey ? null : "cut";
+    case "y":
+      return !mac && !e.shiftKey ? "redo" : null;
     case "z":
       return e.shiftKey ? "redo" : "undo";
     default:
@@ -147,14 +252,69 @@ export function insertText(text: string): PageInputEvent {
 /** The largest frame side the stream sends; the view's scale keeps under it. */
 export const MAX_FRAME_SIDE = 3840;
 
+export interface ViewportMetrics {
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+  mobile: boolean;
+  screenWidth: number;
+  screenHeight: number;
+}
+
+export function computeViewportMetrics(
+  width: number,
+  height: number,
+  pixelRatio: number,
+  options?: { mobile?: boolean },
+): ViewportMetrics {
+  const w = Math.max(200, Math.floor(width));
+  const h = Math.max(200, Math.floor(height));
+  const dpr = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
+  const scale = Math.max(1, Math.min(dpr, MAX_FRAME_SIDE / w, MAX_FRAME_SIDE / h));
+  const deviceScaleFactor = Math.round(scale * 100) / 100;
+  return {
+    width: w,
+    height: h,
+    deviceScaleFactor,
+    mobile: Boolean(options?.mobile),
+    screenWidth: w,
+    screenHeight: h,
+  };
+}
+
 /**
  * Lay the page out at the view's size, at the screen's pixel ratio, so it
  * fills the view crisp the way a page in the app would. The ratio is lowered
  * when the view in device pixels would pass the largest frame.
  */
-export function viewportEvent(width: number, height: number, pixelRatio: number): PageInputEvent {
-  const w = Math.max(200, Math.floor(width));
-  const h = Math.max(200, Math.floor(height));
-  const scale = Math.max(1, Math.min(pixelRatio, MAX_FRAME_SIDE / w, MAX_FRAME_SIDE / h));
-  return { method: "Emulation.setDeviceMetricsOverride", params: { width: w, height: h, deviceScaleFactor: Math.round(scale * 100) / 100, mobile: false } };
+export function viewportEvent(
+  width: number,
+  height: number,
+  pixelRatio: number,
+  options?: { mobile?: boolean },
+): PageInputEvent {
+  const metrics = computeViewportMetrics(width, height, pixelRatio, options);
+  return {
+    method: "Emulation.setDeviceMetricsOverride",
+    params: {
+      width: metrics.width,
+      height: metrics.height,
+      deviceScaleFactor: metrics.deviceScaleFactor,
+      mobile: metrics.mobile,
+      screenWidth: metrics.screenWidth,
+      screenHeight: metrics.screenHeight,
+    },
+  };
+}
+
+export function touchEmulationEvent(enabled: boolean): PageInputEvent {
+  return { method: "Emulation.setTouchEmulationEnabled", params: { enabled } };
+}
+
+export function focusEmulationEvent(enabled: boolean): PageInputEvent {
+  return { method: "Emulation.setFocusEmulationEnabled", params: { enabled } };
+}
+
+export function clearViewportOverrideEvent(): PageInputEvent {
+  return { method: "Emulation.clearDeviceMetricsOverride", params: {} };
 }

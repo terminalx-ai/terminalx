@@ -17,12 +17,17 @@ function isEditorElement(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest(".cm-editor");
 }
 
+function isBrowserSurfaceElement(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[data-testid="browser-surface"]');
+}
+
 /**
  * True where ⌘A / Ctrl+A should keep its normal select-all behaviour (PRO-138):
- * text inputs/textareas/contenteditable fields, terminals, and the code editor.
+ * text inputs/textareas/contenteditable fields, terminals, the code editor, and
+ * the embedded browser surface.
  */
 export function allowSelectAll(target: EventTarget | null): boolean {
-  return isEditableElement(target) || isTerminalElement(target) || isEditorElement(target);
+  return isEditableElement(target) || isTerminalElement(target) || isEditorElement(target) || isBrowserSurfaceElement(target);
 }
 
 /**

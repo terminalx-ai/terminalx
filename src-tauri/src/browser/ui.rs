@@ -60,16 +60,28 @@ pub async fn browser_activate_page(state: State<'_, crate::AppState>, page_id: S
     .map_err(err)?
 }
 
-/// `goto`, `back`, `forward` or `reload` from the pane's toolbar.
+/// `goto`, `back`, `forward`, `reload`, `hardReload` or `stop` from the pane's toolbar.
+/// Routes directly over the live screencast CDP connection when streaming to avoid
+/// spawning an `agent-browser` CLI subprocess per navigation.
 #[tauri::command]
 pub async fn browser_navigate(state: State<'_, crate::AppState>, page_id: String, action: String, url: Option<String>) -> CmdResult<Value> {
     let rt = runtime(&state);
+    if rt.screencasts.is_live(&page_id) {
+        if let Some(result) = navigate_live(&rt, &page_id, &action, url.as_deref()).await {
+            return result;
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
         let target = rt.target(page).map_err(err)?;
         match action.as_str() {
             "goto" => ops::goto(&rt, &target, &serde_json::json!({"url": url})).map_err(err),
             "back" | "forward" | "reload" => ops::history(&rt, &target, &action).map_err(err),
+            "hardReload" => super::cdp::call_on_page(&rt, &target, "Page.reload", serde_json::json!({ "ignoreCache": true }))
+                .or_else(|_| ops::history(&rt, &target, "reload"))
+                .map_err(err),
+            "stop" => super::cdp::call_on_page(&rt, &target, "Page.stopLoading", serde_json::json!({}))
+                .map_err(err),
             other => Err(format!("unknown navigation {other}")),
         }
     })
@@ -77,13 +89,94 @@ pub async fn browser_navigate(state: State<'_, crate::AppState>, page_id: String
     .map_err(err)?
 }
 
-/// Start or stop the live preview of a page.
+async fn navigate_live(rt: &Arc<BrowserRuntime>, page_id: &str, action: &str, url: Option<&str>) -> Option<CmdResult<Value>> {
+    match action {
+        "goto" => {
+            let raw = match url.map(str::trim).filter(|u| !u.is_empty()) {
+                Some(u) => u,
+                None => return Some(Err("Missing --url.".into())),
+            };
+            let normalized = match ops::validated_url(raw) {
+                Ok(u) => u,
+                Err(e) => return Some(Err(err(e))),
+            };
+            match rt.screencasts.call_live(page_id, "Page.navigate", serde_json::json!({ "url": normalized })).await {
+                Ok(reply) => {
+                    if let Some(error_text) = reply.get("errorText").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        return Some(Err(format!("Navigation failed: {error_text}")));
+                    }
+                    if rt.pages.update_location(page_id, Some(&normalized), None).unwrap_or(false) {
+                        rt.announce_pages();
+                    }
+                    Some(Ok(serde_json::json!({ "browserPageId": page_id, "url": normalized })))
+                }
+                Err(e) if e.code == "browser_preview_not_live" => None,
+                Err(e) => Some(Err(err(e))),
+            }
+        }
+        "back" | "forward" => {
+            let hist = match rt.screencasts.call_live(page_id, "Page.getNavigationHistory", serde_json::json!({})).await {
+                Ok(h) => h,
+                Err(e) if e.code == "browser_preview_not_live" => return None,
+                Err(e) => return Some(Err(err(e))),
+            };
+            let current = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+            let target_idx = if action == "back" { current - 1 } else { current + 1 };
+            let entry = hist
+                .get("entries")
+                .and_then(Value::as_array)
+                .and_then(|entries| (target_idx >= 0).then(|| entries.get(target_idx as usize)).flatten());
+            let Some(entry) = entry else {
+                return Some(Ok(serde_json::json!({ "browserPageId": page_id })));
+            };
+            let Some(entry_id) = entry.get("id").and_then(Value::as_i64) else {
+                return Some(Ok(serde_json::json!({ "browserPageId": page_id })));
+            };
+            match rt.screencasts.call_live(page_id, "Page.navigateToHistoryEntry", serde_json::json!({ "entryId": entry_id })).await {
+                Ok(_) => {
+                    let next_url = entry.get("url").and_then(Value::as_str);
+                    let next_title = entry.get("title").and_then(Value::as_str);
+                    if rt.pages.update_location(page_id, next_url, next_title).unwrap_or(false) {
+                        rt.announce_pages();
+                    }
+                    Some(Ok(serde_json::json!({ "browserPageId": page_id, "url": next_url, "title": next_title })))
+                }
+                Err(e) if e.code == "browser_preview_not_live" => None,
+                Err(e) => Some(Err(err(e))),
+            }
+        }
+        "reload" | "hardReload" => {
+            let ignore_cache = action == "hardReload";
+            match rt.screencasts.call_live(page_id, "Page.reload", serde_json::json!({ "ignoreCache": ignore_cache })).await {
+                Ok(_) => Some(Ok(serde_json::json!({ "browserPageId": page_id }))),
+                Err(e) if e.code == "browser_preview_not_live" => None,
+                Err(e) => Some(Err(err(e))),
+            }
+        }
+        "stop" => match rt.screencasts.call_live(page_id, "Page.stopLoading", serde_json::json!({})).await {
+            Ok(_) => Some(Ok(serde_json::json!({ "browserPageId": page_id }))),
+            Err(e) if e.code == "browser_preview_not_live" => None,
+            Err(e) => Some(Err(err(e))),
+        },
+        other => Some(Err(format!("unknown navigation {other}"))),
+    }
+}
+
+/// Start, reconfigure, or stop the live preview of a page.
 #[tauri::command]
-pub async fn browser_screencast(state: State<'_, crate::AppState>, page_id: String, live: bool) -> CmdResult<()> {
+pub async fn browser_screencast(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    live: bool,
+    viewport: Option<super::screencast::ScreencastViewport>,
+    format: Option<String>,
+    quality: Option<u8>,
+) -> CmdResult<()> {
     let rt = runtime(&state);
     tauri::async_runtime::spawn_blocking(move || {
         if live {
-            rt.screencasts.start(rt.clone(), &page_id).map_err(err)
+            let config = super::screencast::ScreencastConfig::new(viewport, format, quality);
+            rt.screencasts.start_with(rt.clone(), &page_id, config).map_err(err)
         } else {
             rt.screencasts.stop(&page_id);
             Ok(())
@@ -301,13 +394,18 @@ pub async fn browser_element_info(state: State<'_, crate::AppState>, page_id: St
         return Ok(None);
     }
     let rt = runtime(&state);
+    let expression = ELEMENT_SCRIPT
+        .replace("__X__", &format!("{x:.2}"))
+        .replace("__Y__", &format!("{y:.2}"))
+        .replace("__FULL__", if full.unwrap_or(true) { "true" } else { "false" });
+    if rt.screencasts.is_live(&page_id) {
+        if let Ok(returned) = rt.screencasts.eval_live(&page_id, &expression).await {
+            return Ok(parse_page_element(&returned));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let Some(page) = rt.pages.get(&page_id) else { return Ok(None) };
         let Ok(target) = rt.target(page) else { return Ok(None) };
-        let expression = ELEMENT_SCRIPT
-            .replace("__X__", &format!("{x:.2}"))
-            .replace("__Y__", &format!("{y:.2}"))
-            .replace("__FULL__", if full.unwrap_or(true) { "true" } else { "false" });
         let Ok(returned) = ops::eval(&rt, &target, &serde_json::json!({ "expression": expression })) else {
             return Ok(None);
         };
@@ -326,12 +424,24 @@ pub async fn browser_element_at(state: State<'_, crate::AppState>, page_id: Stri
         return Ok(None);
     }
     let rt = runtime(&state);
+    let expression = format!(
+        "(() => {{ const el = document.elementFromPoint({x:.2}, {y:.2}); if (!el || !el.tagName) return null; const tag = el.tagName.toLowerCase(); if (el.id) return tag + '#' + el.id; const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join('.') : ''; return cls ? tag + '.' + cls : tag; }})()"
+    );
+    if rt.screencasts.is_live(&page_id) {
+        if let Ok(val) = rt.screencasts.eval_live(&page_id, &expression).await {
+            let selector = val
+                .get("result")
+                .and_then(Value::as_str)
+                .or_else(|| val.get("value").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 200)
+                .map(str::to_string);
+            return Ok(selector);
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let Some(page) = rt.pages.get(&page_id) else { return Ok(None) };
         let Ok(target) = rt.target(page) else { return Ok(None) };
-        let expression = format!(
-            "(() => {{ const el = document.elementFromPoint({x:.2}, {y:.2}); if (!el || !el.tagName) return null; const tag = el.tagName.toLowerCase(); if (el.id) return tag + '#' + el.id; const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join('.') : ''; return cls ? tag + '.' + cls : tag; }})()"
-        );
         let Ok(val) = ops::eval(&rt, &target, &serde_json::json!({ "expression": expression })) else {
             return Ok(None);
         };

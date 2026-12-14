@@ -9,15 +9,32 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 
 const watchScreencast = vi.fn(() => () => {});
+const sendPageInput = vi.fn(async () => undefined);
+const navigateBrowserPage = vi.fn(async () => undefined);
+const setScreencast = vi.fn(async () => undefined);
+const browserStoreState = vi.hoisted(() => ({
+  loaded: true,
+  pages: [] as BrowserPage[],
+  screencast: {} as Record<string, { state: "starting" | "live" | "ended" | "error"; message?: string }>,
+  pageState: {} as Record<string, { loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string | null }>,
+}));
+
 vi.mock("@/lib/browser", () => ({
-  useBrowser: () => ({ loaded: true, pages: [], screencast: {} }),
+  useBrowser: () => browserStoreState,
   watchScreencast: (...args: unknown[]) => watchScreencast(...(args as [])),
   subscribeFrames: () => () => {},
-  sendPageInput: vi.fn(async () => undefined),
-  navigateBrowserPage: vi.fn(async () => undefined),
-  setScreencast: vi.fn(async () => undefined),
+  sendPageInput: (...args: unknown[]) => sendPageInput(...(args as [])),
+  navigateBrowserPage: (...args: unknown[]) => navigateBrowserPage(...(args as [])),
+  setScreencast: (...args: unknown[]) => setScreencast(...(args as [])),
   lastFrame: () => null,
   elementAtPagePoint: vi.fn(async () => "button.primary"),
+  elementInfoAtPagePoint: vi.fn(async () => ({
+    selector: "button.primary",
+    tag: "button",
+    text: "Submit",
+    html: "<button>Submit</button>",
+    rect: { x: 10, y: 20, width: 100, height: 32 },
+  })),
 }));
 
 const sessionStoreState = vi.hoisted(() => ({
@@ -54,6 +71,11 @@ const makePage = (url: string): BrowserPage => ({
 
 beforeEach(() => {
   watchScreencast.mockClear();
+  sendPageInput.mockClear();
+  navigateBrowserPage.mockClear();
+  setScreencast.mockClear();
+  browserStoreState.screencast = {};
+  browserStoreState.pageState = {};
   clearDrafts(() => true);
 });
 
@@ -136,7 +158,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     }
   });
 
-  it("keeps a usable minimum width on browser-address-bar and collapses secondary toolbar actions into overflow on narrow panels", () => {
+  it("keeps a usable minimum width on browser-address-bar and progressively collapses secondary actions into overflow on narrow panels", () => {
     render(
       <BrowserView
         session={{ id: "sess-browser" }}
@@ -151,22 +173,143 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     const form = addressBar.closest("form")!;
     expect(form.className).toContain("@container/browser-toolbar");
 
-    // Secondary buttons hide below 420px so the address bar never collapses at 300px Right Panel width.
-    expect(screen.getByRole("button", { name: "Forward" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[420px]/browser-toolbar:hidden");
+    // Secondary buttons progressively hide at 460px / 580px so the address bar never collapses at 399px Right Panel width.
+    expect(screen.getByRole("button", { name: "Forward" }).className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-viewport-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-screenshot-button").className).toContain("@max-[580px]/browser-toolbar:hidden");
+    expect(screen.getByTestId("browser-copy-url-button").className).toContain("@max-[580px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[580px]/browser-toolbar:hidden");
+    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[580px]/browser-toolbar:hidden");
 
-    // Overflow trigger reveals below 420px and exposes collapsed actions.
+    // Overflow trigger reveals below 580px and exposes collapsed actions.
     const overflow = screen.getByTestId("browser-toolbar-overflow");
-    expect(overflow.className).toContain("@max-[420px]/browser-toolbar:inline-flex");
+    expect(overflow.className).toContain("@[580px]/browser-toolbar:hidden");
     fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false, pointerType: "mouse" });
     const menu = screen.getByTestId("browser-toolbar-overflow-menu");
     expect(menu.textContent).toContain("Forward");
+    expect(menu.textContent).toContain("Hard reload");
+    expect(menu.textContent).toContain("Viewport & zoom");
     expect(menu.textContent).toContain("Inspect elements");
     expect(menu.textContent).toContain("Notes");
+    expect(menu.textContent).toContain("Send screenshot to chat");
+    expect(menu.textContent).toContain("Copy URL");
     expect(menu.textContent).toContain("Pause preview");
     expect(menu.textContent).toContain("Open in browser");
+  });
+
+  it("normalizes localhost URLs on submit and reverts draft on Escape", () => {
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    const input = screen.getByLabelText("Address") as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "localhost:5173" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("https://example.test/app");
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "localhost:5173" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(navigateBrowserPage).toHaveBeenCalledWith("page-1", "goto", "http://localhost:5173");
+  });
+
+  it("reflects browser_page_state loading bar, Stop button, and disabled-aware Back/Forward", () => {
+    browserStoreState.pageState = {
+      "page-1": { loading: true, canGoBack: false, canGoForward: false, error: null },
+    };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    expect(screen.getByTestId("browser-loading-bar")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId("browser-stop-button"));
+    expect(navigateBrowserPage).toHaveBeenCalledWith("page-1", "stop");
+  });
+
+  it("renders Retry on ended screencast and inline Resume on paused overlay (zero dead-end states)", () => {
+    browserStoreState.screencast = { "page-1": { state: "ended" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    const retry = screen.getByTestId("browser-retry-button");
+    fireEvent.click(retry);
+    expect(setScreencast).toHaveBeenCalledWith("page-1", true, expect.objectContaining({ format: "png" }));
+
+    // Pausing reveals an inline Resume button directly inside the overlay.
+    fireEvent.click(screen.getByRole("button", { name: "Pause preview" }));
+    const resume = screen.getByTestId("browser-resume-button");
+    fireEvent.click(resume);
+    expect(screen.queryByTestId("browser-resume-button")).toBeNull();
+  });
+
+  it("applies viewport presets, rotation, zoom, and stream format switches via the Viewport popover", async () => {
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-viewport-mobile"));
+
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith(
+        "page-1",
+        expect.arrayContaining([
+          expect.objectContaining({
+            method: "Emulation.setDeviceMetricsOverride",
+            params: expect.objectContaining({ width: 390, height: 844, mobile: true }),
+          }),
+          expect.objectContaining({
+            method: "Emulation.setTouchEmulationEnabled",
+            params: { enabled: true },
+          }),
+        ]),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-rotate"));
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith(
+        "page-1",
+        expect.arrayContaining([
+          expect.objectContaining({
+            method: "Emulation.setDeviceMetricsOverride",
+            params: expect.objectContaining({ width: 844, height: 390, mobile: true }),
+          }),
+        ]),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-format-jpeg"));
+    await waitFor(() =>
+      expect(setScreencast).toHaveBeenCalledWith(
+        "page-1",
+        true,
+        expect.objectContaining({ format: "jpeg", quality: 94 }),
+      ),
+    );
   });
 });
