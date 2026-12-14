@@ -7499,6 +7499,44 @@ mod tests {
         assert!(by_person.archived && !by_person.archive.auto_archived);
     }
 
+    /// Off unix a process is not placed among the panes: one that sends a
+    /// command without its tab's token may be an agent, so it never archives
+    /// as a person.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_cannot_be_placed_never_archives_as_a_person() {
+        let _home = crate::store::temp_home();
+        let (_own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let archived = service.execute("sessions.archive", json!({"sessions": [other.id]}), "r1");
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        archived.unwrap();
+        let entry = index::get(&other.id).unwrap();
+        assert!(entry.archived && entry.archive.auto_archived, "recorded as an agent's: {:?}", entry.archive);
+    }
+
+    #[test]
+    fn an_agent_never_deletes_the_worktree_its_own_session_works_in() {
+        let _home = crate::store::temp_home();
+        let repo = git_repo();
+        let project = projects::add(repo.path().to_str().unwrap()).unwrap();
+        let own = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "title": "own", "useWorktree": true, "tab": {"harness": "claude"},
+        })).unwrap()).unwrap();
+        let (cwd, name) = (own.cwd.clone(), own.worktree_name.clone().unwrap());
+        let (service, _sink) = headless_service();
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            let refused = service.execute("worktrees.delete", json!({
+                "project": project.path, "worktree": name, "confirmed": true, "force": true, "sessions": [own.id],
+            }), "r1").unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{refused:?}");
+            assert!(refused.message.contains("its own session"), "{refused:?}");
+        });
+        assert!(Path::new(&cwd).is_dir(), "the worktree stays");
+        assert!(index::get(&own.id).is_ok(), "the session stays");
+    }
+
     #[test]
     fn sessions_prompting_each_other_back_and_forth_are_stopped() {
         let start = Instant::now();

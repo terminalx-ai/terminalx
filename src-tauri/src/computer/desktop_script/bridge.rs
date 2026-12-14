@@ -501,4 +501,15 @@ time.sleep(60)
         assert!(script_candidates(Platform::Windows, Some(root.path()))
             .contains(&root.path().join("computer-use-windows/runtime.ps1")));
     }
+
+    /// Windows PowerShell is run from System32 by its full path, never
+    /// whichever `powershell.exe` comes first on `PATH`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_provider_runs_powershell_by_its_full_system_path() {
+        let command = Platform::Windows.command();
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute(), "{program:?}");
+        assert_eq!(Some(program.to_path_buf()), crate::binpath::system_tool("powershell"));
+    }
 }

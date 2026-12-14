@@ -6310,6 +6310,46 @@ mod tests {
     }
 
     #[test]
+    fn killing_a_branch_worker_keeps_its_files_whatever_the_repository_config_hides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        fs::write(repo.join(".gitignore"), ".env.local\n").unwrap();
+        git_in(&repo, &["add", ".gitignore"]);
+        git_in(&repo, &["commit", "-q", "-m", "ignore"]);
+        // Settings that make a plain `git status` list neither untracked nor ignored files.
+        git_in(&repo, &["config", "status.showUntrackedFiles", "no"]);
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Hidden", "Goal", repo.to_string_lossy()).unwrap();
+        let add = |name: &str| {
+            let added = mgr
+                .add_worker_in_workspace(
+                    &swarm.swarm_id,
+                    name,
+                    "Worker",
+                    "m",
+                    SwarmWorkspaceMode::Branch,
+                    "Work",
+                    None,
+                    None,
+                    None,
+                    &WorkerWorkspaceRequest { cwd: None, base_ref: Some("HEAD".into()) },
+                )
+                .unwrap();
+            PathBuf::from(added.worktree_path.unwrap())
+        };
+        let draft_wt = add("draft");
+        fs::create_dir_all(draft_wt.join("notes")).unwrap();
+        fs::write(draft_wt.join("notes").join("draft.txt"), "draft\n").unwrap();
+        let env_wt = add("env");
+        fs::write(env_wt.join(".env.local"), "SECRET=1\n").unwrap();
+
+        mgr.kill_worker(&swarm.swarm_id, "draft").unwrap();
+        mgr.kill_worker(&swarm.swarm_id, "env").unwrap();
+        assert!(draft_wt.join("notes").join("draft.txt").exists(), "an untracked file stays");
+        assert!(env_wt.join(".env.local").exists(), "an ignored file stays");
+    }
+
+    #[test]
     fn waking_a_done_parked_worker_respects_the_member_cap() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();

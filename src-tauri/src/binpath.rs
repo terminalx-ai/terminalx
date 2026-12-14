@@ -706,6 +706,33 @@ mod tests {
         assert!(cmd.parent().is_some_and(|dir| dir.to_string_lossy().to_ascii_lowercase().ends_with("system32")), "{cmd:?}");
     }
 
+    /// System32 is where the system says it is: a `SystemRoot` set by
+    /// whatever started the app does not move it. The check runs in a child
+    /// test process, so no other test sees the changed variable.
+    #[cfg(windows)]
+    #[test]
+    fn system_tools_ignore_a_system_root_set_in_the_environment() {
+        const PLANTED: &str = "TERMINALX_TEST_PLANTED_SYSTEM_ROOT";
+        if let Some(planted) = std::env::var_os(PLANTED).map(PathBuf::from) {
+            let cmd = system_tool("cmd").expect("cmd.exe is in System32");
+            assert!(!cmd.starts_with(&planted), "{cmd:?} came from the planted SystemRoot");
+            std::fs::write(planted.join("checked"), b"").unwrap();
+            return;
+        }
+        let planted = tempfile::tempdir().unwrap();
+        let system32 = planted.path().join("System32");
+        std::fs::create_dir_all(&system32).unwrap();
+        std::fs::write(system32.join("cmd.exe"), b"").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "binpath::tests::system_tools_ignore_a_system_root_set_in_the_environment", "--test-threads=1"])
+            .env(PLANTED, planted.path())
+            .env("SystemRoot", planted.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status:?}");
+        assert!(planted.path().join("checked").is_file(), "the child ran the check");
+    }
+
     #[cfg(windows)]
     #[test]
     fn find_on_windows_runs_only_an_exe_from_the_folders_it_is_given() {
