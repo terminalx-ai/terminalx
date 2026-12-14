@@ -76,18 +76,22 @@ function SwarmComposerHarness({
   allowSwarm = false,
   onSwarmCreated = allowSwarm ? undefined : vi.fn(),
   initialDraft = "",
+  busy = false,
+  tabOverride,
 }: {
   onSend?: () => void;
   allowSwarm?: boolean;
   onSwarmCreated?: (snapshot: SwarmSnapshot) => void;
   initialDraft?: string;
+  busy?: boolean;
+  tabOverride?: Partial<TabEntry>;
 }) {
   const [draft, setDraft] = useState(initialDraft);
   return (
     <Composer
-      tab={tab}
+      tab={{ ...tab, ...tabOverride }}
       cwd="/repo"
-      busy={false}
+      busy={busy}
       draft={draft}
       onDraftChange={setDraft}
       onSend={onSend}
@@ -251,5 +255,62 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     } finally {
       stopPanelListener();
     }
+  });
+
+  it("targets another worktree when --dir is passed to /swarm (S4)", async () => {
+    const snapshot = makeSnapshot("swarm-dir-99", "Fix worktree");
+    snapshot.rootDir = "/worktrees/feature-b";
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") return snapshot;
+      return [];
+    });
+
+    const onSend = vi.fn();
+    render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, {
+      target: { value: "/swarm --dir /worktrees/feature-b Fix worktree", selectionStart: 47 },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(mockInvoke).toHaveBeenCalledWith(
+      "swarm_create",
+      expect.objectContaining({
+        rootDir: "/worktrees/feature-b",
+        goal: "Fix worktree",
+      }),
+    );
+    const [dispatchedPrompt] = onSend.mock.calls[0] as [string];
+    expect(dispatchedPrompt).toContain("Repository root: `/worktrees/feature-b`");
+  });
+
+  it("warns and does not launch /swarm immediately while the tab is busy (S9)", async () => {
+    const snapshot = makeSnapshot("swarm-busy-1", "Run parallel checks");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") return snapshot;
+      return [];
+    });
+
+    const onSend = vi.fn();
+    render(
+      <SwarmComposerHarness
+        onSend={onSend}
+        allowSwarm
+        busy
+        tabOverride={{ status: "in_progress" }}
+      />,
+    );
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, {
+      target: { value: "/swarm Run parallel checks", selectionStart: 26 },
+    });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    // Must not start swarm or interrupt the active turn without confirmation.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mockInvoke).not.toHaveBeenCalledWith("swarm_create", expect.anything());
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box.value).toBe("/swarm Run parallel checks");
   });
 });

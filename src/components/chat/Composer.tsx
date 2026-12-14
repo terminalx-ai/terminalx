@@ -16,6 +16,7 @@ import {
   MAX_SWARM_WORKERS,
   notifySwarmLaunched,
   parseSwarmCommand,
+  runningAgentsBeforeSwarmLaunch,
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
@@ -1132,52 +1133,76 @@ export function Composer({
         return;
       }
       setSwarmError(null);
-      try {
-        const store = getSessionStore();
-        const sessionId =
-          store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id))?.id ??
-          store.selectedSessionId ??
-          undefined;
-        const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
-        const rootDir = cwd || ".";
-        const snapshot = await createSwarm({
-          title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
-          goal: parsedSwarm.goal,
-          rootDir,
-          ...(coordinatorModel ? { coordinatorModel } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          tabId: tab.id,
-        });
-        notifySwarmLaunched(snapshot);
-        onSwarmCreated?.(snapshot);
-
-        const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
-          swarmId: snapshot.swarmId,
-          tabModel: coordinatorModel ?? null,
-          title: snapshot.title,
-          rootDir,
-        });
-        const images = attach.setAside();
-        onDraftChange("");
-        if (pasteChips.length > 0) {
-          setPasteChips([]);
-          setExpandedPasteId(null);
-        }
-        ref.current?.focus({ preventScroll: true });
+      const store = getSessionStore();
+      const session = store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
+      const sessionId = session?.id ?? store.selectedSessionId ?? undefined;
+      const launchSwarm = async () => {
         try {
-          if (images.files.length) {
-            await onSend(coordinatorPrompt, images.images, false, images.files);
-          } else {
-            await onSend(coordinatorPrompt, images.images);
+          const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+          const rootDir = parsedSwarm.rootDir || cwd || ".";
+          const snapshot = await createSwarm({
+            title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+            goal: parsedSwarm.goal,
+            rootDir,
+            ...(coordinatorModel ? { coordinatorModel } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            tabId: tab.id,
+          });
+          notifySwarmLaunched(snapshot);
+          onSwarmCreated?.(snapshot);
+
+          const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
+            swarmId: snapshot.swarmId,
+            tabModel: coordinatorModel ?? null,
+            title: snapshot.title,
+            rootDir,
+          });
+          const images = attach.setAside();
+          onDraftChange("");
+          if (pasteChips.length > 0) {
+            setPasteChips([]);
+            setExpandedPasteId(null);
           }
-          images.settle(true);
-        } catch (sendError) {
-          images.settle(false);
-          throw sendError;
+          ref.current?.focus({ preventScroll: true });
+          try {
+            if (images.files.length) {
+              await onSend(coordinatorPrompt, images.images, false, images.files);
+            } else {
+              await onSend(coordinatorPrompt, images.images);
+            }
+            images.settle(true);
+          } catch (sendError) {
+            images.settle(false);
+            throw sendError;
+          }
+        } catch (error) {
+          showError("Couldn't start swarm", error);
         }
-      } catch (error) {
-        showError("Couldn't start swarm", error);
+      };
+
+      const running = runningAgentsBeforeSwarmLaunch(
+        session?.tabs ?? [tab],
+        tab.id,
+        busy || tab.status === "in_progress",
+      );
+      if (running.currentTabRunning || running.otherRunningTabs.length > 0) {
+        const otherCount = running.otherRunningTabs.length;
+        const detail =
+          running.currentTabRunning && otherCount > 0
+            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer.`
+            : running.currentTabRunning
+              ? "This tab is still running an active turn. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer."
+              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. Your /swarm command is still in the composer.`;
+        showError(detail, undefined, {
+          title: "Agents are still running",
+          copy: false,
+          key: `swarm-running-agents:${tab.id}`,
+          actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(); } }],
+        });
+        return;
       }
+
+      await launchSwarm();
       return;
     }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
