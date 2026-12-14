@@ -1,5 +1,10 @@
 # TerminalX changelog
 
+## 0.2.67
+
+- Codex automations startup reliability: use structured stdio for new Codex automations while preserving the per-tool approval gate and legacy terminal preference, keep unapproved worktrees untrusted for the lifetime of the launch, and report unexpected Codex exits to outstanding turns (#1944).
+- Sidebar accessibility & CI hygiene: raised the sidebar `Select sessions` trigger to 12px (`text-xs`), aligned `TurnBlock` memoization and WebKit layout checks (`chat-transcript`, `bot-pages`, `composer-controls`, `sidebar-extras`, `cloud-session`) with the collapsed activity-group, working-indicator, unified-picker, unread-batching, and non-busy waiting states, and stripped broken third-party `packages.microsoft.com` apt sources in CI runners.
+
 ## 0.2.66
 
 - Active sessions & seamless updates: keep active agent sessions running across TerminalX updates, keep users signed in across server restarts and client updates, preserve Codex replies and queued follow-ups, and let mobile follow-ups steer live PTY Codex/Claude turns (#1924, #1935, #1939, #1940).
