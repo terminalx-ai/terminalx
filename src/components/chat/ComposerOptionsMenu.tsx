@@ -32,6 +32,8 @@ export function ComposerOptionsMenu({
   onAttachFiles,
   onOpenAiEditor,
   aiEditorDisabled = false,
+  aiEditorShortcut,
+  aiEditorReason = null,
   onToggleDictate,
   dictating = false,
   onStashDraft,
@@ -67,7 +69,7 @@ export function ComposerOptionsMenu({
   /** Opens the search over this chat's sent messages. */
   onSearchHistory?: () => void;
   historySearchShortcut?: string;
-  /** Settings → Autocorrect, toggled here as well. */
+  /** Settings → Spell check while typing, toggled here as well. */
   autocorrect?: boolean;
   onToggleAutocorrect?: () => void;
   onSlashCommand?: () => void;
@@ -76,6 +78,8 @@ export function ComposerOptionsMenu({
   onAttachFiles?: () => void;
   onOpenAiEditor?: () => void;
   aiEditorDisabled?: boolean;
+  aiEditorShortcut?: string;
+  aiEditorReason?: string | null;
   onToggleDictate?: () => void;
   dictating?: boolean;
   onStashDraft?: () => void;
@@ -106,18 +110,17 @@ export function ComposerOptionsMenu({
     onAttachFiles ||
       onSlashCommand ||
       onMentionFile ||
-      onOpenAiEditor ||
       onToggleDictate ||
       onToggleVoiceMode ||
       microphoneControl,
   );
+  const hasWritingEntries = Boolean(onOpenAiEditor || onToggleAutocorrect);
   const hasComposerEntries = Boolean(
     onLinkIssue ||
       (canPlanMode && onTogglePlanMode) ||
       (hasSnippets && onOpenSnippets) ||
       (!hasSnippets && onCreateSnippet) ||
       onSearchHistory ||
-      onToggleAutocorrect ||
       onStashDraft ||
       (stashedCount > 0 && onRestoreStash) ||
       onToggleSideQuestion,
@@ -125,7 +128,7 @@ export function ComposerOptionsMenu({
   const hasSessionControls = Boolean(
     permissionControl || mcpStatus || contextControl || turnTrackControl || extraControl,
   );
-  if (!hasPrimaryActions && !hasComposerEntries && !hasSessionControls) return null;
+  if (!hasPrimaryActions && !hasWritingEntries && !hasComposerEntries && !hasSessionControls) return null;
 
   const rowClass =
     "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
@@ -208,18 +211,6 @@ export function ComposerOptionsMenu({
                   <span className="ml-auto pl-3 font-mono text-2xs text-faint">@</span>
                 </button>
               )}
-              {onOpenAiEditor && (
-                <button
-                  type="button"
-                  disabled={disabled || aiEditorDisabled}
-                  onClick={runAndClose(onOpenAiEditor)}
-                  data-testid="composer-overflow-ai-editor"
-                  className={rowClass}
-                >
-                  <Sparkles aria-hidden className="text-muted-foreground" />
-                  <span className="flex-1">AI Editor</span>
-                </button>
-              )}
               {onToggleDictate && (
                 <button
                   type="button"
@@ -260,9 +251,46 @@ export function ComposerOptionsMenu({
             </div>
           )}
 
-          {hasComposerEntries && (
+          {hasWritingEntries && (
             <>
               {hasPrimaryActions && <div className="my-1.5 border-t border-hairline" />}
+              <div className="flex flex-col gap-0.5" role="group" aria-label="Writing">
+                <div className="px-2 pb-0.5 pt-0.5 text-2xs font-medium text-muted-foreground">Writing</div>
+                {onOpenAiEditor && (
+                  <button
+                    type="button"
+                    disabled={disabled || aiEditorDisabled}
+                    title={aiEditorDisabled && aiEditorReason ? aiEditorReason : undefined}
+                    onClick={runAndClose(onOpenAiEditor)}
+                    data-testid="composer-overflow-ai-editor"
+                    className={rowClass}
+                  >
+                    <Sparkles aria-hidden className="text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">AI Editor</span>
+                    {aiEditorShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{aiEditorShortcut}</span>}
+                  </button>
+                )}
+                {onToggleAutocorrect && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={autocorrect}
+                    onClick={onToggleAutocorrect}
+                    data-testid="composer-option-autocorrect"
+                    className={rowClass}
+                  >
+                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
+                    <span className="min-w-0 flex-1 truncate">Spell check while typing</span>
+                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {hasComposerEntries && (
+            <>
+              {(hasPrimaryActions || hasWritingEntries) && <div className="my-1.5 border-t border-hairline" />}
               <div className="flex flex-col gap-0.5">
                 {canPlanMode && onTogglePlanMode && (
                   <button
@@ -324,20 +352,6 @@ export function ComposerOptionsMenu({
                     <History aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">Search history</span>
                     {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{historySearchShortcut}</span>}
-                  </button>
-                )}
-                {onToggleAutocorrect && (
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={autocorrect}
-                    onClick={onToggleAutocorrect}
-                    data-testid="composer-option-autocorrect"
-                    className={rowClass}
-                  >
-                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
-                    <span className="flex-1">Autocorrect</span>
-                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
                   </button>
                 )}
                 {onStashDraft && (

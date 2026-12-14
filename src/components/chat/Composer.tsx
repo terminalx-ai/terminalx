@@ -62,7 +62,7 @@ import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/c
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
-import { ComposerAiEditor } from "./ComposerAiEditor";
+import { ComposerAiEditor, type AiEditorRangeEdit, type AiEditorSelection } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
 import { ComposerPermissionMenu } from "./ComposerPermissionMenu";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
@@ -949,8 +949,76 @@ export function Composer({
     onCaret: setCaret,
   });
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
+  const [aiEditorSelection, setAiEditorSelection] = useState<AiEditorSelection | null>(null);
+  const lastSelectionRef = useRef<AiEditorSelection | null>(null);
   // What Apply replaced, for its one step of Undo while the draft is still what it wrote.
-  const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string } | null>(null);
+  const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string; nativeUndo?: boolean } | null>(null);
+  // After dictation finishes, offer Fix with AI Editor without ever auto-applying.
+  const [dictationFixOffer, setDictationFixOffer] = useState(false);
+  const prevDictatingRef = useRef(false);
+  useEffect(() => {
+    const wasDictating = prevDictatingRef.current;
+    prevDictatingRef.current = dictation.dictating;
+    if (wasDictating && !dictation.dictating && draft.trim() && showAiEditor && aiEditor) {
+      setDictationFixOffer(true);
+    }
+    if (dictation.dictating) setDictationFixOffer(false);
+  }, [dictation.dictating, draft, showAiEditor, aiEditor]);
+
+  const captureAiEditorSelection = useCallback((): AiEditorSelection | null => {
+    const el = ref.current;
+    if (el) {
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? start;
+      if (end > start && end <= draft.length) {
+        const text = draft.slice(start, end);
+        if (text.trim()) return { start, end, text };
+      }
+    }
+    const cached = lastSelectionRef.current;
+    if (cached && cached.end <= draft.length && draft.slice(cached.start, cached.end) === cached.text && cached.text.trim()) {
+      return cached;
+    }
+    return null;
+  }, [draft]);
+
+  const setAiEditorOpenWithSelection = useCallback((next: boolean) => {
+    if (next) {
+      setAiEditorSelection(captureAiEditorSelection());
+      setDictationFixOffer(false);
+    } else {
+      setAiEditorSelection(null);
+    }
+    setAiEditorOpen(next);
+  }, [captureAiEditorSelection]);
+
+  /**
+   * Apply an AI Editor change through the editor's own undo history so Ctrl+Z
+   * restores the original draft natively (execCommand("insertText") for textarea,
+   * CodeMirror transaction for rich composer).
+   */
+  const applyAiEditToComposer = useCallback((fullText: string, range?: AiEditorRangeEdit): boolean => {
+    const el = ref.current as (HTMLTextAreaElement & { replaceRange?: (start: number, end: number, insert: string) => boolean }) | null;
+    const start = range ? range.start : 0;
+    const end = range ? range.end : draft.length;
+    const replacement = range ? range.replacement : fullText;
+    let nativeUndo = false;
+    if (el) {
+      el.focus({ preventScroll: true });
+      if (typeof el.replaceRange === "function") {
+        nativeUndo = el.replaceRange(start, end, replacement);
+      } else if (el instanceof HTMLTextAreaElement && typeof document.execCommand === "function") {
+        el.setSelectionRange(start, end);
+        try {
+          nativeUndo = document.execCommand("insertText", false, replacement) && el.value === fullText;
+        } catch {
+          nativeUndo = false;
+        }
+      }
+    }
+    if (!nativeUndo) onDraftChange(fullText);
+    return nativeUndo;
+  }, [draft.length, onDraftChange]);
   // PRO-611: per-session paste-as-chip snippets, stashed drafts, turn track, and side questions.
   const [pasteChips, setPasteChips] = useState<PastedSnippetChip[]>(() => loadSessionDraftSnapshot(tab.id)?.pasteChips ?? []);
   const [expandedPasteId, setExpandedPasteId] = useState<string | null>(null);
@@ -987,7 +1055,9 @@ export function Composer({
 
   useEffect(() => {
     setAiEditorOpen(false);
+    setAiEditorSelection(null);
     setAiApplied(null);
+    setDictationFixOffer(false);
     setHistoryOpen(false);
     setSnippetsOpen(false);
     setFilling(null);
@@ -1380,9 +1450,23 @@ export function Composer({
       onSetFastMode(!(tab.fastMode === true));
       return;
     }
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === "z" &&
+      aiApplied &&
+      aiApplied.after === draft &&
+      !aiApplied.nativeUndo
+    ) {
+      e.preventDefault();
+      onDraftChange(aiApplied.before);
+      setAiApplied(null);
+      return;
+    }
     if (showAiEditor && aiEditor && draft.trim() && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.aiEditor")) {
       e.preventDefault();
-      setAiEditorOpen(true);
+      setAiEditorOpenWithSelection(true);
       return;
     }
     if (onAskSideQuestion && !disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.sideQuestion")) {
@@ -1916,7 +2000,11 @@ export function Composer({
               if (swarmError && !swarmCommandProblem(e.target.value, !!sendable.length)) setSwarmError(null);
             }}
             onSelect={(e) => {
-              setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0);
+              const target = e.target as HTMLTextAreaElement;
+              const start = target.selectionStart ?? 0;
+              const end = target.selectionEnd ?? start;
+              setCaret(start);
+              lastSelectionRef.current = end > start ? { start, end, text: target.value.slice(start, end) } : null;
               commandChip.onSelect(e);
             }}
             onScroll={commandChip.onScroll}
@@ -1955,8 +2043,10 @@ export function Composer({
             onMentionFile={fileSource || mentioning ? startMention : undefined}
             mentionLabel={mentioning ? "Mention a person or file" : "Mention a file"}
             onAttachFiles={() => void attach.chooseFiles()}
-            onOpenAiEditor={showAiEditor && aiEditor ? () => setAiEditorOpen(true) : undefined}
+            onOpenAiEditor={showAiEditor ? () => setAiEditorOpenWithSelection(true) : undefined}
             aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+            aiEditorShortcut={joinKeycaps(keysOf("composer.aiEditor")) || undefined}
+            aiEditorReason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
             onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
             dictating={dictation.dictating}
             onStashDraft={draft.trim() || pasteChips.length > 0 ? stashCurrentDraft : undefined}
@@ -2110,23 +2200,26 @@ export function Composer({
             {showAiEditor && (
               <ComposerAiEditor
                 draft={draft}
+                selection={aiEditorSelection}
                 backend={aiEditor}
                 open={aiEditorOpen}
-                onOpenChange={setAiEditorOpen}
+                onOpenChange={setAiEditorOpenWithSelection}
                 // Its own button where it fits; a narrow composer keeps it in the + menu only.
                 hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
-                onApply={(text) => {
-                  setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
-                  onDraftChange(text);
-                  setAiEditorOpen(false);
+                onApply={(text, range) => {
+                  const before = draft;
+                  setAiEditorOpenWithSelection(false);
+                  const nativeUndo = applyAiEditToComposer(text, range);
+                  setAiApplied({ before, after: text, label: "AI Editor changed your draft.", nativeUndo });
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
                 onApplyAndSend={(text) => {
-                  setAiEditorOpen(false);
+                  setAiEditorOpenWithSelection(false);
                   setAiApplied(null);
+                  setDictationFixOffer(false);
                   void send(false, text);
                 }}
               />
@@ -2223,6 +2316,26 @@ export function Composer({
             placeInDraft(text, text.length);
           }}
         />
+      )}
+      {dictationFixOffer && draft.trim() && showAiEditor && aiEditor && !aiEditorOpen && (!aiApplied || aiApplied.after !== draft) && (
+        <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="dictation-fix-offer">
+          <span>Dictated text added.</span>
+          <button
+            type="button"
+            className="rounded px-0.5 underline underline-offset-2 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            onClick={() => setAiEditorOpenWithSelection(true)}
+          >
+            Fix with AI Editor
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss dictation fix offer"
+            className="ml-1 rounded px-1 text-faint hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            onClick={() => setDictationFixOffer(false)}
+          >
+            ×
+          </button>
+        </div>
       )}
       {aiApplied && aiApplied.after === draft && (
         <div role="status" className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-muted-foreground" data-testid="ai-editor-applied">

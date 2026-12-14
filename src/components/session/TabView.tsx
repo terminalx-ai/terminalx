@@ -2002,7 +2002,7 @@ export function TabView({
             onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd)) : null,
-            aiEditorUnavailable: "The AI Editor works in local tabs for now",
+            aiEditorUnavailable: local ? "Sign in to Claude Code to use the AI Editor" : "The AI Editor works in local tabs for now",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,

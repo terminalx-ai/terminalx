@@ -102,6 +102,8 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     one_of("preferences.colourVision", &["default", "red-green", "blue-yellow"]),
     one_of("preferences.contrast", &["default", "low", "strong"]),
     one_of("preferences.openPrIn", &["github", "linear", "graphite"]),
+    one_of("preferences.aiEditorModel", &["claude:haiku", "claude:sonnet"]),
+    one_of("preferences.englishVariant", &["system", "en-US", "en-GB"]),
     one_of("orchestrator.workerMode", &super::WORKER_MODES),
     one_of("orchestrator.projects.*.workerMode", &super::WORKER_MODES),
     intervals("agents.idleStopMinutes", &super::IDLE_STOP_MINUTES),

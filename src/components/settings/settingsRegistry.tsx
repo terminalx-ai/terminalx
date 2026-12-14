@@ -1036,9 +1036,9 @@ export const SETTINGS_ROWS = [
     linkable: { enable: async () => setPrefs({ promptMap: true }) },
   }),
   defineSetting({
-    id: "general.autocorrect", section: "general", title: "Autocorrect",
-    description: "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",
-    searchTerms: ["general", "autocorrect"], scope: "user",
+    id: "general.autocorrect", section: "general", title: "Spell check while typing",
+    description: "Underlines misspelled words so you can right-click to fix them. On macOS this also turns on smart quotes, smart dashes and text replacements, which can change code such as --dry-run. Off by default.",
+    searchTerms: ["general", "writing", "autocorrect", "spell", "spellcheck", "spelling"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.autocorrect" },
   }),
   defineSetting({
@@ -1049,9 +1049,21 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "general.aiEditor", section: "general", title: "AI Editor",
-    description: "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
-    searchTerms: ["general", "ai", "editor", "grammar", "spelling", "fix", "rewrite", "style", "translate", "prompt"], scope: "user",
+    description: "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
+    searchTerms: ["general", "writing", "ai", "editor", "grammar", "spelling", "fix", "rewrite", "style", "translate", "prompt"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditor" },
+  }),
+  defineSetting({
+    id: "general.aiEditorModel", section: "general", title: "AI Editor model",
+    description: "Writing model used when you check your text. Only providers whose CLI has a verified no-tools, one-shot mode are offered. Your draft is sent to that provider.",
+    searchTerms: ["general", "writing", "ai", "editor", "model", "haiku", "sonnet", "claude"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditorModel" },
+  }),
+  defineSetting({
+    id: "general.englishVariant", section: "general", title: "English variant",
+    description: "Spelling the AI Editor uses, such as color (US) or colour (UK). Follows your system locale by default.",
+    searchTerms: ["general", "writing", "english", "variant", "spelling", "us", "uk", "locale"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.englishVariant" },
   }),
   defineSetting({
     id: "general.snippets", section: "general", title: "Prompt snippets",

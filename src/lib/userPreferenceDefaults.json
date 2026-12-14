@@ -1,5 +1,7 @@
 {
   "aiEditor": true,
+  "aiEditorModel": "claude:haiku",
+  "englishVariant": "system",
   "linkBrowser": "ask",
   "linkBrowserChosen": false,
   "linkActions": true,
