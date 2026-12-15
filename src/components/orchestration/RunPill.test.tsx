@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
-import { RunViewHint, runPillOf } from "./RunPill";
+import { RunPill, RunViewHint, runPillOf } from "./RunPill";
 import type { Run, RunPiece } from "@/types/orchestration";
 
 const piece = (id: string, state: RunPiece["state"]): RunPiece => ({
@@ -61,5 +61,12 @@ describe("the Run view's keys in the title bar (18.01, PRO-362)", () => {
     setPrefs({ shortcuts: { "app.runView": [] } });
     rerender(<RunViewHint />);
     expect(screen.queryByTestId("run-view-hint")).toBeNull();
+  });
+
+  it("turns the shared status pinwheel while workers run, not a spinning loader", () => {
+    const { container } = render(<RunPill run={run("running", [piece("a", "running")])} onOpen={vi.fn()} />);
+    const pill = screen.getByTestId("run-pill");
+    expect(pill.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("working");
+    expect(container.querySelector(".animate-spin")).toBeNull();
   });
 });

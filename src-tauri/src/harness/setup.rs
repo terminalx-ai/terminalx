@@ -530,7 +530,11 @@ exit @LOGIN@
 
     /// The pane's command: Windows PowerShell by its absolute path, the script encoded.
     fn line(script: &str) -> String {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        // The Windows folder as the system reports it, never the `SystemRoot` variable.
+        #[cfg(windows)]
+        let root = crate::binpath::windows_dir().to_string_lossy().into_owned();
+        #[cfg(not(windows))]
+        let root = String::from(r"C:\Windows");
         let powershell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
         let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ChevronLeft, Loader2 } from "@/icons";
+import { ChevronLeft } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { PrecheckSection, precheckReady } from "@/components/automations/PrecheckSection";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
@@ -252,7 +253,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
       {error && <MachineHostError error={error} onRestarted={() => { setError(null); void save(); }} onFailed={setError} className="mt-4 max-w-[720px]" />}
       <div className="mt-5 flex max-w-[720px] justify-end gap-2">
         <Button variant="ghost" onClick={() => onClose(null)} disabled={saving}>Cancel</Button>
-        <Button onClick={() => void save()} disabled={!canSave || saving} data-testid="duty-save">{saving ? <Loader2 className="animate-spin" /> : null} {duty ? "Save" : "Add the duty"}</Button>
+        <Button onClick={() => void save()} disabled={!canSave || saving} data-testid="duty-save">{saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} {duty ? "Save" : "Add the duty"}</Button>
       </div>
     </div>
   );

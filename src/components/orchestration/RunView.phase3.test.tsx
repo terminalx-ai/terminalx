@@ -196,6 +196,33 @@ describe("RunView Phase 3 tabs (Swarm Board & Task DAG)", () => {
     );
   });
 
+  it("marks the run's state in the tab badges with the shared status pinwheel, never a pulsing dot", () => {
+    const glyph = (testId: string) =>
+      screen.getByTestId(testId).querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel");
+    const expected = [
+      ["running", "working"],
+      ["awaitingApproval", "needs-you"],
+      ["needsYou", "needs-you"],
+      ["done", "done"],
+      ["failed", "failed"],
+      ["stopped", "stopped"],
+    ] as const;
+    for (const [state, pinwheel] of expected) {
+      const run: Run = { ...makeWaitingRun(), id: `run-${state}`, state };
+      mockInvoke.mockImplementation(async (command: string) => (command === "orchestration_run_for_session" ? run : null));
+      noteRun(run);
+      const { container, unmount } = render(<RunView session={session} onShowChat={vi.fn()} />);
+      expect(glyph("run-view-tab-run-badge")).toBe(pinwheel);
+      expect(container.querySelector("[data-testid='run-view-tab-run-badge'] .animate-pulse-soft")).toBeNull();
+      unmount();
+    }
+    // A plan gate waiting on the person is marked as needing them.
+    const waiting = makeWaitingRun();
+    noteRun(waiting);
+    render(<RunView session={session} onShowChat={vi.fn()} />);
+    expect(glyph("run-view-tab-dag-badge")).toBe("needs-you");
+  });
+
   it("mounts LiveSwarmBoard and auto-switches to Swarm Board when notifySwarmLaunched fires", async () => {
     const snapshot = makeSwarmSnapshot("swarm-live-42");
     mockInvoke.mockImplementation(async (command: string) => {

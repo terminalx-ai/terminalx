@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, RefreshCw } from "@/icons";
+import { AlertTriangle, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, type CloudTeardown, type CloudTeardownPreview, type CloudTeardownResource } from "@/lib/api";
 import { dateText, deadlineText } from "@/lib/cloudLifecycle";
@@ -240,7 +241,7 @@ export function OrganizationCloudTeardown({
       <div className="flex items-center gap-2">
         <div className="text-xs font-medium">Shut down cloud workspaces</div>
         <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Refresh shutdown status" disabled={loading || busy} onClick={() => void load()}>
-          {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
 
@@ -332,7 +333,7 @@ export function OrganizationCloudTeardown({
               </p>
             ) : (
               <p className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Counting the organization's workspaces…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Counting the organization's workspaces…
               </p>
             )}
             {choices.includes("archive") && (
@@ -363,7 +364,7 @@ export function OrganizationCloudTeardown({
             </label>
             <div className="flex items-center gap-2">
               <Button size="sm" variant="destructive" disabled={busy || !preview || !nameMatches} onClick={() => void start()}>
-                {busy && <Loader2 className="animate-spin" />}
+                {busy && <ProcessingMark size="icon" tone="current" decorative />}
                 {chosen === "archive" ? "Archive every workspace" : "Delete every workspace"}
               </Button>
               <Button

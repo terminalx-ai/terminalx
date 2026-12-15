@@ -187,13 +187,23 @@ fn command_line(command: &str, env: &[(String, String)]) -> String {
     }
     let script = format!("Write-Error {}\nexit 127", powershell_quote(crate::binpath::POSIX_SH_MISSING));
     if name == "cmd" {
-        // cmd expands %VAR% even inside quotes: the script goes to
-        // PowerShell as Base64, so cmd never parses a byte of it.
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
-        return format!("powershell.exe -NoLogo -NoProfile -EncodedCommand {encoded}");
+        return cmd_missing_sh_line(&script, crate::binpath::system_tool("powershell").as_deref());
     }
     script
+}
+
+/// What cmd runs to report [`crate::binpath::POSIX_SH_MISSING`]: Windows PowerShell from
+/// System32 by its full path, never whichever `powershell.exe` comes first on `PATH`, with
+/// `script` as Base64 (cmd expands %VAR% even inside quotes, so it never parses a byte of
+/// it). Without Windows PowerShell, cmd says so itself.
+#[cfg(any(windows, test))]
+fn cmd_missing_sh_line(script: &str, powershell: Option<&Path>) -> String {
+    use base64::Engine as _;
+    let Some(powershell) = powershell else {
+        return "echo Scripts run in Git for Windows' sh.exe, which was not found, and Windows PowerShell is missing from System32 too. Install Git for Windows and run this again. 1>&2 & exit /b 127".to_string();
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+    format!("\"{}\" -NoLogo -NoProfile -EncodedCommand {encoded}", powershell.display())
 }
 
 /// Build a `pty::direct_program`-compatible POSIX-quoted invocation of `sh`

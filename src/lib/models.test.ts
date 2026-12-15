@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelInfo } from "@/lib/api";
-import { BYPASS_MODE, EFFORT_LABEL, aliasRuns, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelLabel, modelNote, modelOptionText, offeredOn, onAgentSettingsRequest, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, upgradeHint } from "@/lib/models";
+import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, aliasRuns, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelLabel, modelNote, modelOptionText, offeredOn, onAgentSettingsRequest, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, upgradeHint } from "@/lib/models";
 
 const model = (id: string, label: string, upgrade: string | null = null): ModelInfo => ({
   id,
@@ -148,6 +148,17 @@ describe("a permission mode reported by the agent (#417)", () => {
     expect(modeLabel("ask")).toBe("Ask every time");
     expect(modeLabel("")).toBe("Bypass permissions");
     expect(pickerMode("default")?.id).toBe("manual");
+  });
+
+  it("gives each mode one name and one hint, used everywhere a mode is shown", () => {
+    expect(PERMISSION_MODES.map(({ id, label }) => [id, label])).toEqual([
+      ["plan", "Plan"],
+      ["manual", "Ask every time"],
+      ["auto", "Auto"],
+      ["acceptEdits", "Accept edits"],
+      [BYPASS_MODE, "Bypass permissions"],
+    ]);
+    expect(pickerMode(BYPASS_MODE)?.hint).toBe("Runs every command and edit without asking. Only in a tree you can throw away.");
   });
 
   it("names a mode the picker does not offer as it was reported, never as Bypass", () => {

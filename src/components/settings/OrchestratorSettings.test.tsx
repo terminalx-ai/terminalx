@@ -601,6 +601,12 @@ describe("Settings → Orchestrator → Swarm defaults (PRO-624)", () => {
     expect(coordInput.placeholder).toBe("Inherit active tab");
     expect(workerInput.placeholder).toBe("Inherit coordinator");
     expect(workspaceSelect.value).toBe("share");
+    // "share" works in the same checkout; only "branch" makes a worktree, from origin/main.
+    expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
+      ["inherit", "Coordinator's checkout (inherit)"],
+      ["share", "Same checkout, no worktree (share)"],
+      ["branch", "Own worktree on a new branch from origin/main (branch)"],
+    ]);
     expect(maxMembers.value).toBe("6");
 
     fireEvent.change(coordInput, { target: { value: "custom-coord-model" } });

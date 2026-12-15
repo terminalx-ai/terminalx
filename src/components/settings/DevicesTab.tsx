@@ -1,4 +1,5 @@
-import { AlertCircle, Loader2, RefreshCw, Smartphone } from "@/icons";
+import { AlertCircle, RefreshCw, Smartphone } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { isMac, thisComputer } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -18,7 +19,7 @@ function DevicesTabContent() {
   if (!pairing.ready) {
     return (
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" /> Loading devices…
+        <ProcessingMark tone="current" decorative className="size-4" /> Loading devices…
       </div>
     );
   }
@@ -62,7 +63,7 @@ function DevicesTabContent() {
                   disabled={pairing.remoteControlPending}
                   onClick={() => void setRemoteControl(true)}
                 >
-                  {pairing.remoteControlPending ? <Loader2 className="animate-spin" /> : <RefreshCw className="size-3.5" />}
+                  {pairing.remoteControlPending ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw className="size-3.5" />}
                   Try again
                 </Button>
               </div>

@@ -61,6 +61,7 @@ pub(crate) fn notify_workspace_settled(sink: &dyn EventSink, project_path: &str,
 
 pub(crate) fn notify_sessions_deleted(sink: &dyn EventSink, removed: &[SessionEntry]) {
     for session in removed {
+        crate::remote_dev_proxy::session_closed(&session.id);
         sink.emit(SESSION_DELETED_EVENT, &session.id);
     }
 }

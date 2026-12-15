@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { PRIVACY_MESSAGE, useDataPrivacy } from "@/lib/dataPrivacy";
-import { Clipboard, ExternalLink, Gem, Loader2, LogOut, Settings, UserRound, X } from "@/icons";
+import { Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -109,7 +110,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
         onClick={signInClick}
         title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? label}
       >
-        {!account.ready ? <Loader2 className="animate-spin" /> : <UserRound />}
+        {!account.ready ? <ProcessingMark size="icon" tone="current" decorative /> : <UserRound />}
       </Button>
     );
   }
@@ -121,7 +122,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
       onClick={signInClick}
       title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? undefined}
     >
-      {!account.ready ? <Loader2 className="shrink-0 animate-spin" /> : <UserRound className="shrink-0" />}
+      {!account.ready ? <ProcessingMark size="icon" tone="current" decorative className="shrink-0" /> : <UserRound className="shrink-0" />}
       <span className="min-w-0 truncate">Sign in</span>
     </Button>
   );
@@ -164,7 +165,7 @@ function SigningInEntry({ compact, disabled }: { compact: boolean; disabled: boo
             disabled={disabled}
             title={WAITING_LABEL}
           >
-            <Loader2 className="animate-spin" />
+            <ProcessingMark size="icon" tone="current" decorative />
           </Button>
         ) : (
           <Button
@@ -173,7 +174,7 @@ function SigningInEntry({ compact, disabled }: { compact: boolean; disabled: boo
             disabled={disabled}
             title={WAITING_LABEL}
           >
-            <Loader2 className="shrink-0 animate-spin" />
+            <ProcessingMark size="icon" tone="current" decorative className="shrink-0" />
             <span className="min-w-0 truncate">Finish signing in</span>
           </Button>
         )}

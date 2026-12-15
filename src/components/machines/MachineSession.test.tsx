@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const calls = vi.hoisted(() => ({ reconnect: vi.fn(async () => undefined), select: vi.fn() }));
@@ -174,6 +174,30 @@ describe("MachineSessionStrips and MachineTerminalDock calm UX parity", () => {
     expect(screen.getByTestId("machine-location")).toBeTruthy();
     expect(screen.getByTestId("machine-session-unreachable")).toBeTruthy();
     second.unmount();
+  });
+
+  it("marks a working or waiting tab with the status pinwheel in its agent mark's place, and pulses nothing", () => {
+    // `makeSession` is typed `never` for the component's props; its tabs are read and rewritten here.
+    const session = makeSession(3) as unknown as { tabs: { status: string }[] };
+    const statuses = ["in_progress", "waiting", "completed"] as const;
+    session.tabs = session.tabs.map((tab, index) => ({ ...tab, status: statuses[index] }));
+    render(
+      <TooltipProvider>
+        <MachineSessionStrips
+          session={session as never}
+          selected={{ kind: "agent", id: "t1" }}
+          cloud={makeCloud()}
+          newTab={<button type="button">+</button>}
+          terminalView={{ on: false, disabled: false, toggle: vi.fn() }}
+        />
+      </TooltipProvider>,
+    );
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[0].querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
+    expect(tabs[1].querySelector('[data-status-pinwheel="needs-you"]')).toBeTruthy();
+    expect(tabs[2].querySelector("[data-status-pinwheel]")).toBeNull();
+    expect(within(tabs[2]).getByRole("img", { name: "Completed" })).toBeTruthy();
+    expect(screen.getByTestId("machine-tab-strip").querySelector("[class*='animate-pulse']")).toBeNull();
   });
 
   it("keeps MachineTerminalDock collapsed by default even when a terminal selection hydrates", () => {

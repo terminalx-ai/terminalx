@@ -1,6 +1,7 @@
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CalendarClock, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Loader2, Pause, Play, Plus, Trash2, X } from "@/icons";
+import { CalendarClock, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Pause, Play, Plus, Trash2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Segmented } from "@/components/ui/controls";
 import { OnyxSelect, OnyxTimePicker, OnyxTimezonePicker } from "@/components/ui/select";
@@ -46,7 +47,8 @@ import { openCloudSession } from "@/lib/cloudDashboard";
 import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
 import { cloudSessionKey, cloudWorkspaceKey } from "@/types/target";
 import { errorCode } from "@/lib/cloudTerminals";
-import { EFFORT_LABEL, modelOptionText, offeredOn, useModels } from "@/lib/models";
+import { offeredOn, useModels } from "@/lib/models";
+import { AgentModelField } from "@/components/models/AgentModelField";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { cn } from "@/lib/cn";
 
@@ -64,9 +66,9 @@ import { cn } from "@/lib/cn";
  * cannot be read and while the form is open.
  */
 
-const AGENTS = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
+const SCHEDULE_AGENTS = [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
 ];
 
 /** How long the form rests before its cost is asked for again. Exported for its test, which lets exactly this pass. */
@@ -307,7 +309,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
             {webhookAvailable && createdSecret && <WebhookSecretDialog secret={createdSecret} onClose={() => setCreatedSecret(null)} />}
             {!schedules && !loadError && (
               <div className="flex items-center gap-2 py-4 text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> Reading scheduled tasks…
+                <ProcessingMark tone="current" decorative className="size-4" /> Reading scheduled tasks…
               </div>
             )}
             {loadError && (
@@ -553,7 +555,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable }: { schedule: 
   if (!detail) {
     return (
       <p className="flex items-center gap-1.5 px-1 py-1 text-2xs text-muted-foreground">
-        <Loader2 className="size-3 animate-spin" /> Reading runs…
+        <ProcessingMark tone="current" decorative className="size-3" /> Reading runs…
       </p>
     );
   }
@@ -768,8 +770,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   const [saving, setSaving] = useState(false);
   const savingNow = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const models = offeredOn(useModels(form.agent), false);
-  const model = models.find((item) => item.id === form.model);
+  const models = offeredOn(useModels(), false);
   const zones = useMemo(() => {
     const listed = timezones();
     return listed.includes(form.timezone) || listed.length === 0 ? listed : [form.timezone, ...listed];
@@ -891,38 +892,17 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       </div>
 
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
-        <div className={AUTOMATION_LABEL}>
-          <span>Agent</span>
-          <OnyxSelect
-            aria-label="Agent"
-            value={form.agent}
-            onValueChange={(agent) => setForm((current) => ({ ...current, agent, model: "", effort: "" }))}
-            options={AGENTS.map((agent) => ({ value: agent.id, label: agent.label }))}
-          />
-        </div>
-        <div className={AUTOMATION_LABEL}>
-          <span>Model</span>
-          <OnyxSelect
-            aria-label="Model"
-            value={form.model}
-            onValueChange={(nextModel) => setForm((current) => ({ ...current, model: nextModel, effort: "" }))}
-            options={[
-              { value: "", label: "Default" },
-              ...(form.model && !model ? [{ value: form.model, label: form.model }] : []),
-              ...models.map((item) => ({ value: item.id, label: modelOptionText(item, models, false) })),
-            ]}
-          />
-        </div>
-        <div className={AUTOMATION_LABEL}>
-          <span>Effort</span>
-          <OnyxSelect
-            aria-label="Effort"
-            value={form.effort}
-            onValueChange={(effort) => update("effort", effort)}
-            options={[
-              { value: "", label: "Default" },
-              ...(model?.efforts ?? []).map((effort) => ({ value: effort, label: EFFORT_LABEL[effort] ?? effort })),
-            ]}
+        <div className={cn(AUTOMATION_LABEL, "col-span-full")}>
+          <span>Agent and model</span>
+          {/* The shared model picker. A scheduled run stores no Fast, so none is offered here. */}
+          <AgentModelField
+            testIdPrefix="cloud-schedule-agent"
+            value={{ agent: form.agent, model: form.model, effort: form.effort }}
+            onChange={(next) => setForm((current) => ({ ...current, agent: next.agent, model: next.model, effort: next.effort }))}
+            agents={SCHEDULE_AGENTS}
+            models={models}
+            defaultModelLabel="Default"
+            effortOnModel="reset"
           />
         </div>
         <div className={AUTOMATION_LABEL}>
@@ -1137,7 +1117,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           </div>
         ) : estimateInput ? (
           <p className="mt-1 flex items-center gap-1.5 text-2xs text-muted-foreground">
-            <Loader2 className="size-3 animate-spin" /> Reading the cost…
+            <ProcessingMark tone="current" decorative className="size-3" /> Reading the cost…
           </p>
         ) : (
           <p className="mt-1 text-2xs text-muted-foreground">Set when it runs and its time limit to see the cost.</p>
@@ -1181,7 +1161,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           Cancel
         </Button>
         <Button type="submit" variant="accent" size="sm" className="rounded-full px-4" disabled={saving || !confirmed || !agreeable}>
-          {saving ? <Loader2 className="animate-spin" /> : <CalendarClock />} {initialDraft?.kind === "edit" ? "Save changes" : "Create scheduled task"}
+          {saving ? <ProcessingMark size="icon" tone="current" decorative /> : <CalendarClock />} {initialDraft?.kind === "edit" ? "Save changes" : "Create scheduled task"}
         </Button>
       </div>
     </form>

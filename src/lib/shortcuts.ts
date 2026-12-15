@@ -65,7 +65,7 @@ const STANDARD_ACTIONS = [
   { id: "workspace.copyLink", label: "Copy workspace link", group: "Session", keys: [] },
   { id: "app.about", label: "About TerminalX", group: "App", keys: [], menu: { section: "app", order: 0, label: "About TerminalX" } },
   { id: "app.checkUpdates", label: "Check for updates", group: "App", keys: [], menu: { section: "app", order: 2, label: "Check for Updates…" } },
-  { id: "app.newWindow", label: "New chat window", group: "App", keys: [], menu: { section: "file", order: 1, label: "New Window" } },
+  { id: "app.newWindow", label: "New window", group: "App", keys: [], menu: { section: "file", order: 1, label: "New Window" } },
   { id: "app.addProject", label: "Add project", group: "App", keys: ["mod+o"], menu: { section: "file", order: 2, label: "Add Project…" } },
   { id: "app.openRecent", label: "Open recent", group: "App", keys: [], menu: { section: "file", order: 3, label: "Open Recent" } },
   { id: "app.closeWindow", label: "Close window", group: "App", keys: ["mod+shift+w"], menu: { section: "file", order: 5, label: "Close Window", target: "focused" } },
@@ -110,7 +110,7 @@ const STANDARD_ACTIONS = [
   { id: "app.commandPalette", label: "Command palette", group: "App", keys: ["mod+k"] },
   // Keep Mod+G / Mod+Shift+G for next/previous search matches in editors and chats.
   { id: "app.home", label: "Home", group: "App", keys: ["mod+alt+0"] },
-  { id: "app.newSession", label: "New session", group: "App", keys: ["mod+n"], menu: { section: "file", order: 0, label: "New Chat", target: "focused" } },
+  { id: "app.newSession", label: "New session", group: "App", keys: ["mod+n"], menu: { section: "file", order: 0, label: "New Session", target: "focused" } },
   { id: "app.startFrom", label: "Start session from…", group: "App", keys: ["mod+shift+n"], menu: { section: "file", order: 1.5, label: "Start From…" } },
   { id: "app.issues", label: "Issues", group: "App", keys: ["mod+i"], menu: { section: "go", order: 1, label: "Issues" } },
   { id: "app.agentDashboard", label: "Overview", group: "App", keys: ["mod+shift+0"], menu: { section: "go", order: 0, label: "Overview" } },

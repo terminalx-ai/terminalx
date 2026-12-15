@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { Fragment, useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { bindingText } from "@/lib/shortcuts";
 import { Button } from "@/components/ui/button";
@@ -83,8 +84,6 @@ function Mark({ className, children }: { className: string; children: ReactNode 
 function countText(counts: AgentConfigCounts) {
   return TABS.filter(({ kind }) => counts[kind] > 0).map(({ kind }) => `${counts[kind]} ${NOUN[kind][counts[kind] === 1 ? 0 : 1]}`).join(", ");
 }
-
-const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 /** A preview line with config syntax picked out: table headers, and string values (not JSON keys). */
 function highlight(line: string, syntax: "toml" | "json" | "text"): ReactNode {

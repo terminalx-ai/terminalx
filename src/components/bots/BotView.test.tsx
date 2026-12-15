@@ -261,7 +261,7 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(within(itemRow).getByTestId("inspector-item-spend").textContent).toBe("$2.45");
 
     // Sessions switcher + StartedRunRow always visible without experimentalSwitches.orchestratorRuns
-    const chats = screen.getByRole("region", { name: "Chats with Atlas" });
+    const chats = screen.getByRole("region", { name: "Sessions with Atlas" });
     expect(within(chats).getAllByRole("button").map((row) => row.textContent)).toEqual(
       expect.arrayContaining([expect.stringContaining("Home chat"), expect.stringContaining("Chat with Atlas")]),
     );
@@ -346,7 +346,7 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
     view("mentioned");
     expect(screen.getByTestId("bot-header-source").textContent).toContain("GitHub");
-    const chats = within(screen.getByRole("region", { name: "Chats with Atlas" }));
+    const chats = within(screen.getByRole("region", { name: "Sessions with Atlas" }));
     const source = chats.getByTestId("bot-chat-source");
     expect(source.textContent).toMatch(/^GitHub · acme\/app#7 · /);
   });

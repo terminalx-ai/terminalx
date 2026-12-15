@@ -1,4 +1,5 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { initials } from "@/lib/cloudPeople";
 import { cn } from "@/lib/cn";
@@ -48,7 +49,7 @@ export function MemberProfile({ member, online, open, onOpenChange, className, e
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label={`Profile of ${name}`} align="start" sideOffset={6} collisionPadding={12} sticky="always" className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover glass p-4 text-popover-foreground shadow-surface hairline outline-none">
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} aria-label={`Profile of ${name}`} align="start" sideOffset={6} collisionPadding={12} sticky="always" className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover glass p-4 text-popover-foreground shadow-surface hairline outline-none">
           <div className="flex items-center gap-3">
             <span className="relative shrink-0">
               <Photo member={member} className="size-12 text-base" />

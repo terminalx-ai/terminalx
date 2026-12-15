@@ -122,6 +122,10 @@ export function asDesktopLink(value: unknown): DesktopLink | null {
     case "settings":
       return exactly(fields, ["kind", "id", "enable"]) && isString(fields.id) && typeof fields.enable === "boolean" ? { kind: "settings", id: fields.id, enable: fields.enable } : null;
     case "tab":
+      if ("turn" in fields) {
+        return exactly(fields, ["kind", "sessionId", "tabId", "turn"]) && isString(fields.sessionId) && isString(fields.tabId) && isString(fields.turn)
+          ? { kind: "tab", sessionId: fields.sessionId, tabId: fields.tabId, turn: fields.turn } : null;
+      }
       return exactly(fields, ["kind", "sessionId", "tabId"]) && isString(fields.sessionId) && isString(fields.tabId) ? { kind: "tab", sessionId: fields.sessionId, tabId: fields.tabId } : null;
     case "session":
       return exactly(fields, ["kind", "sessionId"]) && isString(fields.sessionId) ? { kind: "session", sessionId: fields.sessionId } : null;
@@ -162,7 +166,7 @@ export async function followDesktopLink(link: DesktopLink, routes: DesktopLinkRo
     case "settings":
       return followSettingDeepLink({ id: link.id, enable: link.enable }, routes.openSettingsAt);
     case "tab":
-      await followTabDeepLink({ sessionId: link.sessionId, tabId: link.tabId });
+      await followTabDeepLink({ sessionId: link.sessionId, tabId: link.tabId, ...(link.turn ? { turn: link.turn } : {}) });
       return;
     case "session":
       await followSessionLink(link.sessionId);

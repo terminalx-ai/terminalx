@@ -330,11 +330,16 @@ pub fn open_notification_settings(bundle_id: Option<&str>) -> Result<(), String>
                 .map(|_| ())
                 .map_err(|err| err.to_string())
         }
+        #[cfg(not(windows))]
+        TargetOs::Windows => unreachable!("TargetOs::current() only returns Windows on Windows"),
+        #[cfg(windows)]
         TargetOs::Windows => {
             let url = notification_settings_url(TargetOs::Windows, bundle_id)
                 .ok_or_else(|| "missing Windows notification settings URL".to_string())?;
-            let mut cmd = std::process::Command::new("cmd");
+            // System32's cmd.exe, never one from PATH or the current folder, and no console window.
+            let mut cmd = std::process::Command::new(crate::binpath::system_tool("cmd").ok_or_else(|| "cmd.exe is missing from System32".to_string())?);
             cmd.args(["/C", "start", "", &url]);
+            crate::process_safety::configure_child(&mut cmd);
             cmd.spawn().map(|_| ()).map_err(|err| err.to_string())
         }
         TargetOs::Linux => {

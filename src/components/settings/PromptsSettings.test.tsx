@@ -39,7 +39,7 @@ describe("Settings › Prompts", () => {
     await screen.findByRole("tab", { name: "Fixture Labs · shared" });
     for (const title of ["General instructions", "Review", "Create pull request", "Fix failing checks", "Resolve conflicts", "Branch names"])
       expect(screen.getByRole("button", { name: new RegExp(title) })).toBeTruthy();
-    expect(screen.getByText("Added to your chats after Fixture Labs’ shared prompts. Only you see these.")).toBeTruthy();
+    expect(screen.getByText("Added to your sessions after Fixture Labs’ shared prompts. Only you see these.")).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "General instructions" }), { target: { value: "Prefer small commits." } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(getPrefs().actionPrompts.general).toBe("Prefer small commits.");

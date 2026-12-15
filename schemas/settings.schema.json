@@ -526,7 +526,7 @@
           ]
         },
         "swarmMaxMembers": {
-          "description": "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+          "description": "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
           "maximum": 16,
           "minimum": 2,
           "type": "integer"
@@ -539,7 +539,7 @@
           ]
         },
         "swarmWorkspaceMode": {
-          "description": "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+          "description": "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
           "enum": [
             "inherit",
             "share",

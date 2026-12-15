@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { hasSecureDialog, SECURE_DIALOG_OFF, thisComputer } from "@/lib/platform";
-import { Loader2, RefreshCw } from "@/icons";
+import { RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -155,7 +156,7 @@ export function OrganizationAgentRoutes({
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Your model access in {organization}</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh your model access" disabled={loading || busy} onClick={() => void load()}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
@@ -167,7 +168,7 @@ export function OrganizationAgentRoutes({
 
       {loading && !data ? (
         <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Loading your model access…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your model access…
         </p>
       ) : (
         data && (
@@ -258,7 +259,7 @@ export function OrganizationAgentRoutes({
                       </p>
                       <div className="flex gap-1.5">
                         <Button size="xs" disabled={busy} onClick={() => void remove(agent as AgentRouteAgent)}>
-                          {busy && <Loader2 className="animate-spin" />}
+                          {busy && <ProcessingMark size="icon" tone="current" decorative />}
                           Switch back
                         </Button>
                         <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmRemove(null)}>
@@ -425,7 +426,7 @@ function RouteEditor({
       {entering && !hasSecureDialog && <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>}
       <div className="flex gap-1.5">
         <Button size="xs" disabled={busy || invalid || (entering && !hasSecureDialog)} onClick={() => onSave(template)} data-testid="agent-route-save">
-          {busy && <Loader2 className="animate-spin" />}
+          {busy && <ProcessingMark size="icon" tone="current" decorative />}
           {entering ? "Enter credential and save" : "Save"}
         </Button>
         <Button size="xs" variant="ghost" disabled={busy} onClick={onCancel}>

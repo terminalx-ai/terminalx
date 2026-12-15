@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { EyeOff, KeyRound, ShieldCheck } from "@/icons";
+import { EyeOff, Info, KeyRound } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { cn } from "@/lib/cn";
@@ -18,7 +18,7 @@ export interface SecretRequestCardData {
   readonly requestId: string;
   /** Validated 1Password URI (`op://<vault>/<item>[/<section>]/<field>`). */
   readonly opUri: string;
-  /** Target environment variable injected into the child process only. */
+  /** Environment variable the agent asked for. Not set on its command yet (preview). */
   readonly envVar: string;
   /** Command requesting the secret. */
   readonly command: string;
@@ -240,7 +240,7 @@ function escapeUntrusted(value: unknown): string {
 
 const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   pending: "Waiting for approval",
-  approved: "Approved — injected directly into child process",
+  approved: "Approved — not passed to the command yet (preview)",
   denied: "Denied",
   expired: "Expired",
 };
@@ -332,7 +332,7 @@ export function SecretRequestCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
         <p className={cn("tx-status-pill text-2xs uppercase tracking-wide", pillClass)}>
           <KeyRound className="size-3" aria-hidden="true" />
-          1Password Secret Injection
+          1Password secret request · Preview
         </p>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {meta && (
@@ -352,7 +352,7 @@ export function SecretRequestCard({
 
       <div className="px-4 py-3.5">
         <h3 id={`${id}-title`} className="text-sm font-medium leading-snug text-foreground">
-          Inject secret into child process environment?
+          Approve this secret request?
         </h3>
         <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">
           {statusLabel}
@@ -409,11 +409,12 @@ export function SecretRequestCard({
           id={`${id}-disclosure`}
           className="mt-3.5 flex items-start gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-muted-foreground"
         >
-          <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+          <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>
-            The resolved secret value is injected directly into the isolated child process environment
-            and is never shown in this card, stored in transcripts, or exposed to the agent&apos;s LLM
-            context.
+            Preview: TerminalX doesn&apos;t pass secrets to agent commands yet. Approving checks this
+            reference with 1Password and lets the agent continue, but its command runs without{" "}
+            <span className="font-mono">{envVar}</span>. The value is never shown here, saved in
+            transcripts, or sent to the agent.
           </span>
         </p>
 
@@ -448,7 +449,7 @@ export function SecretRequestCard({
               title={blockedReason ?? undefined}
               onClick={() => handleAction("approve")}
             >
-              Approve &amp; Inject
+              Approve
             </Button>
           </div>
         </div>

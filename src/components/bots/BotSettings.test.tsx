@@ -12,6 +12,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 import type { Bot, BotList, BotPatch } from "@/types/bots";
 import { mouseClick } from "@/test/press";
+import { openPickerSection } from "@/test/agentPicker";
 
 const mocks = vi.hoisted(() => ({
   api: { list: vi.fn(), update: vi.fn(), remove: vi.fn(), pause: vi.fn(), resume: vi.fn(), pauseAll: vi.fn(), resumeAll: vi.fn(), templates: vi.fn(), channels: vi.fn(), chatApps: vi.fn(), chatAppConnect: vi.fn(), chatAppLink: vi.fn(), chatAppUnlink: vi.fn(), chatAppDisconnect: vi.fn(), chatAppAlsoSends: vi.fn() },
@@ -355,7 +356,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     fireEvent.click(await screen.findByTestId("bot-menu-delete"));
     // What happens to its sessions and chats (PRO-468's delete), said before it happens.
     expect(await screen.findByText(/^Every session working for Sentinel stops now\./)).toBeTruthy();
-    expect(document.body.textContent).toContain("Every session working for Sentinel stops now. Its chats go to the archive, where you can still read them; a session it started stays where it is, in plan mode.");
+    expect(document.body.textContent).toContain("Every session working for Sentinel stops now. Its sessions go to the archive, where you can still read them; a session it started stays where it is, in plan mode.");
     mocks.api.remove.mockResolvedValue(undefined);
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(mocks.api.remove).toHaveBeenCalledWith("b1"));
@@ -369,10 +370,28 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     const page = await open([bot("b1", "Sentry", { model: "some-model" })], "b1");
     mouseClick(page.getByTestId("bot-menu"));
     fireEvent.click(await screen.findByTestId("bot-menu-agent"));
-    const model = await screen.findByTestId("bot-agent-model");
-    expect(model.getAttribute("data-value")).toBe("some-model");
+    // One field opens the shared picker (P8, automation): it reads as the agent and the model the bot has.
+    const field = await screen.findByTestId("bot-agent");
+    expect(within(field).getByTitle("Model").textContent).toBe("some-model");
     fireEvent.click(screen.getByTestId("bot-agent-save"));
     await waitFor(() => expect(lastPatch()).toEqual({ model: "some-model" }));
+  });
+
+  it("the shared picker puts the bot back on its agent's default model", async () => {
+    const page = await open([bot("b1", "Sentry", { model: "some-model" })], "b1");
+    mouseClick(page.getByTestId("bot-menu"));
+    fireEvent.click(await screen.findByTestId("bot-menu-agent"));
+    const models = await openPickerSection("Model", "bot-agent");
+    expect(within(models).getAllByRole("menuitemradio").map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([
+      ["The agent's default model", "false"],
+      ["some-model", "true"],
+    ]);
+    // A bot's launch has no Fast field, so the picker offers none here.
+    expect(screen.queryByText("Fast")).toBeNull();
+    fireEvent.click(within(models).getByRole("menuitemradio", { name: "The agent's default model" }));
+    expect(within(screen.getByTestId("bot-agent")).getByTitle("Model").textContent).toBe("The agent's default model");
+    fireEvent.click(screen.getByTestId("bot-agent-save"));
+    await waitFor(() => expect(lastPatch()).toEqual({ model: "" }));
   });
 
   // A change that gives the bot more is confirmed by this window; a runtime that cannot verify it is restarted from the

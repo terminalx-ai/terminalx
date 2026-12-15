@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentTabRow, BrowserTabRow, DiffStats, ShellTabRow, TreeGroup, TreeNode, TreeRow, TreeToggle } from "./SidebarRows";
+import { AgentTabRow, BrowserTabRow, DiffStats, ShellTabRow, StatusStripe, TreeGroup, TreeNode, TreeRow, TreeToggle } from "./SidebarRows";
 
 afterEach(cleanup);
 
@@ -46,5 +46,40 @@ describe("sidebar row building blocks", () => {
     fireEvent(screen.getByRole("treeitem", { name: "Docs browser page" }), new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("tab status marks", () => {
+  const row = { nodeId: "a", panelId: "pa", harness: "claude", label: "Fix login", mobileDriven: false, terminalView: false, selected: false, onOpen: () => {}, onClose: () => {} };
+
+  it("swaps the agent mark for the pinwheel while working or waiting, in the same box, and pulses nothing", () => {
+    for (const [status, state] of [["in_progress", "working"], ["waiting", "needs-you"]] as const) {
+      const { container, unmount } = render(<AgentTabRow {...row} status={status} />);
+      const glyph = container.querySelector(`[data-status-pinwheel="${state}"]`);
+      expect(glyph?.getAttribute("aria-hidden"), status).toBe("true");
+      expect(glyph?.getAttribute("class"), status).toContain("size-3.5");
+      expect(container.querySelector("[class*='animate-pulse']"), status).toBeNull();
+      unmount();
+    }
+    // Finished or idle: the agent's own mark, nothing more.
+    for (const status of ["completed", "idle"] as const) {
+      const { container, unmount } = render(<AgentTabRow {...row} status={status} />);
+      expect(container.querySelector("[data-status-pinwheel]"), status).toBeNull();
+      expect(container.querySelector("[class*='bg-add'], [class*='bg-info']"), status).toBeNull();
+      unmount();
+    }
+  });
+
+  it("keeps the tree row's status slot the same size whatever the status", () => {
+    const classes = (["in_progress", "waiting", "completed", "idle"] as const).map((status) => {
+      const { container, unmount } = render(<StatusStripe status={status} />);
+      const slot = container.firstElementChild as HTMLElement;
+      const state = slot.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel") ?? null;
+      const cls = slot.className;
+      unmount();
+      return { cls, state };
+    });
+    expect(new Set(classes.map(({ cls }) => cls)).size).toBe(1);
+    expect(classes.map(({ state }) => state)).toEqual(["working", "needs-you", null, null]);
   });
 });

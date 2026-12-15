@@ -1,3 +1,4 @@
+import { secretStoreShort } from "@/lib/platform";
 import type {
   PluginAgentSpec,
   PluginApiKeySpec,
@@ -143,7 +144,7 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
     ],
     overviewDoc: {
       heading: "Google Docs",
-      lead: "Read, create, and edit your [Google Docs](https://docs.google.com) directly from TerminalX using local OS Keychain OAuth tokens.",
+      lead: `Read, create, and edit your [Google Docs](https://docs.google.com) directly from TerminalX using OAuth tokens kept in ${secretStoreShort}.`,
       skillsTable: [
         {
           skill: "gdocs",
@@ -152,7 +153,7 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
         },
       ],
       mcpServerSummary:
-        "- `google-workspace` (`stdio://terminalx/mcp-google`): Provides `gdocs_get`, `gdocs_create`, and `gdocs_append` backed by local Keychain OAuth.",
+        "- `google-workspace` (`stdio://terminalx/mcp-google`): Provides `gdocs_get`, `gdocs_create`, and `gdocs_append` backed by OAuth tokens kept in " + secretStoreShort + ".",
       prerequisites: [
         "1. Connect a Google account in the **Accounts** tab (supports multiple accounts with custom labels such as `personal` or `work`).",
         "2. Credentials stay on this machine and are sent only to `docs.googleapis.com` and `www.googleapis.com`.",

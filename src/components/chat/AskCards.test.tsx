@@ -535,7 +535,9 @@ it("navigates QuestionCard tabs with Left/Right, picks 1–9, focuses Other on 0
   });
   await waitFor(() => expect(screen.queryByTestId("question-send-error")).toBeNull());
 
-  // ⇧⌘⌫ triggers Cancel agent
+  // The X stops the turn, so it is named Stop like every other control that does.
+  expect(screen.getByTestId("question-cancel-agent").getAttribute("aria-label")).toBe("Stop");
+  // ⇧⌘⌫ stops the turn
   fireEvent.keyDown(window, { key: "Backspace", metaKey: true, shiftKey: true });
   expect(cancel).toHaveBeenCalledTimes(1);
 });

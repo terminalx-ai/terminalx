@@ -737,7 +737,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(ticked(menu)).toEqual([]);
     expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
       "Autoswitching…",
-      "BypassRun all commands without restrictions.",
+      "Bypass permissions",
     ]);
   });
 
@@ -757,7 +757,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
       "never, workspace-writeSet in the terminal.",
       "Auto",
-      "BypassRun all commands without restrictions.",
+      "Bypass permissions",
     ]);
   });
 
@@ -1570,7 +1570,7 @@ describe("pending send acknowledgment", () => {
     fireEvent.change(field, { target: { value: "/goal Keep the overview tests green" } });
     fireEvent.keyDown(field, { key: "Enter" });
     const toast = getErrorToasts().at(-1)!;
-    expect(toast.title).toBe("Goals work in Codex chats only");
+    expect(toast.title).toBe("Goals work in Codex tabs only");
     expect(toast.action).toBe("“Review saved views” runs Claude Code, which has no goals. Your text is still in the composer");
     expect(toast.icon).toBe("target");
     expect(toast.copy).toBe(false);
@@ -2070,7 +2070,7 @@ describe("the composer's model picker (PRO-397)", () => {
       />,
     );
     expect(trigger.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Bypass");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
 
     const menu2 = await openPermissionModes();
     fireEvent.click(within(menu2).getByRole("menuitemradio", { name: /^Auto/ }));
@@ -2086,7 +2086,7 @@ describe("the composer's model picker (PRO-397)", () => {
     });
     const trigger = screen.getByTestId("permission-mode") as HTMLButtonElement;
     expect(trigger.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Ask");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Ask every time");
     expect(trigger.disabled).toBe(false);
 
     rerender(

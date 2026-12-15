@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { ChevronDown, GitBranch, Loader2, Trash2 } from "@/icons";
+import { ChevronDown, GitBranch, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -419,7 +420,7 @@ export function MachineBranchButton({ branch, workspace }: { branch: MachineBran
       {(showGitStep || workspace) && <div className="flex shrink-0 items-center">
         {showGitStep && <WithTooltip label={tooltip} shortcut={state?.action ? BRANCH_ACTIONS[state.action].shortcut : undefined}>
           <Button variant="outline" size="sm" className="max-w-44 rounded-r-none border-r-0" aria-label={running ?? (state?.label || "Git actions")} disabled={!state?.action || !enabled(state.action) || !!pending} onClick={() => state?.action && void prepare(state.action)}>
-            {running || refreshing || working ? <Loader2 className="size-3.5 animate-spin" /> : <GitBranch className="size-3.5" />}
+            {running || refreshing || working ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <GitBranch className="size-3.5" />}
             <span className="truncate @max-[520px]/session-header:hidden">{running ?? (state?.label || "Git actions")}</span>
           </Button>
         </WithTooltip>}

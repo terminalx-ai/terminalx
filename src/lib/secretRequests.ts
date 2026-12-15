@@ -1,11 +1,15 @@
 /**
- * Runtime 1Password Secret Injection Approval Helper (PRO-619).
+ * Runtime 1Password secret request approval helper (PRO-619).
+ *
+ * Preview: an approved secret is not passed to any agent command yet. Approval
+ * checks the reference and that 1Password can read it, answers the agent, and
+ * the value is discarded.
  *
  * Bridges live `secret_request` pending asks in the Chat approval flow to
  * desktop Tauri commands:
  * - `parse_op_secret_ref` — strict `op://<vault>/<item>[/<section>]/<field>` parsing
  * - `evaluate_dpop_scope_narrowing` — monotonic RFC 9449 DPoP scope attenuation check
- * - `resolve_approved_secret_env` — on-demand 1Password resolution into an isolated child env handle
+ * - `resolve_approved_secret_env` — on-demand 1Password read into a short-lived in-memory handle (not used by any command yet)
  * - `revoke_secret_handle` / `check_secret_provider_status`
  *
  * Security invariant: raw secret values (`secret`, `value`, `rawSecret`, `plaintext`,
@@ -263,11 +267,11 @@ export async function invokeRevokeSecretHandle(handleId: string): Promise<boolea
 }
 
 /**
- * Validates and resolves a pending `secret_request` before approving injection:
+ * Validates and resolves a pending `secret_request` before approving it:
  * 1. Local URI + protected env-var check
  * 2. Rust `parse_op_secret_ref` validation
  * 3. Optional Rust `evaluate_dpop_scope_narrowing` check for delegated sub-agents
- * 4. Rust `resolve_approved_secret_env` on-demand isolated child-env handle binding
+ * 4. Rust `resolve_approved_secret_env`: 1Password can read it (the value is not passed to a command yet)
  */
 export async function validateSecretApproval(
   data: SecretRequestCardData,
@@ -343,7 +347,7 @@ export async function validateSecretApproval(
           ? error
           : error instanceof Error
             ? error.message
-            : "Failed to resolve secret from 1Password into an isolated child environment.",
+            : "1Password could not read this secret. Unlock 1Password and try again.",
     };
   }
 
@@ -351,7 +355,7 @@ export async function validateSecretApproval(
     return {
       ok: false,
       error:
-        "1Password did not return a valid isolated secret handle. Ensure 1Password is unlocked and try again.",
+        "1Password could not read this secret. Unlock 1Password and try again.",
     };
   }
 

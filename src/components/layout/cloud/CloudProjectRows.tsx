@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { archiveLine, deletionLine } from "@/components/cloud/CloudWorkspaceLifecycle";
@@ -90,13 +91,32 @@ const DOT: Record<RowTone, string> = {
   ready: "bg-add",
   idle: "bg-add",
   done: "bg-add",
-  working: "bg-info animate-pulse-soft",
+  working: "bg-info",
   "needs-you": "bg-warning",
   stopped: "bg-faint",
-  changing: "bg-info animate-pulse-soft",
+  changing: "bg-info",
   attention: "bg-destructive",
   archived: "bg-faint/60",
 };
+
+/** Tones where something is under way: they turn like every other busy status. */
+const BUSY_TONES: ReadonlySet<RowTone> = new Set(["working", "changing"]);
+
+/**
+ * A row's state mark: the working pinwheel while something is under way, a still dot otherwise. Both sit in the same
+ * box, so a row changing state never moves what sits beside the mark.
+ */
+export function RowToneMark({ tone }: { tone: RowTone }) {
+  return (
+    <span aria-hidden className="flex size-3 shrink-0 items-center justify-center">
+      {BUSY_TONES.has(tone) ? (
+        <StatusPinwheel decorative state="working" className="size-3" />
+      ) : (
+        <span className={cn("size-1.5 rounded-full", DOT[tone])} />
+      )}
+    </span>
+  );
+}
 
 /** Workspace states a row names: the ones a reader would not assume (a ready workspace says nothing). */
 const NAMED_TONES: ReadonlySet<RowTone> = new Set(["stopped", "changing", "attention", "needs-you"]);
@@ -276,7 +296,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           {!project.selected && <Chip>not accessible</Chip>}
           {onlyState && NAMED_TONES.has(onlyState.tone) && (
             <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", onlyState.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
-              <span aria-hidden className={cn("size-1.5 rounded-full", DOT[onlyState.tone])} />
+              <RowToneMark tone={onlyState.tone} />
               {onlyState.label}
             </span>
           )}
@@ -587,7 +607,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           {workspaceOwner(workspace) && <span className="max-w-20 shrink-0 truncate text-xs text-faint">{workspaceOwner(workspace)}</span>}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
           <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
-            <span aria-hidden className={cn("size-1.5 rounded-full", DOT[activity.tone])} />
+            <RowToneMark tone={activity.tone} />
             {NAMED_TONES.has(activity.tone) ? activity.label : every.length > 0 && <span className="tabular-nums">{every.length}</span>}
           </span>
         </button>
@@ -883,7 +903,7 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
           className="flex min-w-0 flex-1 flex-col items-stretch rounded-sm py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <span className="flex min-w-0 items-center gap-2">
-            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[state.tone])} />
+            <RowToneMark tone={state.tone} />
             <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
             {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
             <span className={cn("shrink-0 text-2xs text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">

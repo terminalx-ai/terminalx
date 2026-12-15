@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Bookmark, Check, Copy, Link2, Loader2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
+import { Bookmark, Check, Copy, Link2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -40,7 +41,7 @@ export function ReadAloudButton({
       className={cn(className, !active && hoverClassName, active && "text-foreground")}
     >
       {status === "loading" ? (
-        <Loader2 className="size-3.5 animate-spin" />
+        <ProcessingMark tone="current" decorative className="size-3.5" />
       ) : status === "playing" ? (
         <Square className="size-3" />
       ) : (
@@ -148,6 +149,13 @@ export function parseTurnAnchorHash(hashOrUrl: string): string | null {
   }
 }
 
+/**
+ * The app link to one turn of the chat on screen (`terminalx://tab/<session>/<tab>?turn=<key>`), given by the
+ * chat's owner. Without one (a remote tab, a preview) "Copy link to turn" is not offered: the window's own
+ * address opens nothing anywhere else.
+ */
+export const TurnLinkContext = createContext<((turnKey: string) => Promise<string>) | null>(null);
+
 /** Build a copyable turn reference link using the current location when available. */
 export function buildTurnLink(turnKey: string, href?: string): string {
   const hash = turnAnchorHash(turnKey);
@@ -197,6 +205,7 @@ export function PromptHoverActions({
 }) {
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const turnLinkFor = useContext(TurnLinkContext);
   const status = useReadingAloudStatus(speechKey ?? "");
   const relativeTime = useRelativePromptTime(ts);
   useEffect(() => {
@@ -240,13 +249,13 @@ export function PromptHoverActions({
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         </button>
       )}
-      {turnKey && (
+      {turnKey && turnLinkFor && (
         <button
           type="button"
           aria-label="Copy link to turn"
           title={linkCopied ? "Link copied" : "Copy link to turn"}
           data-testid="prompt-copy-link"
-          onClick={() => void copyText(buildTurnLink(turnKey)).then(() => setLinkCopied(true))}
+          onClick={() => void turnLinkFor(turnKey).then(copyText).then(() => setLinkCopied(true), () => undefined)}
           className={btn}
         >
           {linkCopied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />}

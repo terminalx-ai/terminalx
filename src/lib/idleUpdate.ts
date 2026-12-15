@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { SessionEntry } from "@/types/session";
 
 /**
@@ -66,4 +67,17 @@ export function subscribeIdleActivity(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** Follow-ups held across one session's open tabs: the sidebar row's Queued signal. */
+export function sessionHeldCount(sessionId: string, sessions: readonly SessionEntry[] = trackedSessions): number {
+  const session = sessions.find((entry) => entry.id === sessionId);
+  if (!session) return 0;
+  let total = 0;
+  for (const tab of session.tabs) total += heldCounts.get(tab.id) ?? 0;
+  return total;
+}
+
+export function useSessionHeldCount(sessionId: string): number {
+  return useSyncExternalStore(subscribeIdleActivity, () => sessionHeldCount(sessionId), () => sessionHeldCount(sessionId));
 }

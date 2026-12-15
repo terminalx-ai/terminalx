@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { thisComputer } from "@/lib/platform";
-import { Download, Loader2, RefreshCw } from "@/icons";
+import { Download, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
@@ -153,7 +154,7 @@ export function OrganizationDiagnostics({
             </select>
           )}
           <Button variant="ghost" size="icon-xs" aria-label="Refresh cloud diagnostics" disabled={loading} onClick={() => void load(windowDays)}>
-            <RefreshCw className={loading ? "animate-spin" : undefined} />
+            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
           </Button>
         </div>
       </div>
@@ -175,7 +176,7 @@ export function OrganizationDiagnostics({
       )}
       {loading && !diagnostics && (
         <p role="status" className="mt-2 flex items-center gap-1.5 text-2xs text-muted-foreground">
-          <Loader2 className="size-3 animate-spin" /> Loading diagnostics…
+          <ProcessingMark tone="current" decorative className="size-3" /> Loading diagnostics…
         </p>
       )}
 
@@ -295,7 +296,7 @@ export function OrganizationDiagnostics({
         </p>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" className="h-7" disabled={exporting} onClick={() => void exportDiagnostics()}>
-            {exporting ? <Loader2 className="animate-spin" /> : <Download />} Export diagnostics…
+            {exporting ? <ProcessingMark size="icon" tone="current" decorative /> : <Download />} Export diagnostics…
           </Button>
           {exportResult && (
             <span role={exportResult.ok ? "status" : "alert"} className={`truncate text-2xs ${exportResult.ok ? "text-muted-foreground" : "text-destructive"}`}>

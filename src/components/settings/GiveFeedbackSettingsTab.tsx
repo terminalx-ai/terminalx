@@ -1,5 +1,6 @@
 import { useRef, useState, type ChangeEvent } from "react";
-import { Loader2, Paperclip, Send, X } from "@/icons";
+import { Paperclip, Send, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openSupportReport } from "@/components/SupportReportDialog";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -370,7 +371,7 @@ export function GiveFeedbackSettingsTab() {
           disabled={busy || !description.trim()}
           onClick={() => void handleSubmit()}
         >
-          {busy ? <Loader2 className="animate-spin" /> : <Send />}
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}
           Submit Feedback
         </Button>
       </div>

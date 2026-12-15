@@ -11,6 +11,7 @@ import { revealSettingsPath, shownPath } from "./SettingSources";
 import { SystemShortcutSection } from "./FloatingWindowSettings";
 import { ChordCap, SHORTCUT_CARD, SHORTCUT_GROUP_TITLE } from "./Keycap";
 import { AlertCircle, FolderOpen, Keyboard, Pencil, Plus, RotateCw, Search, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import {
   filterShortcutsByQuery,
   findShortcutsByChord,
@@ -572,7 +573,7 @@ function ShortcutRow({
               }}
               className="gap-1.5"
             >
-              <RotateCw className={cn("size-3.5", unsaved.retrying && "animate-spin")} />
+              {unsaved.retrying ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RotateCw className="size-3.5" />}
               Try again
             </Button>
           </div>

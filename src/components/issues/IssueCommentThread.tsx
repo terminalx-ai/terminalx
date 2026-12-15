@@ -1,6 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Ellipsis, Loader2, Pencil, Trash2 } from "@/icons";
+import { Ellipsis, Pencil, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Markdown } from "@/components/chat/Markdown";
@@ -98,7 +99,7 @@ export function IssueCommentItem({
               · edited
             </span>
           )}
-          {busy && <Loader2 className="size-3 shrink-0 animate-spin" />}
+          {busy && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
           {(canEdit || canDelete) && draft == null && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -239,7 +240,7 @@ export function IssueCommentThread({
       <h3 className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
         Comments
         {comments && total > 0 && <span className="font-normal normal-case tracking-normal">{total + omitted}</span>}
-        {loading && comments && <Loader2 className="size-3 animate-spin" aria-label="Refreshing comments" />}
+        {loading && comments && <ProcessingMark tone="current" label="Refreshing comments" className="size-3" />}
       </h3>
       {error && (
         <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -250,7 +251,7 @@ export function IssueCommentThread({
         </div>
       )}
       {!comments ? (
-        loading && <div className="mt-2 flex items-center gap-1.5 text-xs text-faint"><Loader2 className="size-3 animate-spin" /> Loading comments…</div>
+        loading && <div className="mt-2 flex items-center gap-1.5 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading comments…</div>
       ) : total === 0 ? (
         <div className="mt-2 text-sm text-faint">No comments yet.</div>
       ) : (

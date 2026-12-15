@@ -72,7 +72,8 @@ export const raccoonHighlight = syntaxHighlighting(
 
 type LangKey =
   | "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "json" | "md" | "css" | "html"
-  | "go" | "java" | "cpp" | "yaml" | "toml" | "sh" | "sql" | "rb" | "php" | "swift" | "kt";
+  | "go" | "java" | "cpp" | "yaml" | "toml" | "sh" | "sql" | "rb" | "php" | "swift" | "kt"
+  | "ps1" | "cs" | "docker" | "ini";
 
 const loadedLanguages = new Map<LangKey, Extension>();
 const pendingLanguages = new Map<LangKey, Promise<Extension>>();
@@ -89,11 +90,16 @@ const LANG_BY_NAME: Readonly<Record<string, LangKey>> = {
   gemfile: "rb",
   rakefile: "rb",
   "cargo.lock": "toml",
+  dockerfile: "docker",
+  ".env": "ini",
 };
 
 function langKeyFor(path: string): LangKey | null {
-  const byName = LANG_BY_NAME[fileName(path).toLowerCase()];
+  const name = fileName(path).toLowerCase();
+  const byName = LANG_BY_NAME[name];
   if (byName) return byName;
+  // .env.local, .env.production…: the same KEY=value lines as .env.
+  if (name.startsWith(".env.")) return "ini";
   switch (extOf(path)) {
     case "ts":
       return "ts";
@@ -156,6 +162,18 @@ function langKeyFor(path: string): LangKey | null {
     case "kt":
     case "kts":
       return "kt";
+    case "ps1":
+    case "psm1":
+    case "psd1":
+      return "ps1";
+    case "cs":
+      return "cs";
+    case "dockerfile":
+      return "docker";
+    case "ini":
+    case "properties":
+    case "env":
+      return "ini";
     default:
       return null;
   }
@@ -207,6 +225,15 @@ async function importLanguage(key: LangKey): Promise<Extension> {
       return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/swift")).swift);
     case "kt":
       return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/clike")).kotlin);
+    case "cs":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/clike")).csharp);
+    case "ps1":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/powershell")).powerShell);
+    case "docker":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/dockerfile")).dockerFile);
+    // INI sections and KEY=value lines, which .env files are too.
+    case "ini":
+      return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/properties")).properties);
   }
 }
 
@@ -232,6 +259,8 @@ export function loadLanguageFor(path: string): Promise<Extension> {
     })
     .catch((err) => {
       pendingLanguages.delete(key);
+      // The editor still opens, as plain text; say why it has no colours.
+      console.warn(`Syntax highlighting for ${fileName(path)} could not load:`, err);
       throw err;
     });
   pendingLanguages.set(key, promise);

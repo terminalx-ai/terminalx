@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, CreditCard, Loader2 } from "@/icons";
+import { CheckCircle2, Clock, CreditCard } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
@@ -111,7 +112,7 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
           {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
         </div>
         <Button size="sm" variant="outline" className="text-muted-foreground" disabled={busy !== null} onClick={() => void run("decline")}>
-          {busy === "decline" && <Loader2 className="animate-spin" />}
+          {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
           Remove
         </Button>
       </li>
@@ -136,14 +137,14 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run("decline")}>
-            {busy === "decline" && <Loader2 className="animate-spin" />}
+            {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
             Decline
           </Button>
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => openInvite(invite.id)}>
             Review
           </Button>
           <Button size="sm" disabled={busy !== null} onClick={() => void run("accept")}>
-            {busy === "accept" && <Loader2 className="animate-spin" />}
+            {busy === "accept" && <ProcessingMark size="icon" tone="current" decorative />}
             Accept and join
           </Button>
         </div>

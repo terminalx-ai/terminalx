@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { useState } from "react";
 import { secretStoreShort } from "@/lib/platform";
 import { EnvironmentTable } from "./EnvironmentSettings";
@@ -18,7 +19,7 @@ export function RepositoryEnvironmentSettings({ projectPath }: { projectPath: st
   const [rows, setRows] = useState<EnvironmentRow[] | null>(null);
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [addRequest, setAddRequest] = useState<{ name: string } | null>(null);
-  const name = projects.find((p) => p.path === projectPath)?.name ?? projectPath.split("/").filter(Boolean).pop() ?? projectPath;
+  const name = projects.find((p) => p.path === projectPath)?.name ?? basename(projectPath);
   return <section className="flex min-w-0 flex-col gap-4" aria-label={`Environment of ${name}`}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 flex-1 basis-64">

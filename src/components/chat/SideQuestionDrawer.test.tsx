@@ -279,7 +279,7 @@ describe("Composer PRO-611 end-to-end integration", () => {
     // 5. Switch TurnTrackPill to Interrupt via the + menu and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
     fireEvent.click(screen.getByTestId("composer-options-menu"));
     fireEvent.click(await screen.findByTestId("turn-track-interrupt"));
-    expect(screen.getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Interrupt");
+    expect(screen.getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Send now");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Keyboard, Loader2, Moon, MousePointerClick, Plus, Trash2 } from "@/icons";
+import { ChevronLeft, ChevronRight, Keyboard, Moon, MousePointerClick, Plus, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -437,7 +438,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
             </ul>
           )}
           {!data && !error ? (
-            <p className="flex items-center gap-2 py-6 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the week…</p>
+            <p className="flex items-center gap-2 py-6 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the week…</p>
           ) : data && (
             <>
               <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))] pr-[var(--scrollbar-thin-size,8px)]" data-testid="calendar-head">
@@ -730,7 +731,7 @@ function KeptLogDialog({ bot, dutyId, timezone, lead, onOpenSession, onClose }: 
         {error ? (
           <p role="alert" className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{weekUnknown(error.replace("dutyKeptLog", "dutyWeek")) ? "The TerminalX runtime running is older than this app and does not keep a deleted duty's runs." : error}</p>
         ) : !log ? (
-          <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading its runs…</p>
+          <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading its runs…</p>
         ) : log.runs.length === 0 ? (
           <p className="mt-3 text-xs text-faint">No runs are kept.</p>
         ) : (

@@ -162,7 +162,15 @@ beforeEach(() => {
   draft.value = { project, orgName: "Acme", mayStart: true };
 });
 
-afterEach(() => cleanup());
+// App-wide loads a render starts (snippets, marketplace plugins) settle within the test that started them,
+// so a later test's "no local command" check sees only its own calls.
+afterEach(async () => {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  cleanup();
+});
+
+/** Reads of app-wide state any render may start; never a command for the session being created. */
+const APP_WIDE_READS = new Set(["marketplace_plugins_get", "list_snippets"]);
 
 const type = (text: string) => fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
 
@@ -175,7 +183,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByRole("switch", { name: "New worktree on the cloud workspace" }).getAttribute("aria-checked")).toBe("true");
     // An agent not installed here still runs there.
     expect(screen.queryByText(/isn't installed/)).toBeNull();
-    expect(invoke.mock.calls.map(([command]) => command).filter((command) => command !== "marketplace_plugins_get")).toEqual(["transcription_personalization_load"]);
+    expect(invoke.mock.calls.map(([command]) => command).filter((command) => !APP_WIDE_READS.has(command))).toEqual(["transcription_personalization_load"]);
     expect(flow.cloudPlacementOffers).not.toHaveBeenCalled();
     expect(flow.checkCloudPlacement).not.toHaveBeenCalled();
   });
@@ -194,7 +202,9 @@ describe("new session in a cloud project", () => {
     expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
     expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true });
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
-    expect(invoke.mock.calls.map(([command]) => command).filter((command) => command !== "marketplace_plugins_get")).toEqual(["transcription_personalization_load"]);
+    // No workspace command runs on this computer. The app's own plugin list is read app-wide (and read again after
+    // a failed read), which is not a command for the draft.
+    expect(invoke.mock.calls.map(([command]) => command).filter((command) => !APP_WIDE_READS.has(command))).toEqual(["transcription_personalization_load"]);
   });
 
   it("uses the existing workspace's versions, and falls back to aliases when it stops", async () => {

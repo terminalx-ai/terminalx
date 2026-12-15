@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 
@@ -72,7 +72,7 @@ export function StepPage({
 export function PrimaryButton({ busy = false, children, className, ...props }: ButtonProps & { busy?: boolean }) {
   return (
     <Button data-cloud-setup-primary="" className={cn("h-9 px-3 text-xs", className)} {...props}>
-      {busy && <Loader2 className="animate-spin" />}
+      {busy && <ProcessingMark size="icon" tone="current" decorative />}
       {children}
       <kbd aria-hidden className="ml-1 rounded border border-current/25 px-1 text-xs leading-4 opacity-70">
         ↵

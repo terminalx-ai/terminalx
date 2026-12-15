@@ -37,7 +37,7 @@ describe("VoiceModeBar", () => {
 
     expect(screen.getByRole("region", { name: "Full-duplex voice mode" })).toBeTruthy();
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Idle");
-    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS Speech");
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
     expect(
       (screen.getByRole("button", { name: "Interrupt agent speech" }) as HTMLButtonElement)
         .disabled,
@@ -155,7 +155,7 @@ describe("VoiceModeBar", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("shows Setup ONNX when local models are missing and Refresh when Local ONNX is ready", () => {
+  it("offers no local model setup that can't complete, and says local voice isn't available yet", () => {
     const onSetupModels = vi.fn();
     const onRefreshModels = vi.fn();
 
@@ -171,13 +171,12 @@ describe("VoiceModeBar", () => {
       />,
     );
 
-    const setupBtn = screen.getByTestId("voice-setup-models");
-    fireEvent.click(setupBtn);
-    expect(onSetupModels).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("voice-setup-models")).toBeNull();
     expect(screen.queryByTestId("voice-refresh-models")).toBeNull();
-    expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
-      "OS Speech fallback",
-    );
+    expect(screen.queryByText(/Setup ONNX/)).toBeNull();
+    const badge = screen.getByTestId("voice-engine-badge");
+    expect(badge.textContent).toContain("OS speech");
+    expect(badge.getAttribute("title")).toContain("Local voice isn't available yet");
 
     rerender(
       <VoiceModeBar
@@ -200,7 +199,8 @@ describe("VoiceModeBar", () => {
     );
 
     expect(screen.queryByTestId("voice-setup-models")).toBeNull();
-    fireEvent.click(screen.getByTestId("voice-refresh-models"));
-    expect(onRefreshModels).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("voice-refresh-models")).toBeNull();
+    expect(onSetupModels).not.toHaveBeenCalled();
+    expect(onRefreshModels).not.toHaveBeenCalled();
   });
 });

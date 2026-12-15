@@ -115,7 +115,7 @@ describe("DefaultModelsSettings (PRO-219 + P7)", () => {
     expect(screen.getByTestId("favourite-slot-0")).toBeTruthy();
     expect(screen.getByTestId("favourite-slot-1")).toBeTruthy();
     expect(screen.getByTestId("slot-default-badge").textContent).toBe("DEFAULT");
-    expect(screen.getByText("First favourite starts new chats")).toBeTruthy();
+    expect(screen.getByText("First favourite starts new sessions")).toBeTruthy();
 
     const dt = {
       effectAllowed: "move",

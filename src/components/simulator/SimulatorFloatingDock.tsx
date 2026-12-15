@@ -62,6 +62,8 @@ export function SimulatorFloatingDock() {
   return (
     <div
       data-testid="simulator-floating-dock"
+      // Error toasts and the notice deck lift clear of it, as they do of the composer.
+      data-toast-avoid=""
       className={cn(
         "fixed right-3 bottom-8 z-40 flex items-end gap-2.5",
         resizing && "select-none",

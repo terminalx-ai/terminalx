@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Link, Loader2, Lock, UserPlus, X } from "@/icons";
+import { Check, Link, Lock, UserPlus, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -446,7 +447,7 @@ function LegacyCloudShareDialog({
             {offerAdmin && " Admins also manage who has access."}
           </DialogDescription>
         </DialogHeader>
-        {!listed && !loadError && <Loader2 className="size-4 animate-spin" />}
+        {!listed && !loadError && <ProcessingMark tone="current" decorative className="size-4" />}
         {loadError && (
           <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
             <p className="flex-1">Could not load who this workspace is shared with ({loadError}).</p>

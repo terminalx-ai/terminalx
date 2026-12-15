@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { Check, ChevronRight, Copy, Ellipsis, Info, LoaderCircle, Plus, Trash2 } from "@/icons";
+import { Check, ChevronRight, Copy, Ellipsis, Info, Plus, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -32,6 +33,7 @@ import { RemoveMachineDialog } from "./RemoveMachineDialog";
 import { RemoteDevProxySection } from "./RemoteDevProxySection";
 import { SshFleetSection } from "./SshFleetSection";
 import { takeMachinePageRequest, useMachinePageRequest } from "@/lib/machinePage";
+import { copyText } from "@/lib/clipboard";
 
 const heading = "text-sm font-semibold";
 const card = "flex min-h-14 items-center gap-3 px-4 py-3";
@@ -234,7 +236,7 @@ function ThisMac({ machineId }: { machineId: string | null }) {
           className="h-7 w-full max-w-64 min-w-0 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === name?.name}>
-          {saving ? <LoaderCircle className="animate-spin" /> : null} Save
+          {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save
         </Button>
         <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(null)}>
           Cancel
@@ -289,7 +291,7 @@ function PairingCode() {
 
   const copy = async () => {
     if (!live) return;
-    await navigator.clipboard.writeText(live.code);
+    await copyText(live.code);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1_500);
   };
@@ -299,7 +301,7 @@ function PairingCode() {
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
         <p className={cn(soft, "min-w-0 flex-1")}>To add a computer, create a pairing code and paste it in Add a machine there. Allow it here only if both screens show the same fingerprint.</p>
         <Button className="shrink-0" size="sm" variant="outline" disabled={busy || paused || !status} onClick={() => void create()}>
-          {busy ? <LoaderCircle className="animate-spin" /> : null} {live ? "Create a new code" : "Create pairing code"}
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {live ? "Create a new code" : "Create pairing code"}
         </Button>
       </div>
       {live && left > 0 && (

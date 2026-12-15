@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Loader2 } from "@/icons";
+import { ExternalLink } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { agentAccounts, waitForSignIn, type AgentAccountLoginFinished, type AgentAccountLoginStarted } from "@/lib/agentAccounts";
 import { errorMessage } from "@/lib/api";
@@ -77,7 +78,7 @@ export function SignInProgress({ started, agentName, onCancel }: {
   };
   return <div role="status" aria-label={`Signing in to ${agentName}`} className="mt-2 rounded-md bg-muted/60 px-3 py-2.5 text-xs">
     <div className="flex items-center gap-2">
-      <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-faint" />
+      <ProcessingMark decorative className="size-3.5 shrink-0 text-faint" />
       <span className="min-w-0">
         {!started ? `Starting ${agentName}'s sign-in…`
           : started.flow === "deviceCode" ? <>Enter this code at {started.verificationUrl ? hostOf(started.verificationUrl) : "the sign-in page"}, then come back.</>

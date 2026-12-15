@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink, Loader2 } from "@/icons";
+import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import type { AgentAccountLoginStarted } from "@/lib/agentAccounts";
 import { errorMessage } from "@/lib/api";
+import { copyText as writeClipboard } from "@/lib/clipboard";
 
 export type InlineSignInPhase = "starting" | "waiting" | "signed_in" | "expired" | "failed";
 
@@ -28,15 +30,12 @@ function hostOf(url: string): string {
 }
 
 async function copyText(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      return false;
-    }
+  try {
+    await writeClipboard(text);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 /**
@@ -92,7 +91,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       className="mt-2.5 rounded-control border border-border-control bg-popover px-3.5 py-3 text-xs shadow-card"
     >
       <div className="flex items-start gap-2">
-        {isWorking && <Loader2 aria-hidden className="mt-0.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />}
+        {isWorking && <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}
         {phase === "signed_in" && <CheckCircle2 aria-hidden className="mt-0.5 size-3.5 shrink-0 text-success" />}
         {isError && <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />}
         <p className="min-w-0 flex-1 leading-relaxed text-foreground" data-testid="inline-signin-status">

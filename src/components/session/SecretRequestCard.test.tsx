@@ -69,7 +69,7 @@ describe("SecretRequestCard", () => {
     expect(container.innerHTML).not.toContain(leakedRaw);
     expect(container.textContent).not.toContain(leakedRaw);
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve & Inject" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(onDecision).toHaveBeenCalledTimes(1);
     const emitted = onDecision.mock.calls[0][0];
     expect(emitted).toEqual({
@@ -93,7 +93,7 @@ describe("SecretRequestCard", () => {
       />,
     );
 
-    const approveBtn = screen.getByRole("button", { name: "Approve & Inject" }) as HTMLButtonElement;
+    const approveBtn = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
     const denyBtn = screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement;
     expect(approveBtn.getAttribute("type")).toBe("button");
     expect(denyBtn.getAttribute("type")).toBe("button");
@@ -118,7 +118,7 @@ describe("SecretRequestCard", () => {
     expect(onDeny).toHaveBeenCalledWith("sec-req-43");
   });
 
-  it("disables Approve & Inject for malformed op:// URIs or protected env vars", () => {
+  it("disables Approve for malformed op:// URIs or protected env vars", () => {
     const onApprove = vi.fn();
     const view = render(
       <SecretRequestCard
@@ -129,7 +129,7 @@ describe("SecretRequestCard", () => {
       />,
     );
 
-    const approveBtn = screen.getByRole("button", { name: "Approve & Inject" }) as HTMLButtonElement;
+    const approveBtn = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
     expect(approveBtn.disabled).toBe(true);
     expect(screen.getByText(/Invalid 1Password reference URI/)).toBeTruthy();
 
@@ -141,7 +141,7 @@ describe("SecretRequestCard", () => {
         onDeny={vi.fn()}
       />,
     );
-    expect((screen.getByRole("button", { name: "Approve & Inject" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/invalid or protected/i)).toBeTruthy();
   });
 
@@ -166,7 +166,7 @@ describe("SecretRequestCard", () => {
     expect(new Set(labelledBy).size).toBe(2);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual([
-      "Approved — injected directly into child process",
+      "Approved — not passed to the command yet (preview)",
       "Unavailable",
     ]);
     expect(container.textContent).not.toMatch(/[\x00-\x1f\u202e]/);

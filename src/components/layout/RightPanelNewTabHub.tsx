@@ -12,6 +12,7 @@
  * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP)
  *   launcher.
  */
+import { isMac } from "@/lib/platform";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
@@ -35,7 +36,6 @@ import {
   GitPullRequestDraft,
   Globe,
   Image,
-  Loader2,
   MessageCircleQuestion,
   Monitor,
   Network,
@@ -51,6 +51,7 @@ import {
   Trash2,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -1424,7 +1425,7 @@ export function RightPanelSideQuestionTab({
             data-testid="side-question-thinking"
             className="flex items-center gap-1.5 text-2xs text-muted-foreground"
           >
-            <Loader2 aria-hidden className="size-3 animate-spin" />
+            <ProcessingMark tone="current" decorative className="size-3" />
             <span>Answering side question…</span>
           </div>
         )}
@@ -1452,7 +1453,7 @@ export function RightPanelSideQuestionTab({
                 event.currentTarget.form?.requestSubmit();
               }
             }}
-            placeholder="Ask a quick side question… (⌘↵ to ask)"
+            placeholder={`Ask a quick side question… (${isMac ? "⌘↵" : "Ctrl+Enter"} to ask)`}
             aria-label="Side question input"
             data-testid="side-question-input"
             className="min-h-10 flex-1 resize-none bg-transparent px-1 text-xs leading-relaxed text-foreground placeholder:text-faint outline-none disabled:opacity-60"

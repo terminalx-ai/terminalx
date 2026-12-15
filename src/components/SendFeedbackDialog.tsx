@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { Loader2, Paperclip, Send, X } from "@/icons";
+import { Paperclip, Send, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
@@ -225,7 +226,7 @@ export function SendFeedbackDialog() {
               Cancel
             </Button>
             <Button type="button" size="sm" disabled={busy || !message.trim()} onClick={() => void handleSubmit()}>
-              {busy ? <Loader2 className="animate-spin" /> : <Send />}
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}
               Send feedback
             </Button>
           </div>

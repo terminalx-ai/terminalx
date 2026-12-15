@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { Check, Copy, Loader2, Pencil, Plus, Search, TriangleAlert } from "@/icons";
+import { Check, Copy, Pencil, Plus, Search, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { IssueMarkdownEditor } from "@/components/issues/IssueMarkdownEditor";
@@ -8,6 +10,7 @@ import { errorMessage, type Issue } from "@/lib/api";
 import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
 import { issueOps, isIssueOpError, type IssueDetails, type IssueOptions, type IssueProvider, type LabelOption } from "@/lib/issueOps";
 import { cn } from "@/lib/cn";
+import { copyText } from "@/lib/clipboard";
 
 /**
  * Editing an issue's title, labels, priority and description from its detail
@@ -230,7 +233,7 @@ export function IssueTitle({ edits, title }: { edits: IssueEdits; title: string 
         }}
         className="min-w-0 flex-1 rounded-md bg-well px-2 py-1 text-sm font-semibold leading-snug outline-none focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
       />
-      {saving && <Loader2 className="size-3.5 shrink-0 animate-spin text-faint" />}
+      {saving && <ProcessingMark decorative className="size-3.5 shrink-0 text-faint" />}
       <Button type="button" variant="accent" size="xs" disabled={saving || !draft.trim()} onClick={() => void save()}>
         Save
       </Button>
@@ -369,7 +372,7 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
       <div ref={listRef} role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1">
         {!labels && !error && (
           <div className="flex items-center gap-1.5 px-2 py-2 text-xs text-faint">
-            <Loader2 className="size-3.5 animate-spin" /> Loading labels…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading labels…
           </div>
         )}
         {error && <div className="px-2 py-2 text-xs text-destructive">{error}</div>}
@@ -453,7 +456,7 @@ export function IssueLabels({
             </Button>
           </PopoverPrimitive.Trigger>
           <PopoverPrimitive.Portal>
-            <PopoverPrimitive.Content
+            <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
               align="start"
               sideOffset={4}
               collisionPadding={12}
@@ -636,7 +639,7 @@ export function IssueDescription({ edits, children }: { edits: IssueEdits; child
 
   const copyTheirs = () => {
     if (!theirs) return;
-    void navigator.clipboard?.writeText(theirs.description).then(() => setCopied(true), () => {});
+    void copyText(theirs.description).then(() => setCopied(true), () => {});
   };
   return (
     <div
@@ -687,12 +690,12 @@ export function IssueDescription({ edits, children }: { edits: IssueEdits; child
         </Button>
         {theirs ? (
           <Button variant="destructive" size="sm" aria-disabled={saving} onClick={() => void save({ updatedAt: theirs.updatedAt, description: theirs.description })}>
-            {saving && <Loader2 className="animate-spin" />}
+            {saving && <ProcessingMark size="icon" tone="current" decorative />}
             Replace theirs with mine
           </Button>
         ) : (
           <Button variant="accent" size="sm" aria-disabled={saving} onClick={() => void save(editing.base)}>
-            {saving && <Loader2 className="animate-spin" />}
+            {saving && <ProcessingMark size="icon" tone="current" decorative />}
             Save
           </Button>
         )}

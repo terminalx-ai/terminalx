@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Loader2, Moon, Plus, Send, ShieldAlert, Users, Zap } from "@/icons";
+import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Moon, Plus, Send, ShieldAlert, Users, Zap } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { OnyxTimePicker } from "@/components/ui/select";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
@@ -187,7 +187,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
           />
         )}
         {!automations.loaded ? (
-          <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the duties…</p>
+          <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>
         ) : duties.length === 0 ? (
           <p className="mt-6 rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-xs text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
         ) : (

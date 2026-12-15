@@ -67,7 +67,7 @@ describe("the new-session chip shows the permission mode (PRO-162)", () => {
     localStorage.setItem("raccoon.prefs", JSON.stringify({ lastMode: "bypassPermissions" }));
     const chip = await renderChip();
     const shown = screen.getByTestId("agent-mode");
-    expect(shown.textContent).toBe("·Bypass");
+    expect(shown.textContent).toBe("·Bypass permissions");
     expect(shown.className).toContain("text-warning");
     expect(shown.querySelector("[data-icon]")).not.toBeNull();
     expect(shown.getAttribute("title")).toBe("The agent runs commands and edits files without asking");
@@ -99,7 +99,7 @@ describe("split in two chips, as the new-session box shows them (PRO-396)", () =
     localStorage.setItem("raccoon.prefs", JSON.stringify({ lastMode: "bypassPermissions" }));
     await renderChip(true);
     const mode = screen.getByTestId("agent-mode");
-    expect(mode.textContent).toBe("Bypass");
+    expect(mode.textContent).toBe("Bypass permissions");
     expect(mode.className).toContain("text-warning");
     expect(mode.getAttribute("title")).toBe("The agent runs commands and edits files without asking");
   });
@@ -176,5 +176,18 @@ describe("the picker's rows (PRO-397)", () => {
     expect(modelSub.className).toContain("max-h-[min(var(--radix-dropdown-menu-content-available-height),24rem,calc(100dvh-24px))]");
     expect(modelSub.className).not.toContain("overflow-hidden");
     expect(within(modelSub).getAllByRole("menuitemradio", { hidden: true }).length).toBe(24);
+  });
+});
+
+describe("the issue start's chip opens the one picker (P8)", () => {
+  it("shows Search, Favourites with logos, and Permissions in the same menu", async () => {
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ favourites: [{ provider: "claude", model: "opus", effort: "high", fast: false }], favouritesMigrated: true }));
+    const chip = await renderChip();
+    fireEvent.click(chip);
+    expect(await screen.findByTestId("model-picker-search")).toBeTruthy();
+    const row = screen.getByTestId("favourite-menu-slot-0");
+    expect(row.querySelector('[data-agent-id="claude"]')).toBeTruthy();
+    expect(row.textContent).toContain("Opus");
+    expect(screen.getByText("Permissions")).toBeTruthy();
   });
 });

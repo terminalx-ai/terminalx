@@ -53,6 +53,9 @@ pub enum By {
     Automation,
     /// A new message in it.
     Message,
+    /// A session's agent, with its tab's own token (`sessions_archive`). Not
+    /// set aside on purpose: retention may still let it go, as after the sweep.
+    Agent,
 }
 
 /// Archive or bring back every one of `ids`, or none of them when one is
@@ -99,12 +102,20 @@ pub(crate) fn mark(session: &mut SessionEntry, archived: bool, by: By, now: &str
         // aside on purpose, which retention then leaves alone.
         if archived && by == By::Person && session.archive.auto_archived {
             session.archive.auto_archived = false;
+            session.archive.kept_by_person = true;
             return true;
         }
         return false;
     }
     session.archived = archived;
-    session.archive.auto_archived = archived && by == By::Idle;
+    // A person's (or an automation's) archive stays theirs until a person brings the
+    // session back: an agent bringing it back and archiving it again does not strip it.
+    match (archived, by) {
+        (true, By::Person | By::Automation) => session.archive.kept_by_person = true,
+        (false, By::Person) => session.archive.kept_by_person = false,
+        _ => {}
+    }
+    session.archive.auto_archived = archived && (by == By::Idle || (by == By::Agent && !session.archive.kept_by_person));
     if !archived {
         session.archive.unarchived_at = Some(now.to_string());
     }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, Loader2, Send, Trash2 } from "@/icons";
+import { CircleAlert, Send, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { QueuedCard } from "@/components/chat/TurnBlock";
 import { inputRefusalText } from "@/lib/cloudCollab";
@@ -158,7 +159,7 @@ export function CloudPendingMessages({
               </div>
             ) : (
               <p className="mt-1.5 flex items-center gap-1.5 text-xs text-faint" role="status" data-testid="queued-status">
-                {moving && <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />}
+                {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                 <span className="min-w-0 break-words">{line}</span>
               </p>
             )}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink, Loader2 } from "@/icons";
+import { ExternalLink } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ComputeQuotaBanner } from "@/components/cloud/ComputeQuotaBanner";
 import { api, type OrganizationBilling as Billing, type OrganizationSummary } from "@/lib/api";
@@ -55,7 +56,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
 
   if (hidden) return <p className="text-sm text-muted-foreground">{PRIVACY_MESSAGE}</p>;
   if (load.state === "loading") {
-    return <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 animate-spin" />Loading billing…</p>;
+    return <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><ProcessingMark tone="current" decorative className="size-4" />Loading billing…</p>;
   }
   if (load.state === "empty") {
     return <p className="text-sm text-muted-foreground" data-testid="organization-billing-empty">No billing details for this organization yet.</p>;
@@ -175,7 +176,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
           {portalError && <p role="alert" className="mt-1 text-xs text-destructive">Couldn't open the payment portal. Try again.</p>}
         </div>
         <Button size="sm" variant="outline" disabled={opening} onClick={() => void openPortal()}>
-          {opening ? <Loader2 className="animate-spin" /> : <ExternalLink />}
+          {opening ? <ProcessingMark size="icon" tone="current" decorative /> : <ExternalLink />}
           Manage payment
         </Button>
       </div>}

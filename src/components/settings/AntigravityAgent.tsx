@@ -13,13 +13,13 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  Loader2,
   LogOut,
   RefreshCw,
   Sparkles,
   Trash2,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
 import type { AgentReadiness } from "@/lib/agentReadiness";
@@ -42,6 +42,7 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import type { HarnessInfo } from "@/types/session";
 import { AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { RegisteredSetting } from "./settingsRegistry";
+import { copyText } from "@/lib/clipboard";
 
 const DOCS_URL = "https://antigravity.google/docs/getting-started?tab=cli";
 const PLANS_URL = "https://antigravity.google/docs/plans";
@@ -278,7 +279,7 @@ export function AntigravityAgent({
   const copyAuthLink = async () => {
     if (!flow?.authorizationUrl) return;
     try {
-      await navigator.clipboard.writeText(flow.authorizationUrl);
+      await copyText(flow.authorizationUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
     } catch {
@@ -326,13 +327,9 @@ export function AntigravityAgent({
   return (
     <div>
       <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-        <span
-          aria-hidden
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            installed ? "bg-add" : checking ? "animate-pulse bg-faint" : "bg-faint",
-          )}
-        />
+        {!installed && checking
+          ? <ProcessingMark decorative className="-m-0.5 size-3" />
+          : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", installed ? "bg-add" : "bg-faint")} />}
         <span role="status" className="min-w-0">
           {checking && !readiness
             ? "Checking…"
@@ -349,7 +346,7 @@ export function AntigravityAgent({
               disabled={busy === "models"}
               onClick={() => void discoverLiveModels()}
             >
-              {busy === "models" ? <Loader2 className="animate-spin" /> : <Sparkles />} Refresh models
+              {busy === "models" ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />} Refresh models
             </Button>
           )}
           {installed && (
@@ -360,14 +357,14 @@ export function AntigravityAgent({
               disabled={busy === "usage"}
               onClick={() => void refreshUsage()}
             >
-              {busy === "usage" ? <Loader2 className="animate-spin" /> : <RefreshCw />} Usage
+              {busy === "usage" ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Usage
             </Button>
           )}
           <Button size="xs" variant="ghost" className="text-xs" onClick={() => void openExternalWebUrl(DOCS_URL)}>
             <BookOpen /> Docs
           </Button>
           <Button size="xs" variant="ghost" className="text-xs" disabled={checking} onClick={recheck}>
-            {checking ? <Loader2 className="animate-spin" /> : <RefreshCw />} Refresh
+            {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
           </Button>
         </span>
       </div>
@@ -421,7 +418,7 @@ export function AntigravityAgent({
               ) : (
                 <>
                   <Button size="xs" disabled={busy === "signIn"} onClick={() => void startSignIn()}>
-                    {busy === "signIn" ? <Loader2 className="animate-spin" /> : <ExternalLink />} Sign in on antigravity.google
+                    {busy === "signIn" ? <ProcessingMark size="icon" tone="current" decorative /> : <ExternalLink />} Sign in on antigravity.google
                   </Button>
                   {flow?.phase === "signed_in" && (
                     <Button
@@ -534,7 +531,7 @@ export function AntigravityAgent({
                 disabled={!apiKeyDraft.trim() || busy === "saveKey"}
                 onClick={() => void saveApiKey()}
               >
-                {busy === "saveKey" ? <Loader2 className="animate-spin" /> : null} Save key
+                {busy === "saveKey" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save key
               </Button>
             </div>
             <p className="mt-1.5 text-2xs text-muted-foreground">
@@ -547,7 +544,7 @@ export function AntigravityAgent({
           <div className="mt-3 rounded-md border border-hairline bg-muted/40 p-2.5 text-xs">
             {flow.phase === "starting" && (
               <div className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Starting <span className="font-mono">agy acp --login</span>…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Starting <span className="font-mono">agy acp --login</span>…
               </div>
             )}
             {flow.phase === "waiting" && (
@@ -584,14 +581,14 @@ export function AntigravityAgent({
                     disabled={!pastedCode.trim() || busy === "complete"}
                     onClick={() => void submitCode()}
                   >
-                    {busy === "complete" ? <Loader2 className="animate-spin" /> : null} Verify
+                    {busy === "complete" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Verify
                   </Button>
                 </div>
               </div>
             )}
             {flow.phase === "verifying" && (
               <div className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Verifying Antigravity sign-in and loading models…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Verifying Antigravity sign-in and loading models…
               </div>
             )}
             {flow.phase === "signed_in" && (
@@ -640,7 +637,7 @@ export function AntigravityAgent({
                 disabled={busy === "usage"}
                 onClick={() => void refreshUsage()}
               >
-                {busy === "usage" ? <Loader2 className="animate-spin" /> : <RefreshCw />} Refresh usage
+                {busy === "usage" ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh usage
               </Button>
             )}
           </div>

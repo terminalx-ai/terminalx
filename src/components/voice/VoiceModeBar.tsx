@@ -5,22 +5,20 @@
  * - Live voice state badge (`Idle` / `Listening` / `Processing` / `Speaking` / `Interrupted`)
  * - Mic / Mute toggle and Hands-Free vs Push-to-Talk control
  * - Barge-in Interrupt button to immediately cancel active TTS playback
- * - Local ONNX vs OS Speech engine badge with model readiness tooltip
+ * - Engine badge: OS speech, since local voice isn't available yet (no local model setup is offered)
  */
 import {
   AudioLines,
   Cpu,
-  Download,
   Hand,
-  LoaderCircle,
   Mic,
   MicOff,
   Radio,
-  RefreshCw,
   Square,
   Volume2,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { cn } from "@/lib/cn";
@@ -33,6 +31,7 @@ import type {
 
 export interface VoiceModeBarProps {
   state: VoiceModeState;
+  /** Not offered while local voice can't transcribe: a setup would never complete. */
   setupBusy?: boolean;
   setupNote?: string | null;
   onToggleActive: () => void;
@@ -41,7 +40,9 @@ export interface VoiceModeBarProps {
   onChangeInputMode?: (mode: VoiceInputMode) => void;
   onPushToTalkDown?: () => void;
   onPushToTalkUp?: () => void;
+  /** Not offered while local voice can't transcribe. */
   onRefreshModels?: () => void;
+  /** Not offered while local voice can't transcribe. */
   onSetupModels?: () => void;
   /** Optional dismiss handler when mounted as a collapsible drawer above the composer. */
   onClose?: () => void;
@@ -85,7 +86,7 @@ function renderPhaseIcon(phase: VoiceModePhase) {
     case "listening":
       return <AudioLines className="size-3.5" aria-hidden="true" />;
     case "processing":
-      return <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />;
+      return <ProcessingMark tone="current" decorative className="size-3.5" />;
     case "speaking":
       return <Volume2 className="size-3.5" aria-hidden="true" />;
     case "interrupted":
@@ -111,25 +112,15 @@ function engineBadgeMeta(engine: VoiceEngineKind, state: VoiceModeState) {
       className: "border-accent/30 bg-accent/12 text-accent",
     };
   }
-  const missingDetails = !state.modelReadiness.localOnnxReady
-    ? state.modelReadiness.vadReady &&
-      state.modelReadiness.sttReady &&
-      state.modelReadiness.runnerAvailable === false
-      ? "OS Speech fallback · ONNX weights installed, but sherpa-onnx-offline binary not found"
-      : state.modelReadiness.modelsRoot
-        ? `OS Speech fallback · local ONNX models not installed in ${state.modelReadiness.modelsRoot}`
-        : "OS Speech fallback · local ONNX models not installed"
-    : "Operating system speech recognition engine";
   return {
-    label: "OS Speech",
-    title: missingDetails,
+    label: "OS speech",
+    title: "Your system's speech recognition hears you. Local voice isn't available yet.",
     className: "border-border-subtle bg-surface-subtle text-muted-foreground",
   };
 }
 
 export function VoiceModeBar({
   state,
-  setupBusy = false,
   setupNote = null,
   onToggleActive,
   onToggleMute,
@@ -137,8 +128,6 @@ export function VoiceModeBar({
   onChangeInputMode,
   onPushToTalkDown,
   onPushToTalkUp,
-  onRefreshModels,
-  onSetupModels,
   onClose,
   className,
 }: VoiceModeBarProps) {
@@ -205,38 +194,7 @@ export function VoiceModeBar({
           <span>{engineMeta.label}</span>
         </Chip>
 
-        {!state.modelReadiness.localOnnxReady && onSetupModels && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={setupBusy}
-            onClick={onSetupModels}
-            aria-label="Prepare local ONNX voice models"
-            title="Prepare local ONNX voice models directory and check readiness"
-            data-testid="voice-setup-models"
-            className="h-6 shrink-0 gap-1 rounded-control px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-          >
-            <Download className="size-3" aria-hidden="true" />
-            <span>{setupBusy ? "Checking..." : "Setup ONNX"}</span>
-          </Button>
-        )}
-
-        {state.modelReadiness.localOnnxReady && onRefreshModels && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={setupBusy}
-            onClick={onRefreshModels}
-            aria-label="Refresh local ONNX model status"
-            title="Re-verify local ONNX voice models"
-            data-testid="voice-refresh-models"
-            className="shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-          >
-            <RefreshCw className={cn("size-3", setupBusy && "animate-spin")} aria-hidden="true" />
-          </Button>
-        )}
+        {/* No local model setup here: local voice can't transcribe yet, so a setup would never complete. */}
 
         {state.enabled && !state.isMuted && (
           <div

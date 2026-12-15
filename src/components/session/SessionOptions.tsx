@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { ChevronDown, Ellipsis, GitFork } from "@/icons";
 import { Switch } from "@/components/ui/controls";
@@ -62,7 +63,7 @@ export function SessionOptions({
         )}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align="start"
           sideOffset={6}
           collisionPadding={12}

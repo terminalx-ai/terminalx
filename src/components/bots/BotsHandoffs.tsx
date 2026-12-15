@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, CornerDownRight, Loader2, RotateCw, Square } from "@/icons";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, CornerDownRight, RotateCw, Square } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { errorMessage } from "@/lib/api";
 import { chainLine, chainOf, handoffChains, stepTime, type ChainStep, type HandoffChain } from "@/lib/botHandoffChains";
@@ -209,7 +209,7 @@ export function BotsHandoffs() {
       ) : !list ? (
         <div className={cn("min-h-0 flex-1 py-4", gutter)}>
           <p role="status" className="flex items-center gap-2 text-xs text-faint" data-testid="bots-handoffs-reading">
-            <Loader2 className="size-3.5 animate-spin" /> Reading the hand-offs…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the hand-offs…
           </p>
         </div>
       ) : (
@@ -493,7 +493,7 @@ function Step({ step, bots, list, now, last, current, folded, busy, stopError, o
             </Chip>
             {handoffOpen(handoff) && (
               <Button size="xs" variant="outline" className="min-w-0 max-w-full shrink-0" disabled={busy} onClick={onStop} data-testid="bots-handoffs-stop" aria-label={`Stop ${toName}'s work on hand-off ${handoff.number}`} title={`Stop ${toName}'s work on this hand-off`}>
-                {busy ? <Loader2 className="animate-spin" /> : <Square />} <span className="truncate">Stop {toName}</span>
+                {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} <span className="truncate">Stop {toName}</span>
               </Button>
             )}
             <time className={cn("shrink-0 whitespace-nowrap text-xs text-faint", folded && "ml-auto")} dateTime={handoff.created} title={handoff.created}>{stepTime(handoff.created, now)}</time>

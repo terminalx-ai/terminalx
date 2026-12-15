@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import type { HarnessInfo, Project, SessionEntry, TabStatus, Workspace } from "@/types/session";
 import { workspaceName } from "@terminalx/portable/dashboard";
 import { tabLabel } from "@/lib/tabFront";
@@ -158,7 +159,7 @@ export function buildPaletteIndex(
       const project = projectByPath.get(session.projectPath);
       // A quick chat has no project; its path ends in its own id, which names nothing.
       const quick = session.kind === "quick";
-      const projectName = quick ? "Quick chat" : (project?.name ?? session.projectPath.split("/").pop() ?? session.projectPath);
+      const projectName = quick ? "Quick chat" : (project?.name ?? basename(session.projectPath));
       const removedWorkspace = session.worktreeRemoved ? session.removedWorkspace : null;
       const workspace = session.worktreeRemoved ? undefined : workspaceByPath.get(cleanPath(session.cwd));
       const branch = session.worktreeRemoved ? (removedWorkspace?.branch ?? null) : (session.branch ?? workspace?.branch ?? null);
@@ -173,7 +174,7 @@ export function buildPaletteIndex(
         ? workspaceName(session)
         : quick && cleanPath(session.cwd) === cleanPath(session.projectPath)
           ? "Scratch folder"
-          : (branch ?? workspace?.name ?? session.cwd.split("/").pop() ?? session.cwd);
+          : (branch ?? workspace?.name ?? basename(session.cwd));
       const secondary = `${projectName} · ${location}${session.worktreeRemoved ? " (removed)" : ""} · ${agentLabel}${session.archived ? " · Archived" : ""}`;
       return {
         id: `session:${session.id}`,
@@ -197,7 +198,7 @@ export function buildPaletteIndex(
   for (const session of sessions) {
     const project = projectByPath.get(session.projectPath);
     const quick = session.kind === "quick";
-    const projectName = quick ? "Quick chat" : (project?.name ?? session.projectPath.split("/").pop() ?? session.projectPath);
+    const projectName = quick ? "Quick chat" : (project?.name ?? basename(session.projectPath));
     const removedWorkspace = session.worktreeRemoved ? session.removedWorkspace : null;
     const workspace = session.worktreeRemoved ? undefined : workspaceByPath.get(cleanPath(session.cwd));
     const branch = session.worktreeRemoved ? (removedWorkspace?.branch ?? null) : (session.branch ?? workspace?.branch ?? null);

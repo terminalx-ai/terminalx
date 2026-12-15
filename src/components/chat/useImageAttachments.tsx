@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type RefObject } from "react";
 import { Plus } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -183,7 +184,7 @@ function pathCandidate(facts: FileFacts): Candidate {
   };
 }
 
-const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
+const baseName = basename;
 
 /** How many bytes a base64 text decodes to. */
 const base64Bytes = (data: string) => Math.max(0, Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0));

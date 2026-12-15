@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { invoke } from "@tauri-apps/api/core";
 import { BarChart3, Gauge, Terminal } from "@/icons";
@@ -316,7 +317,7 @@ export function SessionCost({ session, className, machine }: { session: SessionE
       </button>
     </Popover.Trigger>
     <Popover.Portal>
-      <Popover.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Session usage"
+      <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Session usage"
         className="z-(--z-menu) w-[400px] max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border border-hairline bg-popover text-sm text-popover-foreground shadow-surface outline-none">
         <UsagePopover session={usageSession} models={models} total={total} onClose={() => setOpen(false)}
           machine={machine ? { name: machine.name, sessionId: machine.sessionId, answer: machineAnswer } : undefined} />

@@ -36,11 +36,10 @@ vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
 // Settings → Autocorrect is read through the store's subscription, so this one is live.
 const autocorrect = vi.hoisted(() => ({ on: false, listeners: new Set<() => void>() }));
 // The last agent chosen is saved like the app saves it: a pick is the agent once it is the saved one.
-const savedAgent = vi.hoisted(() => ({ lastAgent: "claude", lastMode: "bypassPermissions" }));
-const favourites = vi.hoisted(() => []);
+const savedAgent = vi.hoisted(() => ({ lastAgent: "claude", lastMode: "bypassPermissions", favourites: [] as { provider: string; model: string; effort: string | null; fast: boolean }[] }));
 vi.mock("@/lib/prefs", () => ({
   usePrefs: () => ({ useWorktree: true, aiEditor: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
-  getPrefs: () => ({ favourites, autocorrect: autocorrect.on }),
+  getPrefs: () => ({ autocorrect: autocorrect.on, favourites: savedAgent.favourites, lastModel: {}, lastEffort: {} }),
   setPrefs: vi.fn((patch: { lastAgent?: string }) => { if (patch.lastAgent) savedAgent.lastAgent = patch.lastAgent; }),
   subscribePrefs: (listener: () => void) => {
     autocorrect.listeners.add(listener);
@@ -93,6 +92,7 @@ const { forgetAgentAccounts } = await import("@/lib/useSessionAgent");
 const created = { id: "session-1", tabs: [{ id: "tab-1" }] } as SessionEntry;
 
 beforeEach(() => {
+  savedAgent.favourites = [];
   savedAgent.lastAgent = "claude";
   savedAgent.lastMode = "bypassPermissions";
   forgetAgentAccounts();
@@ -828,7 +828,7 @@ describe("the new-session box as designed (PRO-396)", () => {
     render(<NewSessionView />);
     const bypassChip = screen.getByTestId("new-session-permission-mode");
     expect(bypassChip.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(bypassChip).getByTestId("new-session-permission-mode-label").textContent).toBe("Bypass");
+    expect(within(bypassChip).getByTestId("new-session-permission-mode-label").textContent).toBe("Bypass permissions");
   });
 
   it("says what stands in the way inside the box, not under it, with no legacy footer", async () => {
@@ -954,6 +954,20 @@ describe("what the new-session view says about the project and the agents (PRO-2
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
     expect(screen.queryByTestId("agent-setup-notice")).toBeNull();
     expect(screen.queryByRole("region", { name: "Codex setup" })).toBeNull();
+  });
+
+  it("shows the shared picker in a new session: picking another agent's favourite just changes the selection", async () => {
+    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex" }];
+    savedAgent.favourites = [{ provider: "codex", model: "gpt-5.4", effort: null, fast: false }];
+    renderView();
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
+    fireEvent.click(screen.getByTestId("agent-menu"));
+    const favourites = await screen.findByTestId("model-picker-favourites");
+    // A new session opens no tab: no "opens in a new tab" mark.
+    expect(favourites.querySelector("[data-opens-new-tab]")).toBeNull();
+    fireEvent.click(within(favourites).getByTestId("model-picker-favorite-codex-gpt-5.4"));
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
+    expect(invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
   });
 
   it("keeps the notice and its open details through a re-check when no agent can start (#1064 review)", async () => {

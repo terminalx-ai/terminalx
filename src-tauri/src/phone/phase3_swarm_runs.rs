@@ -928,6 +928,8 @@ pub(crate) fn runtime_execute_swarm(
                 max_members: None,
                 session_id: None,
                 tab_id: None,
+                cwd: None,
+                base_ref: None,
             };
             let member = host
                 .spawn_worker(&swarm_id, input)

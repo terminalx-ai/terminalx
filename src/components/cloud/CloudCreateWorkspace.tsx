@@ -1,6 +1,7 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Circle, GitBranch, Loader2, Plus, RotateCcw, X } from "@/icons";
+import { Check, Circle, GitBranch, Plus, RotateCcw, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import {
@@ -418,7 +419,7 @@ export function CloudCreateWorkspace({
       ) : (
         <div className="flex items-center gap-2">
           <Button type="submit" size="sm" disabled={busy || Object.keys(errors).length > 0 || Boolean(pending)}>
-            {busy && <Loader2 className="size-3.5 animate-spin" />} Show price
+            {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} Show price
           </Button>
           {step && <span className="text-xs text-muted-foreground">{STEP_TEXT[step]}</span>}
         </div>
@@ -436,7 +437,7 @@ function QuotedCreate({ quote, providerLabel, busy, onConfirm, onBack }: { quote
       <p className="text-foreground" data-testid="cloud-create-quote-price">{text.price}</p>
       <div className="flex items-center gap-2">
         <Button type="button" size="sm" variant="accent" disabled={busy} onClick={onConfirm}>
-          {busy && <Loader2 className="size-3.5 animate-spin" />} Create workspace
+          {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} Create workspace
         </Button>
         <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onBack}>
           Back
@@ -536,7 +537,7 @@ export function CreationProgress({
               {done || (phase === "running" && item.id === "running") ? (
                 <Check className="size-3.5 text-add" />
               ) : current ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <ProcessingMark tone="current" decorative className="size-3.5" />
               ) : stopped ? (
                 <X className="size-3.5 text-destructive" />
               ) : (

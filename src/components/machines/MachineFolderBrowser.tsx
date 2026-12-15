@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, CornerLeftUp, Folder, FolderGit2, Loader2, RefreshCw, Server } from "@/icons";
+import { ChevronRight, CornerLeftUp, Folder, FolderGit2, RefreshCw, Server } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MachineFolder, MachineFolderListing, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
@@ -148,7 +149,7 @@ export function MachineFolderBrowser({
   } else if (!listing) {
     body = (
       <p className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
-        <Loader2 className="size-3.5 animate-spin" aria-hidden /> Reading the folders on {machineName}…
+        <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the folders on {machineName}…
       </p>
     );
   } else if (!listing.entries.length) {
@@ -222,7 +223,7 @@ export function MachineFolderBrowser({
           <CornerLeftUp />
         </Button>
         <Button variant="ghost" size="icon-xs" className="text-faint" aria-label="Refresh" disabled={disabled || loading} onClick={refresh}>
-          <RefreshCw className={cn(loading && listing && "animate-spin")} />
+          {loading && listing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       <div className="max-h-[216px] min-h-9 overflow-y-auto rounded-lg border border-hairline scrollbar-thin" data-testid="machine-folders">

@@ -1,4 +1,5 @@
-import { Popover as RadixPopover } from "radix-ui";
+﻿import { Popover as RadixPopover } from "radix-ui";
+import { copyText } from "@/lib/clipboard";
 import {
   useCallback,
   useEffect,
@@ -958,7 +959,7 @@ export function BrowserView({
             ? "Preview ended."
             : hasFrame
               ? null
-              : "Starting preview…";
+              : "Starting previewâ€¦";
 
   const captureCurrentSrc = () => {
     const cached = lastFrame(page.id);
@@ -991,7 +992,7 @@ export function BrowserView({
   const handleCopyUrl = async () => {
     if (!effectiveUrl) return;
     try {
-      await navigator.clipboard?.writeText(effectiveUrl);
+      await copyText(effectiveUrl);
       setCopiedUrl(true);
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1400);
@@ -1183,7 +1184,7 @@ export function BrowserView({
         ? "Fit"
         : `${Math.round(zoom * 100)}%`
       : fixedViewport
-        ? `${fixedViewport.width}×${fixedViewport.height}`
+        ? `${fixedViewport.width}Ã—${fixedViewport.height}`
         : "Fit";
   const hasCollapsedActiveState = inspecting || annotating || paused || viewportActive || consoleOpen;
   const explicitZoomSize =
@@ -1328,7 +1329,7 @@ export function BrowserView({
           )}
         </div>
 
-        {/* Viewport & Zoom Popover — wraps toolbar right controls so overflow can anchor it at <460px */}
+        {/* Viewport & Zoom Popover â€” wraps toolbar right controls so overflow can anchor it at <460px */}
         <Popover
           open={viewportOpen}
           onOpenChange={(next) => {
@@ -1423,7 +1424,7 @@ export function BrowserView({
                       >
                         <span>{preset.label}</span>
                         <span className="font-mono text-3xs text-faint tabular-nums">
-                          {preset.width}×{preset.height}
+                          {preset.width}Ã—{preset.height}
                         </span>
                       </button>
                     ))}
@@ -1442,7 +1443,7 @@ export function BrowserView({
                       data-testid="browser-viewport-custom-w"
                       className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-2xs text-foreground outline-none focus:border-ring"
                     />
-                    <span className="text-faint">×</span>
+                    <span className="text-faint">Ã—</span>
                     <input
                       aria-label="Custom height"
                       type="number"
@@ -1841,7 +1842,7 @@ export function BrowserView({
             </DropdownMenuItem>
             {onOpenImport && (
               <DropdownMenuItem data-testid="browser-action-import-logins" onSelect={onOpenImport}>
-                <KeyRound /> Import browser logins…
+                <KeyRound /> Import browser loginsâ€¦
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
@@ -1995,7 +1996,7 @@ export function BrowserView({
                   }
                 }
               }}
-              placeholder="Find in page…"
+              placeholder="Find in pageâ€¦"
               aria-label="Find in page"
               data-testid="browser-find-input"
               className="h-6 w-36 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
@@ -2124,7 +2125,7 @@ export function BrowserView({
         </span>
         {focused && interactive && (
           <span className="shrink-0 text-faint" data-testid="browser-focus-hint">
-            {captureKeys ? "Shift+Esc to leave page" : "Enter to capture Tab · Tab to leave"}
+            {captureKeys ? "Shift+Esc to leave page" : "Enter to capture Tab Â· Tab to leave"}
           </span>
         )}
         {pageError && (
@@ -2134,7 +2135,7 @@ export function BrowserView({
         )}
         {!compact && frameDims.width > 0 && (
           <span className="shrink-0 font-mono text-faint tabular-nums" title="Viewport CSS dimensions and pixel ratio">
-            {frameDims.width}×{frameDims.height} · {dpr}×
+            {frameDims.width}Ã—{frameDims.height} Â· {dpr}Ã—
           </span>
         )}
         {!compact && (
@@ -2144,7 +2145,7 @@ export function BrowserView({
         )}
         {!isArtifact ? (
           <Popover open={profilePopoverOpen} onOpenChange={setProfilePopoverOpen}>
-            <WithTooltip label={`Active profile: ${page.profileId} — switch or manage profiles`}>
+            <WithTooltip label={`Active profile: ${page.profileId} â€” switch or manage profiles`}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
@@ -2194,7 +2195,7 @@ export function BrowserView({
                     type="text"
                     value={newProfileName}
                     onChange={(e) => setNewProfileName(e.target.value)}
-                    placeholder="New profile…"
+                    placeholder="New profileâ€¦"
                     aria-label="New profile name"
                     data-testid="browser-new-profile-input"
                     className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
@@ -2225,7 +2226,7 @@ export function BrowserView({
                       className="w-full justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground"
                     >
                       <KeyRound className="size-3.5" aria-hidden />
-                      <span>Import browser logins…</span>
+                      <span>Import browser loginsâ€¦</span>
                     </Button>
                   </div>
                 )}

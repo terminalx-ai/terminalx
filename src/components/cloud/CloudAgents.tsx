@@ -1,6 +1,7 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useState } from "react";
-import { Bot, ChevronDown, ChevronRight, Folder, Loader2, Plus } from "@/icons";
+import { Bot, ChevronDown, ChevronRight, Folder, Plus } from "@/icons";
+import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import type { AgentTabInfo, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { outboxStateText } from "./CloudPendingMessages";
 import { isMessageCommand } from "@/lib/cloudPendingMessages";
@@ -34,7 +35,6 @@ import {
 } from "@/lib/cloudAgents";
 import { TERMINAL_OUTBOX_STATES, type CloudAgentScope, type OutboxEntry } from "@/lib/cloudAgentApi";
 import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { secretStoreShort } from "@/lib/platform";
 import { effectiveYou, notShared, sharingKnown, useCollab } from "@/lib/cloudCollab";
 import { useMachinePlace } from "./workspacePlace";
@@ -140,7 +140,6 @@ export function CloudAgentSessions({
   /** Open a session (and, when known, one of its tabs) in the shared session view. */
   onOpenSession: (sessionId: string, tabId: string | null) => void;
 }) {
-  const reducedMotion = useReducedMotion();
   const rpcClient = useMemo(
     () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
     [unifiedClient, client],
@@ -278,11 +277,12 @@ export function CloudAgentSessions({
                 title="Open in the session view"
               >
                 <Bot className="size-3.5 shrink-0 text-faint" />
-                <span className="min-w-0 flex-1 truncate font-medium text-foreground">{row.title}</span>
+                {/* Unread is the title in bold, as on a local row: same line height, so the row keeps its size. */}
+                <span data-unread={row.unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate text-foreground", row.unread ? "font-semibold" : "font-medium")}>{row.title}</span>
                 {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-2xs text-faint">{row.tabs.length} tabs</span>}
                 <span className={cn("shrink-0 text-xs", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
-                {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <Loader2 className={cn("size-3 shrink-0 text-accent", !reducedMotion && "animate-spin")} aria-label="working" />}
-                {row.unread && <span className="size-1.5 shrink-0 rounded-full bg-accent" data-testid="cloud-agent-unread" aria-label="unread" />}
+                {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <StatusPinwheel state="working" decorative className="size-3" />}
+                {row.unread && <span className="sr-only" data-testid="cloud-agent-unread">Unread</span>}
                 <ChevronRight className="size-3.5 shrink-0 text-faint" />
               </button>
             </li>
@@ -313,7 +313,7 @@ export function CloudAgentSessions({
       ) : (
         <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
           {!snapshot.loaded ? (
-            <Loader2 className={cn("size-4", !reducedMotion && "animate-spin")} />
+            <ProcessingMark tone="current" decorative className="size-4" />
           ) : manage ? (
             machine ? `No agent sessions on ${machine.name} yet. Start one with + Agent.` : "No agent sessions in this workspace yet. Start one with + Agent."
           ) : connected ? (

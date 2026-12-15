@@ -790,6 +790,31 @@ impl RemoteDevProxyRegistry {
         }
     }
 
+    /// The app's one registry: what the window manages and what a session's
+    /// deletion closes ([`session_closed`]).
+    pub fn shared() -> Arc<RemoteDevProxyRegistry> {
+        SHARED.get_or_init(|| Arc::new(RemoteDevProxyRegistry::new())).clone()
+    }
+
+    /// [`Self::close_session`] without waiting for the proxies' tasks to end:
+    /// each is cancelled (its listener closes as its task ends) and dropped.
+    pub fn close_session_now(&self, session_id: &str) -> usize {
+        let closed: Vec<LiveMappingEntry> = {
+            let mut guard = self.entries.write();
+            let ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, e)| e.mapping.session_id == session_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
+        };
+        for entry in &closed {
+            entry.cancel.cancel();
+            entry.task.abort();
+        }
+        closed.len()
+    }
+
     /// Start and register a loopback HTTP/TCP port proxy for `session_id`.
     pub async fn start_http_mapping(
         &self,
@@ -1071,6 +1096,18 @@ impl RemoteDevProxyRegistry {
     }
 }
 
+static SHARED: std::sync::OnceLock<Arc<RemoteDevProxyRegistry>> = std::sync::OnceLock::new();
+
+/// A session was deleted: its proxies must not outlive it.
+pub fn session_closed(session_id: &str) {
+    if let Some(registry) = SHARED.get() {
+        let closed = registry.close_session_now(session_id);
+        if closed > 0 {
+            log::info!("closed {closed} remote dev proxies of deleted session {session_id}");
+        }
+    }
+}
+
 /// Request payload for starting a local loopback remote dev server proxy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1166,6 +1203,45 @@ mod tests {
         let mut resp = [0u8; 2];
         stream.read_exact(&mut resp).await.unwrap();
         resp
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_closes_its_proxies_and_no_others() {
+        let (echo_addr, echo_cancel, echo_task) = spawn_echo_server().await;
+        let registry = RemoteDevProxyRegistry::shared();
+        let doomed = registry
+            .start_http_mapping("map-doomed", "session-deleted-x", "dev-box", 5173, echo_addr, None)
+            .await
+            .unwrap();
+        registry
+            .start_http_mapping("map-kept", "session-kept-x", "dev-box", 5174, echo_addr, None)
+            .await
+            .unwrap();
+        let entry: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "session-deleted-x", "projectPath": "/fixture", "cwd": "/fixture", "title": "Fixture",
+            "created": "now", "modified": "now", "tabs": [],
+        }))
+        .unwrap();
+        crate::session_ops::notify_sessions_deleted(&crate::sink::BroadcastSink::new(4), std::slice::from_ref(&entry));
+        assert!(registry.list_for_session("session-deleted-x").is_empty(), "a proxy must not outlive its session");
+        assert_eq!(registry.list_for_session("session-kept-x").len(), 1);
+        // Its listener goes as its task ends, which the close does not wait for.
+        let mut health = PortHealthStatus::Healthy { latency_ms: 0 };
+        for _ in 0..40 {
+            health = check_port_health(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), doomed.local_port),
+                Duration::from_millis(250),
+            )
+            .await;
+            if !matches!(health, PortHealthStatus::Healthy { .. }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!matches!(health, PortHealthStatus::Healthy { .. }), "{health:?}");
+        registry.remove_mapping("map-kept").await;
+        echo_cancel.cancel();
+        let _ = echo_task.await;
     }
 
     #[tokio::test]

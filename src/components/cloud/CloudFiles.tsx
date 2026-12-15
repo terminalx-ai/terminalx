@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CaseSensitive, FileText, Loader2, Regex, Search } from "@/icons";
+import { CaseSensitive, FileText, Regex, Search } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { EditorSplit } from "@/components/editor/EditorSplit";
@@ -178,7 +179,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
         </SearchToggle>
       </div>
       <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-2xs text-faint" role="status">
-        {busy && <Loader2 className="size-3 animate-spin" />}
+        {busy && <ProcessingMark tone="current" decorative className="size-3" />}
         {error ? (
           <span className="text-destructive">{error}</span>
         ) : result ? (

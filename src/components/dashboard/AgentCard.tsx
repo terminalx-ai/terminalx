@@ -85,16 +85,7 @@ export function AgentCard({
           focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
         )}
       >
-        <span
-          aria-hidden
-          className={cn(
-            "absolute left-0 top-2 bottom-2 w-0.5 rounded-full",
-            column === "needs" && "bg-warning",
-            column === "working" && "bg-info animate-pulse-soft",
-            column === "done" && "bg-add",
-            (column === "not-started" || column === "archived") && "bg-faint",
-          )}
-        />
+        <ColumnStripe column={column} />
 
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex shrink-0 -space-x-1 text-muted-foreground">
@@ -249,16 +240,7 @@ export function CloudAgentCard({
           focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
         )}
       >
-        <span
-          aria-hidden
-          className={cn(
-            "absolute left-0 top-2 bottom-2 w-0.5 rounded-full",
-            column === "needs" && "bg-warning",
-            column === "working" && "bg-info animate-pulse-soft",
-            column === "done" && "bg-add",
-            (column === "not-started" || column === "archived") && "bg-faint",
-          )}
-        />
+        <ColumnStripe column={column} />
 
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex shrink-0 -space-x-1 text-muted-foreground">
@@ -381,16 +363,7 @@ export function MachineAgentCard({
           focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
         )}
       >
-        <span
-          aria-hidden
-          className={cn(
-            "absolute left-0 top-2 bottom-2 w-0.5 rounded-full",
-            column === "needs" && "bg-warning",
-            column === "working" && "bg-info animate-pulse-soft",
-            column === "done" && "bg-add",
-            (column === "not-started" || column === "archived") && "bg-faint",
-          )}
-        />
+        <ColumnStripe column={column} />
 
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex shrink-0 -space-x-1 text-muted-foreground">
@@ -462,6 +435,22 @@ export function MachineAgentCard({
 }
 
 /** One line of what was said: who said it, then as much as fits. */
+/** A card's leading edge in its column's colour. Still: the status badge's pinwheel is what moves. */
+function ColumnStripe({ column }: { column: DashboardState }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "absolute left-0 top-2 bottom-2 w-0.5 rounded-full",
+        column === "needs" && "bg-warning",
+        column === "working" && "bg-info",
+        column === "done" && "bg-add",
+        (column === "not-started" || column === "archived") && "bg-faint",
+      )}
+    />
+  );
+}
+
 function Snippet({ who, text, tone, icon }: { who: string; text?: string | null; tone?: "warning"; icon?: ReactNode }) {
   return (
     <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-snug">

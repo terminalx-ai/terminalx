@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { GitPullRequest, Link, LoaderCircle, Search, TriangleAlert } from "@/icons";
+import { GitPullRequest, Link, Search, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, gh, type OpenPr, type PrLinkCandidates } from "@/lib/api";
@@ -136,7 +137,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
               placeholder="Search open PRs by number, title or branch"
               className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
             />
-            {!found && !error && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-faint" aria-label="Loading open pull requests" />}
+            {!found && !error && <ProcessingMark label="Loading open pull requests" className="size-3.5 shrink-0 text-faint" />}
           </label>
           {error ? (
             <div role="alert" className="mt-2 rounded-md bg-well px-3 py-3 text-xs" data-testid="link-pr-unreachable">
@@ -216,7 +217,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
               Cancel
             </Button>
             <Button type="submit" variant="accent" className="h-8 rounded-md px-3 text-xs font-semibold" disabled={!selected || linking}>
-              {linking && <LoaderCircle className="animate-spin" />}
+              {linking && <ProcessingMark size="icon" tone="current" decorative />}
               {selected ? `Link #${selected.number}` : "Link"}
               <kbd className="ml-1.5 rounded-[5px] border border-accent-foreground/30 px-1 py-0.5 font-mono text-2xs leading-none text-accent-foreground">↵</kbd>
             </Button>

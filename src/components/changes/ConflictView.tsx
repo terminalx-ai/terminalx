@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { primeSharedPrompts, withActionPrompt } from "@/lib/sharedSetups";
-import { Check, ChevronDown, ChevronUp, Loader2, Sparkles, TriangleAlert } from "@/icons";
+import { Check, ChevronDown, ChevronUp, Sparkles, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { closeEditor, setConflictCount, type ConflictEditorEntry } from "@/lib/editors";
@@ -257,7 +258,7 @@ export function ConflictView({ entry, visible, source: given, files: givenFiles 
         <Button variant={canMark ? "default" : "outline"} size="sm" className="border" disabled={!canMark || writing}
           title={!ready ? undefined : ready.file.unsupported ? "This file is resolved as a whole, not here." : !canMark ? "Resolve every conflict first." : undefined}
           onClick={() => void markResolved()}>
-          {busy === "mark" ? <Loader2 className="animate-spin" /> : <Check />} Mark resolved
+          {busy === "mark" ? <ProcessingMark size="icon" tone="current" decorative /> : <Check />} Mark resolved
         </Button>
       </div>
     </header>
@@ -289,7 +290,7 @@ export function ConflictView({ entry, visible, source: given, files: givenFiles 
           {on && <div className="flex flex-wrap items-center gap-2 py-0.5">
             <Button variant="outline" size="sm" className="border" disabled={writing} onClick={() => void keep(hunk, "both")}>Keep both</Button>
             <Button size="sm" disabled={writing || !!noAgent} title={noAgent ?? undefined} onClick={() => void combine(hunk)}>
-              {busy === "agent" ? <Loader2 className="animate-spin" /> : <Sparkles />} Ask the agent to combine them
+              {busy === "agent" ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />} Ask the agent to combine them
             </Button>
             <span className="min-w-0 basis-60 flex-1 text-xs text-faint">{noAgent ?? COMBINE_SENDS}</span>
           </div>}

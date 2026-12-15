@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { FolderGit2, Loader2 } from "@/icons";
+import { FolderGit2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage } from "@/lib/api";
 import { homeShort, useHome } from "@/lib/homePath";
 import { thisComputer } from "@/lib/platform";
@@ -26,18 +27,20 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
   const home = useHome();
   const [found, setFound] = useState<FoundProject[]>([]);
   const [opening, setOpening] = useState<string | null>(null);
+  const [foundError, setFoundError] = useState<string | null>(null);
   const few = store.projects.length < FOUND_PROJECTS_BELOW;
   // Asked again whenever the projects change, so one just added leaves the found list.
   const added = JSON.stringify(store.projects.map((project) => project.path));
   useEffect(() => {
     if (!few) {
       setFound([]);
+      setFoundError(null);
       return;
     }
     let current = true;
     projectStart.found().then(
-      (list) => { if (current) setFound(Array.isArray(list) ? list : []); },
-      () => { if (current) setFound([]); },
+      (list) => { if (current) { setFound(Array.isArray(list) ? list : []); setFoundError(null); } },
+      (cause) => { if (current) { setFound([]); setFoundError(errorMessage(cause)); } },
     );
     return () => { current = false; };
   }, [added, few]);
@@ -45,7 +48,12 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
   const recent = recentProjects(store.projects, store.sessions);
   const known = new Set(store.projects.map((project) => project.path));
   const shownFound = found.filter((project) => !known.has(project.path)).slice(0, FOUND_PROJECT_LIMIT);
-  if (!recent.length && !shownFound.length) return null;
+  const failedNote = foundError && (
+    <p className="truncate px-2.5 text-2xs text-faint" role="status" title={foundError} data-testid="found-projects-error">
+      Could not look for projects on {thisComputer}: {foundError}
+    </p>
+  );
+  if (!recent.length && !shownFound.length) return failedNote ? <div className="mt-4 px-1 text-xs" data-testid="home-projects">{failedNote}</div> : null;
 
   const open = async (path: string) => {
     onError(null);
@@ -59,7 +67,7 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
     }
   };
   const icon = (path: string) => opening === path
-    ? <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+    ? <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />
     : <FolderGit2 aria-hidden className="size-3.5 shrink-0 text-faint" />;
 
   return (
@@ -98,6 +106,7 @@ export function HomeProjects({ onError }: { onError: (message: string | null) =>
           </ul>
         </section>
       )}
+      {failedNote}
     </div>
   );
 }

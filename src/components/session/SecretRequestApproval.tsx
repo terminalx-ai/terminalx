@@ -4,6 +4,10 @@
  * Bridges a pending `secret_request` ask in `Chat` / `RecoveryBanner` to
  * `parse_op_secret_ref` & `evaluate_dpop_scope_narrowing` before answering
  * the underlying permission request. Never exposes raw secret values.
+ *
+ * Preview: nothing passes an approved secret to an agent's command yet, so the
+ * card says so, and the value 1Password returned is discarded at once rather
+ * than kept unused in memory.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PendingAsk } from "@/lib/transcript";
@@ -85,7 +89,9 @@ export function SecretRequestApproval({
           setAttemptKey((n) => n + 1);
           return;
         }
-        latestHandleIdRef.current = result.resolvedHandle.handleId;
+        // Nothing consumes the handle yet: discard the value now.
+        void invokeRevokeSecretHandle(result.resolvedHandle.handleId).catch(() => {});
+        latestHandleIdRef.current = null;
         setResolvedHandle(result.resolvedHandle);
         setCardState("approved");
         answeredRef.current = true;
@@ -140,14 +146,12 @@ export function SecretRequestApproval({
         <p
           role="status"
           data-testid="secret-request-handle-status"
-          className="rounded-control border border-pill-success-border bg-pill-success-bg px-3 py-1.5 text-xs text-pill-success-fg"
+          className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground"
         >
-          {resolvedHandle.injectedIntoChildEnv
-            ? "Bound to isolated child-process env "
-            : "Resolved into isolated secret store for "}
-          <span className="font-mono">{resolvedHandle.envVar}</span> via {providerLabel} (handle{" "}
-          <span className="font-mono">{resolvedHandle.handleId}</span>) — raw value never entered
-          chat or UI.
+          Checked with {providerLabel}.{" "}
+          <span className="font-mono">{resolvedHandle.envVar}</span> was not passed to the agent&apos;s
+          command: secret injection isn&apos;t active yet (preview). The value was discarded and never
+          entered the chat.
         </p>
       )}
       {blockedReason && (

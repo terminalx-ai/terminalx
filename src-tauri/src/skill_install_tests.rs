@@ -132,6 +132,10 @@ fn only_https_urls_are_taken() {
         assert!(checked_url(refused).is_err(), "{refused} was taken");
     }
     assert!(checked_url("https://user:secret@example.com/x").unwrap_err().to_string().contains("sign-in"));
+    // Git's prompts are off here: the refusal says what works, never that Git asks for them.
+    let said = checked_url("https://user:secret@example.com/x").unwrap_err().to_string();
+    assert!(said.contains("private repositories need a stored Git credential"), "{said}");
+    assert!(!said.contains("asks"), "{said}");
 }
 
 #[test]

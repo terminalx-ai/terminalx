@@ -1,3 +1,4 @@
+import { isAbsolute } from "@/lib/paths";
 import { useEffect, useState } from "react";
 import { AutomationSourceFields, defaultLinearTrigger, defaultPullRequestTrigger, eventTriggerReady } from "@/components/automations/AutomationSourceFields";
 import { Checkbox, Segmented } from "@/components/ui/controls";
@@ -103,7 +104,7 @@ export function wakeReady(wake: DutyWake | null): boolean {
     case "linearMention": return HANDLE.test((source.handle ?? "").replace(/^@/, ""));
     case "watch":
       if (source.target === "url") return /^https?:\/\//.test(value);
-      if (source.target === "file") return value.startsWith("/");
+      if (source.target === "file") return isAbsolute(value);
       return !!value;
     default: return true;
   }

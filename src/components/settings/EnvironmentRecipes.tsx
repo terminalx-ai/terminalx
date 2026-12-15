@@ -1,6 +1,6 @@
 import { ago } from "@/lib/time";
 import { useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import {
   CHECK_LABEL,
@@ -208,7 +208,7 @@ function RecipeCard({
                     Replace the template's machine script and repository setup with this recipe? {summary} Nothing is built until you build a version.
                   </p>
                   <Button size="sm" disabled={Boolean(busy)} onClick={() => onApply(recipe)}>
-                    {busy === `apply:${recipe.id}` ? <Loader2 className="animate-spin" /> : "Apply to template"}
+                    {busy === `apply:${recipe.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Apply to template"}
                   </Button>
                   <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => setConfirming(false)}>
                     Cancel
@@ -220,7 +220,7 @@ function RecipeCard({
                     Apply…
                   </Button>
                   <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => onDismiss(recipe)}>
-                    {busy === `dismiss:${recipe.id}` ? <Loader2 className="animate-spin" /> : "Dismiss"}
+                    {busy === `dismiss:${recipe.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Dismiss"}
                   </Button>
                   {unsavedTemplate && !stale && <span className="self-center text-xs text-muted-foreground">Save or discard your template changes first.</span>}
                 </div>

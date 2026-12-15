@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { modeLabel } from "@terminalx/portable/agentSettings";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository } from "@/lib/api";
 
 /**
@@ -14,14 +15,15 @@ import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudSched
 /**
  * The modes a scheduled agent may start in: the launch modes of
  * `PERMISSION_MODES` without bypass permissions, since nobody watches the
- * run. Listed here, not derived, so that nothing a schedule offers changes
- * when a mode is added there (a test holds the two together).
+ * run. The ids are listed here, not derived, so that nothing a schedule offers
+ * changes when a mode is added there (a test holds the two together); each name
+ * comes from that shared table.
  */
 export const SCHEDULE_MODES: { id: string; label: string; hint: string }[] = [
-  { id: "plan", label: "Plan", hint: "Read and plan only; no edits or commands." },
-  { id: "manual", label: "Ask every time", hint: "Every edit and command waits for an approval. With nobody watching, the run stops at the first one." },
-  { id: "auto", label: "Auto", hint: "Routine actions are approved; risky ones ask." },
-  { id: "acceptEdits", label: "Accept edits", hint: "File edits go through; commands still ask." },
+  { id: "plan", label: modeLabel("plan"), hint: "Read and plan only; no edits or commands." },
+  { id: "manual", label: modeLabel("manual"), hint: "Every edit and command waits for an approval. With nobody watching, the run stops at the first one." },
+  { id: "auto", label: modeLabel("auto"), hint: "Routine actions are approved; risky ones ask." },
+  { id: "acceptEdits", label: modeLabel("acceptEdits"), hint: "File edits go through; commands still ask." },
 ];
 export const SCHEDULE_DEFAULT_MODE = "acceptEdits";
 

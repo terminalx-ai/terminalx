@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
-import { Check, Download, Loader2 } from "@/icons";
+import { Check, Download } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { getAccount } from "@/lib/account";
 import { api } from "@/lib/api";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
@@ -353,7 +354,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           )}
           {!imported && !state.confirming && (
             <Button disabled={busy || preview === "loading"} onClick={() => void move()}>
-              {busy ? <><Loader2 className="animate-spin" aria-hidden /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
+              {busy ? <><ProcessingMark size="icon" tone="current" decorative /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
             </Button>
           )}
         </DialogFooter>

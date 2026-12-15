@@ -17,7 +17,7 @@ import {
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
+import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modeLabel, runningModelName, useModels } from "@/lib/models";
 import type { useSessionAgent } from "@/lib/useSessionAgent";
 import { AccountRadioItems } from "./SessionAgentControls";
 
@@ -113,7 +113,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             <span data-testid="agent-mode" className={cn("flex shrink-0 items-center gap-1 text-xs", modeTone)} title={modeHint}>
               <span aria-hidden className="text-faint">·</span>
               {bypass && <TriangleAlert className="size-3" aria-hidden />}
-              {bypass ? "Bypass" : modeText}
+              {bypass ? modeLabel(BYPASS_MODE) : modeText}
             </span>
           )}
           <ChevronDown className={cn("shrink-0 text-faint", split ? "size-3" : "size-3.5")} />
@@ -184,7 +184,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             className={cn("flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors hover:bg-veil-raised disabled:opacity-50", modeTone)}
           >
             {bypass ? <TriangleAlert className="size-[13px]" aria-hidden /> : <ShieldCheck className="size-[13px]" aria-hidden />}
-            {bypass ? "Bypass" : modeText}
+            {bypass ? modeLabel(BYPASS_MODE) : modeText}
             <ChevronDown className="size-3 text-faint" aria-hidden />
           </button>
         </DropdownMenuTrigger>

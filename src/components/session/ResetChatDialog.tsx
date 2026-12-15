@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage, type ResetBoundary, type ResetChatPreview, type ResetPreviewFile } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
@@ -110,6 +110,7 @@ export function ResetChatDialog({
   const [preview, setPreview] = useState<ResetChatPreview | null>(initialPreview ?? null);
   const [loadingPreview, setLoadingPreview] = useState(!undo && initialPreview === undefined && !!previewReset);
   const [revertFiles, setRevertFiles] = useState(true);
+  const [previewFailed, setPreviewFailed] = useState(false);
 
   useEffect(() => {
     if (undo || endSeq === null || initialPreview !== undefined || !previewReset) return;
@@ -124,6 +125,7 @@ export function ResetChatDialog({
       .catch(() => {
         if (cancelled) return;
         setPreview(null);
+        setPreviewFailed(true);
         setLoadingPreview(false);
       });
     return () => {
@@ -168,6 +170,8 @@ export function ResetChatDialog({
     ? `Restore the conversation saved before the last reset. Messages sent since that reset will leave this chat.${filesRestored ? ` The ${filesRestored === 1 ? "file it restored goes" : `${filesRestored} files it restored go`} back to how ${filesRestored === 1 ? "it was" : "they were"} before the reset.` : ""}`
     : loadingPreview
       ? "Checking file changes…"
+      : previewFailed && willRevertFiles
+        ? "Confirming this will rewind the chat and revert the files changed since then."
       : willRevertFiles && hasFileChanges
         ? "Confirming this undo action will make the following changes:"
         : "This undo action will not make any code changes.";
@@ -219,9 +223,15 @@ export function ResetChatDialog({
                 </p>
               )}
 
+              {previewFailed && !loadingPreview && (
+                <p className="text-xs text-warning" role="status" data-testid="reset-preview-failed">
+                  Couldn’t check which files would change. Untick Revert file changes to rewind only the chat.
+                </p>
+              )}
+
               {loadingPreview && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="reset-preview-loading">
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                  <ProcessingMark tone="current" decorative className="size-3.5" />
                   <span>Loading file changes…</span>
                 </div>
               )}

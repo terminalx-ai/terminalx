@@ -168,6 +168,25 @@ describe("sending a message (#727)", () => {
     await waitFor(() => expect(sendingText()).toBeNull());
   });
 
+  it("keeps a cancelled message sent when the send had already left, takes it back out of the draft and says so (G27)", async () => {
+    runtime(true);
+    render(<Tab />);
+    fireEvent.change(field(), { target: { value: "deploy the branch" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(sendingText()).toContain("deploy the branch");
+    const first = reply!;
+
+    fireEvent.click(screen.getByTestId("sending-cancel"));
+    expect(field().value).toBe("deploy the branch");
+
+    // The request had already left: the runtime takes it after all.
+    await act(async () => first.resolve());
+    await waitFor(() => expect(sentText("deploy the branch")).toBe(true));
+    // Not left in the draft, where sending it again would deliver it twice.
+    expect(field().value).toBe("");
+    expect(screen.getByText(/already reached the agent/i)).toBeTruthy();
+  });
+
   it("routes TurnTrackPill Queue and Interrupt cleanly through change_held_queue during an active turn without sticking on Sending", async () => {
     session.tabs[0].status = "in_progress";
     upsertSession(session);
@@ -521,7 +540,7 @@ describe("editing held goal commands", () => {
   afterEach(() => { for (const toast of getErrorToasts()) dismissError(toast.id); });
   for (const sendNow of [false, true]) {
     it.each([
-      ["claude", "/goal objective", "Codex chats only"],
+      ["claude", "/goal objective", "Codex tabs only"],
       ["codex", " /goal  ", "Type a goal after /goal"],
       ["codex", "/goal objective", null],
       ["codex", "/goal pause", null],

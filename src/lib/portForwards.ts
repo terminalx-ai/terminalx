@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { useEffect, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { ListedPort, ListedProcess } from "@terminalx/portable/workspace";
@@ -187,7 +188,9 @@ export function usePortForwards(connectionId: string | null, enabled: boolean, g
 /** `vite · console`: the program, and the last part of its folder when that says something more. Null when the runtime did not name it. */
 export function processLabel(process: ListedProcess | null | undefined): string | null {
   if (!process?.name) return null;
-  const folder = process.cwd?.replace(/\/+$/, "").split("/").pop();
+  // A root folder ("/" or a drive root) names nothing worth adding; its basename is the root itself.
+  const last = process.cwd ? basename(process.cwd) : undefined;
+  const folder = last && !/[\\/]/.test(last) ? last : undefined;
   return folder && folder !== process.name ? `${process.name} · ${folder}` : process.name;
 }
 

@@ -3,7 +3,7 @@ import { ShieldOff } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { closeBypass, useDialogs } from "@/lib/dialogs";
-import { bypassEffect } from "@/lib/models";
+import { BYPASS_MODE, bypassEffect, modeLabel } from "@/lib/models";
 import { setPrefs } from "@/lib/prefs";
 import { useSessionStore } from "@/lib/sessions";
 
@@ -66,7 +66,7 @@ export function BypassDialog() {
             Cancel
           </Button>
           <Button variant="destructive" onClick={go}>
-            Bypass permissions
+            {modeLabel(BYPASS_MODE)}
           </Button>
         </DialogFooter>
       </DialogContent>

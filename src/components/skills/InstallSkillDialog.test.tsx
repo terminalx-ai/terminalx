@@ -98,3 +98,28 @@ it("puts an unused preview away when the dialog closes", async () => {
   view.unmount();
   expect(api.installDiscard).toHaveBeenCalledWith("token-1");
 });
+
+it("says when the download could not be cancelled", async () => {
+  api.installPreview.mockReturnValue(new Promise(() => {}));
+  api.installCancel.mockRejectedValue(new Error("the download already finished"));
+  render(<InstallSkillDialog onClose={() => {}} onInstalled={() => {}} />);
+  fireEvent.change(screen.getByLabelText("Repository URL (https://)"), { target: { value: "https://example.com/team/skills.git" } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel download" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Couldn't cancel the download");
+  expect(alert.textContent).toContain("the download already finished");
+});
+
+it("reports a preview that could not be put away instead of dropping the failure", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  api.installPreview.mockResolvedValue(preview);
+  api.installDiscard.mockRejectedValue(new Error("the folder is in use"));
+  const view = render(<InstallSkillDialog onClose={() => {}} onInstalled={() => {}} />);
+  fireEvent.change(screen.getByLabelText("Repository URL (https://)"), { target: { value: "https://example.com/team/skills.git" } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  await screen.findByTestId("install-skill-preview");
+  view.unmount();
+  await waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("the folder is in use")));
+  warn.mockRestore();
+});

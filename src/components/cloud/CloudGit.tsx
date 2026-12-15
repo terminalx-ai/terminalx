@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, Loader2, Plus, RefreshCw, ShieldAlert } from "@/icons";
+import { GitBranch, Plus, RefreshCw, ShieldAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import {
   RemoteGit,
@@ -19,6 +20,7 @@ import { Segmented } from "@/components/ui/controls";
 import { cloudGitSource, desktopGitIdentity } from "@/lib/gitSource";
 import { repositoryLabel } from "@/lib/cloudLifecycle";
 import type { ReplicaDiffSummary } from "@/lib/replicaCache";
+import { ago } from "@/lib/time";
 import {
   adaptUnifiedClientForLegacyConsumers,
   type WorkspaceRpcClient as UnifiedWorkspaceRpcClient,
@@ -41,6 +43,7 @@ export function CloudGitView({
   cachedDiffSummaries,
   cachedDiffSummary = null,
   onDiffSummaryHydrated,
+  onRepositoriesListed,
   state,
   active,
 }: {
@@ -54,6 +57,8 @@ export function CloudGitView({
   cachedDiffSummary?: ReplicaDiffSummary | null;
   /** Persists fresh diff summary metadata into `ReplicaCache` once live Git status arrives. */
   onDiffSummaryHydrated?: (repoKey: string, summary: ReplicaDiffSummary) => void | Promise<void>;
+  /** The repositories the workspace has now, so the cache lets go of removed ones' summaries. */
+  onRepositoriesListed?: (repositories: string[]) => void | Promise<void>;
   state: WorkspaceConnectionState;
   active: boolean;
 }) {
@@ -79,6 +84,8 @@ export function CloudGitView({
 
   const onDiffSummaryHydratedRef = useRef(onDiffSummaryHydrated);
   onDiffSummaryHydratedRef.current = onDiffSummaryHydrated;
+  const onRepositoriesListedRef = useRef(onRepositoriesListed);
+  onRepositoriesListedRef.current = onRepositoriesListed;
 
   useEffect(() => {
     if (!active || !generation) return;
@@ -88,6 +95,9 @@ export function CloudGitView({
         if (cancelled) return;
         setRepositories(found);
         setError(null);
+        void Promise.resolve(onRepositoriesListedRef.current?.(found.map((repo) => repo.repo))).catch((cause) =>
+          console.warn(`Git: could not prune cached summaries: ${gitErrorMessage(cause)}`),
+        );
         // Only an unambiguous workspace picks for itself.
         setSelected((current) => (current && found.some((repo) => repo.repo === current) ? current : found.length === 1 ? found[0]!.repo : null));
       })
@@ -157,15 +167,18 @@ export function CloudGitView({
   }, [source, selected, active, generation, panel, tick]);
 
   const hydratedCachedDiff = useMemo<{ repo: string | null; summary: ReplicaDiffSummary } | null>(() => {
-    if (selected && cachedDiffSummaries?.[selected]) {
-      return { repo: selected, summary: cachedDiffSummaries[selected]! };
+    // Only the chosen repository's, or the one repository cached: never another
+    // repository's counts standing in for the one being looked at.
+    if (cachedDiffSummaries) {
+      if (selected) {
+        const summary = cachedDiffSummaries[selected];
+        return summary ? { repo: selected, summary } : null;
+      }
+      const entries = Object.entries(cachedDiffSummaries);
+      return entries.length === 1 ? { repo: entries[0]![0], summary: entries[0]![1] } : null;
     }
     if (cachedDiffSummary) {
       return { repo: selected, summary: cachedDiffSummary };
-    }
-    if (cachedDiffSummaries) {
-      const first = Object.entries(cachedDiffSummaries)[0];
-      if (first) return { repo: first[0], summary: first[1] };
     }
     return null;
   }, [selected, cachedDiffSummaries, cachedDiffSummary]);
@@ -230,6 +243,9 @@ export function CloudGitView({
                 <span className="text-add">+{hydratedCachedDiff.summary.additions}</span>{" "}
                 <span className="text-destructive">-{hydratedCachedDiff.summary.deletions}</span>
               </span>
+            )}
+            {hydratedCachedDiff.summary.updatedAt !== undefined && (
+              <span className="text-faint">read {ago(hydratedCachedDiff.summary.updatedAt)}</span>
             )}
           </div>
         )}
@@ -311,7 +327,7 @@ function BranchControl({ remote, branch, manage, onChanged }: { remote: RemoteGi
             className="h-6 w-36 rounded-md border border-hairline bg-transparent px-1 font-mono text-xs outline-none focus:border-ring"
           />
           <Button size="xs" type="submit" disabled={!name.trim() || busy}>
-            {busy ? <Loader2 className="animate-spin" /> : "Create"}
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Create"}
           </Button>
           <Button size="xs" variant="ghost" type="button" onClick={() => setCreating(false)}>
             Cancel
@@ -370,7 +386,7 @@ export function UnpublishedWork({ client, active, generation, tick }: { client: 
         <ShieldAlert className="size-3.5 text-muted-foreground" />
         <h3 className="font-medium">Before archiving or deleting</h3>
         <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Check again" disabled={loading || !active} onClick={() => setAgain((value) => value + 1)}>
-          {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       {!generation && <p className="text-muted-foreground">Offline: what is unpublished cannot be checked until {machine ? machine.name : "the workspace"} is connected.</p>}

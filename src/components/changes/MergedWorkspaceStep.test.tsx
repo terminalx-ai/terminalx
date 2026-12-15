@@ -64,7 +64,7 @@ describe("the merged workspace card", () => {
     mocks.status = status({ phase: "scheduled", reason: null, due: "x" });
     render(<MergedWorkspaceStep cwd="/p/.raccoon/worktrees/w" embedded />);
     expect(screen.getByText("Archiving in 8 min")).toBeTruthy();
-    expect(screen.getByText(/Runs the archive script and removes the worktree.*Chats stay searchable\./)).toBeTruthy();
+    expect(screen.getByText(/Runs the archive script and removes the worktree.*Sessions stay searchable\./)).toBeTruthy();
     expect(screen.queryByText("Pull request #870 merged")).toBeNull();
   });
 

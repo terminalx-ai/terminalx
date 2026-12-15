@@ -1326,6 +1326,27 @@ struct RouteStandIn {
     taken: Vec<(RouteAction, std::thread::ThreadId)>,
 }
 
+enum StructuredTaskCall {
+    Launch { label: Option<String>, command: Option<String>, explicit: bool },
+    Poll { task_id: String },
+}
+
+fn task_label(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| line.chars().take(80).collect())
+}
+
+// Only the provider's leading report is metadata. Shell output and JSONL
+// transcripts can quote the same message, including escaped newlines.
+fn background_report(output: &str) -> Option<(&str, Option<&str>)> {
+    let mut lines = output.trim_start().lines();
+    let id = lines.next()?.strip_prefix("Tool is running as a background task with task id: ")?.trim_end();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./:-".contains(&b)) {
+        return None;
+    }
+    let description = lines.next().and_then(|line| line.strip_prefix("Task Description:"));
+    Some((id, description))
+}
+
 pub struct TabRuntime {
     pub session_id: String,
     pub tab_id: String,
@@ -1454,8 +1475,8 @@ pub struct TabRuntime {
     structured_bg_tasks: HashMap<String, crate::events::BackgroundTask>,
     /// Active provider-managed subagents currently working in this turn (keyed by child_id).
     structured_active_subagents: HashSet<String>,
-    /// Short labels of recent `StructuredStdio` tool calls so backgrounded results keep a readable title.
-    structured_tool_labels: HashMap<String, String>,
+    /// Calls allowed to update the background task list, consumed by their result.
+    structured_task_calls: HashMap<String, StructuredTaskCall>,
     /// The transcript the tab's last CLI was writing, and how far it had been
     /// read when that CLI was let go of: where to read on from if a CLI is
     /// started on the same conversation by hand (#437).
@@ -2203,6 +2224,10 @@ fn key_of(session_id: &str, tab_id: &str) -> String {
     format!("{session_id}/{tab_id}")
 }
 
+/// Tabs a test takes for ones whose agent runs ([`SessionManager::is_running`]).
+#[cfg(test)]
+static PRETEND_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// One value per key, created under the lock.
 ///
 /// The whole check-and-create is held, not just the lookup. A tab runtime built
@@ -2839,22 +2864,22 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::ToolUse { call_id, name, input, .. } = event {
-                let label = input["toolSummary"]
-                    .as_str()
-                    .or_else(|| input["description"].as_str())
-                    .or_else(|| input["command"].as_str())
-                    .or_else(|| input["Prompt"].as_str())
-                    .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
-                    .map(|s| s.trim().chars().take(80).collect::<String>())
-                    .filter(|s| !s.is_empty());
-                if let Some(ref text) = label {
-                    if rt.structured_tool_labels.len() > 64 {
-                        rt.structured_tool_labels.clear();
-                    }
-                    rt.structured_tool_labels.insert(call_id.clone(), text.clone());
+                let provisional = input["run_in_background"].as_bool() == Some(true) || name == "Monitor";
+                let tool = name.rsplit("__").next().unwrap_or(name).trim();
+                let tool = tool.strip_prefix("Run ").unwrap_or(tool);
+                let label = ["toolSummary", "description", "command", "CommandLine", "Prompt"]
+                    .iter()
+                    .find_map(|key| input[*key].as_str().and_then(task_label));
+                if let Some(task_id) = input["TaskId"].as_str() {
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Poll { task_id: task_id.into() });
+                } else if provisional || matches!(tool, "execute" | "run_command" | "Bash" | "bash" | "execute_command" | "shell" | "schedule") {
+                    let explicit = provisional || tool == "schedule" || ["IsDaemon", "isDaemon", "background"]
+                        .iter().any(|key| input[*key] == true);
+                    let command = input["command"].as_str().or_else(|| input["CommandLine"].as_str()).and_then(task_label);
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, explicit });
                 }
                 let mut bg_changed = false;
-                if input["run_in_background"].as_bool() == Some(true) || name == "Monitor" {
+                if provisional {
                     let kind = if name == "Monitor" { "a monitor" } else if name == "Bash" { "a background command" } else { "a background task" };
                     rt.structured_bg_tasks.insert(
                         call_id.clone(),
@@ -2882,32 +2907,38 @@ impl SessionManager {
                     self.publish_structured_background_tasks(&mut rt);
                 }
             }
-            if let StructuredEvent::ToolResult { call_id, output, is_error, .. } = event {
+            if let StructuredEvent::ToolResult { call_id, output, is_error, exit_code } = event {
+                let call = rt.structured_task_calls.remove(call_id);
                 let mut bg_changed = false;
                 if *is_error {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
-                } else if let Some(rest) = output.split("Tool is running as a background task with task id: ").nth(1) {
-                    if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                        // Replace the provisional tool ID. Completion names only the task ID.
+                } else if let Some(StructuredTaskCall::Launch { label, command, explicit }) = call {
+                    // Raw stdout can itself start with a past launch report. An implicit
+                    // background launch has no exit code and describes this command.
+                    let report = background_report(output).filter(|(_, description)| {
+                        explicit || (exit_code.is_none() && description.and_then(task_label).is_some_and(|text| {
+                            command.as_ref() == Some(&text) || label.as_ref() == Some(&text)
+                        }))
+                    });
+                    if let Some((tid, description)) = report {
                         rt.structured_bg_tasks.remove(call_id);
-                        let label = rt.structured_tool_labels.get(call_id).cloned().or_else(|| Some("Background task".to_string()));
+                        let label = label.or_else(|| description.and_then(task_label)).unwrap_or_else(|| tid.to_string());
                         rt.structured_bg_tasks.insert(
                             tid.to_string(),
                             crate::events::BackgroundTask {
                                 id: tid.to_string(),
-                                label,
+                                label: Some(label),
                                 kind: Some("background".to_string()),
                             },
                         );
                         bg_changed = true;
                     }
-                } else if output.contains("Status: DONE") || output.contains("Status: FAILED") || output.contains("Status: KILLED") || output.contains("Status: CANCELLED") {
-                    if let Some(rest) = output.split("Task: ").nth(1) {
-                        if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                            let before = rt.structured_bg_tasks.len();
-                            rt.structured_bg_tasks.retain(|k, v| k != tid && v.id != tid);
-                            bg_changed = rt.structured_bg_tasks.len() != before;
-                        }
+                } else if let Some(StructuredTaskCall::Poll { task_id }) = call {
+                    let mut lines = output.trim_start().lines();
+                    let reported = lines.next().and_then(|line| line.strip_prefix("Task: ")).map(str::trim);
+                    let status = lines.find_map(|line| line.strip_prefix("Status: "));
+                    if reported == Some(task_id.as_str()) && matches!(status, Some("DONE" | "FAILED" | "KILLED" | "CANCELLED")) {
+                        bg_changed = rt.structured_bg_tasks.remove(&task_id).is_some();
                     }
                 }
                 if bg_changed {
@@ -3003,11 +3034,12 @@ impl SessionManager {
                     let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
+                    rt.structured_task_calls.clear();
                     // Independent children can keep working after the parent responds.
                     if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
                         rt.structured_active_subagents.clear();
                     }
-                    rt.pending.clear();
+                    self.clear_asks_cancelling_mcp_questions(&mut rt);
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         let next = rt.queued.remove(0);
                         let provider_session_id = match &rt.engine {
@@ -3360,6 +3392,9 @@ impl SessionManager {
             .collect();
 
         let had_no_ui_pending = rt.pending.is_empty();
+        let background_work = !rt.structured_bg_tasks.is_empty()
+            || !rt.last_background_tasks.is_empty()
+            || !rt.structured_active_subagents.is_empty();
         // Set InProgress BEFORE publishing `UserMessage` so any `session_updated`
         // emitted during `publish_prompt` already carries `status = InProgress`
         // instead of overwriting the sidebar indicator back to stale Idle/Completed.
@@ -3385,14 +3420,7 @@ impl SessionManager {
         drop(rt);
 
         if !needs_start && !steering_mid_turn {
-            if had_no_ui_pending
-                && !self
-                    .structured_chat
-                    .pending_requests(&session_id, &tab_id)
-                    .is_empty()
-            {
-                let _ = self.structured_chat.cancel_turn(&session_id, &tab_id);
-            }
+            self.clear_stale_provider_requests(&session_id, &tab_id, had_no_ui_pending, background_work);
             let mode = index::permission_mode_or_default(Some(&tab.permission_mode));
             let _ = self
                 .structured_chat
@@ -3654,6 +3682,15 @@ impl SessionManager {
                 && !active_work_in_flight
                 && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
             {
+                // Codex can reason silently for several minutes between tools.
+                // Give a confirmed turn one extra interval, measured from the
+                // same last output so a hung server still reaches the deadline.
+                if quiet < patience.stall * 2
+                    && matches!(rt.engine, Engine::StructuredStdio(_))
+                    && self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
+                {
+                    continue;
+                }
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
                     RecoveryKind::DeliveryUnconfirmed
                 } else {
@@ -4353,7 +4390,7 @@ impl SessionManager {
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
-            structured_tool_labels: HashMap::new(),
+            structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
             log_path,
@@ -5091,6 +5128,22 @@ impl SessionManager {
         self.notify_waiters();
     }
 
+    /// The process of a tab's agent while it has one: its CLI's, or the child it runs.
+    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
+        let rt = runtime.lock().unwrap();
+        match &rt.engine {
+            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
+            _ => rt.child_pid.or(rt.stopping_pid),
+        }
+    }
+
+    /// Take a tab for one whose agent runs, for tests of what a running agent refuses.
+    #[cfg(test)]
+    pub(crate) fn pretend_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
+    }
+
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
     #[cfg(test)]
     pub(crate) fn put_question_for_tests(&self, session_id: &str, tab_id: &str, tool: &str, input: serde_json::Value) {
@@ -5140,6 +5193,32 @@ impl SessionManager {
             }
         }
         found
+    }
+
+    /// A new prompt clears requests the provider still holds but no card
+    /// shows by interrupting the provider. Never while background tasks or
+    /// subagents run: the interrupt would stop them, and their requests are
+    /// live, not stale.
+    pub(crate) fn interrupts_for_stale_requests(
+        had_no_ui_pending: bool,
+        provider_holds_requests: bool,
+        background_work: bool,
+    ) -> bool {
+        had_no_ui_pending && provider_holds_requests && !background_work
+    }
+
+    /// A new prompt clears the requests the provider still holds but no card
+    /// shows, which would otherwise leave the turn waiting on them. With no
+    /// background work the provider is interrupted, as before. With
+    /// background tasks or subagents running, each stale request is turned
+    /// down on its own instead, so they keep running.
+    pub(crate) fn clear_stale_provider_requests(&self, session_id: &str, tab_id: &str, had_no_ui_pending: bool, background_work: bool) {
+        let provider_holds_requests = !self.structured_chat.pending_requests(session_id, tab_id).is_empty();
+        if Self::interrupts_for_stale_requests(had_no_ui_pending, provider_holds_requests, background_work) {
+            let _ = self.structured_chat.cancel_turn(session_id, tab_id);
+        } else if had_no_ui_pending && provider_holds_requests {
+            self.structured_chat.decline_pending_requests(session_id, tab_id, "No longer asked: a new message was sent.");
+        }
     }
 
     /// Whether the tab has a turn open (sent and not yet settled).
@@ -5384,6 +5463,10 @@ impl SessionManager {
     }
 
     pub fn is_running(&self, session_id: &str, tab_id: &str) -> bool {
+        #[cfg(test)]
+        if PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key_of(session_id, tab_id)) {
+            return true;
+        }
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         runtime.is_some_and(|runtime| {
             let runtime = runtime.lock().unwrap();
@@ -5499,8 +5582,8 @@ impl SessionManager {
                 Engine::StructuredStdio(_) => self.structured_chat.last_activity(&runtime.session_id, &runtime.tab_id).map_or(runtime.last_activity, |at| at.max(runtime.last_activity)),
                 _ => runtime.last_activity,
             };
-            // The watcher changes the display status to Waiting after five
-            // quiet minutes, without closing the turn. That guess is not a
+            // The watcher changes the display status to Waiting after a
+            // period of silence, without closing the turn. That guess is not a
             // reason to suspend live work (#419). Real errors and prompts
             // whose delivery is unconfirmed do not get this extension.
             let silence_warning = runtime.status == TabStatus::Waiting
@@ -7137,6 +7220,20 @@ impl SessionManager {
         Ok(sent)
     }
 
+    /// Clear every open ask without answering the agent's own requests (its
+    /// turn or process is gone), but tell each built-in MCP question asker at
+    /// once that its question was cancelled: dropping the sender wakes it
+    /// instead of leaving it to wait out its timeout, and its card closes.
+    fn clear_asks_cancelling_mcp_questions(&self, rt: &mut TabRuntime) {
+        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+        for request_id in asks {
+            if rt.mcp_questions.remove(&request_id).is_some() {
+                self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
+            }
+        }
+        rt.mcp_questions.clear();
+    }
+
     /// The turn that asked is being interrupted, or has ended as stopped:
     /// what it was waiting to be told is no longer wanted. Each request is
     /// turned down where the agent waits on it (a parked hook, an ACP
@@ -7548,10 +7645,10 @@ impl SessionManager {
             rt.engine = Engine::None;
             rt.turn_open = false;
             rt.open_tool_calls.clear();
-            rt.pending.clear();
+            self.clear_asks_cancelling_mcp_questions(&mut rt);
             rt.structured_active_subagents.clear();
             rt.structured_bg_tasks.clear();
-            rt.structured_tool_labels.clear();
+            rt.structured_task_calls.clear();
             if !rt.last_background_tasks.is_empty() {
                 rt.last_background_tasks.clear();
                 self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
@@ -9971,7 +10068,7 @@ impl SessionManager {
         rt.clear_route_mark();
         rt.background = None;
         rt.structured_bg_tasks.clear();
-        rt.structured_tool_labels.clear();
+        rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
             self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
@@ -9992,6 +10089,8 @@ impl SessionManager {
         for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
             self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
+        // An MCP question's asker learns at once that its card lapsed.
+        rt.mcp_questions.clear();
         rt.engine = Engine::None;
         self.retire_provider(rt);
         rt.turn_open = false;
@@ -13159,6 +13258,7 @@ impl SessionManager {
         for request_id in pending {
             self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
+        rt.mcp_questions.clear();
         let recovery = rt.recovery.or((rt.turn_open && code != Some(0)).then_some(RecoveryKind::Failed));
         if rt.turn_open {
             rt.turn_open = false;

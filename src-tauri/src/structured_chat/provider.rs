@@ -739,6 +739,12 @@ pub trait StructuredProvider: Send + Sync {
 
     /// Whether the underlying process/transport is still alive.
     fn is_alive(&self) -> bool;
+
+    /// The provider acknowledged a prompt for this tab and still owes a result.
+    /// An open connection or a locally queued prompt alone cannot confirm this.
+    fn has_confirmed_turn(&self) -> bool {
+        false
+    }
 }
 
 /// Return `true` when `mode` requests full bypass / auto-approve permissions
@@ -1135,6 +1141,8 @@ fn reap_child_process(
             libc::kill(pid as libc::pid_t, libc::SIGKILL);
         }
     }
+    #[cfg(not(unix))]
+    let _ = (pid, term_grace);
 
     if let Ok(mut guard) = child.try_lock() {
         let _ = guard.kill();

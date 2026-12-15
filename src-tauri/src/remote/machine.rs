@@ -188,7 +188,7 @@ fn os_version() -> Option<String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let output = std::process::Command::new("cmd.exe").args(["/d", "/c", "ver"]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+        let output = std::process::Command::new(crate::binpath::system_tool("cmd")?).args(["/d", "/c", "ver"]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
         if !output.status.success() {
             return None;
         }

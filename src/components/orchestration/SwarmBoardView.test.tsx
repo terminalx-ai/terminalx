@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () =>
   new Proxy(
@@ -144,9 +144,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     // The team featured card defaults to Coordinator; clicking worker tile selects it
     expect(screen.getByTestId("swarm-team-featured").textContent).toContain("Coordinator");
     const orchTile = screen.getByTestId("swarm-worker-card-p3-orchestration");
-    expect(screen.getByTestId("swarm-worker-pulse-p3-orchestration").className).toContain(
-      "animate-pulse-soft",
-    );
+    expect(screen.getByTestId("swarm-worker-pulse-p3-orchestration").getAttribute("data-status-pinwheel")).toBe("working");
     fireEvent.click(orchTile);
     expect(onSelectWorker).toHaveBeenCalledWith(
       expect.objectContaining({ name: "p3-orchestration" }),
@@ -347,7 +345,14 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.change(screen.getByTestId("swarm-add-worker-model"), {
       target: { value: "custom-fast" },
     });
-    fireEvent.change(screen.getByTestId("swarm-add-worker-workspace"), {
+    // "share" works in the same checkout; only "branch" makes its own worktree.
+    const workspaceSelect = screen.getByTestId("swarm-add-worker-workspace") as HTMLSelectElement;
+    expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
+      ["inherit", "coordinator's checkout"],
+      ["share", "same checkout"],
+      ["branch", "own branch worktree"],
+    ]);
+    fireEvent.change(workspaceSelect, {
       target: { value: "branch" },
     });
     fireEvent.change(screen.getByTestId("swarm-add-worker-brief"), {
@@ -680,7 +685,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
         },
       },
     };
-    render(<SwarmBoardView state={state} />);
+    render(<SwarmBoardView state={state} questionPending />);
 
     const needsYou = screen.getByTestId("swarm-overview-needs-you");
     expect(needsYou.textContent).toContain("Needs you");
@@ -726,6 +731,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
           { id: "t-pr", title: "Open the PR", owners: ["p3-rpc"], state: "queued" },
           { id: "t-tests", title: "Run the tests", owners: ["p3-rpc"], state: "done" },
         ])}
+        questionPending
       />,
     );
     const calm = screen.getByTestId("swarm-overview-thread-th-proof");
@@ -741,11 +747,94 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
           { id: "t-shots", title: "Approve the screenshots", owners: ["p3-rpc"], state: "needs_you" },
           { id: "t-schema", title: "Wait for schema", owners: ["p3-rpc"], state: "blocked" },
         ])}
+        questionPending
       />,
     );
     const blocked = screen.getByTestId("swarm-overview-thread-th-proof");
     expect(blocked.textContent).toContain("Blocked");
     expect(blocked.innerHTML).toContain("destructive");
+  });
+
+  const withOverview = (
+    tasks: NonNullable<SwarmBoardState["overview"]>["overview"]["tasks"],
+    updatedAt = "2026-12-03T18:20:00Z",
+  ): SwarmBoardState => ({
+    ...mockBoardState,
+    overview: {
+      revision: 1,
+      source: "coordinator",
+      updatedAt,
+      overview: {
+        version: 1,
+        goal: { title: "Goal" },
+        tasks,
+        threads: [{ id: "th-proof", title: "Verify + proof", tasks: tasks.map((t) => t.id) }],
+      },
+    },
+  });
+  const glyphOf = (testId: string) =>
+    screen.getByTestId(testId).querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel");
+
+  it("marks overview tasks with the shared status pinwheel: busy turns, finished stands still, blocked on a worker is neutral", () => {
+    const { container } = render(
+      <SwarmBoardView
+        state={withOverview([
+          { id: "t-run", title: "Render overview", owners: ["p3-orchestration"], state: "active" },
+          { id: "t-done", title: "Run the tests", owners: ["p3-orchestration"], state: "done" },
+          { id: "t-fail", title: "Build the app", owners: ["p3-orchestration"], state: "failed" },
+          { id: "t-wait", title: "Wait for schema", owners: ["p3-orchestration"], state: "blocked" },
+        ])}
+      />,
+    );
+    expect(glyphOf("swarm-overview-task-t-run")).toBe("working");
+    expect(glyphOf("swarm-overview-task-t-done")).toBe("done");
+    expect(glyphOf("swarm-overview-task-t-fail")).toBe("failed");
+    expect(glyphOf("swarm-overview-task-t-wait")).toBe("stopped");
+    expect(screen.getByTestId("swarm-overview-task-t-wait").innerHTML).not.toContain("destructive");
+    expect(screen.getByTestId("swarm-overview-task-t-wait").innerHTML).not.toContain("warning");
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(glyphOf("swarm-live-indicator")).toBe("stopped");
+  });
+
+  it("shows Needs you only while a question or approval is really pending, and waiting for your go otherwise", () => {
+    const tasks = [
+      { id: "t-shots", title: "Approve the screenshots", owners: ["p3-rpc"], state: "needs_you" as const },
+      { id: "t-pr", title: "Open the PR", owners: ["p3-rpc"], state: "queued" as const },
+    ];
+    const { unmount } = render(<SwarmBoardView state={withOverview(tasks)} />);
+    const thread = screen.getByTestId("swarm-overview-thread-th-proof");
+    expect(thread.textContent).toContain("waiting for your go");
+    expect(thread.textContent).not.toContain("Needs you");
+    expect(thread.innerHTML).not.toContain("warning");
+    expect(screen.queryByTestId("swarm-overview-needs-you")).toBeNull();
+    expect(screen.getByTestId("swarm-overview-waiting-go").textContent).toContain("Approve the screenshots");
+    expect(glyphOf("swarm-overview-task-t-shots")).not.toBe("needs-you");
+    unmount();
+
+    render(<SwarmBoardView state={withOverview(tasks)} questionPending />);
+    expect(screen.getByTestId("swarm-overview-thread-th-proof").textContent).toContain("Needs you");
+    expect(screen.queryByTestId("swarm-overview-waiting-go")).toBeNull();
+    expect(glyphOf("swarm-overview-task-t-shots")).toBe("needs-you");
+  });
+
+  it("says how long ago the coordinator last published the overview, and keeps it current each minute", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-03T18:23:00Z"));
+      const task = [{ id: "t-run", title: "Render overview", owners: ["p3-orchestration"], state: "active" as const }];
+      const { rerender } = render(<SwarmBoardView state={withOverview(task)} />);
+      expect(screen.getByTestId("swarm-overview-updated").textContent).toBe("updated 3m ago");
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(screen.getByTestId("swarm-overview-updated").textContent).toBe("updated 4m ago");
+      rerender(<SwarmBoardView state={withOverview(task, "2026-12-03T16:24:00Z")} />);
+      expect(screen.getByTestId("swarm-overview-updated").textContent).toBe("updated 2h ago");
+      rerender(<SwarmBoardView state={withOverview(task, "2026-12-03T18:23:50Z")} />);
+      expect(screen.getByTestId("swarm-overview-updated").textContent).toBe("updated just now");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the swarm goal title in the header, overview freshness age, and pins the live scrubber right when empty", () => {

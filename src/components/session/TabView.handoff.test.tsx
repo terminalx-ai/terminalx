@@ -120,7 +120,7 @@ it.each([
   emit({ type: "user_message", queued: false, text, images, files });
   emit({ type: "error", message: "Request failed", fatal: true });
   emit({ type: "turn_completed", status: "error", authFailed: false });
-  fireEvent.click(await screen.findByRole("button", { name: "Retry in a new chat" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry in a new tab" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({
     sessionId: session.id, tabId: "retry-tab", text, ...(file ? { files } : {}),
     // send_message routes true to text-only send_confirmed (and rejects files).
@@ -137,7 +137,7 @@ it("explains an unavailable image instead of sending a partial retry", async () 
   emit({ type: "user_message", queued: false, text: "Inspect", images: [{ url: "/missing.png", name: "missing.png" }] });
   emit({ type: "error", message: "Request failed", fatal: true });
   emit({ type: "turn_completed", status: "error", authFailed: false });
-  fireEvent.click(await screen.findByRole("button", { name: "Retry in a new chat" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry in a new tab" }));
   expect(await screen.findByText(/Cannot retry attachment.*missing.png/)).toBeTruthy();
   expect(mocks.invoke.mock.calls.filter(([command]) => ["add_tab", "send_message"].includes(command))).toEqual([]);
 });
@@ -195,18 +195,18 @@ describe("on a remote session (#1327)", () => {
     nothingLocal();
   });
 
-  it("Retry in a new chat sends the failed prompt to the tab's own agent; one with attachments says why instead", async () => {
+  it("Retry in a new tab sends the failed prompt to the tab's own agent; one with attachments says why instead", async () => {
     const handoff = actions();
     view(remote(handoff));
     turn({ text: "Run the tests" }, true);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry in a new chat" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry in a new tab" }));
     await waitFor(() => expect(handoff.open).toHaveBeenCalledOnce());
     expect(handoff.open.mock.calls[0]).toEqual([expect.objectContaining({ agent: "codex", model: "gpt-6", mode: "plan", prompt: "Run the tests" })]);
     cleanup();
     view(remote(handoff));
     turn({ text: "Look at this", images: [{ url: "https://example.test/a.png", name: "a.png" }] }, true);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry in a new chat" }));
-    await waitFor(() => expect(getErrorToasts().some((toast) => toast.action === "Couldn't retry in a new chat" && toast.cause === RESEND_ATTACHMENTS)).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry in a new tab" }));
+    await waitFor(() => expect(getErrorToasts().some((toast) => toast.action === "Couldn't retry in a new tab" && toast.cause === RESEND_ATTACHMENTS)).toBe(true));
     expect(handoff.open).toHaveBeenCalledOnce();
     nothingLocal();
   });

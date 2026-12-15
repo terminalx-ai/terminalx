@@ -156,8 +156,10 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
 
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("voice_model_status", { modelsDir: null });
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
     });
+    await act(async () => {});
+    // Model files on disk don't make local transcription available: speech still goes through the OS.
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
 
     // Simulate a finalized spoken utterance from SpeechRecognition.
     await act(async () => {
@@ -229,7 +231,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Interrupted");
   });
 
-  it("prepares local ONNX models folder via Setup ONNX and bridges PCM utterances with honest browser fallback", async () => {
+  it("offers no Setup ONNX, and still bridges PCM utterances through transcribe_voice_utterance", async () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "voice_model_status") {
         return {
@@ -285,20 +287,9 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
       fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
     });
 
-    // Click Setup ONNX to prepare the local models directory and see honest fallback status.
-    const setupBtn = await screen.findByTestId("voice-setup-models");
-    await act(async () => {
-      fireEvent.click(setupBtn);
-    });
-
-    await waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("prepare_voice_models_directory", {
-        modelsDir: null,
-      });
-      expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
-        "using OS Speech fallback",
-      );
-    });
+    // No setup that can't complete: only a folder would be created, nothing would transcribe.
+    expect(screen.queryByTestId("voice-setup-models")).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("prepare_voice_models_directory", expect.anything());
 
     // Bridge a PCM utterance chunk through transcribe_voice_utterance -> submits transcript.
     await act(async () => {

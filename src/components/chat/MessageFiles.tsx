@@ -2,7 +2,7 @@ import { AttachmentPreview, hasTextPreview, isDrawableImage, useTextSnippet } fr
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openAttachment, setLastFocused } from "@/lib/editors";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
-import { shortPath } from "@/lib/paths";
+import { isAbsolute, shortPath } from "@/lib/paths";
 
 type SentFile = { name: string; path?: string; size?: number };
 
@@ -32,7 +32,7 @@ export function MessageFiles({ files, sessionId, sentAt, cwd, open }: {
   open: boolean;
 }) {
   if (!files.length) return null;
-  const local = (file: SentFile) => open && !!sessionId && !!file.path?.startsWith("/");
+  const local = (file: SentFile) => open && !!sessionId && isAbsolute(file.path);
   const images: (ViewerImage & { at: number })[] = files.flatMap((file, at) => {
     const src = local(file) && isDrawableImage(file.name) ? assetUrl(file.path!) : undefined;
     return src ? [{ src, name: file.name, path: file.path, at }] : [];

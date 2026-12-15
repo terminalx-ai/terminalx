@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cancelLinkSession, startLinkSession, useLinkSessionRequest } from "@/lib/linkSessionStart";
@@ -73,7 +73,7 @@ export function LinkSessionDialog() {
         <div className="mt-1 flex justify-end gap-2 px-4 py-3">
           <Button ref={cancel} variant="outline" size="sm" className="text-muted-foreground" disabled={busy} onClick={cancelLinkSession}>Cancel</Button>
           <Button variant="accent" size="sm" disabled={busy || reading || arming || !!blocked} aria-busy={busy || undefined} onClick={() => void startLinkSession(id)}>
-            {busy && <Loader2 aria-hidden className="animate-spin" />}
+            {busy && <ProcessingMark size="icon" tone="current" decorative />}
             Create session
           </Button>
         </div>

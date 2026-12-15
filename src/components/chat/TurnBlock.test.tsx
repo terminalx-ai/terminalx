@@ -25,6 +25,9 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { setPrefs } from "@/lib/prefs";
 
+/** A tool row's running mark (the turn header's own pinwheel is not one), or a spinner left anywhere. */
+const RUNNING_MARK = 'svg.animate-spin, [data-testid="tool-running"]';
+
 afterEach(() => { cleanup(); setPrefs({ secondOpinionButton: false, turnChanges: true }); });
 
 const turn = (images: { url: string; name?: string }[]): Turn =>
@@ -550,7 +553,7 @@ describe("a turn's order and its failure", () => {
     expect(all.indexOf("tests")).toBeLessThan(all.indexOf("Done, all pass."));
   });
 
-  it("shows one error card with its time, Retry and Retry in a new chat", () => {
+  it("shows one error card with its time, Retry and Retry in a new tab", () => {
     const onRetry = vi.fn();
     const onRetryInNewChat = vi.fn();
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z", durationMs: 9000 }, finalText: "Anthropic error: overloaded (529)", work: [{ kind: "error", key: "e8", seq: 8, text: "Anthropic error: overloaded (529)" }] } as unknown as Turn;
@@ -560,15 +563,15 @@ describe("a turn's order and its failure", () => {
     expect(card.querySelector("time")?.getAttribute("dateTime")).toBe("2026-10-03T00:01:00.000Z");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getByRole("button", { name: "Retry in a new chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry in a new tab" }));
     expect(onRetryInNewChat).toHaveBeenCalledWith(value);
   });
 
-  it("shows Retry in a new chat off, with why, where the session cannot open one (#1289)", () => {
+  it("shows Retry in a new tab off, with why, where the session cannot open one (#1289)", () => {
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z" }, finalText: "overloaded", work: [{ kind: "error", key: "e8", seq: 8, text: "overloaded" }] } as unknown as Turn;
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} retryInNewChatUnavailable="not from here" />);
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
-    const off = screen.getByRole("button", { name: /^Retry in a new chat/ }) as HTMLButtonElement;
+    const off = screen.getByRole("button", { name: /^Retry in a new tab/ }) as HTMLButtonElement;
     expect(off.disabled).toBe(true);
     expect(screen.getByTestId("retry-in-new-chat-unavailable").getAttribute("title")).toBe("not from here");
   });
@@ -605,7 +608,7 @@ describe("a turn's order and its failure", () => {
     const line = screen.getByTestId("working-line");
     expect(line.textContent).toBe("Working 18s");
     expect(line.querySelector(".text-shimmer")?.textContent).toBe("Working");
-    expect(line.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(line.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
   });
 
   it("folds active and completed live tool spam under one calm collapsible Working row in Default mode", () => {
@@ -677,6 +680,7 @@ describe("a turn's order and its failure", () => {
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(fold.textContent).toBe("Working 13s");
     expect(fold.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(fold.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
     expect(screen.queryByTestId("working-line")).toBeNull();
     // The fold button is no live region, so a screen reader still gets a status while the turn runs.
     const live = screen.getByRole("status");
@@ -1161,7 +1165,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     // Stage 1: Just started (no tool/command yet) -> single calm shimmering "Working 0s", no spinner.
     const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now()} />);
     expect(screen.getByTestId("working-line").textContent).toBe("Working 0s");
-    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(view.container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
 
     // Stage 2: Command actively running (collapsed by default) -> stable "Working" header, no duplicate Working row or header spinner.
     const stage2Turn: Turn = {
@@ -1175,7 +1179,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(foldBtn.textContent).toBe("Working");
     expect(screen.queryByTestId("working-line")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Working");
-    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(view.container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
 
     // Stage 3: Expanded while running -> "Working 8s ⌄" with indented child rows without leading spinners.
     const stage3Turn: Turn = {
@@ -1191,6 +1195,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
     expect(foldBtn.textContent).toMatch(/^Working [89]s$/);
     expect(foldBtn.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(foldBtn.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
     const body = screen.getByTestId("turn-fold-body");
     const liveGroupToggle = within(body).getByTestId("activity-group-toggle");
     expect(liveGroupToggle.textContent).toBe("Ran commands");
@@ -1206,6 +1211,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(rows[1].textContent).toContain("git status check");
     expect(rows[1].getAttribute("aria-busy")).toBe("true");
     expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(view.container.querySelectorAll(RUNNING_MARK)).toHaveLength(1);
 
     // Intermediate gap: commands finish while the model is still preparing the first reply token (no streamText yet).
     const stage4Turn: Turn = {
@@ -1219,7 +1225,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     view.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 9_000} />);
     expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
     expect(foldBtn.textContent).toMatch(/^Working (?:9|10)s$/);
-    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(view.container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
 
     // Stage 4: Assistant text begins streaming after the gap -> auto-collapse preserves the turn label and timer.
     const streamReply = [
@@ -1230,7 +1236,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(foldBtn.textContent).toMatch(/^Working 1[01]s$/);
     expect(screen.queryByTestId("turn-fold-body")).toBeNull();
     expect(screen.queryByTestId("working-line")).toBeNull();
-    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(view.container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
 
     // Stage 5: Turn completed (with failed command!) -> collapses into "Worked for 11s >" above the final reply.
     const stage5Turn: Turn = {
@@ -1268,13 +1274,14 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(verbose.container.querySelector('[data-testid="tool-row"][aria-busy="true"]')).not.toBeNull();
     expect(screen.queryByTestId("working-line")).toBeNull();
     expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(verbose.container.querySelectorAll(RUNNING_MARK)).toHaveLength(1);
     expect(screen.getByRole("status").textContent).toBe("Working");
 
     verbose.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
     expect(verbose.container.querySelector('[data-testid="tool-row"][aria-busy="true"]')).toBeNull();
     expect(screen.getByTestId("working-line")).toBeDefined();
     expect(screen.getByTestId("working-line").textContent).toBe("Working 12s");
-    expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(verbose.container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
     verbose.unmount();
   });
 
@@ -1350,7 +1357,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
       />,
     );
     expect(screen.queryByTestId("streaming-thinking")).toBeNull();
-    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(view.container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
     expect(screen.getByTestId("turn-fold").textContent).not.toContain("Thinking");
     expect(screen.getByTestId("turn-fold").textContent).not.toContain("11m");
     view.unmount();
@@ -1707,7 +1714,7 @@ describe("the status pinwheel in a turn", () => {
     const baseTurn = { ...turn([]), live: true, toolCount: 0, work: [] } as unknown as Turn;
     const thinking = [{ kind: "thinking" as const, ref: { messageId: "m1", index: 0 }, text: "Planning", partialJson: "", done: false, startedAt: now - 3_000 }];
     const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={thinking} working progressing workingSince={now - 3_000} />);
-    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBeNull();
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("thinking");
     expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Thinking for [34]s$/);
     const toolTurn = {
       ...baseTurn,
@@ -1716,10 +1723,25 @@ describe("the status pinwheel in a turn", () => {
     } as unknown as Turn;
     view.rerender(<TurnBlock turn={toolTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={now - 14_000} />);
     const fold = screen.getByTestId("turn-fold");
-    expect(pinwheelIn(fold)).toBeNull();
-    expect(fold.firstElementChild?.textContent).toBe("Working");
+    expect(pinwheelIn(fold)).toBe("working");
+    expect(fold.querySelector("[data-status-pinwheel]")?.getAttribute("aria-hidden")).toBe("true");
+    expect(fold.querySelector(":scope > span")?.textContent).toBe("Working");
     fireEvent.click(fold);
-    expect(fold.firstElementChild?.textContent).toBe("Working");
+    expect(fold.querySelector(":scope > span")?.textContent).toBe("Working");
+  });
+
+  it("shows Processing while image reads run, then goes back to working", () => {
+    setPrefs({ foldToolCalls: true });
+    const now = Date.now();
+    const read = (id: string, path: string, done = false) => ({ kind: "tool", key: id, call: { callId: id, name: "Read", toolType: "read", seq: 2, input: { file_path: path }, ...(done ? { result: { text: "", isError: false } } : {}) } });
+    const imagesTurn = { ...turn([]), live: true, toolCount: 2, work: [read("r1", "/shots/a.png"), read("r2", "/shots/b.png")] } as unknown as Turn;
+    const view = render(<TurnBlock turn={imagesTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={now - 4_000} />);
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("processing");
+    expect(screen.getByTestId("turn-fold").textContent).toContain("Processing 2 images…");
+    const codeTurn = { ...imagesTurn, work: [read("r1", "/shots/a.png", true), read("r3", "/src/app.ts")] } as unknown as Turn;
+    view.rerender(<TurnBlock turn={codeTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={now - 4_000} />);
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("working");
+    expect(screen.getByTestId("turn-fold").textContent).not.toContain("Processing");
   });
 
   it("marks a subagent as waiting while it runs and done once it returns, keeping its name", () => {
@@ -1728,10 +1750,12 @@ describe("the status pinwheel in a turn", () => {
     const { container, rerender } = render(<TurnBlock turn={withSubagent(false)} sessionId="s" stream={[]} working={false} />);
     expect(container.textContent).toContain("Review the docs");
     expect(screen.getByText("Subagent running").classList.contains("sr-only")).toBe(true);
+    expect(container.querySelector('[data-status-pinwheel="subagent"]')).not.toBeNull();
     rerender(<TurnBlock turn={withSubagent(true)} sessionId="s" stream={[]} working={false} />);
     expect(container.textContent).toContain("Review the docs");
     expect(screen.getByText("Subagent done").classList.contains("sr-only")).toBe(true);
-    expect(pinwheelIn(container)).toBeNull();
+    expect(container.querySelector('[data-status-pinwheel="done"]')).not.toBeNull();
+    expect(container.querySelector('[data-status-pinwheel="subagent"]')).toBeNull();
   });
 
   it("shows a stopped or failed turn's footer with the pinwheel, and a finished one with its check", () => {

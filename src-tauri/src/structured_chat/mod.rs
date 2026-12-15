@@ -773,15 +773,51 @@ impl StructuredChatEngine {
             .pending_for_session(&tab_key(session_id, tab_id))
     }
 
-    /// Check whether a structured session driver is currently alive.
-    pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
+    /// Turn down every request the provider still waits on for this tab, one
+    /// by one, without interrupting its turn: background tasks and subagents
+    /// it runs keep running. A live request is denied on the provider's wire;
+    /// one that cannot be answered there (no driver, or its process is gone)
+    /// is cancelled. Returns the requests turned down.
+    pub fn decline_pending_requests(&self, session_id: &str, tab_id: &str, reason: &str) -> Vec<String> {
+        let mut declined = Vec::new();
+        for request in self.pending_requests(session_id, tab_id) {
+            let live = matches!(request.capability, crate::structured_chat::runtime_request::ResponseCapability::Live { .. });
+            let answered = live
+                && self
+                    .respond_request(session_id, tab_id, &request.request_id, StructuredDecision::Deny { message: Some(reason.to_string()) })
+                    .is_ok();
+            if !answered {
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                self.requests.cancel(&request.request_id, "superseded_by_prompt", now_ms);
+            }
+            declined.push(request.request_id);
+        }
+        declined
+    }
+
+    /// Record a request as a provider would, for tests.
+    #[cfg(test)]
+    pub(crate) fn register_request_for_tests(&self, request: RuntimeRequest) {
+        self.requests.register(request);
+    }
+
+    fn driver(&self, session_id: &str, tab_id: &str) -> Option<Arc<dyn StructuredProvider>> {
         let key = tab_key(session_id, tab_id);
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
             .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
-            .is_some_and(|d| d.is_alive())
+    }
+
+    /// Check whether a structured session driver is currently alive.
+    pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
+        self.driver(session_id, tab_id).is_some_and(|d| d.is_alive())
+    }
+
+    pub(crate) fn has_confirmed_live_turn(&self, session_id: &str, tab_id: &str) -> bool {
+        self.driver(session_id, tab_id)
+            .is_some_and(|d| d.is_alive() && d.has_confirmed_turn())
     }
 
     /// Last instant a live structured event (including unpersisted

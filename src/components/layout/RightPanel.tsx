@@ -19,6 +19,7 @@ import {
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -212,6 +213,16 @@ const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: Sho
 ];
 
 const TAB_BY_ID = new Map(TABS.map((item) => [item.id, item]));
+
+/**
+ * Delete a workspace from the PR panel. Opened from a session, it goes through the settling dialog, which also offers
+ * "Move session to project", like the other Delete workspace buttons; otherwise it is a plain delete.
+ */
+export function workspaceDeleteAction(workspace: { projectPath: string; name: string }, cwd: string, settleSessionId: string | undefined): () => void {
+  return settleSessionId
+    ? () => openWorkspaceRemove({ projectPath: workspace.projectPath, path: cwd, name: workspace.name, mode: "settle", sessionId: settleSessionId })
+    : () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name);
+}
 
 /**
  * Dynamic open-tabs-only side panel framed as an inset card matching the main
@@ -918,21 +929,30 @@ export const RightPanel = memo(function RightPanel({
     [sessionId, focusWorkerSession],
   );
 
-  const closeAllPanelTabs = useCallback(() => {
+  // Files close one after another, each asking about unsaved changes in turn; a cancelled discard
+  // ends the whole close, so the file kept open (and the tab on screen) stays.
+  const closePanelFilesInTurn = useCallback(async (ids: string[]) => {
+    for (const id of ids) {
+      if (!(await closeEditor(id))) return false;
+    }
+    return true;
+  }, []);
+
+  const closeAllPanelTabs = useCallback(async () => {
+    if (!(await closePanelFilesInTurn(openPanelFiles.map((entry) => entry.id)))) return;
     setOpenCoreTabs([]);
     setOpenHubTabs([]);
     setOpenSubagents([]);
-    for (const entry of openPanelFiles) void closeEditor(entry.id);
     if (openTerminalIds.length > 0) {
       savePersistedTerminalIds(current.current, []);
       setOpenTerminalIds([]);
       for (const paneId of openTerminalIds) void closeTerminal(paneId);
     }
     setActiveAuxTab("hub");
-  }, [openPanelFiles, openTerminalIds]);
+  }, [openPanelFiles, openTerminalIds, closePanelFilesInTurn]);
 
   const closeOtherPanelTabs = useCallback(
-    (
+    async (
       keep:
         | { kind: "core"; id: PanelTab }
         | { kind: "file"; id: string }
@@ -941,9 +961,7 @@ export const RightPanel = memo(function RightPanel({
         | { kind: "subagent"; worker: SwarmWorker },
     ) => {
       const keepFileId = keep.kind === "file" ? keep.id : null;
-      for (const entry of openPanelFiles) {
-        if (entry.id !== keepFileId) void closeEditor(entry.id);
-      }
+      if (!(await closePanelFilesInTurn(openPanelFiles.filter((entry) => entry.id !== keepFileId).map((entry) => entry.id)))) return;
       const keepTerminalId = keep.kind === "terminal" ? keep.id : null;
       const nextTerminalIds = keepTerminalId ? openTerminalIds.filter((id) => id === keepTerminalId) : [];
       const closingTerminalIds = openTerminalIds.filter((id) => id !== keepTerminalId);
@@ -980,7 +998,7 @@ export const RightPanel = memo(function RightPanel({
         setActiveAuxTab(`subagent:${keep.worker.name}`);
       }
     },
-    [openPanelFiles, openTerminalIds],
+    [openPanelFiles, openTerminalIds, closePanelFilesInTurn],
   );
 
   const reorderCoreTab = useCallback((from: PanelTab, to: PanelTab) => {
@@ -1584,12 +1602,12 @@ export const RightPanel = memo(function RightPanel({
                   <ContextMenuItem onSelect={() => closeCoreTab(id)}>Close tab</ContextMenuItem>
                   <ContextMenuItem
                     disabled={totalOpenTabs <= 1}
-                    onSelect={() => closeOtherPanelTabs({ kind: "core", id })}
+                    onSelect={() => void closeOtherPanelTabs({ kind: "core", id })}
                   >
                     Close other tabs
                   </ContextMenuItem>
                   <ContextMenuSeparator />
-                  <ContextMenuItem onSelect={closeAllPanelTabs}>Close all tabs</ContextMenuItem>
+                  <ContextMenuItem onSelect={() => void closeAllPanelTabs()}>Close all tabs</ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
             );
@@ -1651,12 +1669,12 @@ export const RightPanel = memo(function RightPanel({
                   <ContextMenuItem onSelect={() => void closePanelFileTab(entry.id)}>Close tab</ContextMenuItem>
                   <ContextMenuItem
                     disabled={totalOpenTabs <= 1}
-                    onSelect={() => closeOtherPanelTabs({ kind: "file", id: entry.id })}
+                    onSelect={() => void closeOtherPanelTabs({ kind: "file", id: entry.id })}
                   >
                     Close other tabs
                   </ContextMenuItem>
                   <ContextMenuSeparator />
-                  <ContextMenuItem onSelect={closeAllPanelTabs}>Close all tabs</ContextMenuItem>
+                  <ContextMenuItem onSelect={() => void closeAllPanelTabs()}>Close all tabs</ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
             );
@@ -1719,12 +1737,12 @@ export const RightPanel = memo(function RightPanel({
                   <ContextMenuItem onSelect={() => closePanelTerminalTab(pane.id)}>Close tab</ContextMenuItem>
                   <ContextMenuItem
                     disabled={totalOpenTabs <= 1}
-                    onSelect={() => closeOtherPanelTabs({ kind: "terminal", id: pane.id })}
+                    onSelect={() => void closeOtherPanelTabs({ kind: "terminal", id: pane.id })}
                   >
                     Close other tabs
                   </ContextMenuItem>
                   <ContextMenuSeparator />
-                  <ContextMenuItem onSelect={closeAllPanelTabs}>Close all tabs</ContextMenuItem>
+                  <ContextMenuItem onSelect={() => void closeAllPanelTabs()}>Close all tabs</ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
             );
@@ -1812,18 +1830,11 @@ export const RightPanel = memo(function RightPanel({
                   onClick={() => setActiveAuxTab(key)}
                   className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      worker.state === "working"
-                        ? "bg-accent"
-                        : worker.state === "blocked"
-                          ? "bg-destructive"
-                          : worker.state === "done"
-                            ? "bg-add"
-                            : "bg-muted-foreground/60",
-                    )}
+                  {/* Busy turns; done is one dot; anything else (idle, held up by another worker, stopped) is neutral and still. */}
+                  <StatusPinwheel
+                    state={worker.state === "working" ? "working" : worker.state === "done" ? "done" : "stopped"}
+                    decorative
+                    className="size-3"
                   />
                   <span className="max-w-32 truncate">@{worker.name}</span>
                 </button>
@@ -2178,7 +2189,7 @@ export const RightPanel = memo(function RightPanel({
                       workspace: workspace
                         ? {
                             projectPath: workspace.projectPath,
-                            onDelete: () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name),
+                            onDelete: workspaceDeleteAction(workspace, cwd, settleSessionId),
                           }
                         : undefined,
                     }}

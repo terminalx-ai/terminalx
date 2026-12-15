@@ -8,12 +8,13 @@ import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { AUTH_LABELS, isUrlTarget, mcp, nameError, parseHeaders, type McpAgents, type McpAuth, type McpListing, type McpServerInput, type McpServerRow, type RecommendedServer } from "@/lib/mcpServers";
 
-import { thisComputer } from "@/lib/platform";
+import { thisComputer, isMac, secretStoreShort } from "@/lib/platform";
+import { copyText } from "@/lib/clipboard";
 export type McpDialogRequest = { kind: "add"; recommended?: RecommendedServer } | { kind: "edit"; row: McpServerRow };
 
 const field = "h-8 w-full rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40 disabled:opacity-60";
 const label = "text-xs font-medium";
-const AUTH_HINTS: Record<McpAuth, string | null> = { oauth: "Sign in with the server in your browser", bearer: "Stored in the Keychain", headers: "One header per line", none: null };
+const AUTH_HINTS: Record<McpAuth, string | null> = { oauth: "Sign in with the server in your browser", bearer: `Stored in ${secretStoreShort}`, headers: "One header per line", none: null };
 const AUTH_ORDER: McpAuth[] = ["oauth", "bearer", "headers", "none"];
 
 /** Add MCP server (designs 10.11, 10.12), and the same form to edit one. */
@@ -95,7 +96,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
           <Field label="Name"><input aria-label="Name" className={field} value={name} disabled={fixed} autoFocus={!row} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => setName(e.target.value)} /></Field>
           <Field label="URL or command"><input aria-label="URL or command" className={field} value={target} disabled={fixed} placeholder="https://… or npx …" spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => setTarget(e.target.value)} /></Field>
           {url && <Field label="Authentication"><AuthPicker value={auth} disabled={fixed} onChange={setAuth} /></Field>}
-          {kind === "bearer" && <Field label="Token" hint="Stored in the Keychain, sent as Authorization: Bearer.">
+          {kind === "bearer" && <Field label="Token" hint={`Stored in ${secretStoreShort}, sent as Authorization: Bearer.`}>
             <input aria-label="Token" type="password" className={field} value={token} placeholder={keeps ? "Saved · paste to replace" : "Paste token"} spellCheck={false} autoFocus={fixed} onChange={(e) => setToken(e.target.value)} />
           </Field>}
           {kind === "headers" && <Field label="Headers">
@@ -130,7 +131,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
           {kind === "oauth" && !advanced && !fixed && <button type="button" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setAdvanced(true)}><ChevronRight aria-hidden className="size-3.5" />Advanced client identity</button>}
           <div className="ml-auto flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button size="sm" type="submit" disabled={saving}>Save<kbd aria-hidden className="ml-0.5 font-sans text-2xs opacity-70">⌘↵</kbd></Button>
+            <Button size="sm" type="submit" disabled={saving}>Save<kbd aria-hidden className="ml-0.5 font-sans text-2xs opacity-70">{isMac ? "⌘↵" : "Ctrl+Enter"}</kbd></Button>
           </div>
         </div>
       </form>
@@ -149,7 +150,7 @@ function Field({ label: text, hint, small, children }: { label: string; hint?: s
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return <button type="button" aria-label="Copy callback URL" className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-foreground"
-    onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); }); }}>
+    onClick={() => { void copyText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); }); }}>
     {copied ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
   </button>;
 }

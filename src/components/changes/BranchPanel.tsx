@@ -1,6 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, GitBranch, Loader2, Sparkles } from "@/icons";
+import { ChevronRight, GitBranch, Sparkles } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { agent, api, errorMessage, git, type BranchOverview, type PullRequest } from "@/lib/api";
@@ -162,7 +163,7 @@ export function BranchPanel({
   if (!overview) {
     return (
       <p role="status" className="animate-panel-content flex items-center gap-1.5 p-4 text-xs text-faint">
-        <Loader2 className="size-3 animate-spin" aria-hidden /> Reading the branch…
+        <ProcessingMark tone="current" decorative className="size-3" /> Reading the branch…
       </p>
     );
   }
@@ -209,7 +210,7 @@ export function BranchPanel({
       disabled={!!working}
       className="flex shrink-0 items-center gap-1 h-6 rounded-md bg-accent/15 px-2.5 text-xs font-medium text-accent hover:bg-accent/25 disabled:opacity-60"
     >
-      {working === what && <Loader2 className="size-3 animate-spin" aria-hidden />}
+      {working === what && <ProcessingMark tone="current" decorative className="size-3" />}
       {label}
     </button>
   );
@@ -288,7 +289,7 @@ export function BranchPanel({
             {branch && overview.base && !overview.onBase && overview.mainCheckout && !overview.inMainCheckout && (
               <button type="button" className={AGENT_BUTTON} disabled={!!working || busy || !canSend}
                 onClick={() => void sendMerge()}>
-                {working === "merge" && <Loader2 className="size-3 animate-spin" aria-hidden />}
+                {working === "merge" && <ProcessingMark tone="current" decorative className="size-3" />}
                 Merge into {baseName}
               </button>
             )}
