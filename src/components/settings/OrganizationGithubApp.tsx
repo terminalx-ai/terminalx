@@ -217,7 +217,7 @@ export function OrganizationGithubApp({
     setConfirmDisconnect(null);
     if (done !== null) {
       if (chooser?.installationId === installation.id) setChooser(null);
-      setNotice(`Disconnected ${installation.accountLogin}. The app stays installed on GitHub until you uninstall it there.`);
+      setNotice(`Disconnected ${installation.accountLogin}. Other TerminalX organizations keep their access.`);
       void load();
     }
   };
@@ -432,7 +432,7 @@ function InstallationRow({
       {confirming && (
         <div className="mt-2 rounded-md border border-destructive/25 bg-destructive/5 p-2">
           <p className="text-2xs leading-relaxed text-muted-foreground">
-            Cloud workspaces lose access to {installation.accountLogin}'s repositories, and its repository choices are removed. The app stays installed on GitHub; uninstall it there if you no longer need it.
+            This organization’s cloud workspaces will lose access to {installation.accountLogin}’s repositories and its selections will be cleared. The app stays installed on GitHub. Other TerminalX organizations keep their access.
           </p>
           <div className="mt-2 flex gap-2">
             <Button variant="destructive" size="xs" disabled={Boolean(busy)} onClick={onConfirmDisconnect}>

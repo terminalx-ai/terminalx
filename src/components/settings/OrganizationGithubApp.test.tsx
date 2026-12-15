@@ -348,7 +348,7 @@ it("disconnects only after confirmation", async () => {
   await renderPanel();
   fireEvent.click(screen.getByRole("button", { name: "Disconnect acme" }));
   expect(api.disconnect).not.toHaveBeenCalled();
-  expect(screen.getByText(/The app stays installed on GitHub/)).toBeTruthy();
+  expect(screen.getByText(/The app stays installed on GitHub/).textContent).toContain("Other TerminalX organizations keep their access");
   api.summary.mockResolvedValue(summary({ installations: [], repositories: [] }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm disconnect" }));
   await screen.findByText("No GitHub installation is connected yet.");
