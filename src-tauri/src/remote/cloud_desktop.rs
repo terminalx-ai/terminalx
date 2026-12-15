@@ -1,6 +1,7 @@
 //! Process resources for a single Linux workspace desktop. Its caller must
 //! authorize the attachment before starting or opening a desktop connection.
-//! RFB runs over an inherited loopback socket per attachment, with no persistent VNC listener.
+//! RFB runs over a private `0600` Unix socket (TigerVNC `Xtigervnc`) or an
+//! inherited loopback socket pair (`x11vnc`), with no TCP listener.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -507,7 +508,7 @@ fn parse_display(bytes: &[u8]) -> io::Result<u16> {
         .and_then(|line| line.strip_suffix('\n'))
         .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|number| number.parse().ok())
-        .ok_or_else(|| io::Error::other("invalid Xvfb display"))
+        .ok_or_else(|| io::Error::other("invalid display number"))
 }
 
 /// Where viewer connections attach to this desktop's RFB server.
@@ -626,6 +627,8 @@ impl Desktop {
                             "None",
                             "-AlwaysShared",
                             "-AcceptSetDesktopSize=1",
+                            "-SendCutText=0",
+                            "-AcceptCutText=0",
                             "-FrameRate=60",
                             "-auth",
                         ])
@@ -2049,6 +2052,8 @@ mod tests {
         assert!(args.contains("-SecurityTypes\nNone\n"), "{args}");
         assert!(args.contains("-AlwaysShared\n"), "{args}");
         assert!(args.contains("-AcceptSetDesktopSize=1\n"), "{args}");
+        assert!(args.contains("-SendCutText=0\n"), "{args}");
+        assert!(args.contains("-AcceptCutText=0\n"), "{args}");
         assert!(args.contains("-FrameRate=60\n"), "{args}");
 
         // Bind a fake RFB Unix server at the expected socket path and verify

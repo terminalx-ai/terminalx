@@ -49,8 +49,9 @@ impl ThemeChoices {
         .unwrap_or("Adwaita")
         .to_owned();
 
-        let ui_family = detect_font(
-            fonts_dir,
+        let font_entries = collect_font_entries(fonts_dir);
+        let ui_family = select_font(
+            &font_entries,
             &[
                 ("Inter", &["inter"]),
                 ("Ubuntu", &["ubuntu"]),
@@ -59,12 +60,12 @@ impl ThemeChoices {
             ],
             "Sans",
         );
-        let mono_family = detect_font(
-            fonts_dir,
+        let mono_family = select_font(
+            &font_entries,
             &[
                 ("JetBrains Mono", &["jetbrains"]),
-                ("Ubuntu Mono", &["ubuntu"]),
-                ("DejaVu Sans Mono", &["dejavu"]),
+                ("Ubuntu Mono", &["ubuntu", "mono"]),
+                ("DejaVu Sans Mono", &["dejavu", "mono"]),
             ],
             "Monospace",
         );
@@ -86,15 +87,13 @@ fn first_dir<'a>(root: &Path, candidates: &[&'a str]) -> Option<&'a str> {
         .find(|name| root.join(name).is_dir())
 }
 
-fn detect_font<'a>(
-    fonts_dir: &Path,
-    candidates: &[(&'a str, &[&str])],
-    fallback: &'a str,
-) -> &'a str {
-    let Ok(entries) = std::fs::read_dir(fonts_dir) else {
-        return fallback;
-    };
+/// Collect lowercased directory and file names up to two levels under `fonts_dir`
+/// (covering `/usr/share/fonts/{truetype,opentype}/<family>/<file>.ttf`).
+fn collect_font_entries(fonts_dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
+    let Ok(entries) = std::fs::read_dir(fonts_dir) else {
+        return names;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -103,17 +102,48 @@ fn detect_font<'a>(
         if path.is_dir() {
             if let Ok(sub) = std::fs::read_dir(&path) {
                 for sub_entry in sub.flatten() {
+                    let sub_path = sub_entry.path();
                     if let Some(name) = sub_entry.file_name().to_str() {
                         names.push(name.to_ascii_lowercase());
+                    }
+                    if sub_path.is_dir() {
+                        if let Ok(files) = std::fs::read_dir(&sub_path) {
+                            for file in files.flatten() {
+                                if let Some(name) = file.file_name().to_str() {
+                                    names.push(name.to_ascii_lowercase());
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    for &(family, needles) in candidates {
-        if needles
+    names
+}
+
+fn entry_matches_tokens(entry: &str, required_tokens: &[&str]) -> bool {
+    let tokens: Vec<&str> = entry
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    required_tokens.iter().all(|needle| {
+        tokens.iter().any(|token| {
+            *token == *needle
+                || token.starts_with(needle) && token.len() > needle.len() && needle.len() >= 6
+        })
+    })
+}
+
+fn select_font<'a>(
+    entries: &[String],
+    candidates: &[(&'a str, &[&str])],
+    fallback: &'a str,
+) -> &'a str {
+    for &(family, required_tokens) in candidates {
+        if entries
             .iter()
-            .any(|needle| names.iter().any(|found| found.contains(needle)))
+            .any(|entry| entry_matches_tokens(entry, required_tokens))
         {
             return family;
         }
@@ -201,7 +231,7 @@ shadow_opacity=0
         std::fs::write(dir.join(name), &inactive_c)?;
     }
 
-    // Crisp 20x28 flat window control buttons (close, maximize, minimize, menu).
+    // Crisp 22x28 flat window control buttons (close, maximize, minimize, menu).
     for (prefix, glyph) in [
         ("close", Glyph::Close),
         ("maximize", Glyph::Maximize),
@@ -302,17 +332,11 @@ fn button_xpm(border: &str, bar: &str, pill: &str, fg: &str, glyph: Glyph) -> St
     const H: usize = 28;
     let mut grid = [[b'a'; W]; H];
     // Top 1px border
-    for x in 0..W {
-        grid[0][x] = b'b';
-    }
+    grid[0].fill(b'b');
     // Rounded 18x18 pill centered at rows 5..23, cols 2..20
-    for y in 5..23 {
-        for x in 2..20 {
-            let corner = (y == 5 || y == 22) && (x == 2 || x == 19);
-            if !corner {
-                grid[y][x] = b'p';
-            }
-        }
+    for (y, row) in grid.iter_mut().enumerate().take(23).skip(5) {
+        let (start, end) = if y == 5 || y == 22 { (3, 19) } else { (2, 20) };
+        row[start..end].fill(b'p');
     }
     // Draw crisp 1px glyph centered around (10..11, 13..14)
     let mut px = |x: usize, y: usize| {
@@ -456,6 +480,14 @@ mod tests {
 
         std::fs::create_dir_all(themes.join("Yaru-dark")).unwrap();
         std::fs::create_dir_all(icons.join("Papirus-Dark")).unwrap();
+        // Unrelated directory containing "inter" as a substring must not match Inter,
+        // and a proportional Ubuntu dir alone must not select Ubuntu Mono.
+        std::fs::create_dir_all(fonts.join("truetype/printer")).unwrap();
+        std::fs::create_dir_all(fonts.join("truetype/ubuntu")).unwrap();
+        let partial = ThemeChoices::detect_in(&themes, &icons, &fonts);
+        assert_eq!(partial.ui_font, "Ubuntu 10");
+        assert_eq!(partial.mono_font, "Monospace 10");
+
         std::fs::create_dir_all(fonts.join("truetype/inter")).unwrap();
         std::fs::create_dir_all(fonts.join("truetype/jetbrains-mono")).unwrap();
 
