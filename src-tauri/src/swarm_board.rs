@@ -2885,6 +2885,18 @@ impl SwarmManager {
         self.read_visible(swarm_id, name, since, limit, false)
     }
 
+    /// [`Self::read_for_member`] of at most `limit` messages; when there are more, the read
+    /// cursor moves only through the last one returned, so the rest stay unread.
+    pub fn read_for_member_keeping_rest(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        limit: usize,
+    ) -> Result<MemberBoardRead> {
+        self.read_visible(swarm_id, name, since, Some(limit), true)
+    }
+
     /// [`Self::read_for_member`]; with `keep_rest_unread`, a read that `limit` cuts short moves
     /// the read cursor only through the last message returned, so the rest stay unread.
     fn read_visible(
@@ -3119,6 +3131,19 @@ impl SwarmManager {
         }
 
         Ok(updated)
+    }
+
+    /// The members with a wake waiting and the tabs they are bound to, so whether each tab is
+    /// busy can be read before [`Self::take_wake_within`] takes the board's lock: a tab's
+    /// lock is never waited on under it.
+    pub fn pending_wake_tabs(&self, swarm_id: &str) -> Vec<(String, String, String)> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let Some(inst) = swarms.get(swarm_id) else { return Vec::new() };
+        inst.pending
+            .keys()
+            .filter_map(|name| inst.plan.members.iter().find(|m| &m.name == name))
+            .filter_map(|m| Some((m.name.clone(), m.session_id.clone()?, m.tab_id.clone()?)))
+            .collect()
     }
 
     /// [`Self::take_wake_if`] under the swarm member cap.
@@ -3976,20 +4001,30 @@ impl SwarmManager {
     }
 
     /// Permanently mark a worker `killed` and remove the isolated worktree (and swarm branch)
-    /// created for it when it holds no uncommitted changes or commits of its own.
+    /// created for it when it holds no uncommitted changes or commits of its own. This
+    /// process stops no agent: a worker bound to a tab may still run there, so its worktree
+    /// is kept.
     pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
-        self.kill_worker_then(swarm_id, name, |_| {})
+        self.kill_worker_then(swarm_id, name, |member| {
+            if member.session_id.is_some() && member.tab_id.is_some() {
+                Err("its agent was not stopped".to_string())
+            } else {
+                Ok(())
+            }
+        })
+        .map(|killed| killed.member)
     }
 
     /// [`Self::kill_worker`], running `stop` once the worker is marked `killed` (so no wake
     /// reaches it) and before its worktree is checked: whatever `stop` ends cannot write there
-    /// after the check.
+    /// after the check. `stop` answers why the worker may still run when it could not end
+    /// it; its worktree is then kept, never removed.
     pub fn kill_worker_then(
         &self,
         swarm_id: &str,
         name: &str,
-        stop: impl FnOnce(&SwarmMember),
-    ) -> Result<SwarmMember> {
+        stop: impl FnOnce(&SwarmMember) -> std::result::Result<(), String>,
+    ) -> Result<KilledWorker> {
         let handle = normalize_handle(name);
         if handle == "coordinator" {
             bail!("cannot kill the swarm coordinator");
@@ -4019,8 +4054,19 @@ impl SwarmManager {
             inst.persist_host_stats()?;
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
-        stop(&member);
-        remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
+        let kept_worktree = match stop(&member) {
+            Ok(()) => {
+                remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
+                None
+            }
+            Err(why) => {
+                let kept = own_workspace(&member, &worktrees_dir).map(str::to_owned);
+                if let Some(path) = &kept {
+                    log::warn!("worker '@{handle}' of swarm '{swarm_id}' may still run ({why}): its worktree {path} was kept");
+                }
+                kept
+            }
+        };
 
         self.emit_event(
             Some(&tx),
@@ -4030,7 +4076,7 @@ impl SwarmManager {
             },
         );
 
-        Ok(member)
+        Ok(KilledWorker { member, kept_worktree })
     }
 
     /// List all known swarms sorted newest-updated first.
@@ -4205,8 +4251,9 @@ pub struct WorkerWorkspaceRequest {
 
 /// Branch name created for a `branch`-mode worker.
 fn swarm_branch_name(swarm_id: &str, handle: &str) -> String {
-    let short_id = &swarm_id[swarm_id.len().saturating_sub(8)..];
-    format!("swarm/{short_id}/{handle}")
+    // The last eight characters, whole: a persisted id is not always ASCII.
+    let start = swarm_id.char_indices().rev().nth(7).map_or(0, |(at, _)| at);
+    format!("swarm/{}/{handle}", &swarm_id[start..])
 }
 
 /// Git as the rest of the app runs it (its resolved program and environment),
@@ -4354,13 +4401,45 @@ fn prepare_worker_workspace(
 /// worker otherwise works in a folder that is not its own (the swarm's root, or another
 /// worker's worktree), whatever its mode.
 fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_dir: &str, worktrees_dir: &Path) {
-    if matches!(member.workspace_mode, SwarmWorkspaceMode::Inherit) {
-        return;
-    }
-    let own_workspace = worktrees_dir.join(&member.name);
-    if let Some(path) = member.worktree_path.as_deref().filter(|path| Path::new(path) == own_workspace) {
+    if let Some(path) = own_workspace(member, worktrees_dir) {
         cleanup_worker_workspace(root_dir, worktrees_dir, Path::new(path), &swarm_branch_name(swarm_id, &member.name));
     }
+}
+
+/// The worktree the swarm made for `member` alone, if it has one.
+fn own_workspace<'a>(member: &'a SwarmMember, worktrees_dir: &Path) -> Option<&'a str> {
+    if matches!(member.workspace_mode, SwarmWorkspaceMode::Inherit) {
+        return None;
+    }
+    let own_workspace = worktrees_dir.join(&member.name);
+    member.worktree_path.as_deref().filter(|path| Path::new(path) == own_workspace)
+}
+
+/// A killed worker, and the worktree kept because its agent may still run there.
+#[derive(Clone, Debug)]
+pub struct KilledWorker {
+    pub member: SwarmMember,
+    pub kept_worktree: Option<String>,
+}
+
+/// A swarm's root as given: an existing folder that is the top of a git work tree (a
+/// repository's checkout or one of its worktrees), canonicalised. Relative to `base_cwd`.
+pub fn validated_swarm_root(raw: &str, base_cwd: Option<&str>) -> Result<String> {
+    let resolved = canonical_or_lexical_root(raw, base_cwd);
+    let canonical = crate::paths::canonicalize(&resolved)
+        .map_err(|_| anyhow!("swarm root_dir '{}' does not exist", resolved.display()))?;
+    if !canonical.is_dir() {
+        bail!("swarm root_dir '{}' is not a directory", canonical.display());
+    }
+    let top = git_output(&canonical, &["rev-parse", "--show-toplevel"])
+        .and_then(|top| crate::paths::canonicalize(top).ok());
+    if top.as_deref() != Some(canonical.as_path()) {
+        bail!(
+            "swarm root_dir '{}' is not the top of a git work tree: name a repository's checkout or one of its worktrees",
+            canonical.display()
+        );
+    }
+    Ok(canonical.to_string_lossy().into_owned())
 }
 
 /// Whether git lists nothing in worktree `target` that removing it would lose: no change,
@@ -4515,6 +4594,10 @@ pub mod commands {
             "tabId": tab_id,
         });
         run_or_fallback(app_state, manager, "create", params, move |mgr| {
+            let root_dir = match root_dir.trim() {
+                "" => String::new(),
+                raw => super::validated_swarm_root(raw, None)?,
+            };
             let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
             match (sid, tid) {

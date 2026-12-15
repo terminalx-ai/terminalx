@@ -538,7 +538,10 @@ impl ControlService {
         let caller = Caller::of(&self.manager, &params);
         caller.gate_with_window(command, &params, window_proc)?;
         let agent = caller_agent_session(&caller);
-        let sender = Sender::of(agent.as_deref(), caller.unplaceable());
+        // The window's own process, recognised by pid and start time, is a
+        // person's as a call inside the app is: never an unplaced process.
+        let the_window = caller.peer.is_some_and(|pid| is_the_window(window_proc, pid));
+        let sender = Sender::of(agent.as_deref(), caller.unplaceable() && !the_window);
         let prompt_sent = if command == "send" {
             refuse_prompting_itself(&caller, &params)?;
             refuse_prompting_loops(agent.as_deref(), &params)?
@@ -633,6 +636,13 @@ impl ControlService {
                 // Bots is on or off (PRO-489, S-37): an unproven caller never
                 // registers as the window service and cannot intercept window RPCs.
                 let mut params = params;
+                // On Windows the window proves itself with its key here; only
+                // a registrant that did is known as the window afterwards.
+                #[cfg(windows)]
+                let windows_proof = params.get(crate::serve_cli::consent::PARAM).is_some().then(|| {
+                    let run = crate::store::root().map_err(ControlError::internal)?.join("run");
+                    crate::serve_cli::consent::verify_window_for(&run, &mut params, &crate::serve_cli::consent::Window::current())
+                });
                 let window = current_window();
                 let proof = window.keyed().then(|| self.prove_window(&mut params, &window));
                 if let Some(object) = params.as_object_mut() { object.remove(crate::serve_cli::consent::PARAM); }
@@ -665,6 +675,8 @@ impl ControlService {
                     ));
                 }
                 let mut registered = lifetime.window.register(lifetime, params)?;
+                #[cfg(windows)]
+                self.recognise_windows_registrant(lifetime, windows_proof);
                 // A desktop launch that could not pin the window's key (Keychain
                 // could not be read then): bots are held by placement alone here,
                 // which the window says (PRO-489 review, low).
@@ -742,6 +754,8 @@ impl ControlService {
                     // its writes go through the commands that hold it to its bot (PRO-468).
                     // Where the window proves itself, only it writes here (PRO-489).
                     refuse_bot_runtime_call(&self.manager, command, &params, self.window_process(lifetime), current_window().keyed())?;
+                    // What stops, closes, removes or deletes a session is held to who sent it.
+                    refuse_runtime_sender(&self.manager, command, &params, sender)?;
                 }
                 if matches!(command, "runtime.session.workspace" | "runtime.session.pipeline" | "runtime.session.create" | "runtime.session.rowStatuses" | "runtime.session.workspaceSetup" | "runtime.pty.githubLogin") {
                     // Missing/expired origin stamps still permit local facts,
@@ -904,6 +918,14 @@ impl ControlService {
         }
         // The Local VM (`container_vm.rs`): its runtime's CLI does the work, so any TerminalX process can.
         if let Some(action) = command.strip_prefix("vm.") {
+            // Stopping the Local VM ends whatever runs in it, an agent's work included.
+            if action == "stop" && sender == Sender::Unplaced {
+                return Err(ControlError::new(
+                    "person_required",
+                    "Only a person may stop the Local VM, and this command came without a tab's token from a process TerminalX cannot place, so it may be an agent's.",
+                    Some("Stop it in TerminalX itself.".into()),
+                ));
+            }
             let vm_error = |error: anyhow::Error| ControlError::new("vm_failed", format!("{error:#}"), Some("See `terminalx skills get local-vm`.".to_string()));
             // `--target` names one exact computer from `vm inventory`; without
             // it, the Local VM's own container, as before targets existed.
@@ -1055,7 +1077,7 @@ impl ControlService {
             // runtime that does not know them refuses, where one handed an
             // unknown switch would answer with every session there is.
             "sessions.children" => self.sessions_children(params),
-            "sessions.stop" => self.sessions_stop(params),
+            "sessions.stop" => self.sessions_stop(params, sender),
             // The floating window is the desktop app's; the request is handed
             // to it as an event, so this service needs no window of its own.
             "floating.show" | "floating.hide" | "floating.toggle" => {
@@ -1162,7 +1184,7 @@ impl ControlService {
             "pipelines.start" | "pipelines.list" | "pipelines.show" | "pipelines.autoMerge" | "pipelines.resolveConflicts" | "pipelines.act" if cfg!(feature = "desktop") || self.local_lifetime.is_some() => self.pipelines(command, params),
             // A run's workers are sessions of a project on this computer, each in a worktree of its own:
             // the desktop's runtime has those. A cloud workspace's runtime has one checkout, and says so.
-            "runs.create" | "runs.start" | "runs.show" | "runs.list" | "runs.stop" | "runs.checkFailed" | "runs.merge" | "runs.sendBack" | "runs.takeOver" | "runs.finish" | "runs.widen" | "runs.note" | "runs.skip" | "runs.cleanup" if cfg!(feature = "desktop") || self.local_lifetime.is_some() => self.runs(command, params),
+            "runs.create" | "runs.start" | "runs.show" | "runs.list" | "runs.stop" | "runs.checkFailed" | "runs.merge" | "runs.sendBack" | "runs.takeOver" | "runs.finish" | "runs.widen" | "runs.note" | "runs.skip" | "runs.cleanup" if cfg!(feature = "desktop") || self.local_lifetime.is_some() => self.runs(command, params, sender),
             "runs.create" | "runs.start" | "runs.show" | "runs.list" | "runs.stop" | "runs.checkFailed" | "runs.merge" | "runs.sendBack" | "runs.takeOver" | "runs.finish" | "runs.widen" | "runs.note" | "runs.skip" | "runs.cleanup" => Err(ControlError::new("unsupported", "Orchestration runs need projects on this computer: this runtime serves one cloud workspace.", None::<String>)),
             "bots.list" | "bots.show" | "bots.create" | "bots.rename" | "bots.pause" | "bots.resume" | "bots.delete" | "bots.pauseAll" | "bots.resumeAll" => self.bots(command, params),
             "bots.memory.list" | "bots.memory.add" | "bots.memory.forget" | "bots.memory.tidy" => self.bot_memory(command, params),
@@ -1619,7 +1641,7 @@ impl ControlService {
     /// Orchestration runs (`orchestration`): a lead's plan of pieces, and the
     /// workers started for them. There is no command to approve a run: the
     /// lead runs this CLI, and a person approves its plan in the app.
-    fn runs(&self, command: &str, params: Value) -> Result<Value, ControlError> {
+    fn runs(&self, command: &str, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
         use crate::orchestration::{engine, host::ManagerHost, plan::Plan, store};
         let host = ManagerHost::new(self.sink.clone(), self.manager.clone());
         // The session the command runs in, resolved unconditionally from the
@@ -1673,6 +1695,10 @@ impl ControlService {
         // A bot's session steers only the runs led for the same bot.
         if matches!(command, "runs.start" | "runs.note" | "runs.sendBack" | "runs.widen" | "runs.takeOver" | "runs.merge" | "runs.checkFailed" | "runs.stop" | "runs.finish" | "runs.skip" | "runs.cleanup") {
             placement.may_steer(&run)?;
+        }
+        // Stopping, skipping, merging or cleaning up stops workers or removes their worktrees.
+        if matches!(command, "runs.stop" | "runs.skip" | "runs.merge" | "runs.cleanup") {
+            refuse_sender_on(&self.manager, sender, &run_workers(&run), &format!("{} run {}", command.trim_start_matches("runs."), run.id))?;
         }
         // PRO-476: a run a bot asked its owner about starts only on their answer, and with "Start, but ask before
         // merging" merges only once they said Merge. Judged by the run, whoever calls: a process a bot starts outside
@@ -2017,9 +2043,16 @@ impl ControlService {
     /// agent and keeps the conversation, which its next prompt resumes. A
     /// terminal, and an agent a person started by hand in one, are theirs
     /// and are left running. The lead itself is not touched.
-    fn sessions_stop(&self, params: Value) -> Result<Value, ControlError> {
+    fn sessions_stop(&self, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
         let sessions = index::load().map_err(ControlError::internal)?;
         let lead = resolve_lead(&sessions, &required_string(&params, "childrenOf")?)?;
+        let stopping: Vec<String> = sessions
+            .iter()
+            .filter(|session| session.started_by(&lead.session_id))
+            .filter(|session| session.tabs.iter().any(|tab| !tab.is_terminal() && !tab.by_hand() && self.manager.is_running(&session.id, &tab.id)))
+            .map(|session| session.id.clone())
+            .collect();
+        refuse_sender_on(&self.manager, sender, &stopping, "stop these sessions' agents")?;
         let (mut stopped, mut failed, mut workers) = (Vec::new(), Vec::new(), 0);
         for session in sessions.iter().filter(|session| session.started_by(&lead.session_id)) {
             workers += 1;
@@ -3349,13 +3382,35 @@ pub(crate) fn resolve_account(agent: &str, selector: &str) -> Result<String, Con
 impl ControlService {
     /// The window's process as this runtime recognises it (pid, start time).
     fn window_process(&self, lifetime: &crate::local_runtime::Lifetime) -> Option<(i32, u64)> {
-        #[cfg(unix)]
         let window = lifetime.window.window_process();
-        #[cfg(not(unix))]
-        let window = { let _ = lifetime; None };
         #[cfg(test)]
         let window = TEST_WINDOW_PROCESS.with(std::cell::Cell::get).or(window);
         window
+    }
+
+    /// After a registration as the window on Windows: the registrant is known
+    /// as the window only when it proved it with the window's key, from its
+    /// own process (`consent::verify_window_for`). One that did not is not,
+    /// and a window known before from that process is no longer.
+    #[cfg(windows)]
+    fn recognise_windows_registrant(&self, lifetime: &crate::local_runtime::Lifetime, proof: Option<Result<u32, ControlError>>) {
+        let caller = crate::hooks::caller_pid();
+        let proved = match (proof, caller) {
+            (Some(Ok(witness)), Some(pid)) if i32::try_from(witness).ok() == Some(pid) => crate::win::process::started(witness).map(|started| (pid, started)),
+            (Some(Ok(witness)), _) => {
+                log::warn!("a registration as the window was proved by process {witness}, not the one that sent it: not taken for the window");
+                None
+            }
+            (Some(Err(error)), _) => {
+                log::warn!("a registration as the window did not prove it is the window ({}): not taken for the window", error.message);
+                None
+            }
+            (None, _) => None,
+        };
+        match proved {
+            Some(process) => lifetime.window.recognise(process, true),
+            None => lifetime.window.unproven_from(caller),
+        }
     }
 
     /// The process that proved, with the window's key, that it is the window
@@ -3532,9 +3587,22 @@ fn current_window() -> crate::serve_cli::consent::Window {
 }
 
 /// Whether the kernel's sender `pid` is the window's process (pid and start time).
-#[cfg(unix)]
 fn is_the_window(window: Option<(i32, u64)>, pid: i32) -> bool {
-    window.is_some_and(|(window, started)| window == pid && crate::serve_cli::consent::started_at(pid) == Some(started))
+    window.is_some_and(|(window, started)| window == pid && process_started(pid) == Some(started))
+}
+
+/// When process `pid` started, as the platform records it: with the pid,
+/// what tells a process from a later one given the same pid.
+fn process_started(pid: i32) -> Option<u64> {
+    #[cfg(unix)]
+    return crate::serve_cli::consent::started_at(pid);
+    #[cfg(windows)]
+    return u32::try_from(pid).ok().and_then(crate::win::process::started);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
 /// The refusal of a call only the window makes, from any other process.
@@ -4616,13 +4684,7 @@ impl Caller {
         // S-16: Default-deny for unplaced processes without a terminal (excluding
         // the recognised desktop window and runtime.* commands which have their
         // own owner/window gates).
-        #[cfg(unix)]
         let recognised_window = self.peer.is_some_and(|pid| is_the_window(window, pid));
-        #[cfg(not(unix))]
-        let recognised_window = {
-            let _ = window;
-            false
-        };
         if !recognised_window && !command.starts_with("runtime.") {
             return self.gate_unplaced(command, params);
         }
@@ -4979,6 +5041,124 @@ fn refuse_unplaced_on_running(manager: &SessionManager, ids: &[String], what: &s
         format!("This call would {what}, and session {id} has an agent running. It came without a tab's token from a process TerminalX cannot place, so it may be that agent's own: nothing was changed."),
         Some("Stop that session's agent first, or do this in the TerminalX window.".into()),
     ))
+}
+
+/// The [`Sender`] check for a call that would stop, close, remove or delete
+/// `ids`: a person may; an agent, never its own session; a caller that
+/// cannot be placed, no session with an agent running.
+fn refuse_sender_on(manager: &SessionManager, sender: Sender<'_>, ids: &[String], what: &str) -> Result<(), ControlError> {
+    match sender {
+        Sender::Person => Ok(()),
+        Sender::Agent(own) if ids.iter().any(|id| id == own) => Err(ControlError::new(
+            "forbidden",
+            format!("An agent cannot {what}: one of them is its own session, which it is working in."),
+            Some("Leave it to the person, or name other sessions only.".into()),
+        )),
+        Sender::Agent(_) => Ok(()),
+        Sender::Unplaced => refuse_unplaced_on_running(manager, ids, what),
+    }
+}
+
+/// The worker sessions of a run.
+fn run_workers(run: &crate::orchestration::Run) -> Vec<String> {
+    run.pieces.iter().filter_map(|piece| piece.worker.as_ref().map(|worker| worker.session_id.clone())).collect()
+}
+
+/// What a runtime call stops, closes, removes or deletes.
+enum Reach {
+    /// No session: the call is a read, or changes nothing of that kind.
+    Nothing,
+    /// These sessions.
+    Sessions(Vec<String>),
+    /// Sessions that cannot be told before it runs.
+    Unknown,
+}
+
+/// What `command` (a `runtime.session.*` or `runtime.pty.*` call) would
+/// stop, close, remove or delete.
+fn runtime_reach(manager: &SessionManager, command: &str, params: &Value) -> Reach {
+    let named = |params: &Value| params["sessionId"].as_str().map_or(Reach::Unknown, |id| Reach::Sessions(vec![id.to_owned()]));
+    let operation = params["operation"].as_str().unwrap_or_default();
+    let inner = &params["params"];
+    if let Some(method) = command.strip_prefix("runtime.session.") {
+        return match method {
+            "deleteSession" | "closeTab" | "stop" | "interrupt" | "removeDirectory" | "resetChat" | "cancelQueued" => named(params),
+            "workspaceSetup" if operation == "stop" => named(params),
+            "resourceKill" => pane_reach(params["paneId"].as_str()),
+            // An automation's runs are its own sessions: which ones run cannot be told here.
+            "automationDelete" => Reach::Unknown,
+            "swarm" if operation == "killWorker" => swarm_worker_reach(manager, inner),
+            "orchestration" if matches!(operation, "stop" | "skip" | "merge" | "finish" | "takeOver") => {
+                match inner["id"].as_str().map(crate::orchestration::store::get) {
+                    Some(Ok(run)) => Reach::Sessions(run_workers(&run)),
+                    _ => Reach::Unknown,
+                }
+            }
+            // Only `refresh` moves no pipeline on; any other action may stop or merge its session's work.
+            "pipeline" if operation == "act" && inner["action"].as_str() != Some("refresh") => Reach::Unknown,
+            "workspace" => match operation {
+                "removeWorkspace" => match inner["path"].as_str().map(|path| crate::session_ops::sessions_in_workspace(Path::new(path))) {
+                    Some(Ok(held)) => Reach::Sessions(held.into_iter().map(|session| session.id).collect()),
+                    _ => Reach::Unknown,
+                },
+                "restoreWorkspace" | "quickCwd" | "quickMove" | "relocate" => named(inner),
+                "remove" | "removeLeftovers" | "mergedSweep" => Reach::Unknown,
+                _ => Reach::Nothing,
+            },
+            _ => Reach::Nothing,
+        };
+    }
+    match command.strip_prefix("runtime.pty.") {
+        Some("kill") => pane_reach(params["id"].as_str()),
+        _ => Reach::Nothing,
+    }
+}
+
+/// The session a pane belongs to: a session's shell, or one of its tabs'.
+fn pane_reach(pane: Option<&str>) -> Reach {
+    let Some(pane) = pane else { return Reach::Unknown };
+    if let Some(session) = crate::pty::shell_session(pane) {
+        return Reach::Sessions(vec![session.to_owned()]);
+    }
+    match index::load() {
+        Ok(sessions) => sessions
+            .iter()
+            .find(|session| session.tabs.iter().any(|tab| tab.pane_id() == pane))
+            .map_or(Reach::Unknown, |session| Reach::Sessions(vec![session.id.clone()])),
+        Err(_) => Reach::Unknown,
+    }
+}
+
+/// The session of the swarm worker a `killWorker` names. One bound to no tab runs nothing.
+fn swarm_worker_reach(manager: &SessionManager, params: &Value) -> Reach {
+    let (Some(swarm), Some(name)) = (params["swarmId"].as_str(), params["name"].as_str()) else { return Reach::Unknown };
+    let handle = crate::swarm_board::normalize_handle(name);
+    match manager.swarm_host().manager().get_swarm_snapshot(swarm) {
+        Ok(snapshot) => match snapshot.workers.iter().find(|member| member.name == handle) {
+            Some(member) => Reach::Sessions(member.session_id.iter().cloned().collect()),
+            None => Reach::Nothing,
+        },
+        Err(_) => Reach::Nothing,
+    }
+}
+
+/// A `runtime.session.*` or `runtime.pty.*` call that stops, closes, removes
+/// or deletes a session, held to who sent it ([`refuse_sender_on`]). One
+/// whose sessions cannot be told is a person's alone.
+fn refuse_runtime_sender(manager: &SessionManager, command: &str, params: &Value, sender: Sender<'_>) -> Result<(), ControlError> {
+    if sender == Sender::Person {
+        return Ok(());
+    }
+    let what = format!("run `{command}` on these sessions");
+    match runtime_reach(manager, command, params) {
+        Reach::Nothing => Ok(()),
+        Reach::Sessions(ids) => refuse_sender_on(manager, sender, &ids, &what),
+        Reach::Unknown => Err(ControlError::new(
+            "person_required",
+            format!("Only a person may run `{command}` here: which sessions it would stop or remove cannot be told before it runs, and this call did not come from TerminalX itself."),
+            Some("Do this in the TerminalX window.".into()),
+        )),
+    }
 }
 
 /// Who archives (or brings back) `ids`: an agent is not a person, so what it
@@ -7684,6 +7864,38 @@ mod tests {
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
         deleted.unwrap();
         assert!(index::get(&other.id).is_err(), "deleted");
+    }
+
+    /// What stops, closes, removes or deletes sessions: an agent never its own, a caller that
+    /// cannot be placed none whose agent runs, a person any.
+    #[test]
+    fn the_sender_check_holds_agents_to_other_sessions_and_unplaced_callers_to_idle_ones() {
+        let _home = crate::store::temp_home();
+        let (own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let ids = [own.id.clone(), other.id.clone()];
+        assert_eq!(refuse_sender_on(&service.manager, Sender::Agent(&own.id), &ids, "x").unwrap_err().code, "forbidden");
+        assert!(refuse_sender_on(&service.manager, Sender::Agent(&own.id), &ids[1..], "x").is_ok());
+        assert!(refuse_sender_on(&service.manager, Sender::Unplaced, &ids, "x").is_ok(), "nothing runs");
+        service.manager.pretend_running_for_tests(&other.id, &other.tabs[0].id);
+        assert_eq!(refuse_sender_on(&service.manager, Sender::Unplaced, &ids, "x").unwrap_err().code, "person_required");
+        assert!(refuse_sender_on(&service.manager, Sender::Person, &ids, "x").is_ok());
+        // One whose sessions cannot be told is a person's alone.
+        assert_eq!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Unplaced).unwrap_err().code, "person_required");
+        assert!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Person).is_ok());
+        assert!(refuse_runtime_sender(&service.manager, "runtime.session.list", &json!({}), Sender::Unplaced).is_ok(), "a read");
+    }
+
+    /// The Local VM is stopped by a person only, off unix never by a process that cannot be placed.
+    #[cfg(windows)]
+    #[test]
+    fn an_unplaced_caller_does_not_stop_the_local_vm() {
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let stopped = service.execute("vm.stop", json!({}), "r");
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        assert_eq!(stopped.map_err(|error| error.code).unwrap_err(), "person_required");
     }
 
     /// `sessions stop --children-of` from a process that cannot be placed

@@ -896,14 +896,22 @@ impl ControlService {
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
                     return Err(ControlError::invalid(msg));
                 }
-                match host.kill_worker(&swarm_id, name) {
-                    Ok(member) => {
-                        let _ = mgr.record_host_tool_event(&swarm_id, false, None);
-                        Ok(json!({
+                match host.kill_worker_reported(&swarm_id, name) {
+                    Ok(killed) => {
+                        let kept = killed.kept_worktree.as_ref().map(|path| {
+                            format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name)
+                        });
+                        let _ = mgr.record_host_tool_event(&swarm_id, kept.is_some(), kept.as_deref());
+                        let mut answer = json!({
                             "swarmId": swarm_id,
-                            "member": member,
+                            "member": killed.member,
                             "swarmUrl": url,
-                        }))
+                        });
+                        if let (Some(path), Some(note)) = (killed.kept_worktree, kept) {
+                            answer["keptWorktree"] = json!(path);
+                            answer["note"] = json!(note);
+                        }
+                        Ok(answer)
                     }
                     Err(err) => {
                         let msg = format!("{err:#}");
@@ -1035,8 +1043,13 @@ impl ControlService {
             .and_then(Value::as_u64)
             .map(|n| (n as usize).clamp(1, 500));
         let (include_briefs, include_killed) = Self::roster_flags(&params);
+        // Without a limit, at most as many as `swarm_wait` hands back; the rest stay unread.
+        let read = match limit {
+            Some(_) => mgr.read_for_member(&swarm_id, &member_name, since, limit),
+            None => mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT),
+        };
 
-        match mgr.read_for_member(&swarm_id, &member_name, since, limit) {
+        match read {
             Ok(read) => {
                 let _ = mgr.record_host_tool_event(&swarm_id, false, None);
                 let (roster, killed_count) =
@@ -1883,6 +1896,8 @@ mod swarm_mcp_tests {
         std::fs::create_dir_all(&coord_dir).unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();
         let target_str = target_dir.to_string_lossy().into_owned();
+        // A swarm's root is the top of a git work tree.
+        assert!(crate::git::git().args(["init", "-q"]).current_dir(&target_dir).status().unwrap().success());
 
         let sink = Arc::new(BroadcastSink::new(64));
         let endpoint = crate::hooks::prepare_control().unwrap();

@@ -13,6 +13,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 
@@ -21,9 +22,12 @@ use crate::swarm_board::{
     normalize_handle, MemberBoardRead, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
     SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
-    SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, WorkerWorkspaceRequest,
+    KilledWorker, SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, WorkerWorkspaceRequest,
     SWARM_BOARD_EVENT,
 };
+
+/// How long a killed worker's agent is given to exit before its worktree is kept instead.
+const WORKER_EXIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Deep-link URL identifying a live swarm board inside TerminalX.
 pub fn swarm_url(swarm_id: &str) -> String {
@@ -124,6 +128,22 @@ pub trait SwarmSessionDriver: Send + Sync {
 
     /// Return `true` when `(session_id, tab_id)` is currently executing a turn or has pending work.
     fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool;
+
+    /// Stop `(session_id, tab_id)`'s agent and wait up to `within` for it to end: `Ok(true)`
+    /// once it has, `Ok(false)` while it still runs at the deadline.
+    fn stop_and_wait(&self, session_id: &str, tab_id: &str, within: Duration) -> Result<bool> {
+        self.cancel_turn(session_id, tab_id)?;
+        let deadline = Instant::now() + within;
+        loop {
+            if !self.is_tab_busy(session_id, tab_id) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
 }
 
 impl SwarmSessionDriver for crate::session::SessionManager {
@@ -184,6 +204,24 @@ impl SwarmSessionDriver for crate::session::SessionManager {
 
     fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
         self.is_tab_busy(session_id, tab_id)
+    }
+
+    /// Its agent's process has exited: the tab runs none, and the process it ran is gone.
+    fn stop_and_wait(&self, session_id: &str, tab_id: &str, within: Duration) -> Result<bool> {
+        let process = self.agent_process(session_id, tab_id);
+        self.stop(session_id, tab_id)?;
+        let deadline = Instant::now() + within;
+        loop {
+            let ended = !self.is_running(session_id, tab_id)
+                && process.is_none_or(|pid| !crate::harness::host::is_alive(pid));
+            if ended {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -290,16 +328,10 @@ impl SwarmHost {
                     .tab_meta(session_id, tab_id)
                     .ok()
                     .map(|m| m.cwd);
-                let resolved = crate::swarm_board::canonical_or_lexical_root(
+                let resolved = std::path::PathBuf::from(crate::swarm_board::validated_swarm_root(
                     raw,
                     base_cwd.as_deref(),
-                );
-                if !resolved.is_dir() {
-                    bail!(
-                        "target swarm root_dir '{}' does not exist or is not a directory",
-                        resolved.display()
-                    );
-                }
+                )?);
                 if !snap.root_dir.trim().is_empty()
                     && !crate::swarm_board::swarm_roots_match(
                         &snap.root_dir,
@@ -319,19 +351,10 @@ impl SwarmHost {
 
         let meta = self.driver.tab_meta(session_id, tab_id)?;
         let resolved_root_dir = match root_dir.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => {
-                let resolved = crate::swarm_board::canonical_or_lexical_root(
-                    raw,
-                    (!meta.cwd.trim().is_empty()).then_some(meta.cwd.as_str()),
-                );
-                if !resolved.is_dir() {
-                    bail!(
-                        "target swarm root_dir '{}' does not exist or is not a directory",
-                        resolved.display()
-                    );
-                }
-                resolved.to_string_lossy().into_owned()
-            }
+            Some(raw) => crate::swarm_board::validated_swarm_root(
+                raw,
+                (!meta.cwd.trim().is_empty()).then_some(meta.cwd.as_str()),
+            )?,
             None => meta.cwd.clone(),
         };
         let orch = crate::store::settings::load().orchestrator;
@@ -540,9 +563,7 @@ impl SwarmHost {
                             true,
                             Some(&format!("dispatch worker '@{}' failed: {err:#}", member.name)),
                         );
-                        let _ = self.manager.kill_worker_then(swarm_id, &member.name, |_| {
-                            let _ = self.driver.cancel_turn(&target_session_id, &child_tab_id);
-                        });
+                        let _ = self.manager.kill_worker_then(swarm_id, &member.name, |member| self.stop_worker(member));
                         return Err(err);
                     }
                 }
@@ -571,18 +592,31 @@ impl SwarmHost {
     /// The turn is stopped before the worktree is checked, so the worker cannot write there
     /// after the check found it empty.
     pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
+        self.kill_worker_reported(swarm_id, name).map(|killed| killed.member)
+    }
+
+    /// [`Self::kill_worker`], saying which worktree was kept: one whose worker could not be
+    /// stopped, or did not exit within [`WORKER_EXIT_WAIT`], is never removed.
+    pub fn kill_worker_reported(&self, swarm_id: &str, name: &str) -> Result<KilledWorker> {
         let handle = normalize_handle(name);
         if handle == "coordinator" {
             bail!("cannot kill the swarm coordinator");
         }
-        self.manager.kill_worker_then(swarm_id, &handle, |member| {
-            let Some((sid, tid)) = member.session_id.as_deref().zip(member.tab_id.as_deref()) else {
-                return;
-            };
-            if let Err(err) = self.driver.cancel_turn(sid, tid) {
-                log::warn!("cancel turn for killed swarm worker '@{handle}' ({sid}/{tid}): {err:#}");
-            }
-        })
+        self.manager.kill_worker_then(swarm_id, &handle, |member| self.stop_worker(member))
+    }
+
+    /// Stop a killed worker's agent and wait for it to end; why it may still run otherwise.
+    fn stop_worker(&self, member: &SwarmMember) -> std::result::Result<(), String> {
+        let Some((sid, tid)) = member.session_id.as_deref().zip(member.tab_id.as_deref()) else {
+            return Ok(());
+        };
+        let why = match self.driver.stop_and_wait(sid, tid, WORKER_EXIT_WAIT) {
+            Ok(true) => return Ok(()),
+            Ok(false) => format!("its agent did not exit within {}s", WORKER_EXIT_WAIT.as_secs()),
+            Err(err) => format!("its agent could not be stopped: {err:#}"),
+        };
+        log::warn!("killed swarm worker '@{}' ({sid}/{tid}): {why}", member.name);
+        Err(why)
     }
 
     /// Post a board message and immediately pump wakes for any idle concerned members.
@@ -714,17 +748,18 @@ impl SwarmHost {
         let max_members = configured_max_members(None) as usize;
 
         loop {
-            let wake = self.manager.take_wake_within(swarm_id, max_members, |member| {
-                if failed_this_pass.contains(&member.name) {
-                    return false;
-                }
-                let Some((sid, tid)) =
-                    member.session_id.as_deref().zip(member.tab_id.as_deref())
-                else {
-                    return false;
-                };
-                !self.driver.is_tab_busy(sid, tid)
-            });
+            // Read before the board's lock is taken: a turn that ends holds its tab's lock
+            // while it looks its member up on the board.
+            let idle: HashSet<String> = self
+                .manager
+                .pending_wake_tabs(swarm_id)
+                .into_iter()
+                .filter(|(name, sid, tid)| !failed_this_pass.contains(name) && !self.driver.is_tab_busy(sid, tid))
+                .map(|(name, _, _)| name)
+                .collect();
+            let wake = self
+                .manager
+                .take_wake_within(swarm_id, max_members, |member| idle.contains(&member.name));
 
             let Some(wake) = wake else {
                 break;
@@ -784,9 +819,10 @@ impl SwarmHost {
                 let goal = params["goal"]
                     .as_str()
                     .ok_or_else(|| anyhow!("goal is required"))?;
-                let root_dir = params["rootDir"]
-                    .as_str()
-                    .unwrap_or_default();
+                let root_dir = match params["rootDir"].as_str().map(str::trim).unwrap_or_default() {
+                    "" => String::new(),
+                    raw => crate::swarm_board::validated_swarm_root(raw, None)?,
+                };
                 let coordinator_model = params["coordinatorModel"]
                     .as_str()
                     .map(str::to_owned);
@@ -981,8 +1017,12 @@ impl SwarmHost {
                 let name = params["name"]
                     .as_str()
                     .ok_or_else(|| anyhow!("name is required"))?;
-                let killed = self.kill_worker(swarm_id, name)?;
-                Ok(to_value(killed)?)
+                let killed = self.kill_worker_reported(swarm_id, name)?;
+                let mut member = to_value(killed.member)?;
+                if let (Some(path), Some(object)) = (killed.kept_worktree, member.as_object_mut()) {
+                    object.insert("keptWorktree".into(), serde_json::Value::String(path));
+                }
+                Ok(member)
             }
             "publishOverview" => {
                 let swarm_id = params["swarmId"]
@@ -2115,6 +2155,9 @@ mod tests {
         let checkout_b = tmp.path().join("checkout-b");
         std::fs::create_dir_all(&checkout_a).unwrap();
         std::fs::create_dir_all(&checkout_b).unwrap();
+        // A swarm's root is the top of a git work tree.
+        git_in(&checkout_a, &["init", "-q"]);
+        git_in(&checkout_b, &["init", "-q"]);
 
         let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
         let driver = Arc::new(MockSessionDriver::new());

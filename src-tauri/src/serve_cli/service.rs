@@ -531,7 +531,21 @@ mod task {
     use super::*;
 
     fn schtasks(args: &[&str]) -> Result<String> {
-        output("schtasks", args)
+        output(&program()?.to_string_lossy(), args)
+    }
+
+    /// Windows' own `schtasks.exe`, from the system folder only: never one
+    /// found first on `PATH`.
+    fn program() -> Result<std::path::PathBuf> {
+        crate::binpath::system_tool("schtasks")
+            .context("Task Scheduler's schtasks.exe was not found in the Windows system folder, so the background service cannot be registered or started.")
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn schtasks_is_windows_own() {
+        let program = program().unwrap();
+        assert!(program.starts_with(crate::binpath::windows_dir()), "{}", program.display());
     }
 
     fn registered() -> Option<String> {

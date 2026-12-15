@@ -5033,6 +5033,16 @@ impl SessionManager {
         self.notify_waiters();
     }
 
+    /// The process of a tab's agent while it has one: its CLI's, or the child it runs.
+    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
+        let rt = runtime.lock().unwrap();
+        match &rt.engine {
+            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
+            _ => rt.child_pid.or(rt.stopping_pid),
+        }
+    }
+
     /// Take a tab for one whose agent runs, for tests of what a running agent refuses.
     #[cfg(test)]
     pub(crate) fn pretend_running_for_tests(&self, session_id: &str, tab_id: &str) {
