@@ -172,16 +172,17 @@ pub fn mirror(from: &Path, to: &Path) -> std::io::Result<()> {
             Err(rename_err) => {
                 // On Windows, `rename` fails when `to` already exists.
                 #[cfg(windows)]
+                if std::fs::remove_file(to).is_ok() && std::fs::rename(&tmp, to).is_ok() {
+                    return Ok(());
+                }
+                let _ = std::fs::remove_file(&tmp);
+                #[cfg(windows)]
                 {
-                    if std::fs::remove_file(to).is_ok() && std::fs::rename(&tmp, to).is_ok() {
-                        return Ok(());
-                    }
-                    let _ = std::fs::remove_file(&tmp);
-                    return std::fs::copy(from, to).map(drop);
+                    let _ = rename_err;
+                    std::fs::copy(from, to).map(drop)
                 }
                 #[cfg(not(windows))]
                 {
-                    let _ = std::fs::remove_file(&tmp);
                     Err(rename_err)
                 }
             }
