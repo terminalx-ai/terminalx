@@ -81,7 +81,8 @@ export function StatusPinwheel({
   ref?: Ref<SVGSVGElement>;
 } & { [key: `data-${string}`]: string | undefined }) {
   const reduced = useReducedMotion();
-  const matrix = useExperimentalSettings()?.matrixWorkingIndicator === true;
+  // Read as the app last loaded it: a status mark never starts that read itself.
+  const matrix = useExperimentalSettings(false)?.matrixWorkingIndicator === true;
   const name = label ?? PINWHEEL_LABEL[state];
   // The experimental matrix grid stands for "working" everywhere it is shown; every other state keeps the four dots.
   if (matrix && state === "working") {
