@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import * as apiModule from "@/lib/api";
 import { errorMessage, type BrowserPage } from "@/lib/api";
-import { bootBrowser, closeBrowserPage, focusBrowserPage, openBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
+import { bootBrowser, closeBrowserPage, focusBrowserPage, openBrowserPage, pagesFor, refreshBrowserPages, useBrowserSelector } from "@/lib/browser";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
 import { isArtifactPreviewUrl, listRemoteDevProxies } from "@/lib/remoteDevProxy";
@@ -71,9 +71,11 @@ export function BrowserPanel({
   /** Programmatic request (e.g. from RightPanelNewTabHub) to open an `artifact://` URL directly in preview. */
   pendingArtifactUrl?: { url: string; seq: number } | null;
 }) {
-  const state = useBrowser();
+  const storePages = useBrowserSelector((s) => s.pages);
+  const focusedPanelPageId = useBrowserSelector((s) => s.focusedPanelPageId);
+  const focusedPanelSeq = useBrowserSelector((s) => s.focusedPanelSeq);
   const [artifactPages, setArtifactPages] = useState<BrowserPage[]>([]);
-  const pages = [...pagesFor(state.pages, cwd), ...artifactPages];
+  const pages = useMemo(() => [...pagesFor(storePages, cwd), ...artifactPages], [storePages, cwd, artifactPages]);
   const [picked, setPicked] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -87,13 +89,13 @@ export function BrowserPanel({
   // the reader's later picks then stand until the next request.
   const appliedFocusSeq = useRef(0);
   useEffect(() => {
-    if (!state.focusedPanelPageId || state.focusedPanelSeq === appliedFocusSeq.current) return;
-    if (pages.some((p) => p.id === state.focusedPanelPageId || p.browserPageId === state.focusedPanelPageId)) {
-      appliedFocusSeq.current = state.focusedPanelSeq;
-      setPicked(state.focusedPanelPageId);
+    if (!focusedPanelPageId || focusedPanelSeq === appliedFocusSeq.current) return;
+    if (pages.some((p) => p.id === focusedPanelPageId || p.browserPageId === focusedPanelPageId)) {
+      appliedFocusSeq.current = focusedPanelSeq;
+      setPicked(focusedPanelPageId);
       setAdding(false);
     }
-  }, [state.focusedPanelPageId, state.focusedPanelSeq, pages]);
+  }, [focusedPanelPageId, focusedPanelSeq, pages]);
 
   useEffect(() => {
     if (!pendingArtifactUrl || !isArtifactPreviewUrl(pendingArtifactUrl.url)) return;
@@ -156,7 +158,15 @@ export function BrowserPanel({
     setAdding(false);
     if (artifactPages.some((p) => p.id === id)) return;
     // The agent's "current page" follows the reader's pick, so both mean the same page.
-    void focusBrowserPage(id).catch((e) => showError("Switch browser page", e));
+    void focusBrowserPage(id).catch((e) => {
+      const msg = errorMessage(e);
+      if (msg.includes("browser_tab_not_found") || msg.toLowerCase().includes("no longer open")) {
+        setPicked(null);
+        void refreshBrowserPages().catch(() => undefined);
+        return;
+      }
+      showError("Switch browser page", e);
+    });
   };
 
   const openArtifact = (url: string) => {
@@ -267,7 +277,7 @@ export function BrowserPanel({
             sessionId={sessionId}
             cwd={cwd}
             active={active}
-            allPages={state.pages}
+            allPages={storePages}
             onOpened={opened}
             onOpenArtifact={openArtifact}
             onOpenImport={() => setImportOpen(true)}

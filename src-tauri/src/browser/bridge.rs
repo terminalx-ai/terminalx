@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -68,7 +69,25 @@ pub struct Session {
     pub profile_id: String,
     pub profile_dir: PathBuf,
     pub download_dir: PathBuf,
+    /// Cached DevTools port (`0` = unknown) so CDP callers avoid locking the
+    /// session lane and spawning `agent-browser get cdp-url` on every call.
+    pub cdp_port: AtomicU16,
     lane: Mutex<Lane>,
+}
+
+impl Session {
+    pub fn cached_cdp_port(&self) -> Option<u16> {
+        let port = self.cdp_port.load(Ordering::Acquire);
+        (port > 0).then_some(port)
+    }
+
+    pub fn set_cdp_port(&self, port: u16) {
+        self.cdp_port.store(port, Ordering::Release);
+    }
+
+    pub fn clear_cdp_port(&self) {
+        self.cdp_port.store(0, Ordering::Release);
+    }
 }
 
 /// One command's view of its session: the lane is held for the closure's
@@ -112,7 +131,14 @@ impl Bridge {
         sessions
             .entry(name.clone())
             .or_insert_with(|| {
-                Arc::new(Session { name, profile_id: profile_id.to_string(), profile_dir, download_dir, lane: Mutex::new(Lane::default()) })
+                Arc::new(Session {
+                    name,
+                    profile_id: profile_id.to_string(),
+                    profile_dir,
+                    download_dir,
+                    cdp_port: AtomicU16::new(0),
+                    lane: Mutex::new(Lane::default()),
+                })
             })
             .clone()
     }
@@ -160,6 +186,7 @@ impl Bridge {
                 let env = self.env.clone();
                 let binary = self.binary();
                 handles.push(std::thread::spawn(move || {
+                    session.clear_cdp_port();
                     if let Ok(binary) = binary {
                         let _ = run(&binary, &["--session", &session.name, "close"], &env, RunOptions { timeout: CLEANUP_TIMEOUT, stdin: None });
                     }
@@ -167,6 +194,7 @@ impl Bridge {
                         lane.launched = false;
                         lane.active_tab = None;
                     }
+                    session.clear_cdp_port();
                 }));
             }
             for handle in handles.drain(..) {
@@ -241,6 +269,7 @@ impl Ctx<'_> {
     pub fn close(&mut self) -> BrowserResult<()> {
         let binary = self.bridge.binary()?;
         let out = run(&binary, &["--session", &self.session.name, "close"], &self.bridge.env, RunOptions { timeout: CLEANUP_TIMEOUT, stdin: None });
+        self.session.clear_cdp_port();
         self.lane.launched = false;
         self.lane.active_tab = None;
         self.lane.consecutive_timeouts = 0;

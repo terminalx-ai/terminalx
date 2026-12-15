@@ -469,6 +469,27 @@ impl MobileRuntime {
                 runtime.visual_frames.ingest_browser_frame_payload(payload);
             }
         }));
+        #[cfg(feature = "desktop")]
+        {
+            let runtime = Arc::downgrade(self);
+            crate::browser::set_visual_frame_hook(Arc::new(move |page_id, format, data_b64, width, height| {
+                if let Some(runtime) = runtime.upgrade() {
+                    let mime_type = if format == "png" { "image/png" } else { "image/jpeg" };
+                    let raw_size = (data_b64.len() / 4) * 3;
+                    runtime.visual_frames.put(super::phase4_stats_previews_voice::CachedVisualFrame {
+                        source: super::phase4_stats_previews_voice::VisualSource::Browser,
+                        target_id: page_id.to_string(),
+                        label: format!("Browser {page_id}"),
+                        mime_type: mime_type.into(),
+                        width: (width > 0).then_some(width),
+                        height: (height > 0).then_some(height),
+                        data_base64: data_b64.to_string(),
+                        raw_size_bytes: raw_size,
+                        captured_at: Utc::now().to_rfc3339(),
+                    });
+                }
+            }));
+        }
         let runtime = Arc::downgrade(self);
         sink.listen("simulator_frame", Box::new(move |payload| {
             if let Some(runtime) = runtime.upgrade() {
