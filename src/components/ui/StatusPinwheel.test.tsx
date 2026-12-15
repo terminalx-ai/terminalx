@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { LoadingIcon, PINWHEEL_LABEL, pinwheelForStatus, ProcessingMark, StatusPinwheel, WorkingIcon, type PinwheelState } from "./StatusPinwheel";
 
 type Listener = () => void;
@@ -187,5 +188,31 @@ describe("pinwheelForStatus", () => {
     ["no_changes", "none", null],
   ])("shows a %s row (%s icon) as %s", (id, icon, state) => {
     expect(pinwheelForStatus({ id, icon })).toBe(state);
+  });
+});
+
+describe("the matrix working indicator experiment", () => {
+  afterEach(() => resetExperimentalSettingsForTests());
+
+  it("draws every working mark as the matrix grid while the experiment is on, wherever it is shown", () => {
+    act(() => noteExperimentalSettings({ nativeCodex: false, matrixWorkingIndicator: true }));
+    render(
+      <>
+        <StatusPinwheel state="working" />
+        <ProcessingMark state="working" decorative />
+        <WorkingIcon />
+      </>,
+    );
+    expect(screen.getAllByTestId("matrix-working-indicator")).toHaveLength(3);
+  });
+
+  it("keeps the four dots for every other state, and for working while the experiment is off", () => {
+    act(() => noteExperimentalSettings({ nativeCodex: false, matrixWorkingIndicator: true }));
+    const { container, rerender } = render(<StatusPinwheel state="queued" />);
+    expect(container.querySelector('[data-status-pinwheel="queued"]')).not.toBeNull();
+    act(() => resetExperimentalSettingsForTests());
+    rerender(<StatusPinwheel state="working" />);
+    expect(container.querySelector('[data-status-pinwheel="working"]')).not.toBeNull();
+    expect(screen.queryByTestId("matrix-working-indicator")).toBeNull();
   });
 });

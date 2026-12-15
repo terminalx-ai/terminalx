@@ -81,7 +81,12 @@ export function StatusPinwheel({
   ref?: Ref<SVGSVGElement>;
 } & { [key: `data-${string}`]: string | undefined }) {
   const reduced = useReducedMotion();
+  const matrix = useExperimentalSettings()?.matrixWorkingIndicator === true;
   const name = label ?? PINWHEEL_LABEL[state];
+  // The experimental matrix grid stands for "working" everywhere it is shown; every other state keeps the four dots.
+  if (matrix && state === "working") {
+    return <MatrixWorkingIndicator label={name} decorative={decorative} active={active} className={className} {...data} />;
+  }
   const a11y = decorative ? { "aria-hidden": true as const } : { role: "img" as const, "aria-label": name };
   return (
     <svg
