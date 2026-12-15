@@ -3,7 +3,7 @@ import type { LocalArtifactRecord } from "@/lib/localArtifacts";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { shellCommandInput } from "@/lib/shellCommand";
 import { prIdentity } from "@/lib/sessionPrs";
-import { buildTranscript, type ToolCall, type Transcript, type WorkItem } from "@/lib/transcript";
+import { backgroundTaskReport, buildTranscript, type ToolCall, type Transcript, type WorkItem } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import type {
   RightPanelArtifactSummary,
@@ -437,7 +437,8 @@ export function extractBackgroundTasksFromTranscript(
       }
 
       if (!SHELL_TOOL_NAMES.has(tool) && !SHELL_TOOL_NAMES.has(toolLower)) continue;
-      const spawnedBg = /running as a background task/i.test(resultText);
+      const report = backgroundTaskReport(call);
+      const spawnedBg = Boolean(report);
       const isBg =
         isDaemon ||
         input.run_in_background === true ||
@@ -454,6 +455,7 @@ export function extractBackgroundTasksFromTranscript(
         (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
         (typeof input.description === "string" && input.description.trim()) ||
         commandRaw ||
+        report?.label ||
         "Background command";
       const labelKey = label.toLowerCase();
       const commandKey = commandRaw ? commandRaw.toLowerCase() : null;

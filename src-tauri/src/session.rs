@@ -1326,6 +1326,27 @@ struct RouteStandIn {
     taken: Vec<(RouteAction, std::thread::ThreadId)>,
 }
 
+enum StructuredTaskCall {
+    Launch { label: Option<String>, command: Option<String>, explicit: bool },
+    Poll { task_id: String },
+}
+
+fn task_label(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| line.chars().take(80).collect())
+}
+
+// Only the provider's leading report is metadata. Shell output and JSONL
+// transcripts can quote the same message, including escaped newlines.
+fn background_report(output: &str) -> Option<(&str, Option<&str>)> {
+    let mut lines = output.trim_start().lines();
+    let id = lines.next()?.strip_prefix("Tool is running as a background task with task id: ")?.trim_end();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./:-".contains(&b)) {
+        return None;
+    }
+    let description = lines.next().and_then(|line| line.strip_prefix("Task Description:"));
+    Some((id, description))
+}
+
 pub struct TabRuntime {
     pub session_id: String,
     pub tab_id: String,
@@ -1454,8 +1475,8 @@ pub struct TabRuntime {
     structured_bg_tasks: HashMap<String, crate::events::BackgroundTask>,
     /// Active provider-managed subagents currently working in this turn (keyed by child_id).
     structured_active_subagents: HashSet<String>,
-    /// Short labels of recent `StructuredStdio` tool calls so backgrounded results keep a readable title.
-    structured_tool_labels: HashMap<String, String>,
+    /// Calls allowed to update the background task list, consumed by their result.
+    structured_task_calls: HashMap<String, StructuredTaskCall>,
     /// The transcript the tab's last CLI was writing, and how far it had been
     /// read when that CLI was let go of: where to read on from if a CLI is
     /// started on the same conversation by hand (#437).
@@ -2843,22 +2864,22 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::ToolUse { call_id, name, input, .. } = event {
-                let label = input["toolSummary"]
-                    .as_str()
-                    .or_else(|| input["description"].as_str())
-                    .or_else(|| input["command"].as_str())
-                    .or_else(|| input["Prompt"].as_str())
-                    .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
-                    .map(|s| s.trim().chars().take(80).collect::<String>())
-                    .filter(|s| !s.is_empty());
-                if let Some(ref text) = label {
-                    if rt.structured_tool_labels.len() > 64 {
-                        rt.structured_tool_labels.clear();
-                    }
-                    rt.structured_tool_labels.insert(call_id.clone(), text.clone());
+                let provisional = input["run_in_background"].as_bool() == Some(true) || name == "Monitor";
+                let tool = name.rsplit("__").next().unwrap_or(name).trim();
+                let tool = tool.strip_prefix("Run ").unwrap_or(tool);
+                let label = ["toolSummary", "description", "command", "CommandLine", "Prompt"]
+                    .iter()
+                    .find_map(|key| input[*key].as_str().and_then(task_label));
+                if let Some(task_id) = input["TaskId"].as_str() {
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Poll { task_id: task_id.into() });
+                } else if provisional || matches!(tool, "execute" | "run_command" | "Bash" | "bash" | "execute_command" | "shell" | "schedule") {
+                    let explicit = provisional || tool == "schedule" || ["IsDaemon", "isDaemon", "background"]
+                        .iter().any(|key| input[*key] == true);
+                    let command = input["command"].as_str().or_else(|| input["CommandLine"].as_str()).and_then(task_label);
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, explicit });
                 }
                 let mut bg_changed = false;
-                if input["run_in_background"].as_bool() == Some(true) || name == "Monitor" {
+                if provisional {
                     let kind = if name == "Monitor" { "a monitor" } else if name == "Bash" { "a background command" } else { "a background task" };
                     rt.structured_bg_tasks.insert(
                         call_id.clone(),
@@ -2886,32 +2907,38 @@ impl SessionManager {
                     self.publish_structured_background_tasks(&mut rt);
                 }
             }
-            if let StructuredEvent::ToolResult { call_id, output, is_error, .. } = event {
+            if let StructuredEvent::ToolResult { call_id, output, is_error, exit_code } = event {
+                let call = rt.structured_task_calls.remove(call_id);
                 let mut bg_changed = false;
                 if *is_error {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
-                } else if let Some(rest) = output.split("Tool is running as a background task with task id: ").nth(1) {
-                    if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                        // Replace the provisional tool ID. Completion names only the task ID.
+                } else if let Some(StructuredTaskCall::Launch { label, command, explicit }) = call {
+                    // Raw stdout can itself start with a past launch report. An implicit
+                    // background launch has no exit code and describes this command.
+                    let report = background_report(output).filter(|(_, description)| {
+                        explicit || (exit_code.is_none() && description.and_then(task_label).is_some_and(|text| {
+                            command.as_ref() == Some(&text) || label.as_ref() == Some(&text)
+                        }))
+                    });
+                    if let Some((tid, description)) = report {
                         rt.structured_bg_tasks.remove(call_id);
-                        let label = rt.structured_tool_labels.get(call_id).cloned().or_else(|| Some("Background task".to_string()));
+                        let label = label.or_else(|| description.and_then(task_label)).unwrap_or_else(|| tid.to_string());
                         rt.structured_bg_tasks.insert(
                             tid.to_string(),
                             crate::events::BackgroundTask {
                                 id: tid.to_string(),
-                                label,
+                                label: Some(label),
                                 kind: Some("background".to_string()),
                             },
                         );
                         bg_changed = true;
                     }
-                } else if output.contains("Status: DONE") || output.contains("Status: FAILED") || output.contains("Status: KILLED") || output.contains("Status: CANCELLED") {
-                    if let Some(rest) = output.split("Task: ").nth(1) {
-                        if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                            let before = rt.structured_bg_tasks.len();
-                            rt.structured_bg_tasks.retain(|k, v| k != tid && v.id != tid);
-                            bg_changed = rt.structured_bg_tasks.len() != before;
-                        }
+                } else if let Some(StructuredTaskCall::Poll { task_id }) = call {
+                    let mut lines = output.trim_start().lines();
+                    let reported = lines.next().and_then(|line| line.strip_prefix("Task: ")).map(str::trim);
+                    let status = lines.find_map(|line| line.strip_prefix("Status: "));
+                    if reported == Some(task_id.as_str()) && matches!(status, Some("DONE" | "FAILED" | "KILLED" | "CANCELLED")) {
+                        bg_changed = rt.structured_bg_tasks.remove(&task_id).is_some();
                     }
                 }
                 if bg_changed {
@@ -3007,6 +3034,7 @@ impl SessionManager {
                     let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
+                    rt.structured_task_calls.clear();
                     // Independent children can keep working after the parent responds.
                     if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
                         rt.structured_active_subagents.clear();
@@ -4353,7 +4381,7 @@ impl SessionManager {
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
-            structured_tool_labels: HashMap::new(),
+            structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
             log_path,
@@ -7611,7 +7639,7 @@ impl SessionManager {
             self.clear_asks_cancelling_mcp_questions(&mut rt);
             rt.structured_active_subagents.clear();
             rt.structured_bg_tasks.clear();
-            rt.structured_tool_labels.clear();
+            rt.structured_task_calls.clear();
             if !rt.last_background_tasks.is_empty() {
                 rt.last_background_tasks.clear();
                 self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
@@ -10031,7 +10059,7 @@ impl SessionManager {
         rt.clear_route_mark();
         rt.background = None;
         rt.structured_bg_tasks.clear();
-        rt.structured_tool_labels.clear();
+        rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
             self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);

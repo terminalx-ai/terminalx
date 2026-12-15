@@ -26,6 +26,33 @@ function toolDone(callId: string): AgentEvent {
 }
 
 describe("buildTranscript", () => {
+  it("drops saved task IDs containing escaped transcript output but keeps real tasks", () => {
+    const live = { id: "conv/task-2", label: "Background task", kind: "background" };
+    const snapshot = ev({
+      type: "background_tasks_changed",
+      tasks: [
+        { ...live, id: "conv/task-1\\nTask Description: pnpm dev\\nLog output: ..." },
+        { ...live, id: "conv/task-3\\nLog output: ..." }, live,
+      ],
+    }, { harness: "antigravity" });
+    expect(buildTranscript([snapshot], false).tasks).toEqual([live]);
+  });
+
+  it("repairs saved task snapshots using the result that first registered each ID", () => {
+    const task = (id: string) => ({ id, label: "Background task", kind: "background" });
+    const report = (id: string) => `Tool is running as a background task with task id: ${id}\nTask Description: pnpm dev`;
+    const snapshot = (...ids: string[]) => ev({ type: "background_tasks_changed", tasks: ids.map(task) });
+    const done = (callId: string, text: string) => ev({ type: "tool_call_completed", callId, result: { text, isError: false } });
+    const events = [
+      toolStart("read", "Read"), snapshot("old"), done("read", report("old")),
+      toolStart("run", "execute", { command: "pnpm dev" }), snapshot("old", "live"), done("run", report("live")),
+      toolStart("cat", "execute", { command: "cat log" }), snapshot("old", "live", "copy"), done("cat", report("copy")),
+      snapshot("old", "live", "copy", "native"),
+      toolStart("reread", "Read"), done("reread", report("native")),
+    ];
+    expect(buildTranscript(events, false).tasks).toEqual([{ ...task("live"), label: "pnpm dev" }, task("native")]);
+  });
+
   it.each([true, false])("does not reopen an answered Codex request when its duplicate arrives late, allowed=%s (PRO-160)", allowed => {
     const prompt = ev({ type: "user_message", text: "Run pwd", queued: false }, { harness: "codex" });
     const request = ev({ type: "permission_requested", requestId: "codex-request", toolUseId: "", toolName: "Bash", input: { command: "pwd" }, options: [
