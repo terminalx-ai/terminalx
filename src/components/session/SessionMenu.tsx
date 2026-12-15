@@ -6,11 +6,15 @@ import { useState, type ReactNode } from "react";
 import { Archive, ArrowLeftRight, CircleDot, Copy, Ellipsis, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
 import { message } from "@tauri-apps/plugin-dialog";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
+import { openShareDialog } from "@/components/cloud/CloudShareDialog";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
 import { RenameBranchDialog } from "@/components/layout/RenameBranchDialog";
 import { api, errorMessage } from "@/lib/api";
+import { useAccount } from "@/lib/account";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { readChangesChoice } from "@/lib/changesScope";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { useDataPrivacy, PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
@@ -72,6 +76,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   const mirror = useRepoMirror(session);
   const keys = useShortcutKeycaps();
   const privacy = useDataPrivacy();
+  const { status: accountStatus } = useAccount();
   const store = useSessionStore();
   const [open, setOpen] = useState(false);
   const [renamingBranch, setRenamingBranch] = useState(false);
@@ -139,6 +144,29 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
     setOpen(next);
     if (next && !cloud && !chosen) void api.workStatus(session.cwd).then((status) => setDefaultBranch(status.defaultBranch)).catch(() => undefined);
   };
+  const cloudWorkspaceItem = cloud && cloudModel && !cloudModel.machine
+    ? findCloudWorkspace(getCloudCatalog(), cloudModel.orgId, cloudModel.workspaceId)
+    : null;
+  const cloudOrgSlug = cloud && cloudModel && !cloudModel.machine
+    ? accountStatus.organizations?.find((org) => org.id === cloudModel.orgId)?.slug
+    : undefined;
+  const cloudWebUrl = cloudWorkspaceItem ? workspaceWebUrl(cloudWorkspaceItem.workspace, cloudOrgSlug) : null;
+  const copyCloudLink = () => {
+    if (!cloudWebUrl) return;
+    void copyText(cloudWebUrl).catch(failed("Could not copy a link to the workspace"));
+  };
+  const openCloudShare = () => {
+    if (!cloudModel || cloudModel.machine) return;
+    openShareDialog({
+      orgId: cloudModel.orgId,
+      workspaceId: cloudModel.workspaceId,
+      name: cloudModel.workspaceName,
+      webUrl: cloudWebUrl,
+      accessMode: cloudWorkspaceItem?.workspace.accessMode,
+      createdBy: cloudWorkspaceItem?.workspace.createdBy,
+      canManage: cloudModel.manage,
+    });
+  };
   const target = chosen ?? defaultBranch;
   const linkIssue = () => openLinkIssue(session.id);
   const copyLink = () => void copyShareLink(session.id).catch(failed("Could not copy a link to the session"));
@@ -204,6 +232,19 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={() => openSessionShare(session.id)}>
                 <UserPlus /> Share session…
               </DropdownMenuItem>
+            </>
+          )}
+          {cloud && cloudModel && !cloudModel.machine && (
+            <>
+              {cloudWebUrl && (
+                <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyCloudLink}>
+                  <Link /> Copy link
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={openCloudShare}>
+                <UserPlus /> Share workspace…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
             </>
           )}
           {/* A running mirror is in the title bar, where it is stopped; the menu only starts one. */}

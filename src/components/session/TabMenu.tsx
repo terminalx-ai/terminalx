@@ -47,6 +47,7 @@ import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { openAgentHandoff, openCloseTabs, openRenameTab } from "@/lib/dialogs";
 import { otherAgent } from "@/lib/agentHandoff";
 import { showFloatingWindow } from "@/lib/floating";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
@@ -384,6 +385,7 @@ export function TabMenuItems({
   const store = useSessionStore();
   const saved = useTabState();
   const tabViews = useTabViews();
+  const chatTerminalHandoffEnabled = useExperimentalSettings(true)?.experimentalChatTerminalHandoff === true;
   const keys = useShortcutKeycaps();
   const harnessName = (id: string) => store.harnesses.find((harness) => harness.id === id)?.name;
   const label = peerLabel(tab, row.layout, harnessName);
@@ -453,7 +455,7 @@ export function TabMenuItems({
 
       <ContextMenuSeparator />
       {!floating ? <PaneMoveItems whole={wholeRow} panes={panes} tab={tab} selected={selected} disabled={off} shortcut={shortcut} /> : null}
-      {tab.kind === "agent" ? (
+      {tab.kind === "agent" && (chatTerminalHandoffEnabled || inTerminalView) ? (
         <ContextMenuItem disabled={off || !!tabViews.switching[tab.id]} onSelect={() => void toggleTabView(session, tab.tab)}>
           {inTerminalView ? <MessageSquare /> : <SquareTerminal />} {inTerminalView ? "Switch to chat view" : "Switch to terminal view"}
           {shortcut("session.toggleTerminalView")}
@@ -705,6 +707,7 @@ function PaneMoveItems({ whole, panes, tab, selected, disabled, shortcut }: {
 export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row: TabRow; tab: PeerTab; selected: SelectedSessionTab | null; readOnlyReason?: string | null }) {
   const keys = useShortcutKeycaps();
   const tabViews = useTabViews();
+  const chatTerminalHandoffEnabled = useExperimentalSettings(false)?.experimentalChatTerminalHandoff === true;
   const whole = row.remote!.current();
   const panes = panesOf(whole.layout, whole.tabs.map((peer) => peer.key));
   const shown = tab.kind === selected?.kind && tab.id === selected.id;
@@ -773,7 +776,7 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
       ) : null}
       <ContextMenuSeparator />
       {!isCompactWindow() ? <PaneMoveItems whole={whole} panes={panes} tab={tab} selected={selected} disabled={false} shortcut={shortcut} /> : null}
-      {toggleView && tab.kind === "agent" ? (
+      {toggleView && tab.kind === "agent" && (chatTerminalHandoffEnabled || inTerminalView) ? (
         <ContextMenuItem disabled={!!tabViews.switching[tab.id]} onSelect={toggleView}>
           {inTerminalView ? <MessageSquare /> : <SquareTerminal />} {inTerminalView ? "Switch to chat view" : "Switch to terminal view"}
           {shortcut("session.toggleTerminalView")}

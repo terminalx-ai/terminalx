@@ -339,7 +339,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
           opened={opened}
           state={state}
           agentRequest={agentRequest.key === workspaceKey ? agentRequest.revision : 0}
-          initialAgent={!!attention}
+          initialAgent
           onOpenSession={(sessionId) => parsed && selectCloudSession(cloudSessionKey(parsed.orgId, parsed.workspaceId, sessionId))}
         />
       ) : (

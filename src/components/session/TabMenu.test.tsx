@@ -12,6 +12,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
 }));
 import { fileManager } from "@/lib/platform";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 
 vi.mock("@tauri-apps/api/core", async () => {
   const { backend } = await import("@/test/tabsBackend");
@@ -117,6 +118,7 @@ afterEach(() => {
   cleanup();
   disposeInstance("tab:b1");
   resetTabViews();
+  resetExperimentalSettingsForTests();
   vi.restoreAllMocks();
 });
 
@@ -146,6 +148,7 @@ describe("a tab's right-click menu", () => {
     { name: "native Codex", harness: "codex", transport: "experimentalCodexStdio" },
     { name: "Claude", harness: "claude", transport: "pty" },
   ] as const)("switches an unmounted $name tab in another session and reuses its attachment when opened", async ({ harness, transport }) => {
+    noteExperimentalSettings({ nativeCodex: false, experimentalChatTerminalHandoff: true });
     // Draw the actual menu, but no SessionView or TerminalView for session b.
     const target = backend.sessions.find((entry) => entry.id === "b")!;
     Object.assign(target.tabs[0], { harness, transport });
@@ -181,7 +184,15 @@ describe("a tab's right-click menu", () => {
     expect(backend.callsOf("pty_attach_sized")).toHaveLength(1);
   });
 
+  it("hides Switch to terminal view by default when Experimental Chat↔Terminal handoff is off", () => {
+    noteExperimentalSettings({ nativeCodex: false, experimentalChatTerminalHandoff: false });
+    render(<Menu tab="agent:a3" />);
+    expect(offered("Switch to terminal view")).toBe(false);
+    expect(offered("Switch to chat view")).toBe(false);
+  });
+
   it("offers an agent tab everything that applies to one, and nothing that does not", () => {
+    noteExperimentalSettings({ nativeCodex: false, experimentalChatTerminalHandoff: true });
     render(<Menu tab="agent:a3" />);
     // The design's four groups (PRO-381, 03.14), then More › with everything else, then closing.
     expect(items()).toEqual([

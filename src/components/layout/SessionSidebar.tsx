@@ -3,7 +3,7 @@ import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } fro
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
 import { botChatTitle } from "@/components/bots/BotChatRow";
-import { thisComputer, fileManager, isMac } from "@/lib/platform";
+import { ThisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
@@ -822,9 +822,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
                   // With cloud organizations or Environment grouping, Local is a row like theirs; beside sections, projects get a heading of their own.
                   <ListSection
                     id="projects"
-                    label={groupBy === "environment" ? "This Computer" : sectioned ? "Local" : "Projects"}
+                    label={groupBy === "environment" ? ThisComputer : sectioned ? "Local" : "Projects"}
                     mark={groupBy === "environment" ? <Monitor className="size-3.5 shrink-0 text-muted-foreground" /> : sectioned ? <Laptop className="size-3.5 shrink-0 text-muted-foreground" /> : undefined}
-                    note={sectioned && groupBy !== "environment" ? thisComputer : undefined}
+                    note={sectioned && groupBy !== "environment" ? ThisComputer : undefined}
                     heading={sectioned || hasSections || groupBy === "environment"}
                     actions={sectioned ? addProjectMenu : undefined}
                   >

@@ -1064,13 +1064,17 @@ export const SessionView = memo(function SessionView({
   const activeShell = selected?.kind === "terminal" ? shellPanes.find((pane) => pane.id === selected.id) : undefined;
   const tabViews = useTabViews();
   // Phase 1 (PRO-606): Chat↔Terminal (--resume) handoff is hidden behind
-  // Settings → Experimental (default OFF). Normal workspace shell terminals
-  // remain available side-by-side untouched.
+  // Settings → Experimental (default OFF) uniformly across This PC, Cloud VMs,
+  // and paired machines. Normal workspace shell terminals remain available
+  // side-by-side untouched; a tab already in terminal view keeps its return to chat.
+  // `wanted: !cloud` avoids firing local-only IPC from isolated cloud views while
+  // still subscribing to the live AppShell/in-memory Experimental settings store.
   const experimentalSwitches = useExperimentalSettings(!cloud);
   const chatTerminalHandoffEnabled = experimentalSwitches?.experimentalChatTerminalHandoff === true;
-  // The chat or terminal switch: local tabs follow Experimental Chat↔Terminal handoff; cloud tabs follow their runtime's agentTerminal capability.
-  const terminalOffer = activeTab && !cloud?.locked && !start && (cloud || chatTerminalHandoffEnabled) ? terminalViewOf(backend, activeTab) : null;
-  const activeInTerminal = !!activeTab && !!terminalOffer?.available && tabViewIn(tabViews.views, activeTab) === "terminal";
+  const tabCurrentlyInTerminal = !!activeTab && tabViewIn(tabViews.views, activeTab) === "terminal";
+  const terminalHandoffAllowed = chatTerminalHandoffEnabled || tabCurrentlyInTerminal;
+  const terminalOffer = activeTab && !cloud?.locked && !start && terminalHandoffAllowed ? terminalViewOf(backend, activeTab) : null;
+  const activeInTerminal = !!activeTab && !!terminalOffer?.available && tabCurrentlyInTerminal;
   // A tab that is a terminal (#437) has no live chat to go back to: its other face is the conversation it last held, when it held one.
   const activeIsTerminal = !!activeTab && local && isTerminalTab(activeTab);
   const terminalHasConversation = !!activeTab && (!!activeTab.providerSessionId || !!activeTab.history?.length);
@@ -1119,8 +1123,8 @@ export const SessionView = memo(function SessionView({
   const hasEditors = !filesInPanes && ed.editors.some((e) => e.sessionId === session.id && !isPanelEditor(e));
   const shownFile = filesInPanes && selected?.kind === "review" ? (ed.editors.find((e) => e.id === selected.id && e.sessionId === session.id && isFileTab(e))?.id ?? null) : null;
   useFileTabShortcuts(session.id, shownFile, filesInPanes);
-  // The same switch as a row of the title bar's '…' menu (always offered on Cloud; locally gated by Experimental handoff).
-  const menuTerminalView: SessionMenuTerminalView | null = (cloud || chatTerminalHandoffEnabled)
+  // The same switch as a row of the title bar's '…' menu (uniformly gated by Experimental handoff on local & cloud).
+  const menuTerminalView: SessionMenuTerminalView | null = terminalHandoffAllowed
     ? {
         available: !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation),
         label: activeInTerminal ? viewSwitch.toChat : activeIsTerminal ? viewSwitch.toTerminal : "Open in terminal view",
@@ -1603,6 +1607,45 @@ export const SessionView = memo(function SessionView({
                 activeTabId={activeTab?.id ?? null}
                 terminalView={menuTerminalView}
                 onContinue={continueTab}
+                overflowItems={
+                  <>
+                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+                      <DropdownMenuItem
+                        data-testid="session-menu-split-pane"
+                        onSelect={() =>
+                          openWorkspaceSplitPane(paneLayout.row.workspace, {
+                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
+                            initialTitle:
+                              selected?.kind === "agent"
+                                ? (activeTab?.title?.trim() || undefined)
+                                : selected?.kind === "browser"
+                                  ? "Preview"
+                                  : undefined,
+                            initialPayload:
+                              selected?.kind === "terminal"
+                                ? { terminalId: selected.id }
+                                : selected?.kind === "agent"
+                                  ? { tabId: selected.id }
+                                  : selected?.kind === "browser"
+                                    ? { pageId: selected.id }
+                                    : undefined,
+                            direction: "horizontal",
+                            newKind: "terminal",
+                            newTitle: "Terminal",
+                          })
+                        }
+                      >
+                        <Columns2 /> Split pane right
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      data-testid="session-menu-zen-mode"
+                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
+                    >
+                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
+                    </DropdownMenuItem>
+                  </>
+                }
                 className="@max-[420px]/session-header:hidden"
               />
             )}

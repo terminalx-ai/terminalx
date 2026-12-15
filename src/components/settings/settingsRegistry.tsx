@@ -734,7 +734,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "experimental.experimentalChatTerminalHandoff", section: "experimental", title: "Chat↔Terminal handoff",
-    description: "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+    description: "Show the Chat↔Terminal (--resume) handoff toggle on local and cloud agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
     searchTerms: ["experimental", "chat", "terminal", "handoff", "resume", "pty", "terminal view"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.experimentalChatTerminalHandoff" },
   }),
