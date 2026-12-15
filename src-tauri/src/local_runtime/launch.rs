@@ -480,7 +480,7 @@ pub fn kill_owner(home: &Path) -> Result<bool> {
 
 /// [`kill_owner`], of process `expected` only when it is given: a runtime
 /// that started in its place in the meantime is left alone.
-fn kill_holder(home: &Path, expected: Option<Pid>) -> Result<bool> {
+pub(crate) fn kill_holder(home: &Path, expected: Option<Pid>) -> Result<bool> {
     let home = crate::paths::canonicalize(home)?;
     let _launch = launch_lock(&home, Instant::now() + Duration::from_secs(30))?;
     let socket = crate::ipc::published(&home);
@@ -505,33 +505,70 @@ fn kill_holder(home: &Path, expected: Option<Pid>) -> Result<bool> {
     }
     #[cfg(unix)]
     {
-    let _ = image;
-    let children = children(pid);
-    // The runtime leads its own group (it calls setsid), which holds every
-    // helper it started without a terminal of its own.
-    // SAFETY: getpgid only reads the process table.
-    let group = unsafe { libc::getpgid(pid) } == pid;
-    let signal = |sig| {
-        // SAFETY: the pid was just identified as this home's runtime.
-        unsafe { libc::kill(if group { -pid } else { pid }, sig) };
-    };
-    signal(libc::SIGTERM);
-    if !exited(pid, &socket, Duration::from_secs(3)) {
-        signal(libc::SIGKILL);
-        if !exited(pid, &socket, Duration::from_secs(5)) { bail!("The local runtime (pid {pid}) did not exit."); }
-    }
-    // Each terminal leads a session of its own. Its program had the terminal
-    // hung up on it; one that ignored that is ended here.
-    // SAFETY: a negative pid names the group that child leads, if it leads one.
-    for child in &children { unsafe { libc::kill(-child, libc::SIGTERM) }; }
-    let deadline = Instant::now() + Duration::from_secs(1);
-    // SAFETY: signal zero only checks that the group still exists.
-    while Instant::now() < deadline && children.iter().any(|child| unsafe { libc::kill(-child, 0) } == 0) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // SAFETY: as above.
-    for child in &children { unsafe { libc::kill(-child, libc::SIGKILL) }; }
-    Ok(true)
+        let identity = ProcessIdentity {
+            pid,
+            executable: image,
+            started: process_start(pid),
+        };
+        // Snapshot each child's start stamp before signalling so PID reuse
+        // during the grace window can never direct SIGTERM/SIGKILL at an
+        // unrelated process. Children whose start stamp cannot be verified
+        // (e.g. already exited) are skipped rather than signalled blind.
+        let children: Vec<(Pid, ProcessStart)> = children(pid)
+            .into_iter()
+            .filter_map(|child| process_start(child).map(|start| (child, start)))
+            .collect();
+        // The runtime leads its own group (it calls setsid), which holds every
+        // helper it started without a terminal of its own.
+        // SAFETY: getpgid only reads the process table.
+        let group = unsafe { libc::getpgid(pid) } == pid;
+        let signal = |sig| {
+            // SAFETY: caller verified `identity` matches this home's runtime immediately before signalling.
+            unsafe { libc::kill(if group { -pid } else { pid }, sig) };
+        };
+        if verify_identity(&identity) == IdentityCheck::Same {
+            signal(libc::SIGTERM);
+        }
+        if !exited_identity(&identity, &socket, Duration::from_secs(3)) {
+            // Re-verify executable + start time right before SIGKILL so PID
+            // reuse cannot direct SIGKILL at an unrelated process.
+            match sigkill_verified(&identity, || signal(libc::SIGKILL)) {
+                IdentityCheck::Same => {
+                    if !exited_identity(&identity, &socket, Duration::from_secs(5)) {
+                        bail!("The local runtime (pid {pid}) did not exit.");
+                    }
+                }
+                IdentityCheck::Gone => {}
+                IdentityCheck::Mismatch => {
+                    log::warn!("skipping SIGKILL for pid {pid}: process identity changed (PID recycled)");
+                }
+            }
+        }
+        // Each terminal leads a session of its own. Its program had the terminal
+        // hung up on it; one that ignored that is ended here, re-verifying each
+        // child's start stamp before both SIGTERM and SIGKILL.
+        let child_matches = |child: Pid, expected_start: ProcessStart| -> bool {
+            process_start(child) == Some(expected_start)
+        };
+        for &(child, expected_start) in &children {
+            if child_matches(child, expected_start) {
+                // SAFETY: a negative pid names the group that verified child leads.
+                unsafe { libc::kill(-child, libc::SIGTERM) };
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline
+            && children.iter().any(|&(child, expected_start)| child_matches(child, expected_start))
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for &(child, expected_start) in &children {
+            if child_matches(child, expected_start) {
+                // SAFETY: child start stamp was just re-verified immediately before SIGKILL.
+                unsafe { libc::kill(-child, libc::SIGKILL) };
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -660,6 +697,137 @@ fn exited(pid: Pid, socket: &Path, within: Duration) -> bool {
         if Instant::now() >= deadline { return false; }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Process start timestamp used alongside PID and executable path to detect
+/// OS PID reuse before escalating to `SIGKILL`.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProcessStart(u64, u64);
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessIdentity {
+    pid: Pid,
+    executable: PathBuf,
+    started: Option<ProcessStart>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdentityCheck {
+    /// Same executable, user, and start timestamp as captured before SIGTERM.
+    Same,
+    /// The PID no longer exists (`ESRCH`).
+    Gone,
+    /// The PID now belongs to a different executable, user, or incarnation.
+    Mismatch,
+}
+
+/// Read the OS start timestamp for `pid` (if owned by the current effective UID).
+#[cfg(target_os = "macos")]
+fn process_start(pid: Pid) -> Option<ProcessStart> {
+    // SAFETY: `libc::proc_bsdinfo` is a plain C struct; all-zeroes is valid.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a valid buffer of `size` bytes for `PROC_PIDTBSDINFO`.
+    let rc = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if rc < size {
+        return None;
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    if info.pbi_uid != unsafe { libc::geteuid() } {
+        return None;
+    }
+    Some(ProcessStart(info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_start(pid: Pid) -> Option<ProcessStart> {
+    let proc_dir = format!("/proc/{pid}");
+    let meta = std::fs::metadata(&proc_dir).ok()?;
+    // SAFETY: `geteuid` has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("{proc_dir}/stat")).ok()?;
+    // Field 22 (`starttime`, clock ticks since boot) is index 19 after `)`.
+    let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    Some(ProcessStart(ticks, 0))
+}
+
+#[cfg(unix)]
+fn verify_identity(expected: &ProcessIdentity) -> IdentityCheck {
+    // SAFETY: signal zero only checks whether the process exists.
+    if unsafe { libc::kill(expected.pid, 0) } != 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    {
+        return IdentityCheck::Gone;
+    }
+    let current_start = process_start(expected.pid);
+    let current_exe = executable(expected.pid).ok();
+    // SAFETY: signal zero only checks whether the process exited between probes.
+    if (current_start.is_none() || current_exe.is_none())
+        && unsafe { libc::kill(expected.pid, 0) } != 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    {
+        return IdentityCheck::Gone;
+    }
+    if let Some(expected_start) = expected.started {
+        if current_start != Some(expected_start) {
+            return IdentityCheck::Mismatch;
+        }
+    }
+    match current_exe {
+        Some(exe) if exe == expected.executable => IdentityCheck::Same,
+        _ => IdentityCheck::Mismatch,
+    }
+}
+
+/// Invoke `send_sigkill` only if `expected` still matches the live process
+/// incarnation (executable + start timestamp).
+#[cfg(unix)]
+fn sigkill_verified(expected: &ProcessIdentity, send_sigkill: impl FnOnce()) -> IdentityCheck {
+    let check = verify_identity(expected);
+    if check == IdentityCheck::Same {
+        log::warn!(
+            "local runtime (pid {}) did not exit after SIGTERM; sending SIGKILL after re-verifying process identity",
+            expected.pid
+        );
+        send_sigkill();
+    }
+    check
+}
+
+/// Like [`exited`], also treating a PID identity change (recycled PID) as gone.
+#[cfg(unix)]
+fn exited_identity(identity: &ProcessIdentity, socket: &Path, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        if verify_identity(identity) != IdentityCheck::Same
+            || listener(socket).is_none_or(|holder| holder != identity.pid)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The process listening on `home`'s published control socket, if any.
+pub(crate) fn listener_pid(home: &Path) -> Option<Pid> {
+    let home = crate::paths::canonicalize(home).ok()?;
+    listener(&crate::ipc::published(&home))
 }
 
 /// The process listening on `socket`, as the kernel records it.
@@ -850,6 +1018,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     const OWNER_HOME: &str = "TERMINALX_TEST_UNRESPONSIVE_OWNER_HOME";
+    #[cfg(unix)]
+    const OWNER_IGNORE_SIGTERM: &str = "TERMINALX_TEST_UNRESPONSIVE_IGNORE_SIGTERM";
 
     #[cfg(unix)]
     /// A runtime that holds its socket and never answers, as one wedged
@@ -858,6 +1028,10 @@ pub(crate) mod tests {
     fn unresponsive_owner_child() {
         use std::os::unix::net::UnixListener;
         let Some(home) = std::env::var_os(OWNER_HOME).map(PathBuf::from) else { return };
+        if std::env::var_os(OWNER_IGNORE_SIGTERM).is_some() {
+            // SAFETY: SIG_IGN is a valid signal disposition for SIGTERM.
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+        }
         let _listener = UnixListener::bind(home.join("run/hooks.sock")).unwrap();
         let mut terminal = Command::new("/bin/sleep");
         terminal.arg("600");
@@ -1065,5 +1239,93 @@ pub(crate) mod tests {
         owner.wait().unwrap();
         // SAFETY: the fixture's own terminal session.
         unsafe { libc::kill(-terminal, libc::SIGKILL) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_identity_verifies_same_gone_and_recycled_mismatch_before_sigkill() {
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as Pid;
+        let exe = executable(pid).expect("child executable");
+        let started = process_start(pid).expect("child start timestamp");
+        let identity = ProcessIdentity { pid, executable: exe.clone(), started: Some(started) };
+
+        assert_eq!(verify_identity(&identity), IdentityCheck::Same);
+
+        // Simulated PID reuse with a different start timestamp: SIGKILL MUST NOT run.
+        let recycled_start = ProcessIdentity {
+            pid,
+            executable: exe.clone(),
+            started: Some(ProcessStart(started.0.saturating_add(1), started.1)),
+        };
+        let mut killed = false;
+        assert_eq!(sigkill_verified(&recycled_start, || killed = true), IdentityCheck::Mismatch);
+        assert!(!killed, "must never SIGKILL when start timestamp changed");
+
+        // Simulated PID reuse with a different executable: SIGKILL MUST NOT run.
+        let recycled_exe = ProcessIdentity {
+            pid,
+            executable: PathBuf::from("/nonexistent/other-binary"),
+            started: Some(started),
+        };
+        assert_eq!(sigkill_verified(&recycled_exe, || killed = true), IdentityCheck::Mismatch);
+        assert!(!killed, "must never SIGKILL when executable changed");
+        assert!(child.try_wait().unwrap().is_none(), "unrelated process stayed alive");
+
+        // Verified identity allows SIGKILL to proceed and terminates the target.
+        assert_eq!(
+            sigkill_verified(&identity, || {
+                killed = true;
+                // SAFETY: child is our own test subprocess whose identity just matched.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }),
+            IdentityCheck::Same
+        );
+        assert!(killed);
+        let _ = child.wait();
+        assert_eq!(verify_identity(&identity), IdentityCheck::Gone);
+        let mut killed_after_exit = false;
+        assert_eq!(sigkill_verified(&identity, || killed_after_exit = true), IdentityCheck::Gone);
+        assert!(!killed_after_exit);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sigterm_ignoring_wedged_owner_is_reverified_and_sigkilled() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        private_dir(&home.join("run")).unwrap();
+        let mut owner = Command::new(installed_copy(&home));
+        owner
+            .args(["--exact", "local_runtime::launch::tests::unresponsive_owner_child", "--nocapture"])
+            .env(OWNER_HOME, &home)
+            .env(OWNER_IGNORE_SIGTERM, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe.
+        unsafe { owner.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
+        let mut owner = spawn_when_not_busy(&mut owner);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let terminal: libc::pid_t = loop {
+            if let Ok(pid) = std::fs::read_to_string(home.join("terminal.pid")) { break pid.parse().unwrap(); }
+            if Instant::now() >= deadline || owner.try_wait().unwrap().is_some() {
+                let _ = owner.kill();
+                panic!("the fixture owner never held its socket");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let home = crate::paths::canonicalize(home).unwrap();
+        let pid = owner.id() as Pid;
+        assert_eq!(listener(&home.join("run/hooks.sock")), Some(pid));
+
+        // Must survive SIGTERM for 3s, re-verify identity, and escalate to SIGKILL.
+        assert!(kill_holder(&home, Some(pid)).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while owner.try_wait().unwrap().is_none() || running(terminal) {
+            assert!(Instant::now() < deadline, "SIGTERM-ignoring owner or its terminal outlived verified SIGKILL");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

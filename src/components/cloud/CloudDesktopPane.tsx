@@ -120,7 +120,7 @@ export function CloudDesktopPane({
       {driving.action && <span className="shrink-0 text-accent" data-testid="cloud-desktop-agent-action">{driving.action} · action {driving.actions}</span>}
     </div>}
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {showBar && <VncView key={String(effectiveControl)} openChannel={open} control={visible && isInteractive} attempt={attempt} onState={setState}
+      {showBar && <VncView key={String(effectiveControl)} openChannel={open} control={visible && isInteractive} resizeSession={expanded} attempt={attempt} onState={setState}
         className="min-h-0 flex-1" />}
       {showBar && state === "connected" && isInteractive && (
         <div

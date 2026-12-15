@@ -1,20 +1,56 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The wallpaper, for Xvfb's one output ("screen") and its fallback name. -->
+<!-- Clean dark wallpaper across Xvfb ("screen"), TigerVNC ("VNC-0") and fallback ("0"), with dark solid-color fallback and uncluttered desktop icons. -->
 <channel name="xfce4-desktop" version="1.0">
   <property name="backdrop" type="empty">
     <property name="screen0" type="empty">
       <property name="monitorscreen" type="empty">
         <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.043137"/>
+            <value type="double" value="0.054902"/>
+            <value type="double" value="0.078431"/>
+            <value type="double" value="1.000000"/>
+          </property>
           <property name="image-style" type="int" value="5"/>
-          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
+          <property name="last-image" type="string" value="{WALLPAPER}"/>
+        </property>
+      </property>
+      <property name="monitorVNC-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.043137"/>
+            <value type="double" value="0.054902"/>
+            <value type="double" value="0.078431"/>
+            <value type="double" value="1.000000"/>
+          </property>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="{WALLPAPER}"/>
         </property>
       </property>
       <property name="monitor0" type="empty">
         <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.043137"/>
+            <value type="double" value="0.054902"/>
+            <value type="double" value="0.078431"/>
+            <value type="double" value="1.000000"/>
+          </property>
           <property name="image-style" type="int" value="5"/>
-          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
+          <property name="last-image" type="string" value="{WALLPAPER}"/>
         </property>
       </property>
+    </property>
+  </property>
+  <property name="desktop-icons" type="empty">
+    <property name="icon-size" type="uint" value="40"/>
+    <property name="file-icons" type="empty">
+      <property name="show-home" type="bool" value="false"/>
+      <property name="show-filesystem" type="bool" value="false"/>
+      <property name="show-trash" type="bool" value="false"/>
+      <property name="show-removable" type="bool" value="false"/>
     </property>
   </property>
 </channel>
