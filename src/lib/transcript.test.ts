@@ -26,6 +26,15 @@ function toolDone(callId: string): AgentEvent {
 }
 
 describe("buildTranscript", () => {
+  it("drops saved task IDs containing escaped transcript output but keeps real tasks", () => {
+    const live = { id: "conv/task-2", label: "Background task", kind: "background" };
+    const snapshot = ev({
+      type: "background_tasks_changed",
+      tasks: [{ ...live, id: "conv/task-1\\nTask Description: pnpm dev\\nLog output: ..." }, live],
+    }, { harness: "antigravity" });
+    expect(buildTranscript([snapshot], false).tasks).toEqual([live]);
+  });
+
   it.each([true, false])("does not reopen an answered Codex request when its duplicate arrives late, allowed=%s (PRO-160)", allowed => {
     const prompt = ev({ type: "user_message", text: "Run pwd", queued: false }, { harness: "codex" });
     const request = ev({ type: "permission_requested", requestId: "codex-request", toolUseId: "", toolName: "Bash", input: { command: "pwd" }, options: [

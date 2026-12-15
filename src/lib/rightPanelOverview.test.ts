@@ -13,6 +13,22 @@ import {
 import { buildTranscript } from "./transcript";
 
 describe("rightPanelOverview extractors", () => {
+  it("ignores background task messages quoted in shell output", () => {
+    const report = "Tool is running as a background task with task id: conv/task-1";
+    const base = { sessionId: "s", tabId: "t", harness: "antigravity", ts: "2026-12-08T15:54:00Z" };
+    for (const text of [`Command output:\n${report}`, `${report}\\nTask Description: pnpm dev`]) {
+      const events: AgentEvent[] = [
+        { ...base, id: "1", seq: 1, payload: {
+          type: "tool_call_started", callId: "read", name: "execute", toolType: "shell", input: { command: "cat log" },
+        } },
+        { ...base, id: "2", seq: 2, payload: {
+          type: "tool_call_completed", callId: "read", result: { text, isError: false },
+        } },
+      ];
+      expect(extractOverviewBackgroundTasks(events, [])).toEqual([]);
+    }
+  });
+
   it("humanizes filenames and slugs cleanly", () => {
     expect(humanizeLabel("media_1796741545827_e3513cbd.png")).toBe("Media 1796741545827 E3513cbd");
     expect(humanizeLabel("/tmp/artifacts/architecture_simplification_plan.md")).toBe("Architecture Simplification Plan");

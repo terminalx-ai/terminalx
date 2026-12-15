@@ -455,7 +455,7 @@ impl Rig {
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
-            structured_tool_labels: HashMap::new(),
+            structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
             log_path: dir.path().join("tab.jsonl"),
@@ -5046,6 +5046,40 @@ fn handover_protects_work_for_every_structured_provider() {
     }
 }
 
+#[test]
+fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
+    use crate::structured_chat::provider::{StructuredEvent, ToolCallStatus};
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let emit = |event| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    let run = |name: &str, input, output: &str| {
+        emit(StructuredEvent::ToolUse {
+            call_id: "call".into(), name: name.into(), input, status: ToolCallStatus::Running,
+        });
+        emit(StructuredEvent::ToolResult {
+            call_id: "call".into(), output: output.into(), is_error: false, exit_code: None,
+        });
+    };
+    let report = "Tool is running as a background task with task id: conv/task-1\nTask Description: pnpm dev";
+    run("File transcript.jsonl", json!({ "Path": "transcript.jsonl" }), &json!({"output": report}).to_string());
+    run("Read", json!({ "description": "Inspect logs" }), report);
+    run("execute", json!({ "command": "cat log" }), &format!("Command output:\n{report}"));
+    run("execute", json!({ "command": "cat log" }), &report.replace('\n', "\\n"));
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+
+    run("execute", json!({ "command": "pnpm dev --host", "description": "  " }), report);
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-1"].label.as_deref(), Some("pnpm dev --host"));
+    run("Read", json!({}), "Task: conv/task-1\nStatus: DONE");
+    run("manage_task", json!({ "TaskId": "other" }), "Task: conv/task-1\nStatus: DONE");
+    run("manage_task", json!({ "TaskId": "conv/task-1" }), "Task: conv/task-1\nStatus: RUNNING\nLog output:\nStatus: DONE");
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+    run("manage_task", json!({ "TaskId": "conv/task-1" }), "Task: conv/task-1\nStatus: DONE");
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+
+    run("execute", json!({}), report);
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-1"].label.as_deref(), Some("pnpm dev"));
+}
+
 #[cfg(unix)]
 #[test]
 fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
@@ -5104,6 +5138,10 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
         if native {
             notify("task_notification");
         } else {
+            emit(StructuredEvent::ToolUse {
+                call_id: "poll".into(), name: "manage_task".into(),
+                input: json!({"TaskId":"task"}), status: ToolCallStatus::Running,
+            });
             emit(StructuredEvent::ToolResult {
                 call_id: "poll".into(), is_error: false, exit_code: None,
                 output: "Task: task\nStatus: DONE".into(),

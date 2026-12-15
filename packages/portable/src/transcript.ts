@@ -990,7 +990,9 @@ export class TranscriptReducer {
         break;
       }
       case "background_tasks_changed":
-        this.tasks = payload.tasks;
+        // Older runtimes captured the rest of a JSONL record as the task ID
+        // when a tool read an Antigravity transcript. Ignore those on replay.
+        this.tasks = payload.tasks.filter(task => !/\\(?:r\\)?nTask Description:/.test(task.id));
         break;
       case "model_request_started":
         // A provider continuation can precede its prompt echo. Keep the

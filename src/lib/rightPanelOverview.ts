@@ -19,6 +19,7 @@ const SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "Agent", "Task", "spawn_
 const SHELL_TOOL_NAMES = new Set(["execute", "run_command", "Bash", "bash", "execute_command", "shell"]);
 const ARTIFACT_WRITE_TOOLS = new Set(["write_file", "Write"]);
 const TASK_ID_RE = /task id:\s*([^\s"'`]+)/i;
+const BACKGROUND_REPORT_RE = /^\s*Tool is running as a background task with task id: ([\w./:-]+)[ \t]*(?:\r?\n|$)/;
 const NON_ZERO_EXIT_RE = /Command exited with code ([1-9]\d*)/i;
 
 function normalizeToolName(name: string): string {
@@ -437,7 +438,7 @@ export function extractBackgroundTasksFromTranscript(
       }
 
       if (!SHELL_TOOL_NAMES.has(tool) && !SHELL_TOOL_NAMES.has(toolLower)) continue;
-      const spawnedBg = /running as a background task/i.test(resultText);
+      const spawnedBg = BACKGROUND_REPORT_RE.test(resultText);
       const isBg =
         isDaemon ||
         input.run_in_background === true ||
