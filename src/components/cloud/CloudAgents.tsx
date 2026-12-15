@@ -12,7 +12,7 @@ import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { AGENT_LOGIN_PLACE } from "@/lib/cloudCreate";
 import { AgentLoginsLink } from "./AgentLoginsLink";
 import { managesOrganization } from "@/lib/multiOrg";
-import { openAgentLogins } from "@/lib/settingsLinks";
+import { onAgentLoginChanged, openAgentLogins } from "@/lib/settingsLinks";
 import type { AgentLoginProvider } from "@/lib/api";
 import { PipelineLaunchControls } from "@/components/session/PipelineLaunchControls";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
@@ -419,11 +419,28 @@ export function signInMessage(info: Pick<AgentTabInfo, "harness" | "signIn">, ma
  */
 export function SignInNotice({ info, organizationId }: { info: Pick<AgentTabInfo, "harness" | "signIn">; organizationId: string }) {
   const { status: account } = useAccount();
+  const signIn = info.signIn;
+  const signInKey = signIn ? `${organizationId}:${signIn.provider}:${signIn.state}:${signIn.reason ?? ""}` : null;
+  const isPersonalRouteIssue = Boolean(signIn?.reason && ROUTE_REASONS[signIn.reason]);
+  const [resolvedKey, setResolvedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!signIn || !signInKey) return;
+    return onAgentLoginChanged((detail) => {
+      if (detail.organizationId !== organizationId || detail.provider !== signIn.provider) return;
+      if (detail.connected && !isPersonalRouteIssue) {
+        setResolvedKey(signInKey);
+      } else if (!detail.connected) {
+        setResolvedKey(null);
+      }
+    });
+  }, [organizationId, signIn, signInKey, isPersonalRouteIssue]);
+
   // Who connects a login is an owner or admin, which is not who may start a session (any member, PRO-73).
   const mayManage = managesOrganization(account, organizationId);
   const organization = account.state === "signed-in" ? account.organizations?.find((org) => org.id === organizationId)?.name : null;
   const message = signInMessage(info, mayManage, organization);
-  if (!message) return null;
+  if (!message || (signInKey !== null && resolvedKey === signInKey)) return null;
   // A login the provider refused is signed in again where its organization's logins are, at that agent's sign-in (#667).
   const again = signInAgain(info, mayManage);
   return (

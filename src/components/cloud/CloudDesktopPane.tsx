@@ -59,6 +59,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function formatGapMs(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const mins = Math.floor(ms / 60_000);
+  const secs = Math.round((ms % 60_000) / 1000);
+  return `${mins}m ${secs}s`;
+}
+
 export function CloudDesktopPane({
   client,
   asleep,
@@ -70,6 +78,8 @@ export function CloudDesktopPane({
   onToggleExpand,
   compact = false,
   onReconnect,
+  onStartWorkspace,
+  startingWorkspace = false,
 }: {
   client: CloudSessionModel["client"];
   asleep: boolean;
@@ -82,6 +92,9 @@ export function CloudDesktopPane({
   onToggleExpand?: () => void;
   compact?: boolean;
   onReconnect: () => void;
+  /** Optional wake callback for stopped workspaces so users can start right from the desktop pane. */
+  onStartWorkspace?: () => void;
+  startingWorkspace?: boolean;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [, setConnTick] = useState(0);
@@ -96,6 +109,10 @@ export function CloudDesktopPane({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoRetryIndex, setAutoRetryIndex] = useState(0);
   const [reconnectCount, setReconnectCount] = useState(0);
+  const [hasReceivedFrame, setHasReceivedFrame] = useState(false);
+  const [lastReconnectGapMs, setLastReconnectGapMs] = useState<number | null>(null);
+  const [pageVisible, setPageVisible] = useState(() => (typeof document === "undefined" ? true : !document.hidden));
+  const [visibleWaitingMs, setVisibleWaitingMs] = useState(0);
   const [pasted, setPasted] = useState(false);
   const [clipboardFallback, setClipboardFallback] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -113,6 +130,8 @@ export function CloudDesktopPane({
   const backpressureTimer = useRef<number | null>(null);
   const autoReconnectTimer = useRef<number | null>(null);
   const closeReasonRef = useRef<string | null>(null);
+  const disconnectedAtRef = useRef<number | null>(null);
+  const wasConnectedRef = useRef(false);
   const pastedTimer = useRef<number | null>(null);
   const clipFallbackTimer = useRef<number | null>(null);
   const uploadTimer = useRef<number | null>(null);
@@ -155,6 +174,35 @@ export function CloudDesktopPane({
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     };
+  }, []);
+
+  // Reset frame continuity whenever the workspace stops or switches client.
+  useEffect(() => {
+    setHasReceivedFrame(false);
+    setVisibleWaitingMs(0);
+    disconnectedAtRef.current = null;
+    wasConnectedRef.current = false;
+  }, [client, asleep]);
+
+  // Track last disconnect -> reconnect gap duration for telemetry.
+  useEffect(() => {
+    if (state === "connected") {
+      if (disconnectedAtRef.current !== null) {
+        setLastReconnectGapMs(Math.max(0, Date.now() - disconnectedAtRef.current));
+        disconnectedAtRef.current = null;
+      }
+      wasConnectedRef.current = true;
+    } else if (state === "disconnected" && wasConnectedRef.current && disconnectedAtRef.current === null) {
+      disconnectedAtRef.current = Date.now();
+    }
+  }, [state]);
+
+  // Pause the first-frame watchdog while the window/tab is hidden so switching tabs
+  // or laptop sleep never triggers a false stall warning.
+  useEffect(() => {
+    const syncVisibility = () => setPageVisible(!document.hidden);
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, []);
 
   // Reset local control snapshot whenever the client changes or a fresh prop arrives.
@@ -251,7 +299,10 @@ export function CloudDesktopPane({
         setState("disconnected");
       },
       {
-        onMetrics: (next) => setMetrics(next),
+        onMetrics: (next) => {
+          setMetrics(next);
+          if (next.receivedFrame) setHasReceivedFrame(true);
+        },
         onCloseReason: (reason) => {
           closeReasonRef.current = reason;
           if (reason && reason !== "superseded") setLastError(`Stream closed (${reason})`);
@@ -458,7 +509,8 @@ export function CloudDesktopPane({
       return;
     }
     const uploaded: string[] = [];
-    for (const file of files) {
+    for (let idx = 0; idx < files.length; idx++) {
+      const file = files[idx]!;
       const safeName = sanitizeDroppedName(file.name);
       if (!safeName) {
         showUploadNotice(`Skipped invalid filename "${file.name}".`, true);
@@ -467,6 +519,13 @@ export function CloudDesktopPane({
       if (file.size > MAX_DROP_FILE_BYTES) {
         showUploadNotice(`${safeName} exceeds ${formatBytes(MAX_DROP_FILE_BYTES)} limit.`, true);
         continue;
+      }
+      if (files.length > 1) {
+        if (uploadTimer.current !== null) {
+          window.clearTimeout(uploadTimer.current);
+          uploadTimer.current = null;
+        }
+        setUploadNotice({ text: `Uploading ${idx + 1}/${files.length}: ${safeName}…` });
       }
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -487,7 +546,23 @@ export function CloudDesktopPane({
   const isInteractive = effectiveControl && !driving && interactive;
   const ringActive = showBar && state === "connected" && isInteractive && focused;
   const effectiveQuality = resolveAdaptiveQuality(qualityMode, metrics);
-  const noFirstFrame = showBar && state === "connected" && metrics !== null && !metrics.receivedFrame && metrics.sinceLastFrameMs >= NO_FRAME_WARN_MS;
+  const awaitingFirstFrame = showBar && state === "connected" && (metrics !== null ? !metrics.receivedFrame : !hasReceivedFrame);
+  useEffect(() => {
+    if (!awaitingFirstFrame) {
+      setVisibleWaitingMs(0);
+      return;
+    }
+    if (!pageVisible) return;
+    const timer = window.setInterval(() => {
+      setVisibleWaitingMs((ms) => ms + 1000);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [awaitingFirstFrame, pageVisible]);
+  const noFirstFrame = awaitingFirstFrame && pageVisible && (
+    visibleWaitingMs >= NO_FRAME_WARN_MS
+    || (metrics !== null && !metrics.receivedFrame && metrics.sinceLastFrameMs >= NO_FRAME_WARN_MS)
+  );
+  const keepLastFrameScrim = showBar && hasReceivedFrame && state !== "connected";
   const health = networkHealth(metrics);
   const fullscreenSupported = typeof document !== "undefined" && (
     typeof document.documentElement?.requestFullscreen === "function"
@@ -620,6 +695,7 @@ export function CloudDesktopPane({
       {statsOpen && showBar && (
         <div
           data-testid="cloud-desktop-stats-popover"
+          data-toast-avoid=""
           className="absolute bottom-2 right-2 z-20 w-60 rounded-lg border border-hairline bg-popover/95 p-3 text-xs text-popover-foreground shadow-elevated backdrop-blur-xs"
         >
           <div className="mb-2 flex items-center justify-between border-b border-hairline pb-1.5">
@@ -641,23 +717,51 @@ export function CloudDesktopPane({
             <dd className="text-right font-mono tabular-nums text-foreground">{metrics ? formatBytes(metrics.inFlightBytes + metrics.queuedBytes) : "0 B"}</dd>
             <dt>Reconnects</dt>
             <dd className="text-right font-mono tabular-nums text-foreground">{reconnectCount}</dd>
+            {lastReconnectGapMs !== null && (
+              <>
+                <dt>Last gap</dt>
+                <dd className="text-right font-mono tabular-nums text-foreground">{formatGapMs(lastReconnectGapMs)}</dd>
+              </>
+            )}
             <dt>Audio</dt>
             <dd className="text-right text-muted-foreground">Video only (RFB)</dd>
           </dl>
         </div>
       )}
-      {(asleep || !available || state !== "connected" || failure) &&
+      {keepLastFrameScrim ? (
+        <div
+          data-testid="cloud-desktop-reconnecting-scrim"
+          className="absolute inset-0 z-10 flex items-center justify-center bg-background/55 p-4 backdrop-blur-[1px]"
+        >
+          <div className="flex max-w-sm flex-col items-center gap-2 rounded-lg border border-hairline bg-popover/95 px-4 py-3 text-center text-xs text-muted-foreground shadow-elevated">
+            <Icon className={`size-4 ${connecting ? "motion-safe:animate-spin" : ""}`} aria-hidden />
+            <p role="status" className="font-medium text-foreground">{message}</p>
+            {guidance && <p>{guidance}</p>}
+            {showCenteredReconnect && (
+              <Button size="xs" variant="outline" onClick={reconnect}>Reconnect</Button>
+            )}
+          </div>
+        </div>
+      ) : (asleep || !available || state !== "connected" || failure) && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
           <Icon className={`size-5 ${connecting ? "motion-safe:animate-spin" : ""}`} aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
           {guidance && <p className="max-w-sm text-xs">{guidance}</p>}
+          {asleep && onStartWorkspace && (
+            <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
+              {startingWorkspace && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+              <span>{startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
+            </Button>
+          )}
           {showCenteredReconnect &&
             <Button size="sm" variant="outline" onClick={reconnect}>Reconnect</Button>}
-        </div>}
+        </div>
+      )}
     </div>
     {showBar && (
       <div
         data-testid="cloud-desktop-control-bar"
+        data-toast-avoid=""
         className={cn(
           "flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline bg-card/80 text-xs",
           compact ? "px-2.5 py-1.5" : "px-3 py-1.5",

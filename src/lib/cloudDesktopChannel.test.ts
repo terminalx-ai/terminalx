@@ -156,4 +156,23 @@ describe("CloudDesktopChannel", () => {
     expect(onCloseReason).toHaveBeenCalledWith("superseded");
     expect(channel.readyState).toBe("closed");
   });
+
+  it("handles rapid open/frame/close churn and sustained frame bursts without leaking listeners or timers", async () => {
+    const f = fixture();
+    const payload = btoa("X".repeat(1024));
+    const cycles = 40;
+    for (let cycle = 0; cycle < cycles; cycle++) {
+      const ch = new CloudDesktopChannel(f.client, true);
+      f.open({ window: 256 * 1024, maxWriteBytes: 32 * 1024 });
+      await vi.waitFor(() => expect(ch.readyState).toBe("open"));
+      for (let frame = 0; frame < 15; frame++) {
+        f.notify("desktop.data", { streamId: "desktop-1", data: payload });
+      }
+      ch.close();
+      expect(ch.readyState).toBe("closed");
+    }
+
+    // Every channel unsubscribed both onNotification and onState cleanly.
+    expect(f.stop).toHaveBeenCalledTimes(cycles * 2);
+  });
 });

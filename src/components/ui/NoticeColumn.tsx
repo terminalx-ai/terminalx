@@ -14,6 +14,7 @@ const PEEK_OPACITIES = [1, 0.92, 0.8, 0.66] as const;
  * so users can always read/retry errors without losing access to the held tray or Send/Stop controls.
  */
 const AVOID = "[data-composer-box], [data-toast-avoid], [data-held-tray]";
+const LIFTING_NOTICE = '[data-error-toast]:not([data-toast-tone="success"]), [data-local-runtime-notice]';
 const MODAL_OVERLAY = "[data-dialog-overlay]";
 const RELEVANT_LAYOUT = `${AVOID}, ${MODAL_OVERLAY}`;
 const CLEARANCE = 12;
@@ -75,7 +76,7 @@ function useBottomClearance(
   useLayoutEffect(() => {
     const hasInitialError =
       hasErrorToastHint ||
-      (stackElement?.querySelector('[data-error-toast]:not([data-toast-tone="success"])') !== null && stackElement !== null);
+      (stackElement?.querySelector(LIFTING_NOTICE) !== null && stackElement !== null);
     const hasInitialHeldTray = document.querySelector("[data-held-tray]") !== null;
     if (!active || !stackElement || (!hasInitialError && !hasInitialHeldTray)) {
       measureRef.current = null;
@@ -95,7 +96,7 @@ function useBottomClearance(
         setClearance((prev) => (prev === null ? prev : null));
         return;
       }
-      const hasErrorToast = stackElement.querySelector('[data-error-toast]:not([data-toast-tone="success"])') !== null;
+      const hasErrorToast = stackElement.querySelector(LIFTING_NOTICE) !== null;
       const avoidNodes = [...document.querySelectorAll<HTMLElement>(AVOID)];
       if (!hasErrorToast && !avoidNodes.some((node) => node.matches("[data-held-tray]"))) {
         setClearance((prev) => (prev === null ? prev : null));

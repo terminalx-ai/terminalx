@@ -65,7 +65,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { lastSavedText } from "@/lib/cloudLifecycle";
 import { reconnectCloudWorkspace } from "@/lib/cloudConnections";
-import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
+import { findCloudWorkspace, resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
@@ -601,7 +601,15 @@ function CloudLastSaved({ cloud }: { cloud: CloudSessionModel }) {
 }
 
 /** A cloud or machine session with no tab: its lock, or one state of its workspace (stopped, loading, empty) with what this person can do about it. */
-function CloudSessionEmpty({ cloud }: { cloud: CloudSessionModel }) {
+function CloudSessionEmpty({
+  cloud,
+  onStartWorkspace,
+  startingWorkspace = false,
+}: {
+  cloud: CloudSessionModel;
+  onStartWorkspace?: () => void;
+  startingWorkspace?: boolean;
+}) {
   const machine = cloud.machine;
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
@@ -624,8 +632,13 @@ function CloudSessionEmpty({ cloud }: { cloud: CloudSessionModel }) {
           <>
             <span>Workspace stopped</span>
             <span className="text-xs text-faint">
-              {cloud.backend.readOnlyReason ? "Its saved conversations appear here; nothing runs while it is stopped." : "Its saved conversations appear here; nothing runs until you send a message."}
+              {cloud.backend.readOnlyReason ? "Its saved conversations appear here; nothing runs while it is stopped." : "Its saved conversations appear here; nothing runs until you start it or send a message."}
             </span>
+            {onStartWorkspace && !cloud.backend.readOnlyReason && (
+              <Button size="xs" variant="default" className="mt-2" disabled={startingWorkspace} onClick={onStartWorkspace}>
+                {startingWorkspace ? "Starting workspace…" : "Start workspace"}
+              </Button>
+            )}
             <CloudLastSaved cloud={cloud} />
           </>
         ) : !cloud.connected ? (
@@ -796,6 +809,20 @@ export const SessionView = memo(function SessionView({
   // A session on a paired machine (PRO-347): the cloud views, with the machine's chip, strips and terminal dock.
   const machine = cloud?.machine;
   const start = useCloudStart(cloud);
+  const cloudCatalog = useCloudCatalog();
+  const cloudCatalogItem = cloud && !machine ? findCloudWorkspace(cloudCatalog, cloud.orgId, cloud.workspaceId) : null;
+  const [startingWorkspace, setStartingWorkspace] = useState(false);
+  useEffect(() => {
+    if (!cloud?.asleep) setStartingWorkspace(false);
+  }, [cloud?.asleep, cloud?.workspaceId]);
+  const startWorkspace = useMemo(() => {
+    if (!cloud || machine || !cloudCatalogItem || cloud.backend.readOnlyReason) return undefined;
+    return () => {
+      if (startingWorkspace) return;
+      setStartingWorkspace(true);
+      void resumeCloudWorkspace(cloudCatalogItem).catch(() => setStartingWorkspace(false));
+    };
+  }, [cloud, machine, cloudCatalogItem, startingWorkspace]);
   const { status: desktopAccount } = useAccount();
   const privacy = useDataPrivacy();
   const desktopTabsId = useId();
@@ -860,6 +887,8 @@ export const SessionView = memo(function SessionView({
             expanded={false}
             onToggleExpand={expandDesktop}
             onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })}
+            onStartWorkspace={startWorkspace}
+            startingWorkspace={startingWorkspace}
           />
         </SideBySideCloudDesktop>
       );
@@ -873,6 +902,8 @@ export const SessionView = memo(function SessionView({
     dockDesktopSideBySide,
     expandDesktop,
     releaseCenterDesktop,
+    startWorkspace,
+    startingWorkspace,
   ]);
   const local = backend.caps.local;
   const optimistic = isOptimisticSessionId(session.id);
@@ -1721,7 +1752,8 @@ export const SessionView = memo(function SessionView({
             {desktopMounted && <CloudDesktopPane key={`${desktopScope}:${cloud.mayControlTerminals}`}
               client={cloud.client} asleep={cloud.asleep} control={cloud.mayControlTerminals} visible={desktopShown} agent={desktopAgent?.driving ?? null}
               workspaceName={cloud.workspaceName} expanded onToggleExpand={dockDesktopSideBySide}
-              onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })} />}
+              onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })}
+              onStartWorkspace={startWorkspace} startingWorkspace={startingWorkspace} />}
           </div>}
           <div role={desktopScope ? "tabpanel" : undefined} id={desktopScope ? `${desktopTabsId}-Session-panel` : undefined}
             aria-labelledby={desktopScope ? `${desktopTabsId}-Session` : undefined}
@@ -1742,7 +1774,7 @@ export const SessionView = memo(function SessionView({
                   remote={remotePanes && cloud ? {
                     cloud,
                     newTab: <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} />,
-                    empty: <CloudSessionEmpty cloud={cloud} />,
+                    empty: <CloudSessionEmpty cloud={cloud} onStartWorkspace={startWorkspace} startingWorkspace={startingWorkspace} />,
                   } : undefined}
                 />
               ) : <>

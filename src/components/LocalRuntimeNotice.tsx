@@ -40,7 +40,12 @@ export function LocalRuntimeNotice() {
   const [busy, setBusy] = useState(false);
   /** The older runtime whose notice was hidden: it comes back for another. */
   const [hidden, setHidden] = useState<string | null>(null);
+  /** An unavailable-runtime notice dismissed for its current message: clears on recovery or a different error. */
+  const [hiddenUnavailable, setHiddenUnavailable] = useState<string | null>(null);
   useEffect(() => { void bootLocalRuntime(); }, []);
+  useEffect(() => {
+    if (state?.state === "connected") setHiddenUnavailable(null);
+  }, [state?.state]);
   const down = state?.state === "connecting" ? state.downMs + Math.max(0, now - readAt) : 0;
   // Shown again as the gap crosses each threshold, without asking again.
   useEffect(() => {
@@ -91,10 +96,24 @@ export function LocalRuntimeNotice() {
   const reconnecting = state.state === "connecting" && down < STALLED_MS
     ? `${state.terminal ? "Reconnecting terminal output" : "Reconnecting"}… (attempt ${state.attempt})`
     : null;
+  const unavailableKey = !reconnecting ? `${state.state}:${state.message ?? ""}` : null;
+  if (unavailableKey !== null && hiddenUnavailable === unavailableKey) return null;
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime connection" role="status" aria-live="polite" className={NOTICE_CARD}>
-        <div className="font-medium text-foreground">{reconnecting ?? "Live connection unavailable"}</div>
+      <aside aria-label="Local runtime connection" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="font-medium text-foreground">{reconnecting ?? "Live connection unavailable"}</div>
+          {unavailableKey !== null && (
+            <button
+              type="button"
+              aria-label="Dismiss"
+              className={DISMISS_BUTTON}
+              onClick={() => setHiddenUnavailable(unavailableKey)}
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          )}
+        </div>
         <p className="break-words text-muted-foreground">{reconnecting ? "Agents and terminal commands keep running." : state.message}</p>
         {!reconnecting && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">

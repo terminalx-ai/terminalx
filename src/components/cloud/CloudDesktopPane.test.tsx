@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { MutableRefObject } from "react";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import type { VncActions, VncFitMode, VncQuality, VncState } from "@/components/computer/VncView";
-import { CloudDesktopPane } from "./CloudDesktopPane";
+import { CloudDesktopPane, formatGapMs } from "./CloudDesktopPane";
 
 const fixture = vi.hoisted(() => ({
   fail: null as ((error: unknown) => void) | null,
@@ -477,4 +477,44 @@ it("uploads valid dropped files to the workspace and rejects path traversal name
   expect(fixture.writeRemoteFile).toHaveBeenCalledTimes(1);
   expect(fixture.writeRemoteFile).toHaveBeenCalledWith(client, "demo.txt", expect.any(Uint8Array), undefined);
   expect(screen.getByTestId("cloud-desktop-upload-notice").textContent).toContain("Uploaded demo.txt to workspace");
+});
+
+it("offers an inline Start workspace button when stopped, marks desktop controls toast-avoid, and keeps the last frame scrim during reconnect", () => {
+  const start = vi.fn();
+  const { rerender } = render(
+    <CloudDesktopPane client={client} asleep control onReconnect={vi.fn()} onStartWorkspace={start} />,
+  );
+  expect(screen.getByRole("status").textContent).toBe("Workspace stopped");
+  fireEvent.click(screen.getByRole("button", { name: "Start workspace" }));
+  expect(start).toHaveBeenCalledOnce();
+
+  // Wake and receive a live frame: controls and telemetry popover are marked data-toast-avoid.
+  rerender(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} onStartWorkspace={start} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  expect(screen.getByTestId("cloud-desktop-control-bar").hasAttribute("data-toast-avoid")).toBe(true);
+  fireEvent.click(screen.getByTestId("cloud-desktop-stats-toggle"));
+  expect(screen.getByTestId("cloud-desktop-stats-popover").hasAttribute("data-toast-avoid")).toBe(true);
+
+  act(() => {
+    fixture.onMetrics?.({
+      rttMs: 40,
+      frameRate: 30,
+      kbpsIn: 120,
+      kbpsOut: 5,
+      queuedBytes: 0,
+      inFlightBytes: 0,
+      totalBytesIn: 4096,
+      totalBytesOut: 128,
+      receivedFrame: true,
+      sinceLastFrameMs: 10,
+    });
+  });
+
+  // Brief disconnect after a frame keeps the translucent reconnecting scrim instead of blanking the screen.
+  fireEvent.click(screen.getByRole("button", { name: "Drop widget" }));
+  expect(screen.getByTestId("cloud-desktop-reconnecting-scrim")).toBeTruthy();
+
+  expect(formatGapMs(450)).toBe("450 ms");
+  expect(formatGapMs(2500)).toBe("2.5 s");
+  expect(formatGapMs(65_000)).toBe("1m 5s");
 });

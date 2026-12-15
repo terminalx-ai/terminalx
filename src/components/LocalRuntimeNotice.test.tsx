@@ -119,12 +119,18 @@ it("offers Try again once a failure has lasted minutes, and trying asks the desk
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-it("says at once when retrying cannot help, and clears when it later succeeds", async () => {
+it("says at once when retrying cannot help, allows dismissing until recovery, and clears when it later succeeds", async () => {
   await mounted();
   await changed({ state: "unavailable", message: "Another TerminalX window is connected to this background runtime. Close it, then try again." });
   expect(screen.getByRole("status").textContent).toContain("Another TerminalX window is connected");
   expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("status")).toBeNull();
+  // Recovery clears the dismissal so a later distinct unavailable notice is shown again.
   await changed({ ...connected, generation: 2 });
+  await changed({ state: "unavailable", message: "Another TerminalX window is connected to this background runtime. Close it, then try again." });
+  expect(screen.getByRole("status").textContent).toContain("Another TerminalX window is connected");
+  await changed({ ...connected, generation: 3 });
   expect(screen.queryByRole("status")).toBeNull();
 });
 

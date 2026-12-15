@@ -9,6 +9,30 @@ import type { AgentLoginProvider } from "@/lib/api";
 import { settingById, type SettingId } from "@/components/settings/settingsRegistry";
 
 const OPEN_ORGANIZATION_SETTINGS = "terminalx:open-organization-settings";
+const AGENT_LOGIN_CHANGED = "terminalx:agent-login-changed";
+
+export interface AgentLoginChangedDetail {
+  organizationId: string;
+  provider: AgentLoginProvider;
+  connected: boolean;
+}
+
+/** Notify open cloud views that an organization's agent login was connected or disconnected. */
+export function notifyAgentLoginChanged(organizationId: string, provider: AgentLoginProvider, connected: boolean): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<AgentLoginChangedDetail>(AGENT_LOGIN_CHANGED, {
+      detail: { organizationId, provider, connected },
+    }),
+  );
+}
+
+export function onAgentLoginChanged(listener: (detail: AgentLoginChangedDetail) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = (event: Event) => listener((event as CustomEvent<AgentLoginChangedDetail>).detail);
+  window.addEventListener(AGENT_LOGIN_CHANGED, handler);
+  return () => window.removeEventListener(AGENT_LOGIN_CHANGED, handler);
+}
 
 /** The page asked for: an organization's id, or null for the active one. Undefined: none asked for. */
 let wantedOrganization: string | null | undefined;

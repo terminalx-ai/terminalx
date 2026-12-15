@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -29,7 +29,8 @@ vi.mock("@/lib/models", async (original) => ({
   ],
   useModels: () => [],
 }));
-import { CloudAgentSessions, agentSessionRows, signInAgain, signInMessage } from "./CloudAgents";
+import { notifyAgentLoginChanged } from "@/lib/settingsLinks";
+import { CloudAgentSessions, SignInNotice, agentSessionRows, signInAgain, signInMessage } from "./CloudAgents";
 import { resetCloudAgents } from "@/lib/cloudAgents";
 import { resetCollab } from "@/lib/cloudCollab";
 import { resetPeople } from "@/lib/cloudPeople";
@@ -408,6 +409,46 @@ describe("a workspace's agent sessions (#1289)", () => {
     expect(signInMessage(info("route-runtime-unsupported"), false)).toContain("too old for its route");
     expect(signInMessage(info("route-template-unsupported"), false)).toContain("does not apply its route's endpoint type");
     expect(signInMessage(info("route-unavailable"), false)).toContain("could not be read");
+  });
+
+  it("clears a stale org sign-in banner immediately when that organization's login is connected in Settings", () => {
+    const { rerender } = render(
+      <SignInNotice
+        info={{ harness: "claude", signIn: { provider: "claude", state: "not-connected", reason: null } }}
+        organizationId="org-1"
+      />,
+    );
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+
+    // Unrelated org or provider does not dismiss it.
+    act(() => {
+      notifyAgentLoginChanged("org-other", "claude", true);
+      notifyAgentLoginChanged("org-1", "codex", true);
+    });
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+
+    // Connecting Claude for org-1 clears the stale banner right away.
+    act(() => {
+      notifyAgentLoginChanged("org-1", "claude", true);
+    });
+    expect(screen.queryByTestId("cloud-agent-sign-in")).toBeNull();
+
+    // Disconnecting restores it, while a personal route error is never hidden by an org login event.
+    act(() => {
+      notifyAgentLoginChanged("org-1", "claude", false);
+    });
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+
+    rerender(
+      <SignInNotice
+        info={{ harness: "claude", signIn: { provider: "claude", state: "unavailable", reason: "route-shared-workspace" } }}
+        organizationId="org-1"
+      />,
+    );
+    act(() => {
+      notifyAgentLoginChanged("org-1", "claude", true);
+    });
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
   });
 });
 
