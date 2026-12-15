@@ -95,6 +95,7 @@ export function useGithubConnectAttempt({
           // page" button after the first poll.
           const merged = {
             ...next,
+            resumeUrl: attempt.resumeUrl,
             installUrl: next.installUrl ?? attempt.installUrl,
             expiresAt: next.expiresAt ?? attempt.expiresAt,
             browserOpened: attempt.browserOpened,

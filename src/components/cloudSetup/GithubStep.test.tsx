@@ -37,7 +37,7 @@ const summary = (): GithubAppSummary => ({
   contextRevision: "rev-1",
 });
 
-const renderStep = async () => {
+const renderStep = async (onContinue = vi.fn()) => {
   render(
     <GithubStep
       organization={{ id: "org-1", name: "Team", role: "owner" }}
@@ -45,7 +45,7 @@ const renderStep = async () => {
       onRecord={() => {}}
       accountEmail="admin@example.com"
       contextRevision="account-1"
-      onContinue={() => {}}
+      onContinue={onContinue}
       pollIntervalMs={5}
     />,
   );
@@ -86,6 +86,27 @@ it("shows Connection canceled. after the desktop's own cancel", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   await screen.findByText("Connection canceled.");
   expect(api.cancelAttempt).toHaveBeenCalledWith("att_1", "rev-1");
+});
+
+it("can resume the same attempt when GitHub leaves an installed account on its settings page", async () => {
+  const resumeUrl = "https://github.com/login/oauth/authorize?client_id=Iv1&state=s";
+  const onContinue = vi.fn();
+  api.connect.mockResolvedValue({ attemptId: "att_1", state: "waiting", browserOpened: true, resumeUrl });
+  api.attempt.mockResolvedValue({ attemptId: "att_1", state: "waiting", browserOpened: false });
+  fireEvent.click(await renderStep(onContinue));
+  await screen.findByRole("button", { name: "Cancel" });
+  fireEvent.click(screen.getByRole("button", { name: "Connect existing installation" }));
+  expect(api.open).toHaveBeenCalledWith(resumeUrl);
+  expect(api.connect).toHaveBeenCalledTimes(1);
+  const installation = {
+    id: "ghinst_1", installationId: 42, accountLogin: "personal", accountType: "User", repositorySelection: "all", state: "connected", permissions: {},
+  };
+  api.summary.mockResolvedValue({ ...summary(), installations: [installation] });
+  api.repositories.mockResolvedValue({ installation, repositories: [], missing: [], truncated: false });
+  api.attempt.mockResolvedValue({ attemptId: "att_1", state: "connected", installation, browserOpened: false });
+  await screen.findByRole("radio", { name: /^personal/ });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(onContinue).toHaveBeenCalledOnce();
 });
 
 describe("connect attempt clocks", () => {

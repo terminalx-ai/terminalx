@@ -408,12 +408,13 @@ pub async fn organization_github_app(
 #[tauri::command]
 pub async fn organization_github_app_connect(
     context_revision: String,
+    existing: Option<bool>,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> GithubAppResult<crate::organization_github_app::ConnectAttempt> {
     use tauri_plugin_opener::OpenerExt;
     github_app_call(state, move |service| {
-        service.connect(&context_revision, |url| app.opener().open_url(url, None::<&str>).is_ok())
+        service.connect(&context_revision, existing.unwrap_or(false), |url| app.opener().open_url(url, None::<&str>).is_ok())
     })
     .await
 }

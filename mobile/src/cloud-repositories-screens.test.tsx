@@ -191,6 +191,18 @@ describe("connecting", () => {
     expect(text("github-outcome")).toContain("Connected northwind-labs.");
   });
 
+  it("switches from GitHub settings to authorization without starting over", async () => {
+    const service = await repositories("admin");
+    await press("connect-github");
+    await endSheet({ type: "dismiss" });
+    await press("connect-installed");
+    expect(sheet().url).toBe("https://github.com/login/oauth/authorize?client_id=Iv1&state=secret-1");
+    expect(service.sent("POST", "/github-app/connect-attempts")).toHaveLength(1);
+    service.github.finish("ghattempt_1", { connected: northwind });
+    await endSheet(cameBack());
+    expect(text("github-outcome")).toContain("Connected northwind-labs.");
+  });
+
   it("offers the already-installed way again after an attempt that ended without connecting", async () => {
     const service = await repositories("admin");
     await press("connect-github");

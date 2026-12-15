@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ArrowUpRight, Check, Github, Lock, RefreshCw, Search } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { GithubConnectWaiting } from "@/components/GithubConnectWaiting";
 import { organizationMembers } from "@/lib/organizationMembers";
 import {
   INSTALLATION_STATE_LABEL,
@@ -261,8 +262,8 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
     }
   };
 
-  const connect = async () => {
-    const started = await act("connect", (revision) => organizationGithubApp.connect(revision));
+  const connect = async (existing = false) => {
+    const started = await act("connect", (revision) => organizationGithubApp.connect(revision, existing));
     if (started) connectAttempt.start(started.value);
   };
 
@@ -340,26 +341,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
   const manageUrl = (active && (lists[active]?.live?.manageUrl ?? connected.find((installation) => installation.id === active)?.manageUrl)) || connected.find((installation) => installation.manageUrl)?.manageUrl;
 
   const waitingPanel = waiting && attempt && (
-    <div className="rounded-lg bg-well p-3 text-xs" role="status">
-      <div className="flex items-start gap-2 text-muted-foreground">
-        <ProcessingMark tone="current" decorative className="mt-0.5 size-3.5 shrink-0" />
-        <span>
-          {attempt.browserOpened
-            ? "Finish in your browser: install the app on GitHub, then confirm the organization on the TerminalX page. This updates once you confirm."
-            : "Your browser did not open. Open the install page to continue."}
-        </span>
-      </div>
-      <div className="mt-2 flex gap-2 pl-5.5">
-        {attempt.installUrl && (
-          <Button variant="outline" size="sm" onClick={() => openOnGithub(attempt.installUrl!)}>
-            Open install page <ArrowUpRight />
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void cancelAttempt()}>
-          {busy === "cancel" ? <ProcessingMark size="icon" tone="current" decorative /> : "Cancel"}
-        </Button>
-      </div>
-    </div>
+    <GithubConnectWaiting attempt={attempt} busy={Boolean(busy)} open={openOnGithub} cancel={() => void cancelAttempt()} />
   );
 
   let body: ReactNode;
@@ -405,10 +387,16 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                 {waiting ? (
                   waitingPanel
                 ) : (
-                  <Button size="sm" className="h-8" disabled={Boolean(busy)} onClick={() => void connect()}>
-                    {busy === "connect" ? <ProcessingMark size="icon" tone="current" decorative /> : <Github />}
-                    Install the GitHub App
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" className="h-8" disabled={Boolean(busy)} onClick={() => void connect()}>
+                      {busy === "connect" ? <ProcessingMark size="icon" tone="current" decorative /> : <Github />}
+                      Install the GitHub App
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void connect(true)}>
+                      Connect existing installation
+                    </Button>
+                    <p className="w-full text-xs text-muted-foreground">For an existing installation, use the GitHub account linked to your TerminalX sign-in.</p>
+                  </div>
                 )}
               </div>
             ) : (
@@ -553,6 +541,9 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                     {busy === "connect" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Github className="size-3.5" />}
                     Connect organization
                   </button>
+                  <Button variant="ghost" size="xs" disabled={Boolean(busy) || waiting} onClick={() => void connect(true)}>
+                    Connect existing installation
+                  </Button>
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col">
                   {activeInstallation ? (

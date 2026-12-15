@@ -7,6 +7,12 @@ import { GITHUB_RETURN_URL, browserFailedOutcome, connectOutcome, expiredOutcome
 /** How often a waiting attempt is asked about (the contract's figure). */
 export const ATTEMPT_POLL_MS = 2_000;
 
+type PendingConnect = GithubConnectStart & { existing: boolean };
+
+function waitingForGithub(mine: PendingConnect, browser: boolean) {
+  return { phase: "waiting" as const, expiresAt: mine.expiresAt, browser, existing: mine.existing, canResume: !!mine.resumeUrl };
+}
+
 type GithubApi = Pick<CloudApi, "githubApp" | "startGithubConnect" | "githubConnectAttempt" | "cancelGithubConnect" | "serverNow">;
 
 // ── The organization's GitHub App, as read ──
@@ -52,7 +58,7 @@ export type GithubConnect =
   /** The attempt is being asked for. */
   | { phase: "starting" }
   /** The attempt waits on the browser. `browser`: the sign-in sheet is open over the page. `canceling`: Cancel was pressed and is being asked for. `problem`: why the last Cancel did not go through. */
-  | { phase: "waiting"; expiresAt: number; browser: boolean; existing: boolean; canceling?: boolean; problem?: string }
+  | { phase: "waiting"; expiresAt: number; browser: boolean; existing: boolean; canResume: boolean; canceling?: boolean; problem?: string }
   /** Back from the browser: the server is asked how the attempt ended. */
   | { phase: "checking" }
   /** Over: connected, or why not. `installationId` is the one just connected. */
@@ -72,7 +78,7 @@ export type GithubConnect =
 export function useGithubConnect(api: GithubApi, orgId: string, onSettled: () => void): { state: GithubConnect; now(): number; connect(): void; connectExisting(): void; reopen(): void; cancel(): void; dismiss(): void } {
   const [state, setState] = useState<GithubConnect>({ phase: "idle" });
   // `existing`: this attempt opens the address that connects an App already installed, with nothing to change on GitHub.
-  const attempt = useRef<(GithubConnectStart & { existing: boolean }) | null>(null);
+  const attempt = useRef<PendingConnect | null>(null);
   const browsing = useRef(false);
   const asking = useRef(false);
   const alive = useRef(true);
@@ -124,15 +130,15 @@ export function useGithubConnect(api: GithubApi, orgId: string, onSettled: () =>
       const answer = await api.cancelGithubConnect(orgId, mine.attemptId);
       if (attempt.current !== mine) return;
       // Canceling an attempt that already ended returns how it ended: connected, when the browser won the race.
-      if (!settle(answer, ended) && alive.current) setState({ phase: "waiting", expiresAt: mine.expiresAt, browser: browsing.current, existing: mine.existing });
+      if (!settle(answer, ended) && alive.current) setState(waitingForGithub(mine, browsing.current));
     } catch (error) {
       // Not canceled as far as is known: the attempt keeps waiting, and the page keeps asking.
-      if (attempt.current === mine && alive.current) setState({ phase: "waiting", expiresAt: mine.expiresAt, browser: browsing.current, existing: mine.existing, problem: githubRefusal(error) });
+      if (attempt.current === mine && alive.current) setState({ ...waitingForGithub(mine, browsing.current), problem: githubRefusal(error) });
     }
   }, [api, orgId, settle]);
 
   /** Open GitHub in the system's sign-in browser, and act on how that session ends. */
-  const browse = useCallback(async (mine: GithubConnectStart & { existing: boolean }) => {
+  const browse = useCallback(async (mine: PendingConnect) => {
     browsing.current = true;
     let result: { type: string; url?: string };
     try {
@@ -159,7 +165,7 @@ export function useGithubConnect(api: GithubApi, orgId: string, onSettled: () =>
     // The person closed the sheet (iOS's Cancel) with the attempt still waiting: it is ended, so the browser cannot finish it later.
     if (result.type === "cancel" && !returned) return end("closed");
     // Otherwise the app is back with the attempt still open (Android's tab may live on): the page waits, and can open GitHub again.
-    setState({ phase: "waiting", expiresAt: mine.expiresAt, browser: false, existing: mine.existing });
+    setState(waitingForGithub(mine, false));
   }, [api, orgId, ask, end]);
 
   const start = useCallback((existing: boolean) => {
@@ -170,7 +176,7 @@ export function useGithubConnect(api: GithubApi, orgId: string, onSettled: () =>
       // A server that gives no resume address has only the install page to open.
       const mine = { ...started, existing: existing && !!started.resumeUrl };
       attempt.current = mine;
-      setState({ phase: "waiting", expiresAt: mine.expiresAt, browser: true, existing: mine.existing });
+      setState(waitingForGithub(mine, true));
       void browse(mine);
     }, (error: unknown) => {
       if (!alive.current) return;
@@ -181,19 +187,27 @@ export function useGithubConnect(api: GithubApi, orgId: string, onSettled: () =>
   /** Install the App on a GitHub account, or change what it grants. */
   const connect = useCallback(() => start(false), [start]);
   /** Connect an App that is already installed on the account, with nothing to change on GitHub. */
-  const connectExisting = useCallback(() => start(true), [start]);
+  const connectExisting = useCallback(() => {
+    const mine = attempt.current;
+    if (!mine) return start(true);
+    // Returning from GitHub settings leaves the original attempt open on Android.
+    if (state.phase !== "waiting" || state.canceling || browsing.current || !mine.resumeUrl) return;
+    mine.existing = true;
+    setState({ ...state, existing: true, browser: true });
+    void browse(mine);
+  }, [start, state, browse]);
 
   const reopen = useCallback(() => {
     const mine = attempt.current;
     if (!mine || browsing.current) return;
-    setState({ phase: "waiting", expiresAt: mine.expiresAt, browser: true, existing: mine.existing });
+    setState(waitingForGithub(mine, true));
     void browse(mine);
   }, [browse]);
 
   const cancel = useCallback(() => {
     const mine = attempt.current;
     if (!mine) return;
-    setState({ phase: "waiting", expiresAt: mine.expiresAt, browser: browsing.current, existing: mine.existing, canceling: true });
+    setState({ ...waitingForGithub(mine, browsing.current), canceling: true });
     void end("cancel");
   }, [end]);
 
