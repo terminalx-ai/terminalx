@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildConsoleJsonExport,
+  buildNetworkHarExport,
   colorSchemeEvent,
   editingCommand,
   focusEmulationEvent,
   formatConsoleEntriesForChat,
+  formatConsoleEntryForCopy,
   isFocusEscapeKey,
   keyEvents,
   keyForPage,
@@ -12,7 +15,9 @@ import {
   networkThrottleEvent,
   nextClickCount,
   normalizeBrowserUrl,
+  normalizeClipboardTextForPaste,
   pageRectToViewportRect,
+  stepBrowserZoom,
   toPagePoint,
   touchEmulationEvent,
   viewportEvent,
@@ -188,5 +193,60 @@ describe("emulation helpers & console formatting", () => {
     expect(md).toContain("- [ERROR] Failed to render chart (http://localhost:5173/App.tsx:42)");
     expect(md).toContain("- [EXCEPTION] TypeError: Cannot read properties of undefined (http://localhost:5173/main.js:10)");
     expect(md).toContain("- [NETWORK ERROR] POST http://localhost:5173/api/save (500) — Internal Server Error");
+  });
+
+  it("normalizes CRLF/CR clipboard text to LF while preserving non-ASCII characters", () => {
+    expect(normalizeClipboardTextForPaste("line1\r\nline2\rline3\n🚀 日本語")).toBe("line1\nline2\nline3\n🚀 日本語");
+  });
+
+  it("formats single console/network entries and builds valid JSON and HAR 1.2 exports", () => {
+    const entries = [
+      {
+        kind: "console" as const,
+        level: "error" as const,
+        text: "Boom",
+        url: "https://app.test/a.js",
+        line: 7,
+        timestamp: 1700000000000,
+      },
+      {
+        kind: "network" as const,
+        level: "error" as const,
+        text: "Bad Gateway",
+        method: "POST",
+        status: 502,
+        durationMs: 124.6,
+        resourceType: "fetch",
+        errorText: "Bad Gateway",
+        url: "https://app.test/api/run",
+        timestamp: 1700000001000,
+      },
+    ];
+
+    expect(formatConsoleEntryForCopy(entries[1])).toBe(
+      "[NETWORK ERROR] POST https://app.test/api/run (502) [125ms] — Bad Gateway",
+    );
+
+    const json = JSON.parse(buildConsoleJsonExport(entries, "https://app.test"));
+    expect(json.pageUrl).toBe("https://app.test");
+    expect(json.count).toBe(2);
+    expect(json.entries[1]).toMatchObject({ method: "POST", status: 502, durationMs: 124.6, resourceType: "fetch" });
+
+    const har = JSON.parse(buildNetworkHarExport(entries, "https://app.test"));
+    expect(har.log.version).toBe("1.2");
+    expect(har.log.entries).toHaveLength(1);
+    expect(har.log.entries[0].request).toMatchObject({ method: "POST", url: "https://app.test/api/run" });
+    expect(har.log.entries[0].response.status).toBe(502);
+    expect(har.log.entries[0].time).toBe(124.6);
+  });
+
+  it("steps zoom cleanly through ZOOM_LEVELS on wheel/pinch deltas", () => {
+    expect(stepBrowserZoom("fit", 0)).toBe("fit");
+    expect(stepBrowserZoom("fit", -100)).toBe(1.25);
+    expect(stepBrowserZoom("fit", 100)).toBe(0.75);
+    expect(stepBrowserZoom(1.25, -50)).toBe(1.5);
+    expect(stepBrowserZoom(1.5, -50)).toBe(1.5);
+    expect(stepBrowserZoom(0.75, 50)).toBe(0.5);
+    expect(stepBrowserZoom(0.5, 50)).toBe(0.5);
   });
 });

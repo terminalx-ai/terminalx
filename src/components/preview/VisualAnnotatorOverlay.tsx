@@ -138,8 +138,12 @@ export function VisualAnnotatorOverlay({
   const stageRef = useRef<HTMLDivElement>(null);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hoverReqIdRef = useRef(0);
+  const clickReqIdRef = useRef(0);
   const hoverTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   const updateAnnotations = useCallback(
     (next: VisualElementAnnotation[]) => {
@@ -153,6 +157,12 @@ export function VisualAnnotatorOverlay({
 
   useEffect(() => {
     if (!active) {
+      hoverReqIdRef.current += 1;
+      clickReqIdRef.current += 1;
+      if (hoverTimerRef.current != null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
       setHoveredTarget(null);
       setFocusedAnnotationId(null);
       setDraft(null);
@@ -160,7 +170,11 @@ export function VisualAnnotatorOverlay({
   }, [active]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      hoverReqIdRef.current += 1;
+      clickReqIdRef.current += 1;
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
     };
@@ -190,6 +204,7 @@ export function VisualAnnotatorOverlay({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        clickReqIdRef.current += 1;
         if (draft) {
           setDraft(null);
         } else {
@@ -241,7 +256,7 @@ export function VisualAnnotatorOverlay({
     const run = () => {
       const reqId = ++hoverReqIdRef.current;
       void inspectAt(clientX, clientY).then((target) => {
-        if (hoverReqIdRef.current === reqId) {
+        if (mountedRef.current && activeRef.current && hoverReqIdRef.current === reqId) {
           setHoveredTarget(target);
         }
       });
@@ -273,7 +288,9 @@ export function VisualAnnotatorOverlay({
     e.preventDefault();
     e.stopPropagation();
     const { clientX, clientY } = e;
+    const reqId = ++clickReqIdRef.current;
     void inspectAt(clientX, clientY).then((target) => {
+      if (!mountedRef.current || !activeRef.current || clickReqIdRef.current !== reqId) return;
       if (!target) return;
       setHoveredTarget(target);
       setFocusedAnnotationId(null);

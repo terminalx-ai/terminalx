@@ -46,6 +46,7 @@ export function BrowserImportDialog({
   const [domains, setDomains] = useState<BrowserImportDomain[]>([]);
   const [loadingDomains, setLoadingDomains] = useState(false);
   const [domainQuery, setDomainQuery] = useState("");
+  const [showAllDomains, setShowAllDomains] = useState(false);
   const [selectedDomains, setSelectedDomains] = useState<Set<string>>(new Set());
 
   const [creatingProfile, setCreatingProfile] = useState(false);
@@ -86,6 +87,7 @@ export function BrowserImportDialog({
     setResult(null);
     setError(null);
     setDomainQuery("");
+    setShowAllDomains(false);
     setSelectedDomains(new Set());
     setCreatingProfile(false);
     setNewProfileLabel("");
@@ -99,7 +101,9 @@ export function BrowserImportDialog({
     }
     let active = true;
     setLoadingDomains(true);
+    setError(null);
     setResult(null);
+    setShowAllDomains(false);
     setSelectedDomains(new Set());
     browserApi
       .listImportDomains(selectedSourceId)
@@ -128,10 +132,13 @@ export function BrowserImportDialog({
   const matchingDomains = useMemo(() => {
     const q = domainQuery.trim().toLowerCase();
     if (!q) return domains;
-    return domains.filter((d) => d.domain.includes(q));
+    return domains.filter((d) => d.domain.toLowerCase().includes(q));
   }, [domains, domainQuery]);
 
-  const filteredDomains = useMemo(() => matchingDomains.slice(0, 80), [matchingDomains]);
+  const filteredDomains = useMemo(
+    () => (showAllDomains ? matchingDomains : matchingDomains.slice(0, 80)),
+    [matchingDomains, showAllDomains],
+  );
 
   const onRadioGroupKeyDown = <T extends string>(
     event: ReactKeyboardEvent<HTMLDivElement>,
@@ -340,9 +347,10 @@ export function BrowserImportDialog({
                     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
                     <input
                       aria-label="Filter sites"
+                      data-testid="import-domain-search"
                       value={domainQuery}
                       onChange={(e) => setDomainQuery(e.target.value)}
-                      placeholder="Filter domains (e.g. github.com, linear.app)…"
+                      placeholder="Search sites…"
                       className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
                     />
                     {domainQuery && (
@@ -404,10 +412,22 @@ export function BrowserImportDialog({
                         );
                       })}
                     </div>
-                    {matchingDomains.length > filteredDomains.length && (
-                      <p className="text-2xs text-faint" data-testid="import-domain-truncated">
-                        Showing {filteredDomains.length} of {matchingDomains.length} sites — filter to find more.
-                      </p>
+                    {matchingDomains.length > 80 && (
+                      <div className="flex items-center justify-between gap-2 text-2xs text-faint" data-testid="import-domain-truncated">
+                        <span>
+                          Showing {filteredDomains.length} of {matchingDomains.length} sites
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid="import-domain-show-all"
+                          onClick={() => setShowAllDomains((prev) => !prev)}
+                          className="h-6 rounded-full px-2 text-2xs text-muted-foreground hover:text-foreground"
+                        >
+                          {showAllDomains ? "Show top 80" : `Show all (${matchingDomains.length})`}
+                        </Button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -508,7 +528,7 @@ export function BrowserImportDialog({
         <p className="text-2xs leading-relaxed text-muted-foreground">
           Reads a temporary snapshot copy so your browser can stay open.
           {selectedSource?.requiresKeychain
-            ? " On macOS, Keychain may prompt once to decrypt Chromium cookies."
+            ? " Encrypted Chromium cookies are decrypted locally using your OS credential store (macOS Keychain, Windows DPAPI, or Linux keyring)."
             : ""}
         </p>
 

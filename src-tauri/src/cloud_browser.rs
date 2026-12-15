@@ -321,7 +321,7 @@ const TOOLS: [Tool; 8] = [
         "type": "object", "required": ["text"], "additionalProperties": false,
         "properties": { "text": { "type": "string" }, "selector": { "type": "string" } }
     })),
-    ("press", "Press one key: Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft or ArrowRight.", || json!({
+    ("press", "Press one key or chord: Enter, Tab, Escape, Backspace, Space, Delete, Home, End, PageUp, PageDown, Insert, ArrowUp/Down/Left/Right, F1–F12, or modifier chords like Control+a, Shift+Tab, Alt+ArrowLeft.", || json!({
         "type": "object", "required": ["key"], "additionalProperties": false,
         "properties": { "key": { "type": "string" } }
     })),

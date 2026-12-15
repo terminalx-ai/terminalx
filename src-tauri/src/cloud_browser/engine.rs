@@ -444,7 +444,13 @@ async fn settle() {
 const FIND: &str = r#"(function(text, selector) {
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   let el = null;
-  if (selector) el = document.querySelector(selector);
+  if (selector) {
+    try {
+      el = document.querySelector(selector);
+    } catch (e) {
+      return JSON.stringify({ error: 'Invalid CSS selector: ' + selector });
+    }
+  }
   if (!el && text) {
     const want = text.trim().toLowerCase();
     const candidates = [...document.querySelectorAll('button, a, [role=button], input[type=submit], input[type=button], label, summary, [onclick]')].filter(visible);
@@ -468,22 +474,98 @@ async fn click_at(browser: &Browser, x: f64, y: f64) -> Result<(), String> {
 async fn locate(browser: &Browser, text: Option<&str>, selector: Option<&str>) -> Result<(f64, f64), String> {
     let expression = format!("{FIND}({}, {})", json!(text), json!(selector));
     let found = browser.cdp.call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }), Some(&browser.page)).await?;
-    let point: Option<(f64, f64)> = found["result"]["value"].as_str().and_then(|text| serde_json::from_str(text).ok());
+    let raw = found["result"]["value"].as_str();
+    if let Some(err) = raw.and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v.get("error").and_then(Value::as_str).map(String::from)) {
+        return Err(err);
+    }
+    let point: Option<(f64, f64)> = raw.and_then(|text| serde_json::from_str(text).ok());
     point.ok_or_else(|| format!("Found nothing to click for {}.", text.or(selector).unwrap_or("that")))
 }
 
-fn key_code(key: &str) -> Option<(&'static str, &'static str, u32)> {
+struct KeySpec {
+    key: String,
+    code: String,
+    vk: u32,
+    modifiers: u8,
+    text: Option<&'static str>,
+}
+
+fn named_key_code(key: &str) -> Option<(&'static str, &'static str, u32, Option<&'static str>)> {
     Some(match key {
-        "Enter" => ("Enter", "Enter", 13),
-        "Tab" => ("Tab", "Tab", 9),
-        "Escape" => ("Escape", "Escape", 27),
-        "Backspace" => ("Backspace", "Backspace", 8),
-        "ArrowUp" => ("ArrowUp", "ArrowUp", 38),
-        "ArrowDown" => ("ArrowDown", "ArrowDown", 40),
-        "ArrowLeft" => ("ArrowLeft", "ArrowLeft", 37),
-        "ArrowRight" => ("ArrowRight", "ArrowRight", 39),
+        "Enter" => ("Enter", "Enter", 13, Some("\r")),
+        "Tab" => ("Tab", "Tab", 9, None),
+        "Escape" | "Esc" => ("Escape", "Escape", 27, None),
+        "Backspace" => ("Backspace", "Backspace", 8, None),
+        "Space" | " " => (" ", "Space", 32, Some(" ")),
+        "Delete" => ("Delete", "Delete", 46, None),
+        "Home" => ("Home", "Home", 36, None),
+        "End" => ("End", "End", 35, None),
+        "PageUp" => ("PageUp", "PageUp", 33, None),
+        "PageDown" => ("PageDown", "PageDown", 34, None),
+        "Insert" => ("Insert", "Insert", 45, None),
+        "ArrowUp" => ("ArrowUp", "ArrowUp", 38, None),
+        "ArrowDown" => ("ArrowDown", "ArrowDown", 40, None),
+        "ArrowLeft" => ("ArrowLeft", "ArrowLeft", 37, None),
+        "ArrowRight" => ("ArrowRight", "ArrowRight", 39, None),
+        "F1" => ("F1", "F1", 112, None),
+        "F2" => ("F2", "F2", 113, None),
+        "F3" => ("F3", "F3", 114, None),
+        "F4" => ("F4", "F4", 115, None),
+        "F5" => ("F5", "F5", 116, None),
+        "F6" => ("F6", "F6", 117, None),
+        "F7" => ("F7", "F7", 118, None),
+        "F8" => ("F8", "F8", 119, None),
+        "F9" => ("F9", "F9", 120, None),
+        "F10" => ("F10", "F10", 121, None),
+        "F11" => ("F11", "F11", 122, None),
+        "F12" => ("F12", "F12", 123, None),
         _ => return None,
     })
+}
+
+/// Parse a key name or modifier chord (`Control+a`, `Shift+Tab`, `Alt+ArrowLeft`, `F5`, etc.)
+/// into CDP `Input.dispatchKeyEvent` parameters.
+fn parse_key_chord(raw: &str) -> Option<KeySpec> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == " " {
+        return Some(KeySpec { key: " ".into(), code: "Space".into(), vk: 32, modifiers: 0, text: Some(" ") });
+    }
+    let parts: Vec<&str> = trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut modifiers: u8 = 0;
+    for modifier in &parts[..parts.len() - 1] {
+        match modifier.to_ascii_lowercase().as_str() {
+            "alt" | "option" => modifiers |= 1,
+            "control" | "ctrl" => modifiers |= 2,
+            "meta" | "command" | "cmd" | "super" => modifiers |= 4,
+            "shift" => modifiers |= 8,
+            _ => return None,
+        }
+    }
+    let main = parts[parts.len() - 1];
+    if let Some((key, code, vk, text)) = named_key_code(main) {
+        // Suppress printable text when Ctrl/Alt/Meta is held (e.g. Ctrl+Space).
+        let text = if (modifiers & 0b0111) != 0 && key == " " { None } else { text };
+        return Some(KeySpec { key: key.into(), code: code.into(), vk, modifiers, text });
+    }
+    // Single ASCII alphanumeric key (only valid with a modifier chord, e.g. Control+a).
+    if modifiers != 0 && main.len() == 1 {
+        let ch = main.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            let upper = ch.to_ascii_uppercase();
+            let key = if (modifiers & 8) != 0 { upper.to_string() } else { ch.to_ascii_lowercase().to_string() };
+            return Some(KeySpec { key, code: format!("Key{upper}"), vk: upper as u32, modifiers, text: None });
+        }
+        if ch.is_ascii_digit() {
+            return Some(KeySpec { key: ch.to_string(), code: format!("Digit{ch}"), vk: ch as u32, modifiers, text: None });
+        }
+    }
+    None
 }
 
 async fn act(browser: &Browser, tool: &str, arguments: &Value) -> Result<Value, String> {
@@ -500,7 +582,8 @@ async fn act(browser: &Browser, tool: &str, arguments: &Value) -> Result<Value, 
         }
         "click" => {
             let (x, y) = match (arguments["x"].as_f64(), arguments["y"].as_f64()) {
-                (Some(x), Some(y)) => (x, y),
+                (Some(x), Some(y)) if x.is_finite() && y.is_finite() => (x, y),
+                (Some(_), Some(_)) => return Err("Click coordinates must be finite numbers.".into()),
                 _ => locate(browser, arguments["text"].as_str(), arguments["selector"].as_str()).await?,
             };
             click_at(browser, x, y).await?;
@@ -515,11 +598,23 @@ async fn act(browser: &Browser, tool: &str, arguments: &Value) -> Result<Value, 
             browser.cdp.call("Input.insertText", json!({ "text": text }), page).await?;
         }
         "press" => {
-            let (key, code, number) = key_code(arguments["key"].as_str().unwrap_or_default()).ok_or("That key is not supported. Use Enter, Tab, Escape, Backspace or an arrow key.")?;
+            let spec = parse_key_chord(arguments["key"].as_str().unwrap_or_default()).ok_or(
+                "That key is not supported. Use Enter, Tab, Escape, Backspace, Space, Delete, Home, End, PageUp, PageDown, Insert, arrows, F1–F12, or modifier chords like Control+a, Shift+Tab, Alt+ArrowLeft.",
+            )?;
             for kind in ["keyDown", "keyUp"] {
-                let mut event = json!({ "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": number });
-                if key == "Enter" && kind == "keyDown" {
-                    event["text"] = json!("\r");
+                let mut event = json!({
+                    "type": kind,
+                    "key": spec.key,
+                    "code": spec.code,
+                    "windowsVirtualKeyCode": spec.vk,
+                });
+                if spec.modifiers != 0 {
+                    event["modifiers"] = json!(spec.modifiers);
+                }
+                if kind == "keyDown" {
+                    if let Some(text) = spec.text {
+                        event["text"] = json!(text);
+                    }
                 }
                 browser.cdp.call("Input.dispatchKeyEvent", event, page).await?;
             }
@@ -531,9 +626,12 @@ async fn act(browser: &Browser, tool: &str, arguments: &Value) -> Result<Value, 
             return Ok(text_result(untrusted(&title, &url, &text), false));
         }
         "screenshot" => {
-            // JPEG, smaller again if it is still too big for an agent's context.
-            for quality in [70, 40] {
-                let shot = browser.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": quality }), page).await?;
+            // JPEG, stepping down quality if needed so dense pages still fit context.
+            for quality in [80, 55, 30] {
+                let shot = browser
+                    .cdp
+                    .call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": quality, "fromSurface": true }), page)
+                    .await?;
                 let data = shot["data"].as_str().ok_or("Chrome took no screenshot.")?;
                 if data.len() <= SHOT_LIMIT {
                     return Ok(json!({ "content": [{ "type": "image", "data": data, "mimeType": "image/jpeg" }], "isError": false }));
@@ -567,9 +665,22 @@ mod tests {
     }
 
     #[test]
-    fn presses_only_the_named_keys() {
-        assert_eq!(key_code("Enter"), Some(("Enter", "Enter", 13)));
-        assert_eq!(key_code("F12"), None);
+    fn presses_supported_keys_and_modifier_chords() {
+        let enter = parse_key_chord("Enter").unwrap();
+        assert_eq!((enter.key.as_str(), enter.code.as_str(), enter.vk, enter.modifiers, enter.text), ("Enter", "Enter", 13, 0, Some("\r")));
+        let space = parse_key_chord("Space").unwrap();
+        assert_eq!((space.key.as_str(), space.code.as_str(), space.vk, space.modifiers, space.text), (" ", "Space", 32, 0, Some(" ")));
+        let f12 = parse_key_chord("F12").unwrap();
+        assert_eq!((f12.key.as_str(), f12.vk, f12.modifiers), ("F12", 123, 0));
+        let ctrl_a = parse_key_chord("Control+a").unwrap();
+        assert_eq!((ctrl_a.key.as_str(), ctrl_a.code.as_str(), ctrl_a.vk, ctrl_a.modifiers), ("a", "KeyA", 65, 2));
+        let shift_tab = parse_key_chord("Shift+Tab").unwrap();
+        assert_eq!((shift_tab.key.as_str(), shift_tab.vk, shift_tab.modifiers), ("Tab", 9, 8));
+        let alt_back = parse_key_chord("Alt+ArrowLeft").unwrap();
+        assert_eq!((alt_back.key.as_str(), alt_back.vk, alt_back.modifiers), ("ArrowLeft", 37, 1));
+        assert!(parse_key_chord("a").is_none(), "bare letters use `type`, not `press`");
+        assert!(parse_key_chord("Bogus+a").is_none());
+        assert!(parse_key_chord("").is_none());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { Popover as RadixPopover } from "radix-ui";
 import { copyText } from "@/lib/clipboard";
 import {
   useCallback,
@@ -16,16 +17,20 @@ import {
   ArrowRight,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crosshair,
   Ellipsis,
   ExternalLink,
   Globe,
+  KeyRound,
   MessageSquarePlus,
   Monitor,
   Moon,
   Pause,
   Play,
+  Plus,
   RotateCw,
   Smartphone,
   Sparkles,
@@ -47,12 +52,20 @@ import {
   ackBrowserFrame,
   captureFullPageScreenshot,
   clearBrowserConsole,
+  clearBrowserFind,
   clearBrowserSiteData,
+  copyBrowserSelection,
   elementAtPagePoint,
   elementInfoAtPagePoint,
+  findInBrowserPage,
   getBrowserDevtoolsUrl,
+  isPanelBrowserPage,
   lastFrame,
+  listBrowserProfiles,
   navigateBrowserPage,
+  openBrowserPage,
+  openBrowserTab,
+  pasteBrowserText,
   sendPageInput,
   setPreviewSettings,
   setScreencast,
@@ -73,6 +86,7 @@ import {
   ZOOM_LEVELS,
   colorSchemeEvent,
   computeViewportMetrics,
+  editingCommand,
   focusEmulationEvent,
   formatConsoleEntriesForChat,
   insertText,
@@ -84,7 +98,9 @@ import {
   networkThrottleEvent,
   nextClickCount,
   normalizeBrowserUrl,
+  normalizeClipboardTextForPaste,
   pageRectToViewportRect,
+  stepBrowserZoom,
   toPagePoint,
   touchEmulationEvent,
   viewportEvent,
@@ -118,8 +134,10 @@ function useDevicePixelRatio(): number {
   const [dpr, setDpr] = useState(() => (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1));
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    let disposed = false;
     let mql: MediaQueryList | null = null;
     const listen = () => {
+      if (disposed) return;
       const current = window.devicePixelRatio || 1;
       setDpr(current);
       mql = window.matchMedia(`(resolution: ${current}dppx)`);
@@ -127,11 +145,13 @@ function useDevicePixelRatio(): number {
     };
     const onChange = () => {
       mql?.removeEventListener?.("change", onChange);
-      listen();
+      if (!disposed) listen();
     };
     listen();
     return () => {
+      disposed = true;
       mql?.removeEventListener?.("change", onChange);
+      mql = null;
     };
   }, []);
   return dpr;
@@ -157,6 +177,7 @@ export function BrowserView({
   active,
   compact,
   inspectPoint,
+  onOpenImport,
 }: {
   session: Pick<SessionEntry, "id">;
   page: BrowserPage;
@@ -164,11 +185,14 @@ export function BrowserView({
   compact?: boolean;
   /** Optional custom React-Fiber point inspector passed to `VisualAnnotatorOverlay`. */
   inspectPoint?: VisualAnnotatorOverlayProps["inspectPoint"];
+  /** Optional callback to open the Import Browser Logins dialog. */
+  onOpenImport?: () => void;
 }) {
   const cast = useBrowserSelector((s) => s.screencast[page.id]);
   const pageState = useBrowserSelector((s) => s.pageState?.[page.id]);
   const consoleEntries = useBrowserSelector((s) => s.consoleEntries?.[page.id] ?? EMPTY_CONSOLE);
   const settings = useBrowserSelector((s) => s.previewSettings?.[page.id]);
+  const storePages = useBrowserSelector((s) => s.pages);
   const dpr = useDevicePixelRatio();
   const [paused, setPaused] = useState(false);
   const [annotating, setAnnotating] = useState(false);
@@ -204,14 +228,38 @@ export function BrowserView({
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const streamFormat = settings?.format ?? "png";
   const [viewportOpen, setViewportOpen] = useState(false);
+  const [anchorViewportToOverflow, setAnchorViewportToOverflow] = useState(false);
+
+  // In-page Find bar state
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchCase, setFindMatchCase] = useState(false);
+  const [findResult, setFindResult] = useState<{ total: number; current: number }>({ total: 0, current: 0 });
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const findSeqRef = useRef(0);
+  const findOpenRef = useRef(false);
+  findOpenRef.current = findOpen;
+  const findActiveRef = useRef(false);
+
+  // Inline Profile Switcher state
+  const [profilePopoverOpen, setProfilePopoverOpen] = useState(false);
+  const [availableProfiles, setAvailableProfiles] = useState<string[]>([]);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [switchingProfile, setSwitchingProfile] = useState(false);
 
   const frameBoxRef = useRef<HTMLDivElement>(null);
   const imgARef = useRef<HTMLImageElement>(null);
   const imgBRef = useRef<HTMLImageElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const viewportTriggerRef = useRef<HTMLButtonElement>(null);
+  const pendingViewportOpenRef = useRef(false);
   const justFocusedAddressRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const lastKeyPasteAtRef = useRef(0);
+  const mountedRef = useRef(true);
+  const pageIdRef = useRef(page.id);
+  pageIdRef.current = page.id;
   const hasFrameRef = useRef(hasFrame);
   const mediaRectRef = useRef<RectBox | null>(null);
   const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -252,8 +300,26 @@ export function BrowserView({
     };
   }, [dpr, fixedViewport, streamFormat]);
 
+  // Track mount lifetime so in-flight async operations never update state after unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Reset transient view state if this view switches to a different page id in place.
   useEffect(() => {
+    if (frame.current) {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    }
+    pendingMove.current = null;
+    pendingWheel.current = null;
+    held.current = null;
+    lastPress.current = null;
+    restarts.current = 0;
+
     const cached = lastFrame(page.id);
     const nextHasFrame = Boolean(cached);
     hasFrameRef.current = nextHasFrame;
@@ -261,6 +327,12 @@ export function BrowserView({
     const dims = cached && cached.width && cached.height ? { width: cached.width, height: cached.height } : { width: 0, height: 0 };
     pageSize.current = dims;
     setFrameDims(dims);
+    setAnnotating(false);
+    setInspecting(false);
+    setNotes([]);
+    setFrozenSrc("");
+    setPaused(false);
+    setBusy(null);
     setError(null);
     mediaRectRef.current = null;
   }, [page.id]);
@@ -407,8 +479,13 @@ export function BrowserView({
   };
   const flushContinuous = () => {
     frame.current = 0;
+    const targetPageId = pageIdRef.current;
     const events = drainContinuous();
-    if (events.length) void sendPageInput(page.id, events).catch((e) => setError(errorMessage(e)));
+    if (events.length) {
+      void sendPageInput(targetPageId, events).catch((e) => {
+        if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
+      });
+    }
   };
   const scheduleContinuous = () => {
     if (!frame.current) frame.current = requestAnimationFrame(flushContinuous);
@@ -521,8 +598,16 @@ export function BrowserView({
   };
 
   // The wheel scrolls the page, not the panel: a listener that may prevent the default.
+  // Ctrl/Cmd + Wheel steps smooth zoom instead of forwarding to CDP scroll.
   const wheelHandlerRef = useRef<(e: WheelEvent) => void>(() => {});
   wheelHandlerRef.current = (e: WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (e.deltaY !== 0) {
+        setZoom((prev) => stepBrowserZoom(prev, e.deltaY));
+      }
+      return;
+    }
     const point = pointAt(e.clientX, e.clientY, false);
     if (!interactive || !point) return;
     e.preventDefault();
@@ -550,24 +635,131 @@ export function BrowserView({
       setZoom("fit");
       return;
     }
-    setZoom((prev) => {
-      const current = prev === "fit" ? 1 : prev;
-      const idx = ZOOM_LEVELS.findIndex((z) => z >= current - 0.001);
-      const baseIdx = idx === -1 ? ZOOM_LEVELS.length - 1 : idx;
-      const nextIdx = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, baseIdx + dir));
-      return ZOOM_LEVELS[nextIdx];
-    });
+    setZoom((prev) => stepBrowserZoom(prev, dir > 0 ? -1 : 1));
   }, []);
 
+  const runFind = useCallback(
+    async (
+      query: string,
+      options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean },
+    ) => {
+      const seq = ++findSeqRef.current;
+      const targetPageId = page.id;
+      if (!query) {
+        setFindResult({ total: 0, current: 0 });
+        if (findActiveRef.current) {
+          findActiveRef.current = false;
+          void clearBrowserFind(targetPageId).catch(() => undefined);
+        }
+        return;
+      }
+      findActiveRef.current = true;
+      try {
+        const res = await findInBrowserPage(targetPageId, query, {
+          forward: options?.forward ?? true,
+          findNext: options?.findNext ?? false,
+          matchCase: options?.matchCase ?? findMatchCase,
+        });
+        if (!mountedRef.current || pageIdRef.current !== targetPageId || !findOpenRef.current || findSeqRef.current !== seq) {
+          return;
+        }
+        setFindResult({ total: res?.total ?? 0, current: res?.current ?? 0 });
+      } catch {
+        if (mountedRef.current && pageIdRef.current === targetPageId && findOpenRef.current && findSeqRef.current === seq) {
+          setFindResult({ total: 0, current: 0 });
+        }
+      }
+    },
+    [page.id, findMatchCase],
+  );
+
+  const closeFind = useCallback(() => {
+    findSeqRef.current += 1;
+    setFindOpen(false);
+    setFindResult({ total: 0, current: 0 });
+    if (findActiveRef.current) {
+      findActiveRef.current = false;
+      void clearBrowserFind(page.id).catch(() => undefined);
+    }
+    surfaceRef.current?.focus({ preventScroll: true });
+  }, [page.id]);
+
+  // Clear find highlights and state when switching pages.
+  useEffect(() => {
+    const activePageId = page.id;
+    findSeqRef.current += 1;
+    setFindOpen(false);
+    setFindQuery("");
+    setFindResult({ total: 0, current: 0 });
+    return () => {
+      findSeqRef.current += 1;
+      if (findActiveRef.current) {
+        findActiveRef.current = false;
+        void clearBrowserFind(activePageId).catch(() => undefined);
+      }
+    };
+  }, [page.id]);
+
+  // Load available profiles when the profile switcher opens.
+  useEffect(() => {
+    if (!profilePopoverOpen) return;
+    let activeFetch = true;
+    void listBrowserProfiles()
+      .then((list) => {
+        if (activeFetch) setAvailableProfiles(list);
+      })
+      .catch(() => {
+        if (activeFetch) setAvailableProfiles(["default"]);
+      });
+    return () => {
+      activeFetch = false;
+    };
+  }, [profilePopoverOpen]);
+
+  const mergedProfiles = useMemo(() => {
+    const seen = new Set<string>();
+    const add = (id: string | null | undefined) => {
+      const trimmed = id?.trim();
+      if (trimmed && trimmed !== "artifact") seen.add(trimmed);
+    };
+    add("default");
+    for (const id of availableProfiles) add(id);
+    for (const p of storePages ?? []) add(p.profileId);
+    add(page.profileId);
+    return Array.from(seen);
+  }, [availableProfiles, storePages, page.profileId]);
+
+  const handleSwitchProfile = async (targetProfile: string) => {
+    const trimmed = targetProfile.trim();
+    if (!trimmed || switchingProfile) return;
+    setProfilePopoverOpen(false);
+    if (trimmed === page.profileId) return;
+    setSwitchingProfile(true);
+    try {
+      const workspace = page.workspacePath ?? "";
+      const urlToOpen = page.url || undefined;
+      if (compact || isPanelBrowserPage(page.id)) {
+        await openBrowserPage(workspace, urlToOpen, { showInPanel: true, profile: trimmed });
+      } else {
+        await openBrowserTab(session.id, workspace, urlToOpen, trimmed);
+      }
+    } catch (e) {
+      if (mountedRef.current) setError(errorMessage(e));
+    } finally {
+      if (mountedRef.current) setSwitchingProfile(false);
+    }
+  };
+
   const run = async (label: string, action: () => Promise<unknown>) => {
+    const targetPageId = page.id;
     setBusy(label);
     setError(null);
     try {
       await action();
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setBusy(null);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setBusy(null);
     }
   };
 
@@ -580,6 +772,17 @@ export function BrowserView({
       activeEl instanceof HTMLInputElement ||
       activeEl instanceof HTMLTextAreaElement;
 
+    // Cmd/Ctrl+F opens and focuses the in-page Find bar.
+    if (primary && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f" && !isArtifact) {
+      e.preventDefault();
+      e.stopPropagation();
+      setFindOpen(true);
+      requestAnimationFrame(() => {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      });
+      return;
+    }
     // Cmd/Ctrl+L focuses and selects the URL bar from anywhere in BrowserView.
     if (primary && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
@@ -653,21 +856,78 @@ export function BrowserView({
       setCaptureKeys(true);
       return;
     }
+    const primary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    const lowerKey = e.key.toLowerCase();
+    // Native OS clipboard sync for Copy (Cmd/Ctrl+C) and Cut (Cmd/Ctrl+X).
+    if (primary && !e.altKey && !e.shiftKey && (lowerKey === "c" || lowerKey === "x")) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cut = lowerKey === "x";
+      const targetPageId = page.id;
+      const fallbackEvent = keyEvents("down", e, isMac);
+      void copyBrowserSelection(targetPageId, cut)
+        .then((selected) => {
+          if (selected) {
+            void navigator.clipboard?.writeText(selected).catch(() => undefined);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && pageIdRef.current === targetPageId) {
+            sendImmediate(fallbackEvent);
+          }
+        });
+      return;
+    }
+    // Native OS clipboard paste (Cmd/Ctrl+V) works reliably even when WebKit/WebView2
+    // does not fire DOM `paste` on a non-editable div.
+    if (primary && !e.altKey && !e.shiftKey && lowerKey === "v") {
+      if (typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function") {
+        e.preventDefault();
+        e.stopPropagation();
+        lastKeyPasteAtRef.current = Date.now();
+        const targetPageId = page.id;
+        void navigator.clipboard
+          .readText()
+          .then((raw) => {
+            if (!raw || !mountedRef.current || pageIdRef.current !== targetPageId) return;
+            const normalized = normalizeClipboardTextForPaste(raw);
+            return pasteBrowserText(targetPageId, normalized).catch(() => {
+              if (mountedRef.current && pageIdRef.current === targetPageId) {
+                sendImmediate(insertText(normalized));
+              }
+            });
+          })
+          .catch(() => undefined);
+        return;
+      }
+      // Fall through so DOM `onPaste` can handle paste when `clipboard.readText` is unavailable.
+      return;
+    }
     if (!keyForPage(e, isMac, { captureTab: captureKeys })) return;
     e.preventDefault();
     e.stopPropagation();
     sendImmediate(keyEvents("down", e, isMac));
   };
   const onKeyUp = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!interactive || !keyForPage(e, isMac, { captureTab: captureKeys })) return;
+    if (!interactive) return;
+    const cmd = editingCommand(e, isMac);
+    if (cmd === "copy" || cmd === "cut") return;
+    if (!keyForPage(e, isMac, { captureTab: captureKeys })) return;
     e.preventDefault();
     sendImmediate(keyEvents("up", e, isMac));
   };
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
-    const text = e.clipboardData.getData("text/plain");
-    if (!interactive || !text) return;
+    if (Date.now() - lastKeyPasteAtRef.current < 150) return;
+    const raw = e.clipboardData.getData("text/plain");
+    if (!interactive || !raw) return;
     e.preventDefault();
-    sendImmediate(insertText(text));
+    const normalized = normalizeClipboardTextForPaste(raw);
+    const targetPageId = page.id;
+    void pasteBrowserText(targetPageId, normalized).catch(() => {
+      if (mountedRef.current && pageIdRef.current === targetPageId) {
+        sendImmediate(insertText(normalized));
+      }
+    });
   };
 
   const submit = (event: FormEvent) => {
@@ -745,6 +1005,7 @@ export function BrowserView({
     if (sendingScreenshot) return;
     const src = captureCurrentSrc();
     if (!src) return;
+    const targetPageId = page.id;
     setSendingScreenshot(true);
     setError(null);
     try {
@@ -756,18 +1017,20 @@ export function BrowserView({
         fallbackSize: pageSize.current.width ? pageSize.current : undefined,
       });
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setSendingScreenshot(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setSendingScreenshot(false);
     }
   };
 
   const handleSendFullPageScreenshot = async () => {
     if (sendingFullScreenshot) return;
+    const targetPageId = page.id;
     setSendingFullScreenshot(true);
     setError(null);
     try {
-      const raw = await captureFullPageScreenshot(page.id);
+      const raw = await captureFullPageScreenshot(targetPageId);
+      if (!mountedRef.current || pageIdRef.current !== targetPageId) return;
       if (!raw) throw new Error("Empty screenshot returned.");
       const src = raw.startsWith("data:") ? raw : `data:image/png;base64,${raw}`;
       await sendBrowserScreenshotToComposer({
@@ -778,9 +1041,9 @@ export function BrowserView({
         fallbackSize: pageSize.current.width ? pageSize.current : undefined,
       });
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setSendingFullScreenshot(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setSendingFullScreenshot(false);
     }
   };
 
@@ -862,6 +1125,7 @@ export function BrowserView({
 
   const sendNotes = async () => {
     if (!notes.length || sendingNotes) return;
+    const targetPageId = page.id;
     setSendingNotes(true);
     setError(null);
     try {
@@ -873,13 +1137,25 @@ export function BrowserView({
         annotations: notes,
         fallbackSize: frozenSize.width ? frozenSize : pageSize.current.width ? pageSize.current : undefined,
       });
-      setNotes([]);
-      setAnnotating(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) {
+        setNotes([]);
+        setAnnotating(false);
+      }
     } catch (e) {
-      setError(errorMessage(e));
+      if (mountedRef.current && pageIdRef.current === targetPageId) setError(errorMessage(e));
     } finally {
-      setSendingNotes(false);
+      if (mountedRef.current && pageIdRef.current === targetPageId) setSendingNotes(false);
     }
+  };
+
+  const openViewportPopover = (fromOverflow = false) => {
+    const triggerHidden =
+      fromOverflow ||
+      !viewportTriggerRef.current ||
+      viewportTriggerRef.current.getClientRects().length === 0;
+    setAnchorViewportToOverflow(triggerHidden);
+    if (fromOverflow) pendingViewportOpenRef.current = true;
+    setViewportOpen(true);
   };
 
   const retryScreencast = () => {
@@ -1053,17 +1329,26 @@ export function BrowserView({
           )}
         </div>
 
-        {/* Viewport & Zoom Popover */}
+        {/* Viewport & Zoom Popover — wraps toolbar right controls so overflow can anchor it at <460px */}
+        <Popover
+          open={viewportOpen}
+          onOpenChange={(next) => {
+            if (!next) setAnchorViewportToOverflow(false);
+            setViewportOpen(next);
+          }}
+        >
         {!isArtifact && (
-          <Popover open={viewportOpen} onOpenChange={setViewportOpen}>
+          <>
             <WithTooltip label="Viewport size, zoom & stream quality">
               <PopoverTrigger asChild>
                 <Button
+                  ref={viewportTriggerRef}
                   type="button"
                   variant={viewportActive ? "secondary" : "ghost"}
                   size="xs"
                   aria-label="Viewport and zoom"
                   data-testid="browser-viewport-button"
+                  onClick={() => setAnchorViewportToOverflow(false)}
                   className={cn(
                     "h-7 shrink-0 gap-1 rounded-full px-2 font-mono text-2xs tabular-nums @max-[460px]/browser-toolbar:hidden",
                     viewportActive && "bg-selected text-foreground shadow-hairline",
@@ -1091,6 +1376,7 @@ export function BrowserView({
                         variant="ghost"
                         size="xs"
                         aria-label="Rotate viewport"
+                        aria-pressed={rotated}
                         data-testid="browser-viewport-rotate"
                         onClick={() => setRotated((r) => !r)}
                         className="h-6 gap-1 rounded-full px-2 text-2xs"
@@ -1103,6 +1389,7 @@ export function BrowserView({
                   <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
+                      aria-pressed={viewportMode === "fit"}
                       data-testid="browser-viewport-fit"
                       onClick={() => {
                         setViewportMode("fit");
@@ -1122,6 +1409,7 @@ export function BrowserView({
                       <button
                         key={preset.id}
                         type="button"
+                        aria-pressed={viewportMode === preset.id}
                         data-testid={`browser-viewport-${preset.id}`}
                         onClick={() => {
                           setViewportMode(preset.id);
@@ -1184,13 +1472,14 @@ export function BrowserView({
                       </Button>
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="grid grid-cols-6 gap-1">
                     <button
                       type="button"
+                      aria-pressed={zoom === "fit"}
                       data-testid="browser-zoom-fit"
                       onClick={() => setZoom("fit")}
                       className={cn(
-                        "h-6 rounded-full border px-2 font-mono text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "h-6 rounded-full border px-1 font-mono text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         zoom === "fit"
                           ? "border-accent/60 bg-selected text-foreground"
                           : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1202,10 +1491,11 @@ export function BrowserView({
                       <button
                         key={level}
                         type="button"
+                        aria-pressed={zoom === level}
                         data-testid={`browser-zoom-${Math.round(level * 100)}`}
                         onClick={() => setZoom(level)}
                         className={cn(
-                          "h-6 rounded-full border px-2 font-mono text-2xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "h-6 rounded-full border px-1 font-mono text-2xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           zoom === level
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1224,8 +1514,8 @@ export function BrowserView({
                       <button
                         key={fmt}
                         type="button"
-                        data-testid={`browser-format-${fmt}`}
                         aria-pressed={streamFormat === fmt}
+                        data-testid={`browser-format-${fmt}`}
                         onClick={() => setPreviewSettings(page.id, { format: fmt })}
                         className={cn(
                           "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
@@ -1253,8 +1543,8 @@ export function BrowserView({
                       <button
                         key={opt.id}
                         type="button"
-                        data-testid={`browser-emulate-theme-${opt.id}`}
                         aria-pressed={colorScheme === opt.id}
+                        data-testid={`browser-emulate-theme-${opt.id}`}
                         onClick={() => setPreviewSettings(page.id, { colorScheme: opt.id })}
                         className={cn(
                           "flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
@@ -1285,8 +1575,8 @@ export function BrowserView({
                       <button
                         key={opt.id}
                         type="button"
-                        data-testid={`browser-emulate-network-${opt.id}`}
                         aria-pressed={networkPreset === opt.id}
+                        data-testid={`browser-emulate-network-${opt.id}`}
                         onClick={() => setPreviewSettings(page.id, { networkPreset: opt.id })}
                         className={cn(
                           "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
@@ -1302,7 +1592,7 @@ export function BrowserView({
                 </div>
               </div>
             </PopoverContent>
-          </Popover>
+          </>
         )}
 
         <WithTooltip label="Inspect React components and send annotations to the composer">
@@ -1469,7 +1759,17 @@ export function BrowserView({
               </Button>
             </DropdownMenuTrigger>
           </WithTooltip>
-          <DropdownMenuContent align="end" className="min-w-48" data-testid="browser-toolbar-overflow-menu">
+          <DropdownMenuContent
+            align="end"
+            className="min-w-48"
+            data-testid="browser-toolbar-overflow-menu"
+            onCloseAutoFocus={(event) => {
+              if (pendingViewportOpenRef.current) {
+                pendingViewportOpenRef.current = false;
+                event.preventDefault();
+              }
+            }}
+          >
             <DropdownMenuItem
               disabled={busy != null || !canGoForward}
               onSelect={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))}
@@ -1484,7 +1784,10 @@ export function BrowserView({
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {!isArtifact && (
-              <DropdownMenuItem onSelect={() => setViewportOpen(true)}>
+              <DropdownMenuItem
+                data-testid="browser-overflow-viewport"
+                onSelect={() => openViewportPopover(true)}
+              >
                 <Monitor /> Viewport &amp; zoom ({viewportBadge})
               </DropdownMenuItem>
             )}
@@ -1537,6 +1840,11 @@ export function BrowserView({
             <DropdownMenuItem onSelect={() => setPaused((v) => !v)}>
               {paused ? <Play /> : <Pause />} {paused ? "Resume preview" : "Pause preview"}
             </DropdownMenuItem>
+            {onOpenImport && (
+              <DropdownMenuItem data-testid="browser-action-import-logins" onSelect={onOpenImport}>
+                <KeyRound /> Import browser logins…
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               disabled={!/^https?:/i.test(page.url)}
               onSelect={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))}
@@ -1545,39 +1853,18 @@ export function BrowserView({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {anchorViewportToOverflow && (
+          <RadixPopover.Anchor
+            data-testid="browser-viewport-overflow-anchor"
+            className="pointer-events-none h-8 w-0 shrink-0"
+          />
+        )}
+        </Popover>
       </form>
 
       <div
-        ref={surfaceRef}
-        tabIndex={0}
-        role="application"
-        aria-label={page.title ? `Page: ${page.title}` : "Page"}
-        aria-roledescription="browser page"
-        aria-description={
-          captureKeys
-            ? "Keyboard input is captured by the page. Press Shift+Escape to return to the address bar."
-            : "Press Enter to capture Tab keys inside the page, Tab to move past it, or Shift+Escape to return to the address bar."
-        }
-        onPointerDown={onPointerDown}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-        onLostPointerCapture={onPointerCancel}
-        onPointerMove={onPointerMove}
-        onContextMenu={(e) => interactive && e.preventDefault()}
-        onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
-        onPaste={onPaste}
-        onFocus={() => setFocused(true)}
-        onBlur={() => {
-          setFocused(false);
-          setCaptureKeys(false);
-        }}
-        className={cn(
-          "relative flex min-h-0 flex-1 items-start bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-          explicitZoomSize ? "overflow-auto scrollbar-thin" : "justify-center overflow-hidden",
-          focused && interactive && "ring-1 ring-inset ring-accent/60",
-        )}
-        data-testid="browser-surface"
+        data-testid="browser-viewport-frame"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         {/* Thin top loading progress bar */}
         {isLoading && !isArtifact && (
@@ -1590,57 +1877,189 @@ export function BrowserView({
           </div>
         )}
 
-        {isArtifact ? (
-          <div className="flex h-full w-full flex-col overflow-hidden p-2.5" data-testid="browser-artifact-frame">
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card shadow-sheet hairline">
-              <ArtifactPreviewSurface
-                url={effectiveUrl}
-                title={page.title || effectiveUrl}
-                compact={compact}
-                className="h-full w-full rounded-none border-0 shadow-none"
+        <div
+          ref={surfaceRef}
+          tabIndex={0}
+          role="application"
+          aria-label={page.title ? `Page: ${page.title}` : "Page"}
+          aria-roledescription="browser page"
+          aria-description={
+            captureKeys
+              ? "Keyboard input is captured by the page. Press Shift+Escape to return to the address bar."
+              : "Press Enter to capture Tab keys inside the page, Tab to move past it, or Shift+Escape to return to the address bar."
+          }
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
+          onPointerMove={onPointerMove}
+          onContextMenu={(e) => interactive && e.preventDefault()}
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
+          onPaste={onPaste}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            setCaptureKeys(false);
+          }}
+          className={cn(
+            "relative flex min-h-0 flex-1 items-start bg-well/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+            explicitZoomSize ? "overflow-auto scrollbar-thin" : "justify-center overflow-hidden",
+            focused && interactive && "ring-1 ring-inset ring-accent/60",
+          )}
+          data-testid="browser-surface"
+        >
+          {isArtifact ? (
+            <div className="flex h-full w-full flex-col overflow-hidden p-2.5" data-testid="browser-artifact-frame">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card shadow-sheet hairline">
+                <ArtifactPreviewSurface
+                  url={effectiveUrl}
+                  title={page.title || effectiveUrl}
+                  compact={compact}
+                  className="h-full w-full rounded-none border-0 shadow-none"
+                />
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={frameBoxRef}
+              data-testid="browser-frame-box"
+              style={frameStyle}
+              className={cn(
+                "relative select-none",
+                // Laid out at exact integer CSS pixels when fitting the pane (1:1 HiDPI physical alignment),
+                // or explicitly zoomed / aspect-fitted without stretching.
+                explicitZoomSize
+                  ? "mx-auto max-w-none shrink-0"
+                  : hasExplicitFitRect
+                    ? "shrink-0"
+                    : "h-full w-full",
+                interactive ? "cursor-default" : "",
+                !hasFrame && "hidden",
+              )}
+            >
+              {/* Double-buffered ping-pong surfaces: opacity/zIndex are controlled imperatively by createBrowserFramePainter so React re-renders never flip buffers. */}
+              <img
+                ref={imgARef}
+                decoding="async"
+                alt={page.title ? `Preview of ${page.title}` : "Page preview"}
+                className={cn(
+                  "absolute inset-0 block h-full w-full select-none object-contain object-top will-change-transform",
+                  explicitZoomSize && "mx-auto max-w-none",
+                )}
+                draggable={false}
+              />
+              <img
+                ref={imgBRef}
+                decoding="async"
+                alt=""
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute inset-0 block h-full w-full select-none object-contain object-top will-change-transform",
+                  explicitZoomSize && "mx-auto max-w-none",
+                )}
+                draggable={false}
               />
             </div>
-          </div>
-        ) : (
+          )}
+        </div>
+
+        {findOpen && !isArtifact && (
           <div
-            ref={frameBoxRef}
-            data-testid="browser-frame-box"
-            style={frameStyle}
-            className={cn(
-              "relative select-none",
-              // Laid out at exact integer CSS pixels when fitting the pane (1:1 HiDPI physical alignment),
-              // or explicitly zoomed / aspect-fitted without stretching.
-              explicitZoomSize
-                ? "mx-auto max-w-none shrink-0"
-                : hasExplicitFitRect
-                  ? "shrink-0"
-                  : "h-full w-full",
-              interactive ? "cursor-default" : "",
-              !hasFrame && "hidden",
-            )}
+            data-testid="browser-find-bar"
+            role="search"
+            aria-label="Find in page"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeFind();
+              }
+            }}
+            className="absolute top-2 right-2 z-20 flex items-center gap-1 rounded-lg border border-hairline bg-card/95 px-2 py-1 shadow-sheet backdrop-blur-sm"
           >
-            {/* Double-buffered ping-pong surfaces: opacity/zIndex are controlled imperatively by createBrowserFramePainter so React re-renders never flip buffers. */}
-            <img
-              ref={imgARef}
-              decoding="async"
-              alt={page.title ? `Preview of ${page.title}` : "Page preview"}
-              className={cn(
-                "absolute inset-0 block h-full w-full select-none object-contain object-top will-change-transform",
-                explicitZoomSize && "mx-auto max-w-none",
-              )}
-              draggable={false}
+            <input
+              ref={findInputRef}
+              type="text"
+              value={findQuery}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFindQuery(next);
+                void runFind(next, { forward: true, findNext: false, matchCase: findMatchCase });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (findQuery) {
+                    void runFind(findQuery, { forward: !e.shiftKey, findNext: true, matchCase: findMatchCase });
+                  }
+                }
+              }}
+              placeholder="Find in page…"
+              aria-label="Find in page"
+              data-testid="browser-find-input"
+              className="h-6 w-36 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
             />
-            <img
-              ref={imgBRef}
-              decoding="async"
-              alt=""
-              aria-hidden="true"
-              className={cn(
-                "pointer-events-none absolute inset-0 block h-full w-full select-none object-contain object-top will-change-transform",
-                explicitZoomSize && "mx-auto max-w-none",
-              )}
-              draggable={false}
-            />
+            <span
+              data-testid="browser-find-count"
+              className="shrink-0 px-1 font-mono text-2xs text-muted-foreground tabular-nums"
+            >
+              {findResult.current} / {findResult.total}
+            </span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant={findMatchCase ? "secondary" : "ghost"}
+              aria-label="Match case"
+              aria-pressed={findMatchCase}
+              data-testid="browser-find-match-case"
+              onClick={() => {
+                const next = !findMatchCase;
+                setFindMatchCase(next);
+                if (findQuery) {
+                  void runFind(findQuery, { forward: true, findNext: false, matchCase: next });
+                }
+              }}
+              className="h-6 w-6 text-2xs font-medium"
+            >
+              Aa
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Previous match"
+              data-testid="browser-find-prev"
+              disabled={!findQuery}
+              onClick={() => void runFind(findQuery, { forward: false, findNext: true, matchCase: findMatchCase })}
+              className="h-6 w-6"
+            >
+              <ChevronUp className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Next match"
+              data-testid="browser-find-next"
+              disabled={!findQuery}
+              onClick={() => void runFind(findQuery, { forward: true, findNext: true, matchCase: findMatchCase })}
+              className="h-6 w-6"
+            >
+              <ChevronDown className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Close find bar"
+              data-testid="browser-find-close"
+              onClick={closeFind}
+              className="h-6 w-6"
+            >
+              <X className="size-3.5" />
+            </Button>
           </div>
         )}
 
@@ -1693,6 +2112,7 @@ export function BrowserView({
       {consoleOpen && !isArtifact && (
         <BrowserConsoleDrawer
           entries={consoleEntries}
+          pageUrl={effectiveUrl}
           onClear={() => clearBrowserConsole(page.id)}
           onSendToChat={handleSendConsoleToChat}
           onClose={() => setConsoleOpen(false)}
@@ -1723,7 +2143,104 @@ export function BrowserView({
             {page.browserPageId}
           </span>
         )}
-        {!compact && <span className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint">{page.profileId}</span>}
+        {!isArtifact ? (
+          <Popover open={profilePopoverOpen} onOpenChange={setProfilePopoverOpen}>
+            <WithTooltip label={`Active profile: ${page.profileId} — switch or manage profiles`}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="browser-profile-pill"
+                  aria-label={`Switch browser profile (current: ${page.profileId})`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <KeyRound className="size-2.5" aria-hidden />
+                  <span>{page.profileId}</span>
+                </button>
+              </PopoverTrigger>
+            </WithTooltip>
+            <PopoverContent align="end" label="Browser profile" className="w-60" data-testid="browser-profile-popover">
+              <div className="space-y-2 text-xs">
+                <div className="font-medium text-foreground">Profiles</div>
+                <div className="max-h-40 space-y-0.5 overflow-y-auto scrollbar-thin">
+                  {mergedProfiles.map((profile) => {
+                    const isCurrent = profile === page.profileId;
+                    return (
+                      <button
+                        key={profile}
+                        type="button"
+                        data-testid={`browser-profile-option-${profile}`}
+                        onClick={() => void handleSwitchProfile(profile)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                          isCurrent ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <span className="truncate">{profile}</span>
+                        {isCurrent && <Check className="size-3.5 shrink-0 text-accent" aria-hidden />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <form
+                  className="flex items-center gap-1 border-t border-hairline pt-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = newProfileName.trim();
+                    if (!trimmed) return;
+                    setNewProfileName("");
+                    void handleSwitchProfile(trimmed);
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={newProfileName}
+                    onChange={(e) => setNewProfileName(e.target.value)}
+                    placeholder="New profile…"
+                    aria-label="New profile name"
+                    data-testid="browser-new-profile-input"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
+                  />
+                  <Button
+                    type="submit"
+                    size="xs"
+                    variant="secondary"
+                    disabled={!newProfileName.trim() || switchingProfile}
+                    data-testid="browser-new-profile-submit"
+                    className="h-7 shrink-0 gap-1"
+                  >
+                    <Plus className="size-3" />
+                    Open
+                  </Button>
+                </form>
+                {onOpenImport && (
+                  <div className="border-t border-hairline pt-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      data-testid="browser-profile-import"
+                      onClick={() => {
+                        setProfilePopoverOpen(false);
+                        onOpenImport();
+                      }}
+                      className="w-full justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <KeyRound className="size-3.5" aria-hidden />
+                      <span>Import browser logins…</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <span
+            data-testid="browser-profile-pill"
+            className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint"
+          >
+            {page.profileId}
+          </span>
+        )}
       </div>
     </div>
   );
