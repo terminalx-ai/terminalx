@@ -54,6 +54,34 @@ impl std::fmt::Display for Unresponsive {
 
 impl std::error::Error for Unresponsive {}
 
+/// The owner accepted a connection on its socket, then closed or broke it
+/// without sending a response (for example when out of file descriptors or
+/// failing mid-request). Repeated drops mean a live owner cannot serve.
+#[derive(Debug)]
+pub struct ConnectionDropped {
+    pub command: String,
+    pub detail: String,
+}
+
+impl std::fmt::Display for ConnectionDropped {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "The TerminalX runtime closed the connection without answering {} ({}).", self.command, self.detail)
+    }
+}
+
+impl std::error::Error for ConnectionDropped {}
+
+fn is_dropped_io(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
 /// The owner answered with a refusal. `busy` means it is already handling as
 /// many requests as it will, all held up: to a caller, an owner that will not
 /// answer, whatever the request.
@@ -72,9 +100,22 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// Whether `error` says the owner holds its socket but will not answer: it
-/// timed out, or refused for want of a free request place.
+/// timed out, dropped the accepted connection without replying, or refused
+/// for want of a free request place.
 pub fn unanswered(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| cause.is::<Unresponsive>() || cause.downcast_ref::<Refused>().is_some_and(|refused| refused.code == "busy"))
+    error.chain().any(|cause| {
+        cause.is::<Unresponsive>()
+            || cause.is::<ConnectionDropped>()
+            || cause.downcast_ref::<Refused>().is_some_and(|refused| refused.code == "busy")
+    })
+}
+
+/// Whether `error` specifically says the owner accepted the connection and
+/// then closed or broke it without answering. A single occurrence can happen
+/// when a runtime exits cleanly mid-request; repeated occurrences mean a live
+/// owner is stuck dropping connections.
+pub fn dropped(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<ConnectionDropped>())
 }
 
 /// What the owner says about itself without waiting on any of its work:
@@ -191,24 +232,41 @@ impl std::fmt::Display for Stream {
     }
 }
 
+fn io_transport_error(command: &str, waited: Duration, error: std::io::Error) -> anyhow::Error {
+    if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+        return Unresponsive { command: command.into(), waited }.into();
+    }
+    if is_dropped_io(&error) {
+        return ConnectionDropped { command: command.into(), detail: error.to_string() }.into();
+    }
+    error.into()
+}
+
 fn request(socket: &Path, token: &str, command: &str, params: Value, timeout: Duration) -> Result<Value> {
     let mut stream = crate::ipc::connect(socket).context("connect to the local runtime")?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let write_timeout = Duration::from_secs(5);
+    stream.set_write_timeout(Some(write_timeout))?;
     stream.set_read_timeout(Some(timeout))?;
     let request = ControlRequest { id: uuid::Uuid::new_v4().to_string(), token: token.into(), command: command.into(), params };
-    serde_json::to_writer(&mut stream, &request)?;
-    stream.write_all(b"\n")?;
+    let mut frame = serde_json::to_vec(&request)?;
+    frame.push(b'\n');
+    if let Err(error) = stream.write_all(&frame) {
+        return Err(io_transport_error(command, write_timeout, error));
+    }
     #[cfg(test)]
     if matches!(command, "runtime.session.workspace" | "runtime.session.pipeline") {
         let hook = AFTER_WORKSPACE_WRITE.lock().unwrap().take();
         if let Some(hook) = hook { hook(); }
     }
     let mut line = String::new();
-    if let Err(error) = BufReader::new(stream).take(MAX_RESPONSE + 1).read_line(&mut line) {
-        if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
-            return Err(Unresponsive { command: command.into(), waited: timeout }.into());
+    match BufReader::new(stream).take(MAX_RESPONSE + 1).read_line(&mut line) {
+        Ok(0) => {
+            return Err(ConnectionDropped { command: command.into(), detail: "closed without a response".into() }.into());
         }
-        return Err(error.into());
+        Ok(_) => {}
+        Err(error) => {
+            return Err(io_transport_error(command, timeout, error));
+        }
     }
     if line.len() as u64 > MAX_RESPONSE { bail!("local runtime response exceeded its size limit"); }
     let response: ControlResponse = serde_json::from_str(&line).context("decode local runtime response")?;
@@ -411,13 +469,30 @@ impl Client {
     /// A connection that carries `stream`. An owner too old to take one
     /// stream at a time sends both, and the bridge drops what it was not after.
     pub fn stream(&self, stream: &Stream) -> Result<Connection> {
-        let mut socket = crate::ipc::connect(&self.event_socket)?;
-        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-        serde_json::to_writer(&mut socket, &hello(self.token.as_str(), self.names_streams().then_some(stream)))?;
-        socket.write_all(b"\n")?;
+        let handshake = Duration::from_secs(10);
+        let write_timeout = Duration::from_secs(5);
+        let mut socket = crate::ipc::connect(&self.event_socket).map_err(|error| {
+            // Control discovery just succeeded for this owner; classify peer
+            // refuse/drop/timeout as unhealthy runtime, while leaving local
+            // client errors (e.g. PermissionDenied or client-side EMFILE) as
+            // ordinary connect failures so auto-recovery won't kill a healthy server.
+            if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+                return anyhow::Error::new(Unresponsive { command: "runtime.stream".into(), waited: handshake });
+            }
+            if is_dropped_io(&error) || error.kind() == std::io::ErrorKind::ConnectionRefused {
+                return anyhow::Error::new(ConnectionDropped { command: "runtime.stream".into(), detail: error.to_string() });
+            }
+            anyhow::Error::new(error).context("connect to the local runtime event socket")
+        })?;
+        socket.set_read_timeout(Some(handshake))?;
+        socket.set_write_timeout(Some(write_timeout))?;
+        let mut frame = serde_json::to_vec(&hello(self.token.as_str(), self.names_streams().then_some(stream)))?;
+        frame.push(b'\n');
+        if let Err(error) = socket.write_all(&frame) {
+            return Err(io_transport_error("runtime.stream", write_timeout, error));
+        }
         let mut read = BufReader::new(socket.try_clone()?);
-        let hello = receive(&mut read, Duration::from_secs(10))?;
+        let hello = receive_handshake(&mut read, handshake)?;
         if hello["type"] != "ready" || hello["attachment"]["epoch"] != self.epoch {
             bail!("runtime changed before event attachment");
         }
@@ -466,6 +541,25 @@ impl Connection {
     pub fn writer(&self) -> Result<Socket> { Ok(self.write.try_clone()?) }
 
     pub fn receive(&mut self) -> Result<Value> { receive(&mut self.read, self.silence) }
+}
+
+/// First frame on a fresh event socket: classifies timeouts and immediate
+/// drops as [`Unresponsive`] / [`ConnectionDropped`] so attachment health and
+/// automatic recovery see a wedged or dead event listener.
+fn receive_handshake(read: &mut BufReader<Socket>, silence: Duration) -> Result<Value> {
+    let mut line = String::new();
+    match read.take(1024 * 1024 + 1).read_line(&mut line) {
+        Ok(0) => Err(ConnectionDropped { command: "runtime.stream".into(), detail: "closed without a ready frame".into() }.into()),
+        Ok(count) if count > 1024 * 1024 => bail!("local event frame exceeded its size limit"),
+        Ok(_) => Ok(serde_json::from_str(&line)?),
+        Err(error) => {
+            if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) || is_dropped_io(&error) {
+                Err(io_transport_error("runtime.stream", silence, error))
+            } else {
+                Err(anyhow::Error::new(error).context("reading from the background runtime failed"))
+            }
+        }
+    }
 }
 
 /// One frame. Its errors say what happened, for the log of a lost connection.
@@ -605,6 +699,31 @@ mod tests {
         let (unauthorized, _) = owner(&subdir(dir.path(), "refuses"), |request| refusal(request, "unauthorized"));
         let error = request(&unauthorized, "token", "runtime.liveness", json!({}), QUICK_TIMEOUT).unwrap_err();
         assert!(!unanswered(&error), "an owner that answers with a reason is answering: {error:#}");
+
+        // An owner that accepts connections and immediately closes them without
+        // answering (e.g. out of file descriptors) must be classified as
+        // unanswered rather than surfacing a raw JSON EOF parse error.
+        let dropping = crate::ipc::test_endpoint(&subdir(dir.path(), "drops"), "owner.sock");
+        let listener = UnixListener::bind(&dropping).unwrap();
+        std::thread::spawn(move || for stream in listener.incoming().flatten() {
+            drop(stream);
+        });
+        let error = request(&dropping, "token", "runtime.liveness", json!({}), QUICK_TIMEOUT).unwrap_err();
+        assert!(error.is::<ConnectionDropped>() && dropped(&error) && unanswered(&error), "an owner that drops connections unanswered must be flagged: {error:#}");
+        assert!(!format!("{error:#}").contains("EOF while parsing a value"), "should report a dropped connection, not raw JSON EOF: {error:#}");
+
+        // An owner that reads the request and then closes without replying (0-byte EOF)
+        // must also be classified as ConnectionDropped, never raw JSON EOF.
+        let eof_owner = crate::ipc::test_endpoint(&subdir(dir.path(), "eof"), "owner.sock");
+        let eof_listener = UnixListener::bind(&eof_owner).unwrap();
+        std::thread::spawn(move || for stream in eof_listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            drop(stream);
+        });
+        let error = request(&eof_owner, "token", "runtime.liveness", json!({}), QUICK_TIMEOUT).unwrap_err();
+        assert!(error.is::<ConnectionDropped>() && dropped(&error) && unanswered(&error), "EOF without reply must be ConnectionDropped: {error:#}");
+        assert!(!format!("{error:#}").contains("EOF while parsing a value"), "{error:#}");
     }
 
     /// #730: what a desktop learns of each runtime still in use, from the

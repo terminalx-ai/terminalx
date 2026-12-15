@@ -1717,6 +1717,115 @@ pub(crate) fn windows_command_args(shell: &str, command: &str) -> Vec<String> {
     }
 }
 
+/// User-facing guidance when the OS refuses a new PTY device (for example
+/// macOS `kern.tty.ptmx_max` / `ENXIO` or `EMFILE`/`ENFILE`).
+const PTY_EXHAUSTED_HINT: &str = "Your system cannot allocate any more terminal (PTY) devices. Close unused terminals or agent tabs in TerminalX or another app, then try again.";
+
+/// User-facing guidance when spawning a shell hits the OS process or FD ceiling.
+const PROCESS_EXHAUSTED_HINT: &str = "Your system cannot start another terminal process (process or open-file limit reached). Close unused terminals or processes, then try again.";
+
+#[cfg(unix)]
+fn contains_os_error_code(text: &str, code: i32) -> bool {
+    let needle = format!("os error {code}");
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = text[start..].find(&needle) {
+        let end = start + offset + needle.len();
+        let next_is_digit = bytes.get(end).is_some_and(u8::is_ascii_digit);
+        if !next_is_digit {
+            return true;
+        }
+        start += offset + needle.len();
+    }
+    false
+}
+
+fn matches_resource_exhaustion(
+    error: &anyhow::Error,
+    #[cfg_attr(not(unix), allow(unused_variables))] unix_errnos: &[i32],
+    phrases: &[&str],
+) -> bool {
+    #[cfg(unix)]
+    if error.chain().filter_map(|cause| cause.downcast_ref::<std::io::Error>()).any(|io| {
+        io.raw_os_error().is_some_and(|code| unix_errnos.contains(&code))
+    }) {
+        return true;
+    }
+    let text = format!("{error:#}").to_ascii_lowercase();
+    if phrases.iter().any(|phrase| text.contains(phrase)) {
+        return true;
+    }
+    #[cfg(unix)]
+    if unix_errnos.iter().any(|&code| contains_os_error_code(&text, code)) {
+        return true;
+    }
+    false
+}
+
+fn is_pty_resource_exhaustion(error: &anyhow::Error) -> bool {
+    #[cfg(unix)]
+    const UNIX_ERRNOS: &[i32] = &[
+        libc::ENXIO,
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOMEM,
+        libc::EAGAIN,
+        libc::EBUSY,
+        libc::ENOSPC,
+    ];
+    #[cfg(not(unix))]
+    const UNIX_ERRNOS: &[i32] = &[];
+    matches_resource_exhaustion(
+        error,
+        UNIX_ERRNOS,
+        &[
+            "device not configured",
+            "no such device or address",
+            "too many open files",
+            "cannot allocate memory",
+            "no space left on device",
+            "out of pty",
+        ],
+    )
+}
+
+fn is_process_resource_exhaustion(error: &anyhow::Error) -> bool {
+    #[cfg(unix)]
+    const UNIX_ERRNOS: &[i32] = &[libc::EAGAIN, libc::EMFILE, libc::ENFILE, libc::ENOMEM];
+    #[cfg(not(unix))]
+    const UNIX_ERRNOS: &[i32] = &[];
+    matches_resource_exhaustion(
+        error,
+        UNIX_ERRNOS,
+        &[
+            "resource temporarily unavailable",
+            "too many open files",
+            "cannot allocate memory",
+            "no more processes",
+        ],
+    )
+}
+
+fn describe_pty_io_error(label: &str, error: anyhow::Error) -> anyhow::Error {
+    if is_pty_resource_exhaustion(&error) {
+        anyhow!("{PTY_EXHAUSTED_HINT} ({label}: {error})")
+    } else {
+        anyhow!("{label}: {error}")
+    }
+}
+
+fn describe_openpty_error(error: anyhow::Error) -> anyhow::Error {
+    describe_pty_io_error("openpty", error)
+}
+
+fn describe_spawn_error(error: anyhow::Error) -> anyhow::Error {
+    if is_process_resource_exhaustion(&error) {
+        anyhow!("{PROCESS_EXHAUSTED_HINT} (spawn shell: {error})")
+    } else {
+        anyhow!("spawn shell: {error}")
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
@@ -2002,7 +2111,7 @@ impl Terminals {
             environment.require_available().context("Lifecycle script was not started")?;
         }
         let pty = portable_pty::native_pty_system();
-        let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow!("openpty: {e}"))?;
+        let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(describe_openpty_error)?;
         let sh = shell();
         let mut cmd = CommandBuilder::new(executable.map_or(std::ffi::OsStr::new(&sh), |program| program.executable));
         if let Some(program) = executable {
@@ -2090,7 +2199,7 @@ impl Terminals {
             Err(error) if error.is::<Unsupervised>() => {
                 let child = pair.slave.spawn_command(cmd).map_err(|e| {
                     if let Some(startup) = &startup { startup.exited(None); }
-                    anyhow!("spawn shell: {e}")
+                    describe_spawn_error(e)
                 })?;
                 let pid = child.process_id();
                 (Waiter::Spawned(child), pid, None, None)
@@ -2103,7 +2212,7 @@ impl Terminals {
         #[cfg(not(target_os = "linux"))]
         let child = pair.slave.spawn_command(cmd).map_err(|e| {
             if let Some(startup) = &startup { startup.exited(None); }
-            anyhow!("spawn shell: {e}")
+            describe_spawn_error(e)
         })?;
         // Report actual execution even if setting up the reader or writer
         // subsequently fails. Lifecycle callers must not repeat its effects.
@@ -2120,11 +2229,11 @@ impl Terminals {
         let mut scrollback = VecDeque::with_capacity(printed.len().min(limit).min(64 * 1024));
         push_scrollback_limited(&mut scrollback, &printed, limit);
         self.start(sink, id, Parts {
-            reader: pair.master.try_clone_reader().map_err(|e| anyhow!("pty reader: {e}"))?,
+            reader: pair.master.try_clone_reader().map_err(|e| describe_pty_io_error("pty reader", e))?,
             #[cfg(not(target_os = "linux"))]
-            writer: pair.master.take_writer().map_err(|e| anyhow!("pty writer: {e}"))?,
+            writer: pair.master.take_writer().map_err(|e| describe_pty_io_error("pty writer", e))?,
             #[cfg(target_os = "linux")]
-            writer: if owned.is_some() { supervised_writer(pair.master.as_ref())? } else { pair.master.take_writer().map_err(|e| anyhow!("pty writer: {e}"))? },
+            writer: if owned.is_some() { supervised_writer(pair.master.as_ref())? } else { pair.master.take_writer().map_err(|e| describe_pty_io_error("pty writer", e))? },
             master: pair.master,
             #[cfg(not(target_os = "linux"))]
             waiter: Waiter::Spawned(child),
@@ -2174,7 +2283,7 @@ impl Terminals {
                     let shell = owner.pid().unwrap_or_default();
                     self.groups.lock().unwrap().push((id.to_string(), Arc::new(OwnedGroup::supervised(owner, shell))));
                 }
-                Err(anyhow!("spawn shell: {error}"))
+                Err(describe_spawn_error(error.into()))
             }
         }
     }
@@ -5271,5 +5380,37 @@ time.sleep(60)
         assert_eq!(lines.last().copied(), Some("line 30"));
         assert!(!rendered.contains("\x1b["), "ANSI escapes must be stripped");
         assert_eq!(render_scrollback_lines(b"", 10, 80, 400), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn openpty_and_spawn_resource_exhaustion_errors_give_actionable_guidance() {
+        for errno in [libc::ENXIO, libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::EAGAIN] {
+            let io_err = std::io::Error::from_raw_os_error(errno);
+            let msg = describe_openpty_error(anyhow::Error::new(io_err)).to_string();
+            assert!(msg.starts_with(PTY_EXHAUSTED_HINT), "errno {errno}: {msg}");
+            assert!(msg.contains("(openpty:"), "preserves underlying detail: {msg}");
+        }
+        // String-wrapped portable-pty error without an io::Error source.
+        let wrapped = describe_openpty_error(anyhow!("openpty failed: Device not configured (os error 6)")).to_string();
+        assert!(wrapped.starts_with(PTY_EXHAUSTED_HINT), "{wrapped}");
+
+        // Unrelated error (including multi-digit errnos sharing a prefix like
+        // os error 60 ETIMEDOUT or os error 111 ECONNREFUSED) keeps its concise message.
+        let other = describe_openpty_error(anyhow!("permission denied")).to_string();
+        assert_eq!(other, "openpty: permission denied");
+        let timed_out = describe_openpty_error(anyhow!("operation timed out (os error 60)")).to_string();
+        assert_eq!(timed_out, "openpty: operation timed out (os error 60)");
+
+        for errno in [libc::EAGAIN, libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            let io_err = std::io::Error::from_raw_os_error(errno);
+            let msg = describe_spawn_error(anyhow::Error::new(io_err)).to_string();
+            assert!(msg.starts_with(PROCESS_EXHAUSTED_HINT), "errno {errno}: {msg}");
+            assert!(msg.contains("(spawn shell:"), "preserves underlying detail: {msg}");
+        }
+        let missing = describe_spawn_error(anyhow!("No such file or directory")).to_string();
+        assert_eq!(missing, "spawn shell: No such file or directory");
+        let refused = describe_spawn_error(anyhow!("connection refused (os error 111)")).to_string();
+        assert_eq!(refused, "spawn shell: connection refused (os error 111)");
     }
 }

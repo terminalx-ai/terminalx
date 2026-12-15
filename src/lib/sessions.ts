@@ -10,6 +10,7 @@ import { api, agent, workStatus, type WorkspaceRemoveOptions } from "@/lib/api";
 import { forgetSidebarWindow, getPrefs, pruneSidebarWindows, setPrefs, sidebarChatWindowLabels } from "@/lib/prefs";
 import { getAccount } from "@/lib/account";
 import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
+import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
 import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
 import { bootTabLayouts } from "@/lib/tabLayouts";
@@ -750,7 +751,7 @@ const openingWorkspaces = new Map<string, Promise<SessionEntry>>();
 function showCheckout(session: SessionEntry) {
   selectSession(session.id);
   if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
-  void activateLatestTerminal(session.id, session.cwd).catch((error) => console.error("terminal open failed", error));
+  void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
 }
 
 /** Open a checkout without starting an agent, on its shell, reusing its open session. */

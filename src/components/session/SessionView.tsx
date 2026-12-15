@@ -38,6 +38,7 @@ import { openWorkspaceSplitPane, useWorkspaceSplitTree } from "@/lib/workspaceSp
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel, TabActions } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
+import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { TerminalChatProvider } from "@/components/terminal/TerminalChat";
 import { TerminalView } from "@/components/terminal/TerminalView";
@@ -1115,7 +1116,7 @@ export const SessionView = memo(function SessionView({
     openedOn.current = session.id;
     if (!compact || !local || session.tabs.length || shownKind.current === "browser" || shownKind.current === "terminal") return;
     if (!opening && shownKind.current) return;
-    void activateLatestTerminal(session.id, session.cwd).catch((e) => console.error("terminal open failed", e));
+    void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
   }, [local, compact, session.id, session.cwd, session.tabs.length]);
 
   // PRO-30 presence: what this person looks at in a shared workspace.
@@ -1127,7 +1128,7 @@ export const SessionView = memo(function SessionView({
   }, [presenceKey, presenceTarget]);
 
   useShortcut("session.latestShell", () => {
-    if (local) void activateLatestTerminal(session.id, session.cwd);
+    if (local) void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
     else if (machine && cloud && cloudTerminals.some((terminal) => !terminal.run)) {
       // The latest shell, not a script's run (PRO-403): those are under Setup and Run.
       selectCloudTerminal(cloud.workspaceKey, cloudTerminals.filter((terminal) => !terminal.run).at(-1)!.id);
