@@ -1066,6 +1066,12 @@ mod tests {
         fail_next_send: AtomicBool,
         /// Runs on every cancel, before the cancel returns: what a worker does until it is stopped.
         on_cancel: Mutex<Option<Box<dyn Fn() + Send>>>,
+        /// Every stop fails: the worker's agent could not be told to stop.
+        fail_cancel: AtomicBool,
+        /// A stop is taken, but the worker keeps running.
+        keeps_running: AtomicBool,
+        /// Runs on every busy check, before it answers: what reading a tab's state waits on.
+        on_busy: Mutex<Option<Box<dyn Fn() + Send>>>,
     }
 
     impl MockSessionDriver {
@@ -1078,6 +1084,9 @@ mod tests {
                 next_tab_id: AtomicU64::new(1),
                 fail_next_send: AtomicBool::new(false),
                 on_cancel: Mutex::new(None),
+                fail_cancel: AtomicBool::new(false),
+                keeps_running: AtomicBool::new(false),
+                on_busy: Mutex::new(None),
             }
         }
 
@@ -1144,6 +1153,9 @@ mod tests {
         }
 
         fn cancel_turn(&self, session_id: &str, tab_id: &str) -> Result<()> {
+            if self.fail_cancel.load(Ordering::SeqCst) {
+                bail!("the agent did not take the stop");
+            }
             if let Some(on_cancel) = self.on_cancel.lock().unwrap().as_ref() {
                 on_cancel();
             }
@@ -1151,11 +1163,16 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((session_id.to_string(), tab_id.to_string()));
-            self.set_busy(session_id, tab_id, false);
+            if !self.keeps_running.load(Ordering::SeqCst) {
+                self.set_busy(session_id, tab_id, false);
+            }
             Ok(())
         }
 
         fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+            if let Some(on_busy) = self.on_busy.lock().unwrap().as_ref() {
+                on_busy();
+            }
             self.busy
                 .lock()
                 .unwrap()
@@ -1210,6 +1227,45 @@ mod tests {
             .iter()
             .filter(|(_, tab, _)| tab == "tab-coord")
             .count()
+    }
+
+    /// A turn that ends looks its member up on the board while its tab's lock is held, so the
+    /// pump never waits on a tab while it holds the board's lock.
+    #[test]
+    fn the_pump_reads_tab_states_before_it_takes_the_board_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let host = Arc::new(host);
+        let tab = Arc::new(Mutex::new(()));
+        let (asked, asking) = std::sync::mpsc::channel::<()>();
+        {
+            let tab = tab.clone();
+            let asked = Mutex::new(asked);
+            let first = AtomicBool::new(true);
+            *driver.on_busy.lock().unwrap() = Some(Box::new(move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = asked.lock().unwrap().send(());
+                    drop(tab.lock().unwrap());
+                }
+            }));
+        }
+        let held = tab.lock().unwrap();
+        let pump = {
+            let (host, swarm_id) = (host.clone(), swarm_id.clone());
+            std::thread::spawn(move || {
+                host.post_message_and_pump(&swarm_id, "backend", "@coordinator look".into(), PostMessageOptions::default())
+                    .map(|_| ())
+            })
+        };
+        asking.recv_timeout(std::time::Duration::from_secs(10)).expect("the pump asked whether the tab is busy");
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(mgr.lookup_member_by_tab("sess-1", "tab-coord"));
+        });
+        let looked_up = finished.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        pump.join().unwrap().unwrap();
+        assert!(looked_up.is_ok(), "the board was free while the pump waited on the tab");
     }
 
     #[test]
@@ -1801,6 +1857,90 @@ mod tests {
         host.kill_worker(&swarm_id, "w").unwrap();
         assert_eq!(driver.cancelled_tabs().len(), 1, "the worker's turn was stopped");
         assert!(wt.join("late.txt").exists(), "what it wrote before it stopped is kept");
+    }
+
+    /// A Branch worker of the swarm in `repo`, with its worktree.
+    fn branch_worker(host: &SwarmHost, swarm_id: &str) -> std::path::PathBuf {
+        let worker = host
+            .spawn_worker(
+                swarm_id,
+                SpawnWorkerInput {
+                    name: "w".into(),
+                    brief: "Work".into(),
+                    workspace_mode: Some(SwarmWorkspaceMode::Branch),
+                    base_ref: Some("HEAD".into()),
+                    max_members: Some(4),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let wt = std::path::PathBuf::from(worker.worktree_path.unwrap());
+        assert!(wt.join("README.md").exists());
+        wt
+    }
+
+    #[test]
+    fn a_worker_whose_stop_fails_keeps_its_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let (host, mgr, driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+        let wt = branch_worker(&host, &swarm_id);
+        driver.fail_cancel.store(true, Ordering::SeqCst);
+        let _ = host.kill_worker(&swarm_id, "w");
+        assert!(wt.join("README.md").exists(), "a worker that may still run keeps its worktree");
+        let snap = mgr.get_swarm_snapshot(&swarm_id).unwrap();
+        assert_eq!(snap.workers.iter().find(|m| m.name == "w").unwrap().state, SwarmMemberState::Killed);
+    }
+
+    #[test]
+    fn a_worker_still_running_after_its_stop_keeps_its_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let (host, _mgr, driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+        let wt = branch_worker(&host, &swarm_id);
+        driver.keeps_running.store(true, Ordering::SeqCst);
+        host.kill_worker(&swarm_id, "w").unwrap();
+        assert_eq!(driver.cancelled_tabs().len(), 1, "it was asked to stop");
+        assert!(wt.join("README.md").exists(), "a worker that did not exit keeps its worktree");
+    }
+
+    /// A swarm's root is the top of a git work tree, on every route that sets it.
+    #[test]
+    fn a_swarm_root_must_be_the_top_of_a_git_work_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let plain = tmp.path().join("plain");
+        let inside = repo.join("sub");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let (host, _mgr, driver, _swarm_id) = host_with_coordinator(&tmp, &repo);
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s2".into(),
+                tab_id: "t2".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: repo.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        for root in [&plain, &inside, &tmp.path().join("missing")] {
+            let root = root.to_string_lossy().into_owned();
+            assert!(host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&root)).is_err(), "{root}");
+            let create = |extra: serde_json::Value| {
+                let mut params = serde_json::json!({"title": "S", "goal": "G", "rootDir": root});
+                params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                host.dispatch_runtime_call("create", params)
+            };
+            assert!(create(serde_json::json!({})).is_err(), "{root}");
+            assert!(create(serde_json::json!({"sessionId": "s3", "tabId": "t3"})).is_err(), "{root}");
+        }
+        let created = host
+            .dispatch_runtime_call("create", serde_json::json!({"title": "S", "goal": "G", "rootDir": repo.to_string_lossy()}))
+            .unwrap();
+        assert!(!created["rootDir"].as_str().unwrap().is_empty());
+        host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&repo.to_string_lossy())).unwrap();
     }
 
     #[test]

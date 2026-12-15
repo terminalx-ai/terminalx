@@ -1726,6 +1726,64 @@ mod swarm_mcp_tests {
         assert!(gone_entry.get("brief").is_none());
     }
 
+    /// `read_board` without a `limit` returns at most as many messages as `swarm_wait` does,
+    /// says there are more, and leaves the rest unread; an explicit `limit` is kept.
+    #[test]
+    fn mcp_read_board_caps_messages_by_default_and_keeps_an_explicit_limit() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-cap".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr.clone(), driver));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+        let caller = json!({"session": "sess-cap", "tab": "tab-coord"});
+        let status = service
+            .execute_for_tests("mcp.manage_swarm", json!({"action": "status", "title": "Cap", "goal": "Cap", "caller": caller}))
+            .unwrap();
+        let swarm_id = status["swarmId"].as_str().unwrap().to_owned();
+        let cap = crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT;
+        for n in 0..cap + 20 {
+            mgr.post_message(&swarm_id, "user", format!("note {n}")).unwrap();
+        }
+        let read = |extra: serde_json::Value| {
+            let mut params = json!({"since": 0, "caller": caller});
+            params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            service.execute_for_tests("mcp.read_board", params).unwrap()
+        };
+        let capped = read(json!({}));
+        assert_eq!(capped["messages"].as_array().unwrap().len(), cap);
+        assert_eq!(capped["more"], true);
+        let last = capped["messages"][cap - 1]["seq"].as_u64().unwrap();
+        let rest = read(json!({"since": last}));
+        assert_eq!(rest["more"], false);
+        assert!(!rest["messages"].as_array().unwrap().is_empty());
+        let explicit = read(json!({"limit": cap + 10}));
+        assert_eq!(explicit["messages"].as_array().unwrap().len(), cap + 10);
+    }
+
     #[test]
     fn mcp_publish_overview_rejects_bad_shapes_with_actionable_errors() {
         let _home = crate::store::temp_home();

@@ -2203,6 +2203,10 @@ fn key_of(session_id: &str, tab_id: &str) -> String {
     format!("{session_id}/{tab_id}")
 }
 
+/// Tabs a test takes for ones whose agent runs ([`SessionManager::is_running`]).
+#[cfg(test)]
+static PRETEND_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// One value per key, created under the lock.
 ///
 /// The whole check-and-create is held, not just the lookup. A tab runtime built
@@ -5029,6 +5033,12 @@ impl SessionManager {
         self.notify_waiters();
     }
 
+    /// Take a tab for one whose agent runs, for tests of what a running agent refuses.
+    #[cfg(test)]
+    pub(crate) fn pretend_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
+    }
+
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
     #[cfg(test)]
     pub(crate) fn put_question_for_tests(&self, session_id: &str, tab_id: &str, tool: &str, input: serde_json::Value) {
@@ -5348,6 +5358,10 @@ impl SessionManager {
     }
 
     pub fn is_running(&self, session_id: &str, tab_id: &str) -> bool {
+        #[cfg(test)]
+        if PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key_of(session_id, tab_id)) {
+            return true;
+        }
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         runtime.is_some_and(|runtime| {
             let runtime = runtime.lock().unwrap();

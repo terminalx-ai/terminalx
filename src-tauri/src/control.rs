@@ -7639,6 +7639,73 @@ mod tests {
         assert!(in_process.person_only("hire bots").is_ok(), "a call inside the app is a person's");
     }
 
+    /// Off unix a process that sent no tab token is not placed among the
+    /// panes: through the runtime it stops, closes and deletes no session
+    /// whose agent runs, which may be its own.
+    #[cfg(windows)]
+    #[test]
+    fn an_unplaced_caller_stops_closes_or_deletes_no_running_session_through_the_runtime() {
+        let _home = crate::store::temp_home();
+        let (_own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        let tab = other.tabs[0].id.clone();
+        service.manager.pretend_running_for_tests(&other.id, &tab);
+        let calls = [
+            ("runtime.session.stop", json!({"sessionId": other.id, "tabId": tab})),
+            ("runtime.session.interrupt", json!({"sessionId": other.id, "tabId": tab})),
+            ("runtime.session.closeTab", json!({"sessionId": other.id, "tabId": tab})),
+            ("runtime.session.removeDirectory", json!({"sessionId": other.id, "tabId": tab, "path": "elsewhere"})),
+            ("runtime.session.deleteSession", json!({"sessionId": other.id})),
+        ];
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let answers: Vec<_> = calls.iter().map(|(command, params)| (*command, service.execute(command, params.clone(), "r"))).collect();
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        for (command, answer) in answers {
+            assert_eq!(answer.map_err(|error| error.code).unwrap_err(), "person_required", "{command}");
+        }
+        assert!(index::get(&other.id).unwrap().tab(&tab).is_some(), "the session and its tab are kept");
+    }
+
+    /// The window, known by its process, still deletes a session whose agent runs.
+    #[cfg(windows)]
+    #[test]
+    fn the_window_still_deletes_a_running_session_through_the_runtime() {
+        let _home = crate::store::temp_home();
+        let (_own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        service.manager.pretend_running_for_tests(&other.id, &other.tabs[0].id);
+        let me = std::process::id();
+        TEST_WINDOW_PROCESS.with(|window| window.set(Some((me as i32, crate::win::process::started(me).unwrap()))));
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(me as i32)));
+        let deleted = service.execute("runtime.session.deleteSession", json!({"sessionId": other.id}), "r");
+        TEST_WINDOW_PROCESS.with(|window| window.set(None));
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        deleted.unwrap();
+        assert!(index::get(&other.id).is_err(), "deleted");
+    }
+
+    /// `sessions stop --children-of` from a process that cannot be placed
+    /// stops no child whose agent runs: it may be that agent's own.
+    #[cfg(windows)]
+    #[test]
+    fn an_unplaced_caller_stops_no_running_child_session() {
+        let _home = crate::store::temp_home();
+        let (lead, child, _dir) = two_sessions();
+        index::update_session(&child.id, |entry| {
+            entry.parent = Some(index::ParentRef { session_id: lead.id.clone(), tab_id: None });
+            Ok(())
+        })
+        .unwrap();
+        let (service, _sink) = headless_service();
+        service.manager.pretend_running_for_tests(&child.id, &child.tabs[0].id);
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let stopped = service.execute("sessions.stop", json!({"childrenOf": lead.id}), "r");
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        assert_eq!(stopped.map_err(|error| error.code).unwrap_err(), "person_required");
+    }
+
     #[test]
     fn an_agent_never_deletes_the_worktree_its_own_session_works_in() {
         let _home = crate::store::temp_home();

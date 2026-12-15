@@ -6760,6 +6760,31 @@ mod tests {
         assert!(format!("{:#}", bad.unwrap_err()).contains("base 'no-such-ref' is not a commit"));
     }
 
+    /// The desktop's own fallback cannot stop a worker's agent: one bound to a tab keeps its worktree.
+    #[test]
+    fn killing_a_worker_bound_to_a_tab_without_stopping_it_keeps_its_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((repo, _, _)) = repo_with_stale_head(tmp.path()) else { return };
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Bound", "Goal", repo.to_string_lossy()).unwrap();
+        let bound = mgr
+            .add_worker(&swarm.swarm_id, "bound", "Worker", "m", SwarmWorkspaceMode::Branch, "Work", None)
+            .unwrap();
+        let wt = PathBuf::from(bound.worktree_path.unwrap());
+        mgr.bind_member_tab(&swarm.swarm_id, "bound", "sess-b", "tab-b").unwrap();
+        let killed = mgr.kill_worker(&swarm.swarm_id, "bound").unwrap();
+        assert_eq!(killed.state, SwarmMemberState::Killed);
+        assert!(wt.join("README.md").exists(), "its agent may still run there");
+    }
+
+    /// A persisted swarm id is not always ASCII: its branch name takes whole characters.
+    #[test]
+    fn a_swarm_branch_name_takes_whole_characters_of_a_non_ascii_id() {
+        let name = swarm_branch_name("swarm-\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}", "w");
+        assert!(name.starts_with("swarm/") && name.ends_with("/w"), "{name}");
+        assert_eq!(swarm_branch_name("swarm-0123456789abcdef", "w"), "swarm/89abcdef/w");
+    }
+
     #[test]
     fn killing_a_branch_worker_removes_only_an_empty_worktree_and_its_own_branch() {
         let tmp = tempfile::tempdir().unwrap();
