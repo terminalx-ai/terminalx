@@ -330,6 +330,8 @@ pub fn open_notification_settings(bundle_id: Option<&str>) -> Result<(), String>
                 .map(|_| ())
                 .map_err(|err| err.to_string())
         }
+        #[cfg(not(windows))]
+        TargetOs::Windows => unreachable!("TargetOs::current() only returns Windows on Windows"),
         #[cfg(windows)]
         TargetOs::Windows => {
             let url = notification_settings_url(TargetOs::Windows, bundle_id)
@@ -340,8 +342,6 @@ pub fn open_notification_settings(bundle_id: Option<&str>) -> Result<(), String>
             crate::process_safety::configure_child(&mut cmd);
             cmd.spawn().map(|_| ()).map_err(|err| err.to_string())
         }
-        #[cfg(not(windows))]
-        TargetOs::Windows => unreachable!("TargetOs::current cannot return Windows on this platform"),
         TargetOs::Linux => {
             for (bin, args) in linux_settings_candidates() {
                 if which::which(bin).is_ok() {

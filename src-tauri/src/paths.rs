@@ -48,11 +48,11 @@ pub fn same(a: &Path, b: &Path) -> bool {
 /// either slash, in any letter case, and with or without `.exe`, since
 /// Windows reads all of those as one file.
 pub fn same_program(a: &str, b: &str) -> bool {
-    if same(Path::new(a), Path::new(b)) {
-        return true;
-    }
     #[cfg(windows)]
     {
+        if same(Path::new(a), Path::new(b)) {
+            return true;
+        }
         let key = |path: &str| {
             let path = simplified(Path::new(path)).to_string_lossy().replace('/', "\\").to_lowercase();
             path.strip_suffix(".exe").map(str::to_owned).unwrap_or(path)
@@ -61,7 +61,7 @@ pub fn same_program(a: &str, b: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
-        false
+        same(Path::new(a), Path::new(b))
     }
 }
 
