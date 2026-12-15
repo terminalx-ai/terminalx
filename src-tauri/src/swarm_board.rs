@@ -1858,6 +1858,49 @@ impl std::fmt::Debug for SwarmManager {
     }
 }
 
+/// Resolve a `root_dir` path against `base_cwd`, rejecting relative paths when no
+/// non-empty `base_cwd` is available so callers never accidentally bind to the host process CWD.
+pub(crate) fn resolve_root_dir(raw: &str, base_cwd: Option<&str>) -> Result<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("target swarm root_dir cannot be empty");
+    }
+    let candidate = std::path::PathBuf::from(trimmed);
+    let resolved = if candidate.is_relative() {
+        let base = base_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow!("relative root_dir '{trimmed}' requires a non-empty workspace base directory")
+            })?;
+        std::path::Path::new(base).join(candidate)
+    } else {
+        candidate
+    };
+    Ok(canonical_or_lexical_path(&resolved))
+}
+
+fn canonical_or_lexical_path(resolved: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canon) = crate::paths::canonicalize(resolved) {
+        return canon;
+    }
+    let mut normalized = std::path::PathBuf::new();
+    for comp in resolved.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => match normalized.components().next_back() {
+                Some(std::path::Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                _ => normalized.push(comp),
+            },
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
 /// Normalize a swarm root path for equality checks across symlinks, relative segments,
 /// and platform path separators. Falls back to lexical normalization when a synthetic
 /// path (e.g. in unit tests) does not exist on disk.
@@ -1873,20 +1916,7 @@ pub(crate) fn canonical_or_lexical_root(raw: &str, base_cwd: Option<&str>) -> st
     } else {
         candidate
     };
-    if let Ok(canon) = crate::paths::canonicalize(&resolved) {
-        return canon;
-    }
-    let mut normalized = std::path::PathBuf::new();
-    for comp in resolved.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
-        }
-    }
-    normalized
+    canonical_or_lexical_path(&resolved)
 }
 
 /// Compare two swarm root paths after resolving and canonicalizing them.
@@ -4425,7 +4455,7 @@ pub struct KilledWorker {
 /// A swarm's root as given: an existing folder that is the top of a git work tree (a
 /// repository's checkout or one of its worktrees), canonicalised. Relative to `base_cwd`.
 pub fn validated_swarm_root(raw: &str, base_cwd: Option<&str>) -> Result<String> {
-    let resolved = canonical_or_lexical_root(raw, base_cwd);
+    let resolved = resolve_root_dir(raw, base_cwd)?;
     let canonical = crate::paths::canonicalize(&resolved)
         .map_err(|_| anyhow!("swarm root_dir '{}' does not exist", resolved.display()))?;
     if !canonical.is_dir() {
@@ -6537,6 +6567,19 @@ mod tests {
             !src.to_ascii_lowercase().contains(&forbidden_b),
             "swarm_board.rs must not hardcode {forbidden_b}"
         );
+    }
+
+    #[test]
+    fn canonical_or_lexical_path_clamps_parent_traversal_at_root() {
+        let clamped = canonical_or_lexical_path(Path::new("/../../nonexistent-swarm-root/a/../b"));
+        assert!(
+            !clamped
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "rooted synthetic path must clamp `..` at root, got: {}",
+            clamped.display()
+        );
+        assert_eq!(clamped, Path::new("/nonexistent-swarm-root/b"));
     }
 
     fn git_in(dir: &Path, args: &[&str]) -> String {

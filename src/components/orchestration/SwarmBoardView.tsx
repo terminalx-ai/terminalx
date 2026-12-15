@@ -159,9 +159,9 @@ export interface SwarmBoardViewProps {
 }
 
 const WORKSPACE_MODE_LABEL: Record<SwarmWorkspaceMode, string> = {
-  inherit: "shared root",
-  share: "worktree",
-  branch: "branch clone",
+  inherit: "coordinator's checkout",
+  share: "same checkout",
+  branch: "own branch worktree",
 };
 
 const DECISION_RE =
@@ -2892,9 +2892,9 @@ export function SwarmBoardView({
                     onChange={(e) => setNewWorkerWorkspace(e.target.value as SwarmWorkspaceMode)}
                     className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
                   >
-                    <option value="inherit">coordinator's checkout</option>
-                    <option value="share">same checkout</option>
-                    <option value="branch">own branch worktree</option>
+                    <option value="inherit">{WORKSPACE_MODE_LABEL.inherit}</option>
+                    <option value="share">{WORKSPACE_MODE_LABEL.share}</option>
+                    <option value="branch">{WORKSPACE_MODE_LABEL.branch}</option>
                   </select>
                 </div>
 

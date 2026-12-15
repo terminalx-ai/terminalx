@@ -1,3 +1,4 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +27,7 @@ import {
   subscribeSwarmBoardEvents,
   updateSwarmMemberState,
   updateSwarmPlan,
+  useLiveSwarmBoard,
   type SwarmBoardEvent,
   type SwarmMember,
   type SwarmSnapshot,
@@ -272,5 +274,60 @@ describe("applySwarmBoardEvent", () => {
     });
     expect(state.goal).toBe("Shipped");
     expect(state.tasks).toHaveLength(1);
+  });
+});
+
+describe("useLiveSwarmBoard startup sync", () => {
+  it("subscribes before snapshot fetch and replays events that arrive while loading", async () => {
+    let listener: ((event: { payload: SwarmBoardEvent }) => void) | null = null;
+    const unlisten = vi.fn();
+    mocks.listen.mockImplementation(async (_channel: string, cb: (event: { payload: SwarmBoardEvent }) => void) => {
+      listener = cb;
+      return unlisten;
+    });
+
+    let resolveSnapshot!: (snap: SwarmSnapshot) => void;
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "swarm_get_snapshot") {
+        return new Promise<SwarmSnapshot>((resolve) => {
+          resolveSnapshot = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const { result, unmount } = renderHook(() => useLiveSwarmBoard("swarm-abc"));
+
+    await waitFor(() => expect(listener).not.toBeNull());
+    expect(mocks.listen).toHaveBeenCalledWith(SWARM_BOARD_EVENT, expect.any(Function));
+
+    // Emit a live message event while the initial snapshot RPC is still in flight.
+    act(() => {
+      listener?.({
+        payload: {
+          kind: "messagePosted",
+          swarmId: "swarm-abc",
+          message: {
+            seq: 1,
+            sender: "worker-1",
+            text: "@coordinator [done] First slice ready.",
+            createdAt: "2026-12-04T05:10:00Z",
+            mentions: ["coordinator"],
+            isDone: true,
+          },
+        },
+      });
+    });
+
+    // Now resolve the initial snapshot (which predated seq 1).
+    await act(async () => {
+      resolveSnapshot(makeSnapshot({ messages: [] }));
+    });
+
+    await waitFor(() => expect(result.current.snapshot?.messages).toHaveLength(1));
+    expect(result.current.snapshot?.messages[0]?.seq).toBe(1);
+
+    unmount();
+    expect(unlisten).toHaveBeenCalledTimes(1);
   });
 });

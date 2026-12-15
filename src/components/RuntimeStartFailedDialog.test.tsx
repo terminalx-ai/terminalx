@@ -108,7 +108,7 @@ it("Report… opens a new issue with the app version and what failed filled in",
   await click("Report…");
   expect(app.openUrl).toHaveBeenCalledOnce();
   const url = new URL(app.openUrl.mock.calls[0][0] as string);
-  expect(`${url.origin}${url.pathname}`).toBe("https://github.com/terminalx-ai/raccoon/issues/new");
+  expect(`${url.origin}${url.pathname}`).toBe("https://github.com/terminalx-ai/terminalx/issues/new");
   expect(url.searchParams.get("title")).toBe("Agent runtime failed to start (TerminalX 0.2.30)");
   const body = url.searchParams.get("body") ?? "";
   expect(body).toContain("terminalx-serve exited with code 78 after 0.4 s");
