@@ -64,30 +64,21 @@ describe("CloudDesktopChannel", () => {
   });
 
   it("pipelines writes without waiting for prior desktop.write round-trips and coalesces same-tick bursts", async () => {
-    const connected: WorkspaceConnectionState = {
-      state: "connected", runtimeGeneration: 3, runtimeVersion: "1", capabilities: ["cloud-desktop/1"],
-      authority: "participate", link: 1,
-    };
+    const f = fixture();
     const pendingWrites: (() => void)[] = [];
-    const call = vi.fn((method: string) => {
+    f.call.mockImplementation((method: string) => {
       if (method === "desktop.open") return Promise.resolve({ streamId: "desktop-1", window: 64, maxWriteBytes: 16 });
       if (method === "desktop.write") return new Promise<Record<string, unknown>>((resolve) => { pendingWrites.push(() => resolve({})); });
       return Promise.resolve({});
     });
-    const client = {
-      call,
-      connection: connected,
-      onNotification: () => () => {},
-      onState: () => () => {},
-    } as unknown as ConstructorParameters<typeof CloudDesktopChannel>[0];
-    const channel = new CloudDesktopChannel(client, true);
+    const channel = new CloudDesktopChannel(f.client, true);
     await vi.waitFor(() => expect(channel.readyState).toBe("open"));
 
     // Same-tick small pointer events coalesce into one write.
     channel.send(new Uint8Array([5, 0, 0, 1, 0, 2]));
     channel.send(new Uint8Array([5, 1, 0, 1, 0, 2]));
-    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
-    expect(call).toHaveBeenNthCalledWith(2, "desktop.write", {
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(2));
+    expect(f.call).toHaveBeenNthCalledWith(2, "desktop.write", {
       streamId: "desktop-1",
       data: btoa(String.fromCharCode(5, 0, 0, 1, 0, 2, 5, 1, 0, 1, 0, 2)),
     });
@@ -95,7 +86,7 @@ describe("CloudDesktopChannel", () => {
     // A later send still leaves immediately while the earlier desktop.write RPC has not resolved.
     expect(pendingWrites).toHaveLength(1);
     channel.send(new Uint8Array([5, 0, 0, 3, 0, 4]));
-    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(3));
     expect(pendingWrites).toHaveLength(2);
     for (const resolve of pendingWrites) resolve();
     channel.close();

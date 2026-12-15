@@ -220,7 +220,9 @@ export class CloudDesktopChannel {
     for (const stop of this.stop.splice(0)) stop();
     this.queue = [];
     this.queued = 0;
+    this.inFlight = 0;
     this.early = [];
+    this.earlySize = 0;
     if (tellRuntime && this.stream && this.linkCurrent) {
       void this.client.call("desktop.close", { streamId: this.stream.streamId }).catch(() => {});
     }
