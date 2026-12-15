@@ -57,8 +57,37 @@ const credentialSchema = z.object({
 export type StoredHost = z.infer<typeof hostSchema>;
 export type HostCredential = z.infer<typeof credentialSchema>;
 
-/** Where a host list that is not JSON at all is copied, once, before anything is written over it. */
+/** Where a host list that is not JSON at all is copied before anything is written over it: the first here, later ones beside it. */
 export const UNREADABLE_HOSTS_KEY = `${HOSTS_KEY}:unreadable`;
+
+/** How many damaged copies of one stored value are kept: the first, and the newest after it. */
+const ASIDE_SLOTS = 5;
+const asideKey = (base: string, slot: number, separator: string) => slot === 0 ? base : `${base}${separator}${slot}`;
+
+/**
+ * Keep a damaged stored value aside before it is written over. Each distinct
+ * value is kept once; when every slot is taken, the first stays and the
+ * oldest of the later ones makes room for the newest. A slot whose read
+ * fails counts as taken and is never written over: nothing moves while any
+ * slot cannot be read.
+ */
+async function keepAside(store: { get: (key: string) => Promise<string | null>; set: (key: string, value: string) => Promise<void> }, base: string, separator: string, raw: string): Promise<void> {
+  const keys = Array.from({ length: ASIDE_SLOTS }, (_, slot) => asideKey(base, slot, separator));
+  const unknown = Symbol("unreadable");
+  const kept = await Promise.all(keys.map((key) => store.get(key).catch(() => unknown)));
+  if (kept.includes(raw)) return;
+  const free = kept.findIndex((value) => value !== unknown && !value);
+  if (free >= 0) return store.set(keys[free], raw);
+  if (kept.includes(unknown)) return;
+  for (let slot = 1; slot < ASIDE_SLOTS - 1; slot++) await store.set(keys[slot], kept[slot + 1] as string);
+  await store.set(keys[ASIDE_SLOTS - 1], raw);
+}
+
+const asyncStorageAside = { get: (key: string) => AsyncStorage.getItem(key), set: (key: string, value: string) => AsyncStorage.setItem(key, value) };
+const secureStoreAside = {
+  get: (key: string) => SecureStore.getItemAsync(key, OPTIONS),
+  set: (key: string, value: string) => SecureStore.setItemAsync(key, value, OPTIONS),
+};
 
 /**
  * The stored hosts this version can read, and the entries it cannot (a newer
@@ -76,7 +105,7 @@ async function readStored(): Promise<{ hosts: StoredHost[]; unreadable: unknown[
   }
   if (!Array.isArray(entries)) {
     // Nothing in it can be kept beside new pairings: keep the whole of it aside instead.
-    if (!(await AsyncStorage.getItem(UNREADABLE_HOSTS_KEY))) await AsyncStorage.setItem(UNREADABLE_HOSTS_KEY, raw);
+    await keepAside(asyncStorageAside, UNREADABLE_HOSTS_KEY, ":", raw);
     return { hosts: [], unreadable: [] };
   }
   const hosts: StoredHost[] = [];
@@ -118,8 +147,23 @@ export async function readHosts(): Promise<StoredHost[]> {
 export async function readHostCredential(hostId: string): Promise<HostCredential | null> {
   const raw = await SecureStore.getItemAsync(credentialKey(hostId), OPTIONS).catch(() => null);
   if (!raw) return null;
-  const parsed = credentialSchema.safeParse(JSON.parse(raw));
-  return parsed.success ? parsed.data : null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    value = undefined;
+  }
+  const parsed = credentialSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  // A damaged credential reads as none (the computer asks to be paired again); it stays in the keychain, aside, until the computer is forgotten.
+  await keepAside(secureStoreAside, unreadableCredentialKey(hostId), ".", raw).catch(() => undefined);
+  return null;
+}
+
+/** Delete a host's credential and any damaged copies kept aside. */
+async function deleteCredential(hostId: string): Promise<void> {
+  const keys = [credentialKey(hostId), ...Array.from({ length: ASIDE_SLOTS }, (_, slot) => asideKey(unreadableCredentialKey(hostId), slot, "."))];
+  await Promise.all(keys.map((key) => SecureStore.deleteItemAsync(key, OPTIONS).catch(() => undefined)));
 }
 
 export async function savePairedHost(host: StoredHost, credential: HostCredential): Promise<void> {
@@ -184,7 +228,7 @@ export async function removeHost(hostId: string): Promise<void> {
   await clearTranscriptCaches(hostId);
   await changeHosts((hosts) => ({ hosts: hosts.filter((host) => host.id !== hostId), result: undefined }));
   endPairingInstance(hostId);
-  await SecureStore.deleteItemAsync(credentialKey(hostId), OPTIONS).catch(() => undefined);
+  await deleteCredential(hostId);
 }
 
 export async function removeAutomaticHosts(userId: string): Promise<void> {
@@ -194,7 +238,9 @@ export async function removeAutomaticHosts(userId: string): Promise<void> {
   });
   automatic.forEach((host) => endPairingInstance(host.id));
   await Promise.all(automatic.map((host) => clearTranscriptCaches(host.id)));
-  await Promise.all(automatic.map((host) => SecureStore.deleteItemAsync(credentialKey(host.id), OPTIONS).catch(() => undefined)));
+  await Promise.all(automatic.map((host) => deleteCredential(host.id)));
 }
 
 const credentialKey = (hostId: string) => `terminalx.mobile-relay.credentials.${hostId}`;
+/** Keychain keys allow letters, digits, `.`, `-` and `_` only. */
+const unreadableCredentialKey = (hostId: string) => `${credentialKey(hostId)}.unreadable`;

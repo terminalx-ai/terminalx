@@ -479,3 +479,47 @@ it("exposes accessible button aria-expanded toggles on BashOutput, Skill, SendMe
   expect(btn.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByTestId("task-tool-card").textContent).toContain("Task #9 created");
 });
+
+it("draws every running tool card with the status pinwheel, never an amber spinner; only a question waiting on the reader is amber", () => {
+  const running: [string, Record<string, unknown>, string][] = [
+    ["WebSearch", { query: "pinwheel" }, "working"],
+    ["WebFetch", { url: "https://example.com" }, "working"],
+    ["BashOutput", { bash_id: "b1" }, "working"],
+    ["Skill", { skill: "review" }, "working"],
+    ["ScheduleWakeup", { delaySeconds: 60 }, "working"],
+    ["SendMessage", { to: "lead", message: "hi" }, "working"],
+    ["ToolSearch", { query: "select:Read" }, "working"],
+    ["Task", { description: "Look around", prompt: "Look", subagent_type: "Explore" }, "subagent"],
+    ["mcp__terminalx__workspace_diff", {}, "working"],
+    ["mcp__terminalx__terminal_output", {}, "working"],
+    ["mcp__terminalx__diff_comments", {}, "working"],
+    ["mcp__terminalx__open_browser_tab", { url: "https://example.com" }, "working"],
+    ["mcp__terminalx__manage_swarm", { action: "status" }, "working"],
+    ["mcp__terminalx__post_message", { to: "lead", body: "hi" }, "working"],
+    ["mcp__terminalx__read_board", {}, "working"],
+    ["mcp__terminalx__swarm_wait", {}, "working"],
+    ["mcp__terminalx__ask_user_question", { questions: [{ question: "Which?", options: [{ label: "A" }] }] }, "needs-you"],
+  ];
+  for (const [name, input, state] of running) {
+    const { container, unmount } = render(<ToolCallRow call={base({ name, input })} />);
+    expect(container.querySelector(`[data-status-pinwheel="${state}"]`), name).toBeTruthy();
+    expect(container.querySelector(".animate-spin"), name).toBeNull();
+    if (state !== "needs-you") expect(container.querySelector(".text-warning"), name).toBeNull();
+    unmount();
+  }
+});
+
+it("marks the TodoWrite item in progress with the working pinwheel", () => {
+  const { container } = render(
+    <ToolCallRow
+      call={base({
+        name: "TodoWrite",
+        toolType: "plan",
+        input: { todos: [{ content: "Write it", activeForm: "Writing it", status: "in_progress" }, { content: "Ship it", status: "pending" }] },
+      })}
+    />,
+  );
+  const item = container.querySelector('[data-todo-status="in_progress"]')!;
+  expect(item.querySelector('[data-status-pinwheel="working"]')?.getAttribute("aria-label")).toBe("In progress");
+  expect(item.querySelector(".animate-spin, .text-warning")).toBeNull();
+});

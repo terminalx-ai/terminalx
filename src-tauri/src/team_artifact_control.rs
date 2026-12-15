@@ -202,7 +202,8 @@ fn request(params: &Value) -> Result<Request, ControlError> {
     let (inside, handle) = open_publishable(Path::new(&session.cwd), Path::new(&path))?;
     let content_type = content_type(&inside)?;
     let content = read_text(handle)?;
-    let shown = inside.to_string_lossy().into_owned();
+    // Workspace-relative, with `/` on every system, as the person reads paths elsewhere in the app.
+    let shown = inside.to_string_lossy().replace('\\', "/");
     // A tab the session does not hold is treated as one that asks.
     let asks_first = session.tab(tab_id).is_none_or(|tab| tab.permission_mode != RUNS_WITHOUT_ASKING);
     Ok(Request { file: inside, shown, content_type, content, session, asks_first })

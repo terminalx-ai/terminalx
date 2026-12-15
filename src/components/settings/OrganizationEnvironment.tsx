@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, CircleX, Hammer, Loader2, LoaderCircle, MinusCircle, RefreshCw } from "@/icons";
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, CircleX, Hammer, MinusCircle, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
@@ -95,7 +96,7 @@ const failureText = (version: EnvironmentVersion) =>
 
 function VersionIcon({ version }: { version: EnvironmentVersion }) {
   const className = "size-4 shrink-0";
-  if (isBuilding(version)) return <LoaderCircle aria-label="Building" className={`${className} animate-spin text-info`} />;
+  if (isBuilding(version)) return <ProcessingMark state="processing" tone="info" size="icon" label="Building" className={className} />;
   if (version.state === "failed") return <CircleX aria-label="Failed" className={`${className} text-destructive`} />;
   if (version.state === "canceled") return <MinusCircle aria-label="Canceled" className={`${className} text-muted-foreground`} />;
   if (version.publication === "published") return <CheckCircle2 aria-label="Active" className={`${className} text-add`} />;
@@ -454,7 +455,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
         {providerPicker}
         {loading ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading the environment…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the environment…
           </div>
         ) : error ? (
           <div className="flex items-center gap-2">
@@ -496,7 +497,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Confirm build">
       <p className="min-w-0 flex-1 text-xs">{spendNote}</p>
       <Button size="sm" disabled={disabled} onClick={build}>
-        {busy === "build" ? <Loader2 className="animate-spin" /> : "Start build"}
+        {busy === "build" ? <ProcessingMark size="icon" tone="current" decorative /> : "Start build"}
       </Button>
       <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirming(null)} aria-label={place === "bar" ? "Cancel build" : undefined}>
         Cancel
@@ -517,7 +518,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
           The machine image new cloud workspaces start from: the tools installed on it, and each repository already cloned and set up. Changes here touch no running workspace, and nothing new is used until a version is built.
         </p>
         <Button variant="ghost" size="icon-sm" aria-label="Refresh cloud environment" disabled={loading} onClick={() => void load(status.provider)}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       {providerPicker}
@@ -571,7 +572,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                           <div className="ml-auto flex shrink-0 items-center gap-1">
                             {isBuilding(version) && (
                               <Button size="sm" variant="outline" disabled={disabled} onClick={() => run(`cancel:${version.id}`, (current) => organizationEnvironment.cancel(version.id, current.contextRevision))}>
-                                {busy === `cancel:${version.id}` ? <Loader2 className="animate-spin" /> : "Cancel"}
+                                {busy === `cancel:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Cancel"}
                               </Button>
                             )}
                             <Button size="sm" variant="ghost" aria-expanded={log?.versionId === version.id} onClick={() => void showLog(version)}>
@@ -591,7 +592,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                           <div className="flex flex-wrap items-center gap-2 pb-3 text-xs">
                             <p className="min-w-0 flex-1">Make version {version.number} the active one? New workspaces will start from it. Running workspaces and the template are not changed.</p>
                             <Button size="sm" disabled={disabled} onClick={() => run(`rollback:${version.id}`, (current) => organizationEnvironment.rollback(version.id, current.contextRevision))}>
-                              {busy === `rollback:${version.id}` ? <Loader2 className="animate-spin" /> : `Activate v${version.number}`}
+                              {busy === `rollback:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : `Activate v${version.number}`}
                             </Button>
                             <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirming(null)}>
                               Cancel
@@ -619,7 +620,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                               <>
                                 <p className="min-w-0 flex-1">Build version {version.number}'s template again as a new version? {spendNote}</p>
                                 <Button size="sm" disabled={disabled} onClick={() => run(`retry:${version.id}`, (current) => organizationEnvironment.retry(version.id, true, current.contextRevision))}>
-                                  {busy === `retry:${version.id}` ? <Loader2 className="animate-spin" /> : "Start build"}
+                                  {busy === `retry:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Start build"}
                                 </Button>
                                 <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirming(null)}>
                                   Cancel
@@ -730,7 +731,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                         Discard
                       </Button>
                       <Button size="sm" variant="accent" disabled={disabled || outdated || Boolean(problem)} onClick={save}>
-                        {busy === "save" ? <Loader2 className="animate-spin" /> : "Save template"}
+                        {busy === "save" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save template"}
                       </Button>
                     </>
                   ) : (

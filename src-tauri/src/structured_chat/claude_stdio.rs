@@ -1577,6 +1577,23 @@ mod tests {
     }
 
     #[test]
+    fn claude_parser_error_result_with_blank_result_lists_its_errors() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"  \n","errors":["Tool execution failed","The model stopped early"]}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        match &out.events[0] {
+            StructuredEvent::TurnFailed { message, .. } => {
+                assert_eq!(message, "Tool execution failed\nThe model stopped early");
+            }
+            other => panic!("expected TurnFailed, got {other:?}"),
+        }
+        assert_eq!(error_result_message(&serde_json::json!({"result":"","errors":[]})), "The agent stopped with an error.");
+    }
+
+    #[test]
     fn claude_parser_blank_result_falls_back_to_errors() {
         for blank in ["", "   ", "\n"] {
             let mut parser = ClaudeStreamParser::new("s1:t1");

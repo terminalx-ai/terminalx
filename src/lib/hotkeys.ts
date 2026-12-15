@@ -94,8 +94,23 @@ export function inTerminal(target: EventTarget | null): boolean {
 
 /** Escape belongs to an open surface before background tabs or reminders. A surface may exclude its own inline list. */
 export function hasEscapeOverlay(except?: Element | null): boolean {
-  return Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
-    .some((element) => element !== except);
+  return openOverlays().some((element) => element !== except);
+}
+
+const OVERLAY_ROLES = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+/** Something open that takes Escape first: an open overlay, or a floating popover. */
+export function overlayOrPopoverOpen(): boolean {
+  return openOverlays().length > 0 || !!document.querySelector("[data-radix-popper-content-wrapper]");
+}
+
+/** Dialogs, menus and lists that are open and on screen: a hidden or closed one left in the page holds no key. */
+export function openOverlays(): Element[] {
+  return Array.from(document.querySelectorAll(OVERLAY_ROLES)).filter((element) => {
+    if (element.closest("[hidden]") || element.getAttribute("data-state") === "closed") return false;
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
+  });
 }
 
 /** Stop binding keys while something records them (the Shortcuts tab). Returns the resume. */

@@ -1,5 +1,7 @@
+import { fileName } from "@/lib/paths";
 import { type ReactNode, useEffect, useState } from "react";
-import { ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, CircleMinus, CircleX, ExternalLink, Loader2, LoaderCircle, RefreshCw, RotateCcw, Wrench, X } from "@/icons";
+import { ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, CircleMinus, CircleX, ExternalLink, RefreshCw, RotateCcw, Wrench, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import type { CheckLog, PrCheck, PullRequest } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
@@ -72,7 +74,7 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
         {extra && <span className="text-xs text-faint">· {extra}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {canRerun && <Button size="sm" variant="outline" disabled={disabled || !failedRuns.some((c) => !runRunning(c.actions!.runId))} onClick={() => onRerun(true)}><RotateCcw />Re-run failed</Button>}
-          {canFix && <Button size="sm" disabled={disabled || fixBusy} onClick={onFix} title="Send failed check logs to the active agent tab">{fixBusy ? <Loader2 className="animate-spin" /> : <Wrench />}Fix errors</Button>}
+          {canFix && <Button size="sm" disabled={disabled || fixBusy} onClick={onFix} title="Send failed check logs to the active agent tab">{fixBusy ? <ProcessingMark size="icon" tone="current" decorative /> : <Wrench />}Fix errors</Button>}
         </span>
       </div>
     ) : showSummary && (
@@ -249,7 +251,7 @@ function CheckLogView({ pr, check, source, onClose }: { pr: PullRequest; check: 
 function CheckIcon({ state, large = false }: { state: string; large?: boolean }) {
   const bucket = checkBucket(state);
   const size = large ? "size-[15px] shrink-0" : "size-3.5 shrink-0";
-  if (bucket === "running") return <LoaderCircle className={cn(size, "animate-spin text-warning")} aria-label="Running" />;
+  if (bucket === "running") return <ProcessingMark state="working" tone="warning" label="Running" className={size} />;
   if (bucket === "passed") return <CircleCheck className={cn(size, "text-add")} aria-label="Passed" />;
   if (bucket === "skipped") return <CircleMinus className={cn(size, "text-faint")} aria-label="Skipped" />;
   if (bucket === "failed") return <CircleX className={cn(size, "text-destructive")} aria-label="Failed" />;
@@ -275,7 +277,7 @@ export function Deployments({ pr }: { pr: PullRequest }) {
 
 const threadLine = (thread: ReviewThread) => {
   const line = thread.isOutdated || thread.line == null ? thread.originalLine : thread.line;
-  return `${thread.path.split("/").pop()}${line == null ? "" : `:${line}`}`;
+  return `${fileName(thread.path)}${line == null ? "" : `:${line}`}`;
 };
 const threadSnippet = (thread: ReviewThread) => thread.comments[0]?.body.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
 
@@ -304,7 +306,7 @@ export function ReviewThreadList({ workspace, view }: { workspace: string; view:
             : `Added ${added} open ${added === 1 ? "thread" : "threads"} to the chat draft.`);
         }}>Add all {counts.open} to chat</Button>}
         <Button size="icon-xs" variant="ghost" aria-label="Refresh threads" title="Refresh threads" disabled={view.loading || !!view.working} onClick={() => void refreshThreads(workspace, view.pr.url, true)}>
-          <RefreshCw className={cn(view.loading && "animate-spin")} />
+          {view.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </span>
     </div>

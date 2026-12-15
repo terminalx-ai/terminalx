@@ -1,8 +1,9 @@
+import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { revealInFileManager } from "@/lib/platform";
 import { defaultLaunchForAgent } from "@/lib/useSessionAgent";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { archiveWithUndo } from "@/lib/archiveNotices";
-import { reportError } from "@/lib/errorToasts";
+import { reportError, runTerminalOpen } from "@/lib/errorToasts";
 import { MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { openSessionShare } from "@/lib/localSharing";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -100,7 +101,7 @@ interface WorkspaceGroup {
   removed: boolean;
 }
 
-const canon = (path: string) => path.replace(/\/+$/, "");
+const canon = trimTrailingSeparators;
 const workspaceKey = (projectPath: string, path: string) => `${projectPath}\0${canon(path)}`;
 
 /** Keep live checkouts and historical, missing checkouts in the same hierarchy. */
@@ -251,7 +252,7 @@ function WorkspaceNode({
   // Why it is still here after its pull request merged, or when it goes.
   const merged = useMergedStatus(LOCAL_HOST, workspace && !workspace.isMain ? workspace.path : null);
   const removedSession = group.sessions.find((session) => session.removedWorkspace) ?? group.sessions[0];
-  const name = group.removed && removedSession ? sessionWorkspaceName(removedSession) : (workspace?.name ?? group.path.split("/").pop() ?? group.path);
+  const name = group.removed && removedSession ? sessionWorkspaceName(removedSession) : (workspace?.name ?? basename(group.path));
   const displayName = group.removed ? name : workspace?.managed ? name : (workspace?.branch ?? name);
   const kind = group.removed ? "removed" : !workspace ? "missing" : project.kind === "folder" ? "folder" : workspace.isMain ? "main" : workspace.managed ? "worktree" : "external";
   const openWorkspace = () => {
@@ -375,7 +376,7 @@ export function SessionNode({
     <DropdownMenu {...menu.root}>
       <TreeNode label={session.title} expanded={expanded}>
         <TreeRow level="item" selected={selected} {...menu.surface}>
-          <StatusStripe status={sessionStatus(session)} size="row" />
+          <StatusStripe status={sessionStatus(session)} />
           <TreeToggle expanded={expanded} label={session.title} onToggle={onToggle} />
           <ItemTitle title={session.title} pinned={session.pinned} archived={session.archived} badge={branchBadge} onActivate={() => selectSession(session.id)} />
           <RowTime at={session.modified} />
@@ -482,11 +483,11 @@ function NewTabButton({ session }: { session: SessionEntry }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuLabel>New tab with</DropdownMenuLabel>
-        <DropdownMenuItem onSelect={() => { selectSession(session.id); void openTerminal(session.id, session.cwd); }}><Terminal /> Shell terminal</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => { selectSession(session.id); void runTerminalOpen(session.id, () => openTerminal(session.id, session.cwd)); }}><Terminal /> Shell terminal</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => { selectSession(session.id); void openBrowserTab(session.id, session.cwd).catch((error) => console.error("browser open failed", error)); }}><Globe /> Browser tab</DropdownMenuItem>
         {store.harnesses.map((harness) => (
           <DropdownMenuItem key={harness.id} disabled={!harness.available} onSelect={() => void add(harness.id)}>
-            <AgentMark id={harness.id} decorative />
+            <AgentMark id={harness.id} decorative brand />
             <span>{harness.name}</span>
             {!harness.available ? <span className="ml-auto pl-3 text-2xs text-faint">not installed</span> : null}
           </DropdownMenuItem>

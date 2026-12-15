@@ -81,7 +81,6 @@ import {
   KeyRound,
   Keyboard,
   LayoutGrid,
-  Loader2,
   MessageSquare,
   Mic,
   Moon,
@@ -106,6 +105,7 @@ import {
   Trash2,
   Server,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HighlightedText } from "@/components/ui/HighlightedText";
 import { SETTINGS_SECTIONS as SETTINGS_PAGES, settingsSectionOffered } from "@/lib/settingsSections";
@@ -1971,7 +1971,7 @@ export function CommandPalette({
             spellCheck={false}
             className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
           />
-          {searching && <Loader2 className="size-3.5 shrink-0 animate-spin text-faint" aria-label="Searching" />}
+          {searching && <ProcessingMark label="Searching" className="size-3.5 shrink-0 text-faint" />}
           <Keycap>{keycaps("escape")[0]}</Keycap>
         </div>
 
@@ -2338,7 +2338,7 @@ function PaletteResultRow({
           )}>
             {row.organizationInitial ?? <Icon className="size-3.5" />}
           </span>
-        ) : busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
+        ) : busy ? <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
           : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-xs leading-none">{row.emoji}</span>
             : row.project ? <ProjectGlyph project={row.project} size={14} />
               : <Icon className={cn("size-3.5 shrink-0", row.destructive ? "text-destructive" : "text-muted-foreground")} />}
@@ -2386,7 +2386,7 @@ function PaletteResultRow({
         {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
       </> : <>
       <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-veil-raised text-muted-foreground">
-        {busy ? <Loader2 className="size-3.5 animate-spin" /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
+        {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium text-foreground">

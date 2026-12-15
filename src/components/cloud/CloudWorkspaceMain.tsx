@@ -1,7 +1,8 @@
 import { WorkspaceFollowButton } from "./WorkspaceFollowing";
 import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Cloud, Loader2, PanelLeft, Play, RotateCcw } from "@/icons";
+import { Cloud, PanelLeft, Play, RotateCcw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -37,8 +38,6 @@ import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/ty
 import { AppMenu } from "@/components/layout/AppMenu";
 import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { WindowControls } from "@/components/layout/WindowControls";
-import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
 
 const UNRESPONSIVE_DELAY_MS = 15_000;
 const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
@@ -65,7 +64,6 @@ function inspectable(item: CloudWorkspaceListItem): boolean {
  * and stays stopped until Resume is pressed.
  */
 export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar }: { workspaceKey: string; sidebarOpen: boolean; onToggleSidebar: () => void }) {
-  const reducedMotion = useReducedMotion();
   const catalog = useCloudCatalog();
   const sections = useOrganizationVisibility();
   const parsed = parseCloudWorkspaceKey(workspaceKey);
@@ -283,7 +281,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         </span>
         {stopped && !startFailure && !startResuming && (
           <Button size="sm" variant="outline" className="shrink-0" disabled={resuming} onClick={() => void resume()}>
-            {resuming ? <Loader2 className={cn(!reducedMotion && "animate-spin")} /> : <Play />} Resume
+            {resuming ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume
           </Button>
         )}
         <WindowControls />
@@ -326,7 +324,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         <Centered>This cloud workspace was deleted, or you no longer have access to it.</Centered>
       ) : !item ? (
         <Centered>
-          <Loader2 className={cn("mr-2 size-4", !reducedMotion && "animate-spin")} /> Loading the workspace…
+          <ProcessingMark decorative className="mr-2 size-4" /> Loading the workspace…
         </Centered>
       ) : deleting ? (
         <div className="p-4">
@@ -347,7 +345,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       ) : (
         !error && !startFailure && !startResuming && (
           <Centered>
-            <Loader2 className={cn("mr-2 size-4", !reducedMotion && "animate-spin")} /> Checking the workspace…
+            <ProcessingMark decorative className="mr-2 size-4" /> Checking the workspace…
           </Centered>
         )
       )}

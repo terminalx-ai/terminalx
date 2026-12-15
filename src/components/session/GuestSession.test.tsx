@@ -91,6 +91,7 @@ afterEach(cleanup);
 describe("a guest's Stop in a shared session", () => {
   it("interrupts first, and asks for the stop that ends the host's agent only when that went unanswered", async () => {
     await open();
+    expect(screen.getByRole("button", { name: "Stop" }).getAttribute("title")).toBe("Stops the current turn. The host's agent keeps running.");
     await click("Stop");
     expect(stops()).toEqual([{ tabId: "tab-1" }]);
 

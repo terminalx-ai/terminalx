@@ -81,6 +81,21 @@ const MAX_TAB_LINK_ID_LEN: usize = 64;
 pub struct TabLink {
     pub session_id: String,
     pub tab_id: String,
+    /// `?turn=<key>`: the turn in that tab's chat the link points at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+}
+
+/// `<scheme>://tab/<session>/<tab>[?turn=<key>]`, or None for ids no link may carry.
+fn tab_link_text(scheme: &str, session_id: &str, tab_id: &str, turn: Option<&str>) -> Option<String> {
+    if !is_tab_link_id(session_id) || !is_tab_link_id(tab_id) || turn.is_some_and(|turn| !is_tab_link_id(turn)) {
+        return None;
+    }
+    let base = format!("{scheme}://tab/{session_id}/{tab_id}");
+    Some(match turn {
+        Some(turn) => format!("{base}?turn={turn}"),
+        None => base,
+    })
 }
 
 /// A plausible session or tab id: letters, digits, '-' and '_', short.
@@ -222,8 +237,9 @@ impl DesktopLinks {
     }
 
     /// The link that opens `tab_id` of `session_id`, or None for ids no link may carry.
-    pub fn tab_link_url(self, session_id: &str, tab_id: &str) -> Option<String> {
-        (is_tab_link_id(session_id) && is_tab_link_id(tab_id)).then(|| format!("{}://tab/{session_id}/{tab_id}", self.scheme()))
+    /// With `turn`, it also names one turn of that chat (`?turn=<key>`): "Copy link to turn".
+    pub fn tab_link_url_at(self, session_id: &str, tab_id: &str, turn: Option<&str>) -> Option<String> {
+        tab_link_text(self.scheme(), session_id, tab_id, turn)
     }
 
     /// A strictly shaped tab link: this build's scheme, host `tab`, exactly
@@ -235,7 +251,6 @@ impl DesktopLinks {
             || !url.username().is_empty()
             || url.password().is_some()
             || url.port().is_some()
-            || url.query().is_some()
             || url.fragment().is_some()
         {
             return None;
@@ -244,8 +259,19 @@ impl DesktopLinks {
         if !is_tab_link_id(session_id) || !is_tab_link_id(tab_id) {
             return None;
         }
-        let canonical = format!("{}://tab/{session_id}/{tab_id}", url.scheme());
-        (url.as_str() == canonical).then(|| TabLink { session_id: session_id.to_owned(), tab_id: tab_id.to_owned() })
+        // At most one query field, `turn`, holding a plausible turn key.
+        let turn = match url.query() {
+            None => None,
+            Some(query) => {
+                let turn = query.strip_prefix("turn=")?;
+                if !is_tab_link_id(turn) {
+                    return None;
+                }
+                Some(turn)
+            }
+        };
+        let canonical = tab_link_text(url.scheme(), session_id, tab_id, turn)?;
+        (url.as_str() == canonical).then(|| TabLink { session_id: session_id.to_owned(), tab_id: tab_id.to_owned(), turn: turn.map(str::to_owned) })
     }
 }
 
@@ -735,13 +761,13 @@ mod tests {
         let session = "01a16ab6-6ed3-7d71-ba73-9cb44606db13";
         let tab = "01a16ab6-6ed3-7d71-ba73-9cc746e1371e";
         for links in [DesktopLinks::Release, DesktopLinks::Dev] {
-            let link = links.tab_link_url(session, tab).unwrap();
+            let link = links.tab_link_url_at(session, tab, None).unwrap();
             assert!(link.starts_with(&format!("{}://tab/", links.scheme())));
             let parsed = links.tab_link(&Url::parse(&link).unwrap()).unwrap();
-            assert_eq!(parsed, TabLink { session_id: session.into(), tab_id: tab.into() });
+            assert_eq!(parsed, TabLink { session_id: session.into(), tab_id: tab.into(), turn: None });
         }
         assert_eq!(DesktopLinks::Release.tab_link(&Url::parse(&format!("terminalx-dev://tab/{session}/{tab}")).unwrap()), None);
-        assert_eq!(DesktopLinks::Release.tab_link_url("a/b", tab), None);
+        assert_eq!(DesktopLinks::Release.tab_link_url_at("a/b", tab, None), None);
     }
 
     #[test]
@@ -763,8 +789,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_link_can_name_one_turn_and_nothing_else() {
+        for links in [DesktopLinks::Release, DesktopLinks::Dev] {
+            let link = links.tab_link_url_at("s1", "t1", Some("t42")).unwrap();
+            assert_eq!(link, format!("{}://tab/s1/t1?turn=t42", links.scheme()));
+            let parsed = links.tab_link(&Url::parse(&link).unwrap()).unwrap();
+            assert_eq!(parsed, TabLink { session_id: "s1".into(), tab_id: "t1".into(), turn: Some("t42".into()) });
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), serde_json::json!({ "sessionId": "s1", "tabId": "t1", "turn": "t42" }));
+        }
+        assert_eq!(DesktopLinks::Release.tab_link_url_at("s1", "t1", Some("t 1")), None);
+        for link in [
+            "terminalx://tab/s1/t1?turn=",
+            "terminalx://tab/s1/t1?turn=t%201",
+            "terminalx://tab/s1/t1?turn=t1&turn=t2",
+            "terminalx://tab/s1/t1?turn=t1&x=1",
+            "terminalx://tab/s1/t1?turn=t1#x",
+        ] {
+            assert_eq!(DesktopLinks::Release.tab_link(&Url::parse(link).unwrap()), None, "took {link}");
+        }
+    }
+
+    #[test]
     fn a_tab_link_reaches_the_webview_as_session_and_tab_ids_only() {
-        let link = TabLink { session_id: "s1".into(), tab_id: "t1".into() };
+        let link = TabLink { session_id: "s1".into(), tab_id: "t1".into(), turn: None };
         assert_eq!(serde_json::to_value(&link).unwrap(), serde_json::json!({ "sessionId": "s1", "tabId": "t1" }));
     }
 
@@ -787,7 +834,7 @@ mod tests {
         for bad in ["terminalx://slots?d=a%20b", "terminalx://slots?d=a&d=b", "terminalx://slots?x=1", "terminalx://slots/path?d=a"] {
             assert!(matches!(route(bad), Some(DesktopLink::Invalid { problem: LinkProblem::Malformed { .. }, .. })), "{bad}");
         }
-        assert_eq!(route("terminalx://tab/s1/t1"), Some(DesktopLink::Tab(TabLink { session_id: "s1".into(), tab_id: "t1".into() })));
+        assert_eq!(route("terminalx://tab/s1/t1"), Some(DesktopLink::Tab(TabLink { session_id: "s1".into(), tab_id: "t1".into(), turn: None })));
         // A known route in the wrong shape is refused as such, not dropped.
         assert_eq!(problem("terminalx://settings/general.sounds?enable=0"), LinkProblem::Malformed { route: "settings".into() });
         assert_eq!(problem("terminalx://tab/s1"), LinkProblem::Malformed { route: "tab".into() });

@@ -442,3 +442,25 @@ fn a_bots_chat_is_never_archived_for_being_quiet() {
         assert_eq!(facts.kept(&chat, 7), Some(Kept::Bot));
     }
 }
+
+#[test]
+fn an_agent_never_strips_a_persons_archive_by_bringing_it_back_and_archiving_it_again() {
+    let when = stamp(now());
+    let mut chat = session("s1", Some(1), now());
+    assert!(mark(&mut chat, true, By::Person, &when));
+    assert!(mark(&mut chat, false, By::Agent, &when));
+    assert!(mark(&mut chat, true, By::Agent, &when));
+    assert!(chat.archived && !chat.archive.auto_archived, "still set aside on purpose: {:?}", chat.archive);
+    // Back at a new message and archived by an agent again: still the person's.
+    assert!(mark(&mut chat, false, By::Message, &when));
+    assert!(mark(&mut chat, true, By::Agent, &when));
+    assert!(!chat.archive.auto_archived, "{:?}", chat.archive);
+    // Once the person brings it back themselves, an agent's archive is the agent's.
+    assert!(mark(&mut chat, false, By::Person, &when));
+    assert!(mark(&mut chat, true, By::Agent, &when));
+    assert!(chat.archive.auto_archived);
+    // A session nobody archived on purpose: an agent's archive stays the agent's.
+    let mut other = session("s2", Some(1), now());
+    assert!(mark(&mut other, true, By::Agent, &when));
+    assert!(other.archive.auto_archived);
+}

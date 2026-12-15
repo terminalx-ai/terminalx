@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
-import { ChevronDown, Circle, CircleAlert, CircleDot, LoaderCircle, Plus } from "@/icons";
+import { ChevronDown, Circle, CircleAlert, CircleDot, Plus } from "@/icons";
+import { WorkingIcon, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { useSessionRowFacts, type StatusSession } from "@/lib/sessionRowStatus";
 import {
   groupSessionsByStatus,
@@ -16,7 +16,7 @@ import { useFold } from "./useFold";
 
 const STATUS_ICONS: Record<SidebarStatusGroup, { Icon: typeof Circle; colorClass: string }> = {
   needs_attention: { Icon: CircleAlert, colorClass: "text-warning" },
-  running: { Icon: LoaderCircle, colorClass: "text-accent" },
+  running: { Icon: WorkingIcon, colorClass: "text-accent" },
   unread: { Icon: CircleDot, colorClass: "text-info" },
   idle: { Icon: Circle, colorClass: "text-faint" },
 };

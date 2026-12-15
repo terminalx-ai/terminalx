@@ -133,7 +133,7 @@ export function terminalViewSlashCommand(text: string): string | null {
   return parsed.name;
 }
 
-type SlashIcon = ComponentType<{ className?: string }>;
+export type SlashIcon = ComponentType<{ className?: string }>;
 
 /** Where a `/` row comes from: an agent's own list (`SlashCommand["source"]`) or TerminalX itself. */
 export type SlashIconSource = SlashCommand["source"] | "app";

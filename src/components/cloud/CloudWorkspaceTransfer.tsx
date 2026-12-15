@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
-import { Check, Download, Loader2 } from "@/icons";
+import { Check, Download } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { getAccount } from "@/lib/account";
 import { api } from "@/lib/api";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
@@ -389,7 +390,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           <Button variant="outline" disabled={importing} onClick={() => update({ opened: false })}>{imported ? "Close" : "Cancel"}</Button>
           {imported && localAvailable && mayArchive && !archiveChosen && then === "keep" && (
             <Button variant="outline" disabled={importing || archiving} onClick={() => void archive(imported)}>
-              {archiving ? <><Loader2 className="animate-spin" aria-hidden /> Archiving…</> : "Archive cloud workspace"}
+              {archiving ? <><ProcessingMark size="icon" tone="current" decorative /> Archiving…</> : "Archive cloud workspace"}
             </Button>
           )}
           {imported && localAvailable && (
@@ -403,7 +404,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           )}
           {!imported && !state.confirming && (
             <Button disabled={importing || preview === "loading"} onClick={() => void move()}>
-              {importing ? <><Loader2 className="animate-spin" aria-hidden /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
+              {importing ? <><ProcessingMark size="icon" tone="current" decorative /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
             </Button>
           )}
         </DialogFooter>

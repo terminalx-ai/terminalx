@@ -9,13 +9,13 @@ import {
   Copy,
   FolderPlus,
   Link2,
-  LoaderCircle,
   RefreshCw,
   Rocket,
   Server,
   SquareTerminal,
   Unplug,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage, sshTunnels, type SshTunnelStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -386,7 +386,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
               void refreshTunnels();
             }}
           >
-            {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
+            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
           </Button>
         </div>
       </div>
@@ -439,7 +439,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                     disabled={busy}
                     onClick={() => void deployHost(host)}
                   >
-                    {busy ? <LoaderCircle className="animate-spin" /> : <Rocket />}
+                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Rocket />}
                     {busy ? "Connecting…" : "Deploy & Connect"}
                   </Button>
                 </div>
@@ -662,7 +662,7 @@ function DeployStatusLine({
         data-deploy-status="inspecting"
         className="mt-2 flex items-center gap-1.5 pl-11 text-xs text-muted-foreground"
       >
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span>Checking host key for {host}…</span>
       </div>
     );
@@ -676,7 +676,7 @@ function DeployStatusLine({
         data-deploy-status="deploying"
         className="mt-2 flex items-center gap-1.5 pl-11 text-xs text-muted-foreground"
       >
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span>{state.detail ?? `Connecting to ${host} and staging terminalx-serve…`}</span>
       </div>
     );
@@ -789,7 +789,7 @@ function DeployStatusLine({
             data-testid="ssh-fleet-open-project"
             className="h-6 shrink-0 gap-1 px-2 text-xs"
           >
-            {openingProject ? <LoaderCircle className="size-3 animate-spin" /> : <FolderPlus className="size-3" />}
+            {openingProject ? <ProcessingMark tone="current" decorative className="size-3" /> : <FolderPlus className="size-3" />}
             Open project
           </Button>
         </div>

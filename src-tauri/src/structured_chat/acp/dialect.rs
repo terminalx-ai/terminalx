@@ -481,11 +481,13 @@ pub fn extract_standard_acp_models(session_result: &Value) -> Vec<DiscoveredMode
     out
 }
 
-/// Parse an ACP `elicitation/create` (`mode: "form"`) JSON Schema request into a
-/// [`DialectRequest::Questions`].
+/// Parse an ACP `elicitation/create` (`mode: "form"`, or omitted `mode` per spec
+/// default) JSON Schema request into a [`DialectRequest::Questions`].
 pub fn parse_standard_elicitation_form(params: &Value) -> Option<DialectRequest> {
-    if params["mode"].as_str() != Some("form") {
-        return None;
+    if let Some(mode) = params.get("mode").and_then(Value::as_str) {
+        if mode != "form" {
+            return None;
+        }
     }
     let props = params["requestedSchema"]["properties"].as_object()?;
     let title = params["message"]
@@ -579,6 +581,104 @@ pub fn parse_standard_elicitation_form(params: &Value) -> Option<DialectRequest>
         is_elicitation_form: true,
         folded_other_fields: other_fields,
     })
+}
+
+/// Returns true when an ACP `tool_call` or `tool_call_update` payload names an
+/// interactive `ask_question` / `ask_user_question` tool.
+pub fn is_ask_question_tool(update: &Value) -> bool {
+    let name = update["name"].as_str().unwrap_or("");
+    let title_raw = update["title"].as_str().unwrap_or("");
+    matches!(name, "ask_question" | "ask_user_question")
+        || title_raw.contains("ask_question")
+        || title_raw.contains("ask_user_question")
+}
+
+/// Parse an un-elicited ACP `ask_question` / `ask_user_question` tool-call
+/// update payload (`args.questions` or `rawInput.questions`) into structured
+/// [`RuntimeQuestionItem`] entries so the UI can surface a question card even
+/// when an ACP server (such as `agy acp 1.5.x`) pauses the tool in
+/// `status: "pending"` without sending `elicitation/create`.
+///
+/// `known_ask_call` is true when the preceding `tool_call` for the same
+/// `toolCallId` already identified this call as `ask_question` /
+/// `ask_user_question` (handling updates that omit `name` / `title`).
+pub fn parse_tool_ask_questions(
+    update: &Value,
+    known_ask_call: bool,
+) -> Option<(String, Vec<RuntimeQuestionItem>)> {
+    if !known_ask_call && !is_ask_question_tool(update) {
+        return None;
+    }
+    let arr = update["rawInput"]["questions"]
+        .as_array()
+        .or_else(|| update["args"]["questions"].as_array())?;
+    let mut questions = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let prompt = item["question"]
+            .as_str()
+            .or_else(|| item["prompt"].as_str())
+            .or_else(|| item["title"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let multi_select = item["is_multi_select"]
+            .as_bool()
+            .or_else(|| item["multiSelect"].as_bool())
+            .or_else(|| item["multi_select"].as_bool())
+            .unwrap_or(false);
+        let header = item["header"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| Some(format!("Question {}", idx + 1)));
+        let options = item["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|opt| {
+                if let Some(label) = opt.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(RuntimeQuestionOption {
+                        label: label.to_string(),
+                        description: None,
+                    })
+                } else {
+                    let label = opt["label"]
+                        .as_str()
+                        .or_else(|| opt["name"].as_str())
+                        .or_else(|| opt["value"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    let description = opt["description"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    Some(RuntimeQuestionOption {
+                        label: label.to_string(),
+                        description,
+                    })
+                }
+            })
+            .collect::<Vec<_>>();
+        questions.push(RuntimeQuestionItem {
+            id: format!("q{}", idx + 1),
+            prompt,
+            header,
+            multi_select,
+            options,
+            free_text: true,
+            secret: false,
+        });
+    }
+    if questions.is_empty() {
+        return None;
+    }
+    let card_title = questions
+        .first()
+        .map(|q| q.prompt.clone())
+        .unwrap_or_else(|| "Agent question".to_string());
+    Some((card_title, questions))
 }
 
 /// Build a [`RuntimeRequest`] from a [`DialectRequest`].

@@ -1,3 +1,4 @@
+import { secretStoreShort } from "@/lib/platform";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pairedMachine } from "@/components/machines/machineFixtures.test-utils";
 import type { MachineConnectionState, MachineConnectionView } from "@/types/machines";
@@ -339,12 +340,12 @@ describe("machine attach error formatting and SSH Keychain recovery", () => {
 
   it("translates raw attach error codes into user-facing copy and recovery actions", () => {
     expect(store.formatMachineAttachError("machine_token_missing", SSH_VM)).toEqual({
-      message: "SSH credentials missing from Keychain.",
+      message: `SSH credentials missing from ${secretStoreShort}.`,
       action: "reconnect-ssh",
       actionLabel: "Reconnect",
     });
     expect(store.formatMachineAttachError("machine_token_missing", MAC_MINI)).toEqual({
-      message: "Credentials missing from Keychain. Pair again to reconnect.",
+      message: `Credentials missing from ${secretStoreShort}. Pair again to reconnect.`,
       action: "pair-again",
       actionLabel: "Pair again",
     });

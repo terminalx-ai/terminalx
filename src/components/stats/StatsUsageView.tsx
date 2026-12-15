@@ -7,10 +7,10 @@ import {
   Clock3,
   Database,
   GitPullRequest,
-  Loader2,
   RefreshCw,
   Sparkles,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { RegisteredSetting } from "@/components/settings/settingsRegistry";
@@ -50,7 +50,7 @@ export function StatsUsageView() {
         </span>
         <WithTooltip label="Refresh local analytics">
           <Button variant="outline" size="sm" aria-label="Refresh local analytics" disabled={loading} onClick={() => void load()}>
-            <RefreshCw className={cn(loading && "animate-spin")} /> Refresh
+            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
           </Button>
         </WithTooltip>
       </SettingsHeaderActions>
@@ -138,7 +138,7 @@ function LoadingState() {
   return (
     <div className="mt-6 flex min-h-64 items-center justify-center rounded-2xl bg-well/50 hairline" aria-busy="true">
       <div className="flex flex-col items-center gap-2 text-center text-sm text-muted-foreground">
-        <Loader2 className="size-5 animate-spin text-faint" />
+        <ProcessingMark decorative className="size-5 text-faint" />
         <span>Reading local transcripts…</span>
         <span className="max-w-sm text-xs text-faint">The first scan can take a moment. Later visits show your saved data while refreshing.</span>
       </div>

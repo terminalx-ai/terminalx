@@ -95,6 +95,7 @@ export function VncView({
   password,
   openChannel,
   control,
+  resizeSession = false,
   attempt = 0,
   fitMode = "fit",
   quality = "sharp",
@@ -110,6 +111,8 @@ export function VncView({
   password?: string;
   openChannel?: () => RawChannel;
   control: boolean;
+  /** Resize the remote session to fit this viewport when the server supports ExtendedDesktopSize. */
+  resizeSession?: boolean;
   /** Bumped to connect again after a drop. */
   attempt?: number;
   fitMode?: VncFitMode;
@@ -328,7 +331,7 @@ export function VncView({
         client.scaleViewport = fit;
         client.clipViewport = !fit;
         client.resizeSession = false;
-        client.background = "transparent";
+        client.background = channel ? "#0f1117" : "transparent";
         client.viewOnly = true;
         client.addEventListener("connect", () => set("connected"));
         client.addEventListener("disconnect", (event: Event) => {
@@ -377,6 +380,7 @@ export function VncView({
       releaseModifierKeys(client);
     }
     client.viewOnly = !control;
+    client.resizeSession = Boolean(openChannel && control && resizeSession);
     if (control && state === "connected") {
       if (!isTypingElsewhere(host.current)) client.focus();
     } else if (!control) {
@@ -385,7 +389,7 @@ export function VncView({
       }
       reportFocus.current?.(false);
     }
-  }, [control, state]);
+  }, [control, openChannel, resizeSession, state]);
 
   useEffect(() => {
     const client = rfb.current;

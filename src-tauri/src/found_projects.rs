@@ -63,7 +63,8 @@ fn codex_folders(config: &Path) -> Vec<String> {
 /// `recorded` as a folder to look at: absolute, with this system's separators
 /// and nothing to resolve (`.` or `..`), below a root, and not `home` itself.
 fn candidate(recorded: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let written = Path::new(recorded.trim());
+    // `\\?\C:\code\app` as `C:\code\app`, the form Git and the agents read and the projects are kept in.
+    let written = crate::paths::simplified(Path::new(recorded.trim()));
     if !written.is_absolute() || written.components().any(|part| matches!(part, Component::CurDir | Component::ParentDir)) {
         return None;
     }
@@ -196,6 +197,23 @@ mod tests {
         assert_eq!(agents("web"), ["claude", "codex"]);
         assert_eq!(agents("docs"), ["codex"]);
         assert_eq!(found.iter().find(|project| project.name == "api").unwrap().path, api.to_string_lossy());
+    }
+
+    /// A folder one agent records with Windows' verbatim prefix is the
+    /// same project as the plain path, and is offered in the plain form.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_recorded_with_the_verbatim_prefix_is_listed_once_in_the_ordinary_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap();
+        let api = repository(&root, "api");
+        let verbatim = PathBuf::from(format!(r"\\?\{}", api.display()));
+        let claude = claude_config(dir.path(), &[&verbatim]);
+        let codex = codex_config(dir.path(), &[&api]);
+        let found = found_in(Some(&claude), Some(&codex), &[], None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].path, api.to_string_lossy());
+        assert_eq!(found[0].agents, ["claude", "codex"]);
     }
 
     #[test]

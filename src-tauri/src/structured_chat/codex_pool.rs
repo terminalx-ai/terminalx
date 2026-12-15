@@ -526,6 +526,10 @@ impl CodexProtocol {
         self.active_turn_id.as_deref()
     }
 
+    fn has_confirmed_turn(&self) -> bool {
+        self.awaiting_completion && self.active_turn_id().is_some_and(|id| !id.is_empty())
+    }
+
     pub fn permission_mode(&self) -> Option<&str> {
         self.permission_mode.as_deref()
     }
@@ -745,6 +749,10 @@ impl CodexProtocol {
             | StructuredEvent::AuthRequired { .. }
         )) {
             self.awaiting_completion = false;
+            // A terminal error can arrive without turn/completed. Neither the
+            // old ID nor a delayed start/steer response may confirm a later prompt.
+            self.active_turn_id = None;
+            self.pending_turn_req_ids.clear();
         }
         parsed
     }
@@ -1636,6 +1644,10 @@ impl StructuredProvider for PooledCodexDriver {
     fn is_alive(&self) -> bool {
         !self.closed.load(Ordering::SeqCst) && self.lease.server.is_alive()
     }
+
+    fn has_confirmed_turn(&self) -> bool {
+        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).has_confirmed_turn()
+    }
 }
 
 impl Drop for PooledCodexDriver {
@@ -2000,6 +2012,30 @@ mod tests {
             system_prompt_append: None,
             mcp_servers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_failed_turn_and_its_late_start_reply_cannot_confirm_the_next_prompt() {
+        let mut cfg = identity_cfg("s", "t", "token", "1", "/tmp");
+        cfg.provider_session_id = Some("thread".into());
+        let mut p = CodexProtocol::with_id_counter(&cfg, Some(Arc::new(AtomicU64::new(2))));
+        p.initialized = true;
+        p.awaiting_completion = true;
+        let first = p.build_turn_start("first").unwrap();
+        p.receive(Some(&json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"old"}}})), 1);
+        assert!(p.has_confirmed_turn());
+        p.receive(Some(&json!({"method":"error","params":{"threadId":"thread","willRetry":false,"error":{"message":"failed"}}})), 2);
+        assert!(!p.awaiting_completion);
+        assert_eq!(p.active_turn_id(), None);
+
+        p.awaiting_completion = true;
+        let next = p.build_turn_start("next").unwrap();
+        assert!(!p.has_confirmed_turn());
+        let reply = |request: &Value, id: &str| json!({"id":request["id"],"result":{"turn":{"id":id}}});
+        p.receive(Some(&reply(&first, "old")), 3);
+        assert!(!p.has_confirmed_turn());
+        p.receive(Some(&reply(&next, "new")), 4);
+        assert!(p.has_confirmed_turn());
     }
 
     #[test]

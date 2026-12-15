@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -230,6 +230,26 @@ describe("the floating chat window", () => {
     fireEvent.click(await screen.findByTestId("quick-chat-switcher"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "New quick chat" }));
     await waitFor(() => expect(sessions.getSessionStore().selectedSessionId).toBeNull());
+  });
+
+  it("marks a switcher chat that is working or waiting with the status pinwheel, and a finished one with nothing to see", async () => {
+    const withStatus = (id: string, title: string, status: "in_progress" | "waiting" | "completed", modified: string) =>
+      chat(id, title, { modified, tabs: [{ id: `${id}-tab`, harness: "claude", model: "", permissionMode: "bypassPermissions", status, created: "x", modified: "x" }] });
+    stored = [
+      withStatus("chat-1", "Busy", "in_progress", "2026-10-03T00:00:00.000Z"),
+      withStatus("chat-2", "Asking", "waiting", "2026-10-02T00:00:00.000Z"),
+      withStatus("chat-3", "Finished", "completed", "2026-10-01T00:00:00.000Z"),
+    ];
+    await mount();
+    fireEvent.click(await screen.findByTestId("quick-chat-switcher"));
+    const item = async (name: string) => (await screen.findAllByRole("menuitem")).find((each) => each.textContent?.includes(name))!;
+    expect((await item("Busy")).querySelector('[data-status-pinwheel="working"]')?.getAttribute("aria-label")).toBe("Working");
+    expect((await item("Asking")).querySelector('[data-status-pinwheel="needs-you"]')?.getAttribute("aria-label")).toBe("Needs attention");
+    const finished = await item("Finished");
+    expect(finished.querySelector("[data-status-pinwheel]")).toBeNull();
+    expect(finished.querySelector("[class*='bg-add']")).toBeNull();
+    expect(within(finished).getByRole("img", { name: "Completed" })).toBeTruthy();
+    for (const each of await screen.findAllByRole("menuitem")) expect(each.querySelector("[class*='animate-pulse']")).toBeNull();
   });
 
   it("hands its session to the main window and pins or unpins itself", async () => {

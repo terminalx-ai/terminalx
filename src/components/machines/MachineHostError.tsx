@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { LoaderCircle } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -53,7 +53,7 @@ export function MachineHostError({
       <div className={stacked ? "flex flex-col items-start gap-2" : "flex items-start gap-3"}>
         <p className={cn("min-w-0 break-words text-destructive", stacked ? "max-h-24 overflow-y-auto pr-1 scrollbar-thin" : "flex-1")}>{required.message}</p>
         <Button className="shrink-0" size="sm" variant="outline" disabled={restarting} onClick={() => void restart()}>
-          {restarting ? <LoaderCircle className="animate-spin" /> : null} Restart runtime
+          {restarting ? <ProcessingMark size="icon" tone="current" decorative /> : null} Restart runtime
         </Button>
       </div>
       {failed?.for === error && <p className="break-words text-destructive">{failed.message}</p>}

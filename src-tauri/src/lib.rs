@@ -446,9 +446,9 @@ fn desktop_link_take(pending: tauri::State<'_, desktop_links::PendingDesktopLink
 /// The link that opens a chat tab, in this build's scheme: the tab menu's "Copy link to this tab".
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn tab_link_for(app: tauri::AppHandle, session_id: String, tab_id: String) -> Result<String, String> {
+fn tab_link_for(app: tauri::AppHandle, session_id: String, tab_id: String, turn: Option<String>) -> Result<String, String> {
     desktop_links::DesktopLinks::for_identifier(&app.config().identifier)
-        .tab_link_url(&session_id, &tab_id)
+        .tab_link_url_at(&session_id, &tab_id, turn.as_deref())
         .ok_or_else(|| "this tab has no link".to_owned())
 }
 
@@ -479,6 +479,7 @@ pub fn run() {
     logger.target(env_logger::Target::Pipe(Box::new(local_runtime::log_file::Tee::new(&DESKTOP_LOG))))
         .write_style(env_logger::WriteStyle::Never);
     logger.init();
+    local_runtime::fd_limit::raise_nofile_limit();
     let host = Arc::new(harness::host::Host::new());
     let codex_models = Arc::new(harness::codex::models::Cache::default());
     let terminals = Arc::new(pty::Terminals::new());
@@ -558,7 +559,7 @@ pub fn run() {
     builder
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
-        .manage(Arc::new(remote_dev_proxy::RemoteDevProxyRegistry::new()))
+        .manage(remote_dev_proxy::RemoteDevProxyRegistry::shared())
         .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
         .manage(secret_handle_store)
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
@@ -1707,6 +1708,9 @@ pub fn run() {
             browser::ui::browser_activate_page,
             browser::ui::browser_navigate,
             browser::ui::browser_screencast,
+            browser::ui::browser_screencast_attach,
+            browser::ui::browser_screencast_ack,
+            browser::ui::browser_screencast_detach,
             browser::ui::browser_input,
             browser::ui::browser_runtime_status,
             browser::ui::browser_install_browser,

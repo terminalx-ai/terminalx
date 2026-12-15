@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, TriangleAlert } from "@/icons";
+import { TriangleAlert } from "@/icons";
 import { DiffPane } from "@/components/changes/DiffPane";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { CloudSyncConflict, CloudSyncConflictChoice } from "@/lib/api";
@@ -291,7 +292,7 @@ export function CloudSyncConflictView({
                 <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-md border border-hairline bg-well/30" data-testid="conflict-diff-pane">
                   {loading && !activePreview ? (
                     <div className="flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <Loader2 className="size-3.5 animate-spin" /> Loading diff…
+                      <ProcessingMark tone="current" decorative className="size-3.5" /> Loading diff…
                     </div>
                   ) : activePreview?.local.binary || activePreview?.cloud.binary ? (
                     <div className="p-3 text-xs text-muted-foreground">
@@ -366,7 +367,7 @@ export function CloudSyncConflictView({
             Later
           </Button>
           <Button type="button" size="sm" disabled={chosenCount === 0 || applying} onClick={() => void apply()}>
-            {applying ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {applying ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
             {`Apply ${chosenCount} ${chosenCount === 1 ? "choice" : "choices"}`}
           </Button>
         </DialogFooter>

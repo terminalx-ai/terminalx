@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { ArrowLeft, ArrowLeftRight, Calendar, CircleAlert, FileText, Loader2, MessageSquare, Moon, Pause, Play, Plus, RotateCw, Settings2, X } from "@/icons";
+import { ArrowLeft, ArrowLeftRight, Calendar, CircleAlert, FileText, MessageSquare, Moon, Pause, Play, Plus, RotateCw, Settings2, X } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Switch } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
@@ -132,7 +132,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
         <HandoffsButton />
         {!allPaused && (
           <Button variant="outline" size="sm" disabled={busy || bots.length === 0} onClick={() => run(pauseAllBots)} data-testid="bots-pause-all">
-            {busy ? <Loader2 className="animate-spin" /> : <Pause />} Pause all
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Pause />} Pause all
           </Button>
         )}
         <Button variant={allPaused ? "outline" : "accent"} size="sm" onClick={() => showHireBot()} data-testid="bots-hire">
@@ -140,7 +140,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
         </Button>
         {allPaused && (
           <Button variant="accent" size="sm" disabled={busy} onClick={() => run(resumeAllBots)} data-testid="bots-resume-all">
-            {busy ? <Loader2 className="animate-spin" /> : <Play />} Resume all
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume all
           </Button>
         )}
       </BotsHeader>
@@ -149,7 +149,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
         <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-5 px-6 py-4">
           {!store.loaded && (
             <p role="status" className="flex items-center gap-2 text-xs text-faint" data-testid="bots-reading">
-              <Loader2 className="size-3.5 animate-spin" /> Reading the bots…
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the bots…
             </p>
           )}
           {store.error && (

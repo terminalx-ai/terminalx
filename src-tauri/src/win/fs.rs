@@ -298,8 +298,9 @@ fn powershell_path_from_system_root(system_root: Option<&std::ffi::OsStr>) -> st
     root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe")
 }
 
-fn system_powershell() -> std::path::PathBuf {
-    powershell_path_from_system_root(std::env::var_os("SystemRoot").as_deref())
+pub(crate) fn system_powershell() -> std::path::PathBuf {
+    // The Windows folder as the system reports it, never the `SystemRoot` variable.
+    powershell_path_from_system_root(Some(crate::binpath::windows_dir().as_os_str()))
 }
 
 /// Make `link` a directory junction to `target`: a link to a folder that,

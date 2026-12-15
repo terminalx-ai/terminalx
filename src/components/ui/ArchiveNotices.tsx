@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Archive, ArchiveRestore, Folder, Loader2, X } from "@/icons";
+import { Archive, ArchiveRestore, Folder, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage } from "@/lib/api";
 import { dismissArchiveNotice, restoreArchived, useArchiveNotices, type ArchiveNotice } from "@/lib/archiveNotices";
 import { useSessionStore } from "@/lib/sessions";
@@ -59,7 +60,7 @@ function ArchiveNoticeCard({ notice }: { notice: ArchiveNotice }) {
             onClick={restore}
             className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 disabled:opacity-60"
           >
-            {busy ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : <ArchiveRestore aria-hidden className="size-3.5" />}
+            {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <ArchiveRestore aria-hidden className="size-3.5" />}
             Restore
           </button>
         </div>

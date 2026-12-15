@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, ExternalLink, Pencil, Plus, Star, Zap } from "@/icons";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { FastModeMenuRow } from "@/components/chat/FastModeControls";
@@ -82,6 +82,24 @@ export interface AgentModelMenuProps {
   onAddCurrentFavourite?: () => void;
   onEditFavourites?: () => void;
   onClose?: () => void;
+  /** Prefix of the section rows' test ids, so each place keeps its own. */
+  testIdPrefix?: string;
+  /** A first Model choice for "no model named" (value ""): the agent's default, the author's, by kind… */
+  defaultModelLabel?: string;
+  /** The Effort list's "" choice text, when a place says what it comes to. */
+  defaultEffortLabel?: string;
+  /** What the Effort row says, when a place words it itself. */
+  effortRowValue?: string;
+  /** Show the Effort row even when the model names no efforts (its "" choice still says what it comes to). */
+  alwaysShowEffort?: boolean;
+  /** Accessible names of the Model and Effort lists. */
+  modelGroupLabel?: string;
+  effortGroupLabel?: string;
+  /**
+   * The providers a pick may land on, when a place cannot offer every one (a form's own list, a fixed agent).
+   * Other providers' favourites and search results are shown but cannot be picked.
+   */
+  pickableProviders?: readonly string[] | null;
 }
 
 /** Shared search state for any host mounting `AgentModelMenu`. */
@@ -100,8 +118,23 @@ function resolveAgentDisplayName(id: string, agents: readonly AgentModelMenuAgen
   return known || providerDisplayName(lower);
 }
 
+/** A starrable row's keys: F stars or unstars it, since its ★ button is off the arrow-key path. */
+function starKeys(starred: boolean, label: string, disabled: boolean, toggle: () => void) {
+  return {
+    "aria-keyshortcuts": "F",
+    title: `${label} · F to ${starred ? "unstar" : "star"}`,
+    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+      if (disabled || event.key.toLowerCase() !== "f" || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Handled here, so the menu's type-to-find does not move the focus.
+      event.preventDefault();
+      toggle();
+    },
+  };
+}
+
 /**
- * Shared model picker for new sessions, running chats and saved settings.
+ * Shared model picker for new sessions, running chats, saved settings and
+ * the launch forms (automations, bots, schedules, the issue pipeline, runs).
  * Settings omits the favourites controls while editing a saved model.
  */
 export function AgentModelMenu({
@@ -137,6 +170,14 @@ export function AgentModelMenu({
   onAddCurrentFavourite,
   onEditFavourites,
   onClose,
+  testIdPrefix = "model-picker",
+  defaultModelLabel,
+  defaultEffortLabel,
+  effortRowValue,
+  alwaysShowEffort = false,
+  modelGroupLabel,
+  effortGroupLabel,
+  pickableProviders = null,
 }: AgentModelMenuProps) {
   const [uncontrolledQuery, setUncontrolledQuery] = useState("");
   const internalSearchRef = useRef<HTMLInputElement>(null);
@@ -158,11 +199,16 @@ export function AgentModelMenu({
   const currentModelLabel =
     modelRowValue ??
     (currentModelInfo?.label ?? (current.model ? prettyModelId(current.model) : "Model"));
-  const currentEffortLabel = current.effort
+  const currentEffortLabel = effortRowValue ?? (current.effort
     ? (EFFORT_LABEL[current.effort] ?? current.effort)
     : defaultEffort
       ? (EFFORT_LABEL[defaultEffort] ?? defaultEffort)
-      : "Default";
+      : (defaultEffortLabel ?? "Default"));
+  const pickable = useMemo(
+    () => (pickableProviders ? new Set(pickableProviders.map((id) => id.trim().toLowerCase())) : null),
+    [pickableProviders],
+  );
+  const canPick = useCallback((provider: string) => !pickable || pickable.has(provider.trim().toLowerCase()), [pickable]);
 
   const favKeys = useMemo(
     () => new Set(favourites.map((f) => favouriteKey(f))),
@@ -361,6 +407,11 @@ export function AgentModelMenu({
     );
   };
 
+  const starKeysFor = (provider: string, model: string, label: string, effort?: string | null) =>
+    showFavourites
+      ? starKeys(isStarred(provider, model), label, disabled, () => toggleFavourite({ provider, model, effort: effort ?? null, fast: false, label }))
+      : {};
+
   const renderAgentItem = (agent: AgentModelMenuAgent) => {
     const lower = agent.id.trim().toLowerCase();
     const isCurrent = lower === currentProvider;
@@ -374,7 +425,7 @@ export function AgentModelMenu({
           if (context === "settings") event.preventDefault();
           handlePickOtherAgent(agent.id);
         }}
-        data-testid={`model-picker-agent-${lower}`}
+        data-testid={`${testIdPrefix}-agent-${lower}`}
         className="flex items-center gap-2"
       >
         <AgentMark id={agent.id} decorative brand className="size-3.5 shrink-0" />
@@ -448,6 +499,7 @@ export function AgentModelMenu({
                             value={choice.model}
                             data-testid={`unified-model-${choice.provider}-${choice.model}`}
                             disabled={itemDisabled}
+                            {...starKeysFor(choice.provider, choice.model, choice.label, choice.defaultEffort)}
                             className="min-w-0 flex-1"
                           >
                             <span className="min-w-0 truncate">{choice.label}</span>
@@ -461,6 +513,7 @@ export function AgentModelMenu({
                 ) : (
                   group.items.map((choice) => {
                     const opensNewTab = context === "running";
+                    const unavailable = !canPick(choice.provider);
                     return (
                       <div
                         key={`${choice.provider}::${choice.model}`}
@@ -468,7 +521,8 @@ export function AgentModelMenu({
                       >
                         <button
                           type="button"
-                          disabled={disabled}
+                          disabled={disabled || unavailable}
+                          title={unavailable ? `${choice.label} runs in ${group.name}, which cannot be chosen here` : undefined}
                           data-testid={`unified-model-${choice.provider}-${choice.model}`}
                           onClick={() => handlePickSearchChoice(choice)}
                           className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
@@ -548,6 +602,7 @@ export function AgentModelMenu({
                     fav.model === current.model &&
                     (!fav.effort || fav.effort === (current.effort ?? defaultEffort));
                   const opensNewTab = context === "running" && fav.provider !== currentProvider;
+                  const unavailable = !canPick(fav.provider);
                   const keys = index < FAVOURITE_SHORTCUT_COUNT ? keysOf(FAVOURITE_SHORTCUT_IDS[index]) : [];
 
                   return (
@@ -590,7 +645,8 @@ export function AgentModelMenu({
                     >
                       <button
                         type="button"
-                        disabled={disabled}
+                        disabled={disabled || unavailable}
+                        title={unavailable ? `${favLabel} runs in ${resolveAgentDisplayName(fav.provider, agents)}, which cannot be chosen here` : undefined}
                         data-testid={`model-picker-favorite-${fav.provider}-${fav.model}`}
                         onClick={() => handlePickFavourite(fav)}
                         className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
@@ -637,7 +693,7 @@ export function AgentModelMenu({
           </>}
 
           <DropdownMenuSub key={context === "settings" ? currentProvider : undefined}>
-            <DropdownMenuSubTrigger data-picker-section="agent" data-testid="model-picker-agent">
+            <DropdownMenuSubTrigger data-picker-section="agent" data-testid={`${testIdPrefix}-agent`}>
               <span className="flex-1">Agent</span>
               <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{currentAgentLabel}</span>
             </DropdownMenuSubTrigger>
@@ -668,7 +724,7 @@ export function AgentModelMenu({
 
           {context === "new" && accountSection && (
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-picker-section="account" data-testid="model-picker-account">
+              <DropdownMenuSubTrigger data-picker-section="account" data-testid={`${testIdPrefix}-account`}>
                 <span className="flex-1">Account</span>
                 <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{accountSection.label}</span>
               </DropdownMenuSubTrigger>
@@ -679,14 +735,14 @@ export function AgentModelMenu({
           )}
 
           <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-picker-section="model" data-testid="model-picker-model">
+            <DropdownMenuSubTrigger data-picker-section="model" data-testid={`${testIdPrefix}-model`}>
               <span className="flex-1">Model</span>
               <span
                 className={cn(
                   "ml-auto max-w-[10rem] truncate pl-3 text-xs",
                   modelRowError ? "text-destructive" : "text-faint",
                 )}
-                data-testid="model-picker-model-value"
+                data-testid={`${testIdPrefix}-model-value`}
               >
                 {currentModelLabel}
               </span>
@@ -697,7 +753,16 @@ export function AgentModelMenu({
               </DropdownMenuSubContent>
             ) : (
               <DropdownMenuSubContent className="min-w-[14rem]">
-                <DropdownMenuRadioGroup value={current.model ?? undefined} onValueChange={onPickModel}>
+                <DropdownMenuRadioGroup
+                  aria-label={modelGroupLabel}
+                  value={current.model ?? (defaultModelLabel !== undefined ? "" : undefined)}
+                  onValueChange={onPickModel}
+                >
+                  {defaultModelLabel !== undefined && (
+                    <DropdownMenuRadioItem value="" disabled={disabled} className="whitespace-normal">
+                      {defaultModelLabel}
+                    </DropdownMenuRadioItem>
+                  )}
                   {modelGroups(models).map((group) => (
                     <Fragment key={group.title ?? "models"}>
                       {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
@@ -714,6 +779,7 @@ export function AgentModelMenu({
                             <DropdownMenuRadioItem
                               value={m.id}
                               disabled={itemDisabled}
+                              {...starKeysFor(currentProvider, m.id, m.label, m.defaultEffort)}
                               className="min-w-0 flex-1"
                             >
                               <span className="min-w-0 truncate">{m.label}</span>
@@ -730,18 +796,19 @@ export function AgentModelMenu({
             )}
           </DropdownMenuSub>
 
-          {efforts.length > 0 && (
+          {(efforts.length > 0 || (alwaysShowEffort && allowDefaultEffort)) && (
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-picker-section="effort" data-testid="model-picker-effort">
+              <DropdownMenuSubTrigger data-picker-section="effort" data-testid={`${testIdPrefix}-effort`}>
                 <span className="flex-1">Effort</span>
                 <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{currentEffortLabel}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[12rem]">
                 <DropdownMenuRadioGroup
+                  aria-label={effortGroupLabel}
                   value={current.effort ?? (allowDefaultEffort ? "" : defaultEffort ?? "")}
                   onValueChange={(v) => onPickEffort(v === "" ? null : v)}
                 >
-                  {allowDefaultEffort && <DropdownMenuRadioItem value="">Default</DropdownMenuRadioItem>}
+                  {allowDefaultEffort && <DropdownMenuRadioItem value="">{defaultEffortLabel ?? "Default"}</DropdownMenuRadioItem>}
                   {efforts.map((e) => (
                     <DropdownMenuRadioItem key={e} value={e}>
                       {EFFORT_LABEL[e] ?? e}

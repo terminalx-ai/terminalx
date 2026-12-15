@@ -244,8 +244,10 @@ pub fn incoming(kind: &str, payload: &Value, bot_user: &str) -> Incoming {
             let id = payload["event_id"].as_str().unwrap_or_default();
             let user = event["user"].as_str().unwrap_or_default();
             // Another app's post, the app's own, and every changed or deleted message: none is an ask.
+            // A file shared with a caption (`file_share`) is a message like any other.
             let automated = event.get("bot_id").is_some_and(|bot| !bot.is_null()) || user.is_empty() || user == bot_user;
-            if event.get("subtype").is_some_and(|subtype| !subtype.is_null()) {
+            let subtype = event.get("subtype").filter(|subtype| !subtype.is_null());
+            if subtype.is_some_and(|subtype| subtype.as_str() != Some("file_share")) {
                 return Incoming::Ignored;
             }
             let direct = match (event["type"].as_str(), event["channel_type"].as_str()) {
@@ -254,7 +256,11 @@ pub fn incoming(kind: &str, payload: &Value, bot_user: &str) -> Incoming {
                 _ => return Incoming::Ignored,
             };
             let ts = event["ts"].as_str().unwrap_or_default().to_owned();
-            let text = without_mention(&unescape(event["text"].as_str().unwrap_or_default()), bot_user);
+            let mut text = without_mention(&unescape(event["text"].as_str().unwrap_or_default()), bot_user);
+            // The files' names, so the reader knows what was shared (their content is not fetched).
+            for name in event["files"].as_array().into_iter().flatten().filter_map(|file| file["name"].as_str()) {
+                text.push_str(&format!("\n[Shared file: {}]", super::chat_apps::one_line(name)));
+            }
             let at = ts.split('.').next().and_then(|seconds| seconds.parse::<i64>().ok()).and_then(|at| chrono::DateTime::from_timestamp(at, 0)).map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_else(crate::store::index::now);
             Incoming::Message {
                 id: format!("slack:{id}"),

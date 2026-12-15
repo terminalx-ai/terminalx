@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
-import { ChevronDown, FileText, Loader2, Plus, UserPlus, X } from "@/icons";
+import { ChevronDown, FileText, Plus, UserPlus, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -397,7 +399,7 @@ export function NewIssueForm({
                       "Choose a team"
                     ) : (
                       <>
-                        <Loader2 className="animate-spin" /> Loading teams…
+                        <ProcessingMark size="icon" tone="current" decorative /> Loading teams…
                       </>
                     )}
                     <ChevronDown className="text-faint" />
@@ -508,7 +510,7 @@ export function NewIssueForm({
                 </button>
               </Popover.Trigger>
               <Popover.Portal>
-                <Popover.Content
+                <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
                   aria-label="Assignees"
                   sideOffset={4}
                   align="start"
@@ -522,7 +524,7 @@ export function NewIssueForm({
                     <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
                       {scope ? (
                         <>
-                          <Loader2 className="size-3.5 animate-spin" /> Loading people…
+                          <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
                         </>
                       ) : (
                         "Choose a team first."
@@ -583,7 +585,7 @@ export function NewIssueForm({
                 </button>
               </Popover.Trigger>
               <Popover.Portal>
-                <Popover.Content
+                <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
                   align="start"
                   sideOffset={4}
                   collisionPadding={12}
@@ -613,7 +615,7 @@ export function NewIssueForm({
                       <p className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint">
                         {optionsError ?? (
                           <>
-                            <Loader2 className="size-3 animate-spin" /> Loading states…
+                            <ProcessingMark tone="current" decorative className="size-3" /> Loading states…
                           </>
                         )}
                       </p>
@@ -688,7 +690,7 @@ export function NewIssueForm({
             )}
             {/* Never disabled: a disabled button drops the focus, and the keys with it. */}
             <Button variant="accent" size="sm" aria-disabled={busy || !!missing} onClick={submit} title={missing ?? undefined}>
-              {busy && <Loader2 className="animate-spin" />}
+              {busy && <ProcessingMark size="icon" tone="current" decorative />}
               {busy ? "Creating…" : uncertain ? "Create again" : "Create issue"}
             </Button>
           </div>

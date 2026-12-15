@@ -185,7 +185,7 @@ export class CloudDesktopChannel {
       this.intervalFrames += 1;
       this.intervalBytesIn += frame.length;
       this.totalBytesIn += frame.length;
-      this.onmessage?.({ data: frame.buffer });
+      this.onmessage?.({ data: frame.buffer as ArrayBuffer });
       if (firstFrame) this.emitMetrics();
       if (this.readyState === "open") {
         this.pendingAck += frame.length;
@@ -302,6 +302,9 @@ export class CloudDesktopChannel {
 
   private flush() {
     if (this.readyState !== "open" || !this.stream || !this.linkCurrent) return;
+    // Pipeline writes up to the server's advertised window without awaiting
+    // each RPC round-trip: the WebSocket and runtime preserve FIFO order, and
+    // awaiting per-write causes multi-second head-of-line lag during mouse moves.
     const { streamId, window: streamWindow, maxWriteBytes } = this.stream;
     while (this.readyState === "open" && this.linkCurrent && this.queued > 0) {
       const available = streamWindow - this.inFlight;
@@ -328,11 +331,12 @@ export class CloudDesktopChannel {
       clearInterval(this.metricsTimer);
       this.metricsTimer = null;
     }
+    this.pendingAck = 0;
+    this.flushScheduled = false;
     for (const stop of this.stop.splice(0)) stop();
     this.queue = [];
     this.queued = 0;
     this.inFlight = 0;
-    this.pendingAck = 0;
     this.early = [];
     this.earlySize = 0;
     if (tellRuntime && this.stream && this.linkCurrent) {

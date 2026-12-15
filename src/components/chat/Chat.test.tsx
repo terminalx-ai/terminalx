@@ -743,7 +743,7 @@ describe("chat scroll follow", () => {
     // Live streaming turn surfaces streaming indicator dot while scrolled away.
     const latestBtn = screen.getByText("Latest", { selector: "button" });
     expect(latestBtn.getAttribute("data-latest-state")).toBe("streaming");
-    expect(within(latestBtn).getByTestId("latest-activity-dot")).toBeTruthy();
+    expect(within(latestBtn).getByTestId("latest-activity-dot").getAttribute("data-status-pinwheel")).toBe("working");
 
     // Settled idle transcript with new turn arriving while scrolled up surfaces unread cue.
     const idleTranscript = buildTranscript(syntheticLog(4, false), false);
@@ -789,6 +789,7 @@ describe("chat scroll follow", () => {
       />,
     );
     expect(latestBtn.getAttribute("data-latest-state")).toBe("pending");
+    expect(within(latestBtn).getByTestId("latest-activity-dot").getAttribute("data-status-pinwheel")).toBe("needs-you");
     output(0);
   });
 
@@ -1238,6 +1239,10 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
 
     const indicator = screen.getByTestId("chat-background-tasks");
     expect(indicator.textContent).toContain("2 tasks running");
+    // Running is the working pinwheel, decorative beside its own label.
+    const glyph = indicator.querySelector('[data-status-pinwheel="working"]');
+    expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+    expect(indicator.querySelector(".animate-pulse-soft, [class*='animate-pulse']")).toBeNull();
     expect(screen.queryByTestId("chat-background-tasks-list")).toBeNull();
 
     fireEvent.click(indicator.querySelector("button")!);

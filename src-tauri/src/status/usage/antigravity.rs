@@ -1198,6 +1198,28 @@ Gemini 4 Neon: 42.5% used (resets in 3h)",
     }
 
     #[test]
+    fn parses_agy_usage_text_rows_as_remaining_with_utc_reset_times() {
+        // The shape `agy usage` prints: group, limit name, percent remaining, RFC 3339 UTC reset.
+        let text = "Gemini Models\tWeekly Limit Remaining\t9%\t2026-12-14T06:30:00Z\n\
+Claude and GPT models\tFive Hour Limit Remaining\t64%\t2026-12-11T13:05:00Z\n";
+        let parsed = parse_tsv_usage(text);
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].group.as_deref(), Some("Gemini Models"));
+        assert_eq!(parsed[0].label, "Gemini · Weekly");
+        assert_eq!(parsed[0].window.as_deref(), Some("weekly"));
+        assert!((parsed[0].used_percent - 91.0).abs() < 0.01);
+        assert_eq!(parsed[0].reset_at.as_deref(), Some("2026-12-14T06:30:00Z"));
+        assert_eq!(parsed[0].resets_at_ms, Some(chrono::DateTime::parse_from_rfc3339("2026-12-14T06:30:00Z").unwrap().timestamp_millis()));
+
+        assert_eq!(parsed[1].group.as_deref(), Some("Claude and GPT models"));
+        assert_eq!(parsed[1].label, "Claude & GPT · 5h");
+        assert_eq!(parsed[1].window.as_deref(), Some("5h"));
+        assert!((parsed[1].used_percent - 36.0).abs() < 0.01);
+        assert_eq!(parsed[1].resets_at_ms, Some(chrono::DateTime::parse_from_rfc3339("2026-12-11T13:05:00Z").unwrap().timestamp_millis()));
+    }
+
+    #[test]
     fn parses_legacy_text_and_allowances_json_antigravity_usage() {
         let parsed = parse_antigravity_usage_output(
             "Gemini 4 Neon: 42.5% used (resets in 3h)\nClaude / GPT: 15% used",

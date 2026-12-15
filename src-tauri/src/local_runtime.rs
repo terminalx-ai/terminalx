@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::control::ControlError;
 
 pub mod stream;
+pub mod fd_limit;
 pub(crate) mod window;
 pub mod calls;
 pub(crate) mod history;
@@ -249,6 +250,9 @@ pub struct Lifetime {
     /// turning is an owner wedged behind a lock, even while `status` itself
     /// still answers (#661).
     turned: Mutex<Option<Instant>>,
+    /// Proactive FD headroom monitor for logging pressure warnings before
+    /// the process hits `RLIMIT_NOFILE`.
+    fd_guard: Mutex<fd_limit::FdHeadroomGuard>,
 }
 
 pub struct RequestGuard(Arc<Lifetime>);
@@ -276,6 +280,7 @@ impl Lifetime {
             stream_socket: std::sync::OnceLock::new(),
             grace,
             turned: Mutex::new(None),
+            fd_guard: Mutex::new(fd_limit::FdHeadroomGuard::default()),
             state: Mutex::new(State {
                 starting: false,
                 leases: HashMap::new(), requests: 0, idle_since: Some(Instant::now()),
@@ -299,7 +304,20 @@ impl Lifetime {
 
     /// The owner's loop finished a pass.
     pub(crate) fn turned(&self) {
-        *self.turned.lock().unwrap() = Some(Instant::now());
+        let now = Instant::now();
+        *self.turned.lock().unwrap() = Some(now);
+        let sample = self.fd_guard.lock().unwrap().should_sample(now);
+        if sample {
+            if let Some(usage) = fd_limit::snapshot() {
+                self.observe_fd_usage(usage, now);
+            }
+        }
+    }
+
+    fn observe_fd_usage(&self, usage: fd_limit::FdUsage, now: Instant) {
+        if let Some(event) = self.fd_guard.lock().unwrap().observe(usage, now) {
+            fd_limit::log_pressure("local runtime", event);
+        }
     }
 
     pub fn enter(self: &Arc<Self>) -> Result<RequestGuard, ControlError> {
@@ -325,12 +343,17 @@ impl Lifetime {
         let now = Instant::now();
         state.leases.retain(|_, attachment| attachment.valid_at(now));
         let loop_age = self.turned.lock().unwrap().map(|turned| now.saturating_duration_since(turned).as_millis() as u64);
+        let fd_usage = fd_limit::snapshot();
+        if let Some(usage) = fd_usage {
+            self.observe_fd_usage(usage, now);
+        }
         // `version` and `mobileFeatures` (#730): a desktop compares the first
         // with its own to bring this runtime along with an update, and offers
         // a phone only the features named in the second.
         json!({ "protocol": PROTOCOL, "epoch": self.epoch, "attachedClients": state.leases.len(),
             "stopping": state.stop_requested || state.exiting, "idleGraceSeconds": self.grace.as_secs(),
             "eventSocket": self.stream_socket.get(), "streamVersion": STREAM_VERSION, "nativeTray": native_tray(), "loopAgeMs": loop_age,
+            "fdUsage": fd_usage,
             "version": env!("CARGO_PKG_VERSION"), "mobileFeatures": mobile::features(), "handover": handover_format() })
     }
 
@@ -742,5 +765,18 @@ mod tests {
         drop(Owner::acquire(home.path()).unwrap());
         let _listener = std::os::unix::net::UnixListener::bind(home.path().join("run/hooks.sock")).unwrap();
         assert!(Owner::acquire(home.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lifetime_status_reports_fd_usage_telemetry() {
+        let life = Lifetime::new(IDLE_GRACE);
+        life.turned();
+        let status = life.status();
+        let fd_usage: fd_limit::FdUsage = serde_json::from_value(status["fdUsage"].clone())
+            .expect("status.fdUsage must deserialize into FdUsage");
+        assert!(fd_usage.open > 0, "{fd_usage:?}");
+        assert!(fd_usage.soft_limit >= fd_usage.open, "{fd_usage:?}");
+        assert!(fd_usage.usage_pct <= 100, "{fd_usage:?}");
     }
 }

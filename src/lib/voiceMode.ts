@@ -5,7 +5,9 @@
  * - Phases: `idle` | `listening` | `processing` | `speaking` | `interrupted`
  * - Instant barge-in cancellation of active TTS playback on user speech onset
  * - Mute and hands-free vs push-to-talk input modes
- * - Local ONNX (`silero_vad.onnx` + `sherpa-onnx`) vs OS Speech engine tracking
+ * - Local ONNX (`silero_vad.onnx` + `sherpa-onnx`) vs OS Speech engine tracking.
+ *   Local transcription isn't available yet: no capture loop feeds it audio, so
+ *   model files on disk never switch the engine, and speech goes through the OS.
  * - Voice-only `speak` tool call and `<speak>` directive extraction
  */
 
@@ -21,6 +23,15 @@ export type VoiceModePhase =
 export type VoiceInputMode = "hands-free" | "push-to-talk";
 
 export type VoiceEngineKind = "local-onnx" | "os-speech";
+
+/** Whether anything feeds microphone audio to the local engine. Not yet. */
+export const LOCAL_TRANSCRIPTION_AVAILABLE = false;
+
+/** The engine readiness alone may choose: the local one only once it can transcribe. */
+function engineForReadiness(localOnnxReady: boolean, current: VoiceEngineKind): VoiceEngineKind {
+  if (!localOnnxReady) return "os-speech";
+  return LOCAL_TRANSCRIPTION_AVAILABLE ? "local-onnx" : current;
+}
 
 export interface VoiceModelReadinessSummary {
   localOnnxReady: boolean;
@@ -111,9 +122,7 @@ export function createInitialVoiceModeState(
   overrides?: Partial<VoiceModeState>,
 ): VoiceModeState {
   const readiness = overrides?.modelReadiness ?? DEFAULT_VOICE_MODEL_READINESS;
-  const defaultEngine: VoiceEngineKind = readiness.localOnnxReady
-    ? "local-onnx"
-    : "os-speech";
+  const defaultEngine: VoiceEngineKind = engineForReadiness(readiness.localOnnxReady, "os-speech");
   return {
     phase: "idle",
     enabled: false,
@@ -159,7 +168,7 @@ export function transitionVoiceMode(
     case "START": {
       const nextEngine =
         action.engine ??
-        (state.modelReadiness.localOnnxReady ? "local-onnx" : state.engine);
+        engineForReadiness(state.modelReadiness.localOnnxReady, state.engine);
       return {
         state: {
           ...state,
@@ -310,9 +319,7 @@ export function transitionVoiceMode(
     }
 
     case "SET_MODEL_READINESS": {
-      const nextEngine: VoiceEngineKind = action.readiness.localOnnxReady
-        ? "local-onnx"
-        : "os-speech";
+      const nextEngine: VoiceEngineKind = engineForReadiness(action.readiness.localOnnxReady, state.engine);
       return {
         state: {
           ...state,

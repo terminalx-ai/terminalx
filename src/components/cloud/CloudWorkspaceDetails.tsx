@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Popover } from "radix-ui";
-import { Info, Loader2, RotateCcw } from "@/icons";
+import { Info, RotateCcw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 import { useAccount } from "@/lib/account";
@@ -173,12 +175,12 @@ function WorkspaceDetailsControl({ item }: { item: CloudWorkspaceListItem }) {
   return <>
     {workspaceRestarting(item) && <span role="status" title="TerminalX will try to reattach open tabs when the workspace is back." data-testid="cloud-workspace-restarting"
       className="flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
-      <Loader2 className="size-3 animate-spin" aria-hidden="true" /> Restarting
+      <ProcessingMark tone="current" decorative className="size-3" /> Restarting
     </span>}
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild><button type="button" aria-label="Workspace details" title="Workspace details" className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"><Info className="size-3.5" /></button></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label="Workspace details" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} aria-label="Workspace details" align="start" sideOffset={6} collisionPadding={12} sticky="always"
           className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline">
           {open && <CloudWorkspaceDetailsCard item={item} onRestart={() => { setOpen(false); setRestart(true); }} />}
         </Popover.Content>

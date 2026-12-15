@@ -33,18 +33,22 @@ export interface ComposerSend {
   /** What is being sent, for the chat to draw meanwhile. */
   message: SendingMessage | null;
   superseded?: boolean;
+  /** The person cancelled it while it was on its way; the request itself cannot be called back. */
+  cancelled?: { tabId: string; text: string };
 }
 interface Snapshot {
   pending: ComposerSend | null;
   error: unknown;
   /** Where the failed send began, including when its composer has since unmounted. */
   failedAfterSeq?: number;
+  /** A cancelled message the runtime took after all: sent, and taken back out of the draft. */
+  deliveredAfterCancel?: string;
 }
 const EMPTY: Snapshot = { pending: null, error: null };
 const states = new Map<string, Snapshot>();
 const listeners = new Map<string, Set<() => void>>();
 function publish(key: string, state: Snapshot) {
-  if (!state.pending && state.error == null) states.delete(key);
+  if (!state.pending && state.error == null && !state.deliveredAfterCancel) states.delete(key);
   else states.set(key, state);
   for (const listener of listeners.get(key) ?? []) listener();
 }
@@ -68,6 +72,17 @@ export function beginComposerSend(key: string, message: SendingMessage | null = 
   return operation;
 }
 export function finishComposerSend(key: string, operation: ComposerSend, error: unknown = null) {
+  if (operation.cancelled) {
+    // Cancelled while on its way. A failure leaves the message in the draft, where the cancel put it.
+    // Taken after all, it is sent: out of the draft again, so sending it twice is not one keypress away.
+    if (error != null) return;
+    const { tabId, text } = operation.cancelled;
+    const now = getDraft(tabId);
+    const back = withoutReturned(now, text);
+    if (back !== now) setDraft(tabId, back);
+    if (!states.get(key)?.pending) publish(key, { pending: null, error: null, deliveredAfterCancel: text });
+    return;
+  }
   if (states.get(key)?.pending !== operation) return;
   if (operation.superseded && !requestRefusalNotice(error)) error = null;
   publish(key, { pending: null, error, failedAfterSeq: operation.message?.afterSeq });
@@ -99,6 +114,26 @@ export function clearComposerSendError(key: string) {
 export function withReturned(draft: string, text: string): string {
   if (!text || draft.includes(text)) return draft;
   return draft.trim() ? `${text}\n\n${draft}` : text;
+}
+
+/**
+ * Cancel a message on its way (G27). Its request has already left and cannot be called back: the
+ * message goes back into the draft, and comes out again if the runtime takes it after all.
+ */
+export function cancelComposerSend(key: string, operation: ComposerSend, tabId: string) {
+  if (states.get(key)?.pending !== operation) return;
+  const text = operation.message?.text ?? "";
+  operation.cancelled = { tabId, text };
+  publish(key, { pending: null, error: null, failedAfterSeq: operation.message?.afterSeq });
+  if (text) returnToDraft(tabId, text);
+}
+
+/** The inverse of `withReturned`: the draft without a returned message, if it is still as returned. */
+export function withoutReturned(draft: string, text: string): string {
+  if (!text) return draft;
+  if (draft === text) return "";
+  if (draft.startsWith(`${text}\n\n`)) return draft.slice(text.length + 2);
+  return draft;
 }
 
 /** `withReturned` for a tab whose composer is not on screen: into its saved draft. */

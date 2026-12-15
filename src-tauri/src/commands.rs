@@ -408,12 +408,13 @@ pub async fn organization_github_app(
 #[tauri::command]
 pub async fn organization_github_app_connect(
     context_revision: String,
+    existing: Option<bool>,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> GithubAppResult<crate::organization_github_app::ConnectAttempt> {
     use tauri_plugin_opener::OpenerExt;
     github_app_call(state, move |service| {
-        service.connect(&context_revision, |url| app.opener().open_url(url, None::<&str>).is_ok())
+        service.connect(&context_revision, existing.unwrap_or(false), |url| app.opener().open_url(url, None::<&str>).is_ok())
     })
     .await
 }
@@ -2909,7 +2910,7 @@ pub async fn cloud_transfer_import(app: AppHandle, state: State<'_, AppState>, i
                 "projectPath": input.project_path, "title": input.title, "useWorktree": false,
                 "cwd": path, "tab": { "harness": input.harness },
             }))?;
-            crate::session_ops::prefer_native_codex_session(&mut request);
+            crate::session_ops::select_non_pty_structured_or_native_codex_session(&mut request);
             let local = sessions.create_on(&request, None)?;
             session_created = Some(local.clone());
             transfer::save_transcript(&local, transcript)?;
@@ -3160,23 +3161,71 @@ pub fn copy_text(text: String) -> CmdResult<()> {
     use std::io::Write;
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("pbcopy");
+    // System32's clip.exe, not whatever PATH or the current folder has, and no console window.
     #[cfg(target_os = "windows")]
-    let mut command = std::process::Command::new("clip");
+    let mut command = {
+        let mut clip = std::process::Command::new(crate::binpath::system_tool("clip").ok_or("The clipboard could not be written: clip.exe is missing from System32.")?);
+        crate::process_safety::configure_child(&mut clip);
+        clip
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = if wayland {
         std::process::Command::new("wl-copy")
     } else {
         let mut xclip = std::process::Command::new("xclip");
         xclip.args(["-selection", "clipboard"]);
         xclip
     };
-    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(err)?;
-    child.stdin.take().ok_or("The clipboard could not be written.")?.write_all(text.as_bytes()).map_err(err)?;
+    let spawned = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if spawned.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Err(clipboard_tool_missing(wayland).into());
+    }
+    let mut child = spawned.map_err(err)?;
+    child.stdin.take().ok_or("The clipboard could not be written.")?.write_all(&clipboard_input(&text)).map_err(err)?;
     let status = child.wait().map_err(err)?;
     if !status.success() {
         return Err("The clipboard could not be written.".into());
     }
     Ok(())
+}
+
+/// What the clipboard program reads. clip.exe reads its input in the console's
+/// code page unless it starts with a byte-order mark, so Windows gets UTF-16LE
+/// with one and emoji, accents and CJK arrive as typed; pbcopy, wl-copy and
+/// xclip read UTF-8.
+fn clipboard_input(text: &str) -> Vec<u8> {
+    if cfg!(windows) {
+        [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
+/// Said when Linux has no clipboard program to copy with.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn clipboard_tool_missing(wayland: bool) -> String {
+    if wayland {
+        "Copying needs wl-copy, which this system does not have. Install wl-clipboard, then try again.".into()
+    } else {
+        "Copying needs xclip, which this system does not have. Install xclip (or wl-clipboard under Wayland), then try again.".into()
+    }
+}
+
+/// Windows PowerShell from System32, never one from PATH or the current
+/// folder, with no console window and its output in UTF-8: by default it
+/// writes the console's code page, which turns a name in another script into
+/// question marks. Its standard output, or None when it failed.
+#[cfg(windows)]
+fn powershell_utf8(script: &str) -> Option<String> {
+    let script = format!("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {script}");
+    let mut command = std::process::Command::new(crate::win::fs::system_powershell());
+    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::process_safety::configure_child(&mut command);
+    let output = command.output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Read local file paths currently copied to the system clipboard (e.g. Finder ⌘C)
@@ -3246,22 +3295,8 @@ out.join('\n');"#;
     }
     #[cfg(target_os = "windows")]
     {
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }"])
-            .output();
-        if let Ok(out) = output {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let paths: Vec<String> = text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                return Ok(paths);
-            }
-        }
-        Ok(Vec::new())
+        let Some(text) = powershell_utf8("Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }") else { return Ok(Vec::new()) };
+        Ok(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
     }
 }
 
@@ -6228,6 +6263,48 @@ pub async fn issue_pipeline_merge_cloud(
 #[cfg(test)]
 mod command_tests {
     use crate::paths::Canonical;
+
+    /// clip.exe reads UTF-16LE when its input starts with a byte-order mark;
+    /// without one it reads the console's code page and mangles anything else.
+    #[test]
+    fn the_clipboard_gets_text_in_the_encoding_its_program_reads() {
+        let text = "Café 日本 😀";
+        let bytes = super::clipboard_input(text);
+        if cfg!(windows) {
+            assert_eq!(&bytes[..2], &[0xFF, 0xFE], "a UTF-16LE byte-order mark first");
+            let units: Vec<u16> = bytes[2..].chunks(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            assert_eq!(String::from_utf16(&units).unwrap(), text);
+        } else {
+            assert_eq!(bytes, text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn linux_without_a_clipboard_program_says_what_to_install() {
+        assert!(super::clipboard_tool_missing(true).contains("Install wl-clipboard"));
+        let x11 = super::clipboard_tool_missing(false);
+        assert!(x11.contains("Install xclip"), "{x11}");
+    }
+
+    /// The clipboard's file names come back as they are spelled, whatever the
+    /// console's code page: PowerShell is told to write UTF-8.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_output_keeps_names_in_any_script() {
+        let out = super::powershell_utf8("Write-Output ('C:\\Users\\sample\\Caf' + [char]0xE9 + ' ' + [char]0x65E5 + [char]0x672C + '.txt')").expect("System32 PowerShell runs");
+        assert_eq!(out.trim_end(), "C:\\Users\\sample\\Café 日本.txt");
+    }
+
+    /// Writes the real clipboard, so it is run by hand: `cargo test --lib -- --ignored copy_text_round_trips`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn copy_text_round_trips_non_ascii_through_the_windows_clipboard() {
+        let text = "Café 日本 😀";
+        super::copy_text(text.to_string()).unwrap();
+        let read = super::powershell_utf8("Get-Clipboard -Raw").unwrap();
+        assert_eq!(read.trim_end_matches(['\r', '\n']), text);
+    }
     #[test]
     fn a_switch_this_computer_cannot_run_reads_off_and_says_why() {
         let saved = crate::store::settings::ExperimentalSettings { bots: true, local_vm_tasks: true, ..Default::default() };

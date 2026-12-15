@@ -713,7 +713,11 @@ mod uds {
                                         handle_connection(stream, disp, conn_shutdown).await;
                                     });
                                 }
-                                Err(_) => break,
+                                Err(error) if crate::ipc::is_fatal_accept_error(&error) => break,
+                                Err(error) => {
+                                    log::warn!("accept on workspace RPC socket: {error}");
+                                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                }
                             }
                         }
                     }

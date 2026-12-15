@@ -4,12 +4,12 @@ import type { BotMessage, HandoffNote, MentionSource } from "@terminalx/portable
 import { messageTime } from "@terminalx/portable/transcript";
 import {
   AppWindow, ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, Eye, GitCommitVertical, GitPullRequest, Github, Hash,
-  ListTodo, Loader2, MessageSquare, RotateCw, Send, ShieldOff, Square, SquareKanban, TriangleAlert, UserCheck,
+  ListTodo, MessageSquare, RotateCw, Send, ShieldOff, Square, SquareKanban, TriangleAlert, UserCheck,
 } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { useDisclosure } from "@/components/chat/disclosures";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip, ChipButton } from "@/components/ui/chip";
 import { errorMessage } from "@/lib/api";
 import { botHandoffsApi, handoffOpen, handoffStateLabel, useSharedBotHandoffs } from "@/lib/botHandoffs";
@@ -520,7 +520,7 @@ function HandedCard({ note, ts, className }: { note: HandoffNote; ts?: string; c
           {handoff && <StateChip handoff={handoff} toName={toName} toPaused={!!to?.paused} />}
           {handoff && handoffOpen(handoff) && (
             <Button size="xs" variant="outline" className="max-w-full shrink-0 @max-[28rem]/botcard:h-auto @max-[28rem]/botcard:min-h-6 @max-[28rem]/botcard:shrink @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5 @max-[28rem]/botcard:text-left" disabled={stopping} onClick={stop} aria-label={`Stop ${toName}'s work on hand-off ${note.number}`} title={`Stop ${toName}'s work on this hand-off`} data-testid="bot-handed-stop">
-              {stopping ? <Loader2 className="animate-spin" /> : <Square />} Stop {toName}
+              {stopping ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} Stop {toName}
             </Button>
           )}
           <At ts={ts} />
@@ -580,7 +580,7 @@ function UndeliveredRow({ message }: { message: UndeliveredMessage }) {
           {KIND_WORD[message.kind] ?? "A message"} from {nameOf(message.from)} to {nameOf(message.to)} is not delivered{message.held ? " · it goes when that bot's chat starts" : ""}: {message.error}
         </span>
         <Button size="xs" variant="outline" className="shrink-0" disabled={busy} onClick={resend} data-testid="bot-handed-resend">
-          {busy ? <Loader2 className="animate-spin" /> : null} Resend
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Resend
         </Button>
       </p>
       {error && <MachineHostError error={error} onRestarted={resend} onFailed={setError} />}

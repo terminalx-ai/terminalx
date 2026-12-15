@@ -453,7 +453,6 @@ pub(crate) mod testing {
         /// How many calls are waiting inside the store right now.
         waiting: usize,
         fail_writes: bool,
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
         fail_reads: bool,
     }
 
@@ -476,7 +475,6 @@ pub(crate) mod testing {
             self.state.1.notify_all();
         }
 
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
         pub fn fail_reads(&self, fail: bool) {
             self.state.0.lock().unwrap().fail_reads = fail;
         }
@@ -528,7 +526,6 @@ pub(crate) mod testing {
     impl SecretStore for MemorySecrets {
         fn get(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
             let state = self.enter(Call::Get, false);
-            #[cfg(all(feature = "desktop", target_os = "macos"))]
             if state.fail_reads {
                 anyhow::bail!("the store refused the read");
             }

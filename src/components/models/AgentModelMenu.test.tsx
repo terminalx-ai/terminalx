@@ -172,4 +172,42 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     fireEvent.click(screen.getByTestId("favourite-menu-add"));
     expect(getFavourites().some((f) => f.provider === "claude" && f.model === "claude-sonnet-5-5")).toBe(true);
   });
+
+  it("stars the focused model row with F, since its star button is off the arrow-key path", () => {
+    renderMenu({ context: "new" });
+    fireEvent.change(screen.getByTestId("model-picker-search"), { target: { value: "sonnet" } });
+    const sonnet = screen.getByTestId("unified-model-claude-claude-sonnet-5-5");
+    expect(sonnet.getAttribute("aria-keyshortcuts")).toBe("F");
+    expect(sonnet.getAttribute("title")).toMatch(/F to star/);
+    fireEvent.keyDown(sonnet, { key: "f" });
+    expect(getFavourites().map((f) => `${f.provider}/${f.model}`)).toEqual(["claude/claude-sonnet-5-5"]);
+    expect(sonnet.getAttribute("title")).toMatch(/F to unstar/);
+    // A modifier leaves F to the app's own shortcuts.
+    fireEvent.keyDown(sonnet, { key: "f", ctrlKey: true });
+    expect(getFavourites()).toHaveLength(1);
+    fireEvent.keyDown(sonnet, { key: "F" });
+    expect(getFavourites()).toEqual([]);
+  });
+
+  it("offers a form's own default model and effort, and keeps other agents' favourites out of a fixed-agent form", () => {
+    addFavourite({ provider: "codex", model: "gpt-6.1-sol", effort: "medium", fast: false });
+    const { onSwitch } = renderMenu({
+      context: "new",
+      testIdPrefix: "reviewer-model",
+      current: { provider: "claude", model: null, effort: null, fast: false },
+      defaultModelLabel: "The author's model",
+      allowDefaultEffort: true,
+      defaultEffortLabel: "The author's effort",
+      pickableProviders: ["claude"],
+      onToggleFast: undefined,
+    });
+    expect(screen.getByTestId("reviewer-model-model")).toBeTruthy();
+    expect(screen.getByTestId("reviewer-model-effort").textContent).toContain("The author's effort");
+    expect(screen.queryByText("Fast")).toBeNull();
+    const codex = screen.getByTestId("model-picker-favorite-codex-gpt-6.1-sol") as HTMLButtonElement;
+    expect(codex.disabled).toBe(true);
+    expect(codex.getAttribute("title")).toMatch(/cannot be chosen here/);
+    fireEvent.click(codex);
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
 });

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { secretStoreShort, secretStoreWord } from "@/lib/platform";
 import { invoke } from "@tauri-apps/api/core";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, Loader2, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
+import { Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
@@ -180,7 +181,7 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
       <AcpRegistryButton onSelectBuiltIn={selectHarness} />
       {customOn && <AddAcpAgentButton onAdded={selectHarness} />}
       <Button size="xs" variant="ghost" className="text-xs" disabled={busy} onClick={onRecheck}>
-        {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Re-check
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Re-check
       </Button>
     </div>
     <div className="mt-1 flex items-start gap-1 border-b border-hairline">
@@ -254,7 +255,7 @@ function AgentTabButton({ harness, selected, readiness, login, onSelect }: {
       selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
     <AgentMark id={harness.id} className="size-3.5" decorative />
     {harness.name}
-    {busy ? <Loader2 aria-hidden className="size-3 animate-spin text-faint" /> : ready ? <Check aria-hidden className="size-3 text-add" /> : <CircleAlert aria-hidden className="size-3 text-faint" />}
+    {busy ? <ProcessingMark decorative className="size-3 text-faint" /> : ready ? <Check aria-hidden className="size-3 text-add" /> : <CircleAlert aria-hidden className="size-3 text-faint" />}
   </button>;
 }
 
@@ -441,7 +442,7 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
     <span className="min-w-0">Found <span className="font-mono text-xs">{offer.variable}</span> in your login shell{offer.file ? <> (<span className="font-mono text-xs">{offer.file}</span>)</> : null}. Copy it to {secretStoreShort} so new tabs use it without that file?</span>
     <span className="flex gap-1.5">
       <Button size="xs" variant="outline" className="shrink-0 whitespace-nowrap text-xs" disabled={!!busy} onClick={() => void importKey()}>
-        {busy === "import" ? <Loader2 className="animate-spin" /> : null} Import to {secretStoreShort}
+        {busy === "import" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Import to {secretStoreShort}
       </Button>
       <Button size="xs" variant="ghost" className="shrink-0 whitespace-nowrap text-xs" disabled={!!busy} onClick={() => void dismissOffer()}>Don&apos;t import</Button>
     </span>
@@ -551,7 +552,7 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
       </div>
       <span className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted px-3 text-xs text-add"><Check className="size-3.5" />Saved</span>
       <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={() => setConfirmRemove(true)}>
-        {busy === "remove" ? <Loader2 className="animate-spin" /> : <Trash2 />} Remove
+        {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Remove
       </Button>
       <ConfirmDialog
         open={confirmRemove}
@@ -583,7 +584,7 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
       </button>
     </div>
     <Button size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={!!busy || !draft.trim()} onClick={() => void save()}>
-      {busy === "save" ? <Loader2 className="animate-spin" /> : null} Save
+      {busy === "save" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save
     </Button>
   </div>;
 }
@@ -695,10 +696,12 @@ function ShellNote({ children }: { children: ReactNode }) {
 
 function StatusLine({ dot, children, onRefresh, refreshing }: { dot: "ok" | "bad" | "busy" | "off"; children: ReactNode; onRefresh: () => void; refreshing: boolean }) {
   return <div className="flex items-center gap-2 px-4 py-3 text-xs">
-    <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot === "ok" ? "bg-add" : dot === "bad" ? "bg-warning" : dot === "busy" ? "bg-faint animate-pulse" : "bg-faint")} />
+    {dot === "busy"
+      ? <ProcessingMark decorative className="-m-0.5 size-3" />
+      : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot === "ok" ? "bg-add" : dot === "bad" ? "bg-warning" : "bg-faint")} />}
     <span role="status" className="min-w-0 text-foreground">{children}</span>
     <span className="ml-auto shrink-0">
-      <Button size="xs" variant="ghost" className="text-xs" disabled={refreshing} onClick={onRefresh}>{refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />} Refresh</Button>
+      <Button size="xs" variant="ghost" className="text-xs" disabled={refreshing} onClick={onRefresh}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh</Button>
     </span>
   </div>;
 }

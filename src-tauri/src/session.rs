@@ -1326,6 +1326,27 @@ struct RouteStandIn {
     taken: Vec<(RouteAction, std::thread::ThreadId)>,
 }
 
+enum StructuredTaskCall {
+    Launch { label: Option<String>, command: Option<String>, explicit: bool },
+    Poll { task_id: String },
+}
+
+fn task_label(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| line.chars().take(80).collect())
+}
+
+// Only the provider's leading report is metadata. Shell output and JSONL
+// transcripts can quote the same message, including escaped newlines.
+fn background_report(output: &str) -> Option<(&str, Option<&str>)> {
+    let mut lines = output.trim_start().lines();
+    let id = lines.next()?.strip_prefix("Tool is running as a background task with task id: ")?.trim_end();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./:-".contains(&b)) {
+        return None;
+    }
+    let description = lines.next().and_then(|line| line.strip_prefix("Task Description:"));
+    Some((id, description))
+}
+
 pub struct TabRuntime {
     pub session_id: String,
     pub tab_id: String,
@@ -1454,8 +1475,8 @@ pub struct TabRuntime {
     structured_bg_tasks: HashMap<String, crate::events::BackgroundTask>,
     /// Active provider-managed subagents currently working in this turn (keyed by child_id).
     structured_active_subagents: HashSet<String>,
-    /// Short labels of recent `StructuredStdio` tool calls so backgrounded results keep a readable title.
-    structured_tool_labels: HashMap<String, String>,
+    /// Calls allowed to update the background task list, consumed by their result.
+    structured_task_calls: HashMap<String, StructuredTaskCall>,
     /// The transcript the tab's last CLI was writing, and how far it had been
     /// read when that CLI was let go of: where to read on from if a CLI is
     /// started on the same conversation by hand (#437).
@@ -2203,6 +2224,10 @@ fn key_of(session_id: &str, tab_id: &str) -> String {
     format!("{session_id}/{tab_id}")
 }
 
+/// Tabs a test takes for ones whose agent runs ([`SessionManager::is_running`]).
+#[cfg(test)]
+static PRETEND_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// One value per key, created under the lock.
 ///
 /// The whole check-and-create is held, not just the lookup. A tab runtime built
@@ -2839,22 +2864,22 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::ToolUse { call_id, name, input, .. } = event {
-                let label = input["toolSummary"]
-                    .as_str()
-                    .or_else(|| input["description"].as_str())
-                    .or_else(|| input["command"].as_str())
-                    .or_else(|| input["Prompt"].as_str())
-                    .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
-                    .map(|s| s.trim().chars().take(80).collect::<String>())
-                    .filter(|s| !s.is_empty());
-                if let Some(ref text) = label {
-                    if rt.structured_tool_labels.len() > 64 {
-                        rt.structured_tool_labels.clear();
-                    }
-                    rt.structured_tool_labels.insert(call_id.clone(), text.clone());
+                let provisional = input["run_in_background"].as_bool() == Some(true) || name == "Monitor";
+                let tool = name.rsplit("__").next().unwrap_or(name).trim();
+                let tool = tool.strip_prefix("Run ").unwrap_or(tool);
+                let label = ["toolSummary", "description", "command", "CommandLine", "Prompt"]
+                    .iter()
+                    .find_map(|key| input[*key].as_str().and_then(task_label));
+                if let Some(task_id) = input["TaskId"].as_str() {
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Poll { task_id: task_id.into() });
+                } else if provisional || matches!(tool, "execute" | "run_command" | "Bash" | "bash" | "execute_command" | "shell" | "schedule") {
+                    let explicit = provisional || tool == "schedule" || ["IsDaemon", "isDaemon", "background"]
+                        .iter().any(|key| input[*key] == true);
+                    let command = input["command"].as_str().or_else(|| input["CommandLine"].as_str()).and_then(task_label);
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, explicit });
                 }
                 let mut bg_changed = false;
-                if input["run_in_background"].as_bool() == Some(true) || name == "Monitor" {
+                if provisional {
                     let kind = if name == "Monitor" { "a monitor" } else if name == "Bash" { "a background command" } else { "a background task" };
                     rt.structured_bg_tasks.insert(
                         call_id.clone(),
@@ -2882,32 +2907,38 @@ impl SessionManager {
                     self.publish_structured_background_tasks(&mut rt);
                 }
             }
-            if let StructuredEvent::ToolResult { call_id, output, is_error, .. } = event {
+            if let StructuredEvent::ToolResult { call_id, output, is_error, exit_code } = event {
+                let call = rt.structured_task_calls.remove(call_id);
                 let mut bg_changed = false;
                 if *is_error {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
-                } else if let Some(rest) = output.split("Tool is running as a background task with task id: ").nth(1) {
-                    if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                        // Replace the provisional tool ID. Completion names only the task ID.
+                } else if let Some(StructuredTaskCall::Launch { label, command, explicit }) = call {
+                    // Raw stdout can itself start with a past launch report. An implicit
+                    // background launch has no exit code and describes this command.
+                    let report = background_report(output).filter(|(_, description)| {
+                        explicit || (exit_code.is_none() && description.and_then(task_label).is_some_and(|text| {
+                            command.as_ref() == Some(&text) || label.as_ref() == Some(&text)
+                        }))
+                    });
+                    if let Some((tid, description)) = report {
                         rt.structured_bg_tasks.remove(call_id);
-                        let label = rt.structured_tool_labels.get(call_id).cloned().or_else(|| Some("Background task".to_string()));
+                        let label = label.or_else(|| description.and_then(task_label)).unwrap_or_else(|| tid.to_string());
                         rt.structured_bg_tasks.insert(
                             tid.to_string(),
                             crate::events::BackgroundTask {
                                 id: tid.to_string(),
-                                label,
+                                label: Some(label),
                                 kind: Some("background".to_string()),
                             },
                         );
                         bg_changed = true;
                     }
-                } else if output.contains("Status: DONE") || output.contains("Status: FAILED") || output.contains("Status: KILLED") || output.contains("Status: CANCELLED") {
-                    if let Some(rest) = output.split("Task: ").nth(1) {
-                        if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                            let before = rt.structured_bg_tasks.len();
-                            rt.structured_bg_tasks.retain(|k, v| k != tid && v.id != tid);
-                            bg_changed = rt.structured_bg_tasks.len() != before;
-                        }
+                } else if let Some(StructuredTaskCall::Poll { task_id }) = call {
+                    let mut lines = output.trim_start().lines();
+                    let reported = lines.next().and_then(|line| line.strip_prefix("Task: ")).map(str::trim);
+                    let status = lines.find_map(|line| line.strip_prefix("Status: "));
+                    if reported == Some(task_id.as_str()) && matches!(status, Some("DONE" | "FAILED" | "KILLED" | "CANCELLED")) {
+                        bg_changed = rt.structured_bg_tasks.remove(&task_id).is_some();
                     }
                 }
                 if bg_changed {
@@ -3003,32 +3034,14 @@ impl SessionManager {
                     let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
+                    rt.structured_task_calls.clear();
                     // Independent children can keep working after the parent responds.
                     if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
                         rt.structured_active_subagents.clear();
                     }
-                    rt.pending.clear();
+                    self.clear_asks_cancelling_mcp_questions(&mut rt);
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
-                        let next = rt.queued.remove(0);
-                        let provider_session_id = match &rt.engine {
-                            Engine::StructuredStdio(state) => state.provider_session_id.clone(),
-                            _ => None,
-                        };
-                        self.publish(
-                            &mut rt,
-                            Payload::TurnStarted {
-                                model: None,
-                                provider_session_id,
-                                prompt_seq: Some(next.seq),
-                                started_by: None,
-                                initiating_prompt: None,
-                            },
-                            None,
-                        );
-                        rt.open_turn();
-                        rt.turn_started_at = Some(Instant::now());
-                        self.set_status(&mut rt, TabStatus::InProgress);
-                        next_queued = Some(next);
+                        next_queued = self.claim_next_structured_queued(&mut rt);
                     } else {
                         self.set_status(&mut rt, TabStatus::Completed);
                         if turn_was_open {
@@ -3047,44 +3060,9 @@ impl SessionManager {
                 }
             }
         }
-        let mut queued_send_error: Option<String> = None;
-        if let Some(next) = next_queued {
-            let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
-                .message
-                .images
-                .into_iter()
-                .map(|(media_type, data)| crate::structured_chat::provider::PromptImage {
-                    media_type,
-                    data,
-                    path: None,
-                })
-                .collect();
-            if let Err(err) = self.structured_chat.send_prompt_with_images(
-                session_id,
-                tab_id,
-                &next.message.text,
-                &prompt_images,
-            ) {
-                let message = err.to_string();
-                let mut rt = rt_arc.lock().unwrap();
-                self.publish(
-                    &mut rt,
-                    Payload::TurnCompleted {
-                        status: TurnStatus::Error,
-                        final_text: Some(message.clone()),
-                        detail: None,
-                        duration_ms: None,
-                        usage: None,
-                        auth_failed: false,
-                        head: None,
-                    },
-                    None,
-                );
-                rt.turn_open = false;
-                self.set_status(&mut rt, TabStatus::Completed);
-                queued_send_error = Some(message);
-            }
-        }
+        let queued_send_error = next_queued.and_then(|next| {
+            self.dispatch_structured_queued(rt_arc, session_id, tab_id, next).err()
+        });
         if let Some(message) = queued_send_error {
             self.observer.automation_failed(session_id, tab_id, &message);
         } else if let Some((status, final_text, detail, generation)) = automation_turn_done {
@@ -3287,12 +3265,32 @@ impl SessionManager {
 
         // When the provider natively supports mid-turn steering (Antigravity,
         // Codex `turn/steer`, Claude `stream-json`, Pi) and no permission ask is
-        // blocking, deliver the follow-up directly to the agent immediately
-        // instead of holding it in our local `rt.queued` buffer.
+        // blocking — or when the only pending item is a synthetic `tool-ask:`
+        // question surfaced from an un-elicited `ask_question` pause that the
+        // user is answering directly in chat — deliver the follow-up directly
+        // to the provider instead of holding it in `rt.queued`.
         let steering_mid_turn = !needs_start
             && rt.turn_open
-            && rt.pending.is_empty()
-            && self.structured_chat.supports_steering(&session_id, &tab_id);
+            && self.can_steer_structured_tab(&session_id, &tab_id, &rt);
+
+        // If the driver restarted while a synthetic `tool-ask:` card was open
+        // and the user replies directly in chat, clear the stale card now.
+        if needs_start && Self::only_synthetic_tool_ask_pending(&rt) {
+            let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+            for request_id in stale_ids {
+                self.publish(
+                    &mut rt,
+                    Payload::PermissionDecided {
+                        request_id,
+                        tool_use_id: None,
+                        allowed: true,
+                        label: "Answered in chat".into(),
+                        automatic: true,
+                    },
+                    None,
+                );
+            }
+        }
 
         if !needs_start && rt.turn_open && !steering_mid_turn {
             let user_ev = self.publish_prompt(
@@ -3340,6 +3338,9 @@ impl SessionManager {
             .collect();
 
         let had_no_ui_pending = rt.pending.is_empty();
+        let background_work = !rt.structured_bg_tasks.is_empty()
+            || !rt.last_background_tasks.is_empty()
+            || !rt.structured_active_subagents.is_empty();
         // Set InProgress BEFORE publishing `UserMessage` so any `session_updated`
         // emitted during `publish_prompt` already carries `status = InProgress`
         // instead of overwriting the sidebar indicator back to stale Idle/Completed.
@@ -3365,14 +3366,7 @@ impl SessionManager {
         drop(rt);
 
         if !needs_start && !steering_mid_turn {
-            if had_no_ui_pending
-                && !self
-                    .structured_chat
-                    .pending_requests(&session_id, &tab_id)
-                    .is_empty()
-            {
-                let _ = self.structured_chat.cancel_turn(&session_id, &tab_id);
-            }
+            self.clear_stale_provider_requests(&session_id, &tab_id, had_no_ui_pending, background_work);
             let mode = index::permission_mode_or_default(Some(&tab.permission_mode));
             let _ = self
                 .structured_chat
@@ -3402,6 +3396,44 @@ impl SessionManager {
             events: vec![user_ev],
             in_input: false,
         })
+    }
+
+    /// Returns true when the only pending runtime request(s) on a tab are
+    /// synthetic `tool-ask:` questions surfaced from an un-elicited ACP
+    /// `ask_question` pause. Typing a direct reply in chat resolves these by
+    /// cancelling the paused tool and delivering the user's message.
+    fn only_synthetic_tool_ask_pending(rt: &TabRuntime) -> bool {
+        !rt.pending.is_empty()
+            && rt
+                .pending
+                .keys()
+                .all(|k| k.starts_with(crate::structured_chat::acp::TOOL_ASK_REQUEST_PREFIX))
+    }
+
+    fn can_steer_structured_tab(&self, session_id: &str, tab_id: &str, rt: &TabRuntime) -> bool {
+        (rt.pending.is_empty() && self.structured_chat.supports_steering(session_id, tab_id))
+            || Self::only_synthetic_tool_ask_pending(rt)
+    }
+
+    /// Upgrade an idle persisted legacy `antigravity` tab (`transport == Pty`)
+    /// to `StructuredStdio` so it uses the dialect-aware structured ACP driver.
+    fn maybe_upgrade_legacy_antigravity_tab(
+        session_id: &str,
+        tab_id: &str,
+        tab: &mut index::TabEntry,
+        rt: &TabRuntime,
+    ) {
+        if tab.transport == index::AgentTransport::Pty
+            && matches!(rt.engine, Engine::None)
+            && rt.child.is_none()
+            && crate::session_ops::should_upgrade_legacy_antigravity_tab(&tab.harness)
+        {
+            tab.transport = index::AgentTransport::StructuredStdio;
+            let _ = index::update_tab(session_id, tab_id, |t| {
+                t.transport = index::AgentTransport::StructuredStdio;
+                Ok(())
+            });
+        }
     }
 
     pub fn new(
@@ -3596,6 +3628,15 @@ impl SessionManager {
                 && !active_work_in_flight
                 && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
             {
+                // Codex can reason silently for several minutes between tools.
+                // Give a confirmed turn one extra interval, measured from the
+                // same last output so a hung server still reaches the deadline.
+                if quiet < patience.stall * 2
+                    && matches!(rt.engine, Engine::StructuredStdio(_))
+                    && self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
+                {
+                    continue;
+                }
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
                     RecoveryKind::DeliveryUnconfirmed
                 } else {
@@ -4295,7 +4336,7 @@ impl SessionManager {
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
-            structured_tool_labels: HashMap::new(),
+            structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
             log_path,
@@ -4306,6 +4347,9 @@ impl SessionManager {
             guard.me = Arc::downgrade(&rt);
             if codex_stdio::selected(tab) {
                 let withdrawn = self.reconcile_codex_followups_from(&mut guard, &events);
+                events.extend(withdrawn);
+            } else if tab.transport == index::AgentTransport::StructuredStdio || pty_first(&tab.harness).is_none() {
+                let withdrawn = self.reconcile_queued_followups_from(&mut guard, &events, false);
                 events.extend(withdrawn);
             }
             guard.seq
@@ -5033,6 +5077,22 @@ impl SessionManager {
         self.notify_waiters();
     }
 
+    /// The process of a tab's agent while it has one: its CLI's, or the child it runs.
+    pub(crate) fn agent_process(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
+        let rt = runtime.lock().unwrap();
+        match &rt.engine {
+            Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
+            _ => rt.child_pid.or(rt.stopping_pid),
+        }
+    }
+
+    /// Take a tab for one whose agent runs, for tests of what a running agent refuses.
+    #[cfg(test)]
+    pub(crate) fn pretend_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
+    }
+
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
     #[cfg(test)]
     pub(crate) fn put_question_for_tests(&self, session_id: &str, tab_id: &str, tool: &str, input: serde_json::Value) {
@@ -5082,6 +5142,32 @@ impl SessionManager {
             }
         }
         found
+    }
+
+    /// A new prompt clears requests the provider still holds but no card
+    /// shows by interrupting the provider. Never while background tasks or
+    /// subagents run: the interrupt would stop them, and their requests are
+    /// live, not stale.
+    pub(crate) fn interrupts_for_stale_requests(
+        had_no_ui_pending: bool,
+        provider_holds_requests: bool,
+        background_work: bool,
+    ) -> bool {
+        had_no_ui_pending && provider_holds_requests && !background_work
+    }
+
+    /// A new prompt clears the requests the provider still holds but no card
+    /// shows, which would otherwise leave the turn waiting on them. With no
+    /// background work the provider is interrupted, as before. With
+    /// background tasks or subagents running, each stale request is turned
+    /// down on its own instead, so they keep running.
+    pub(crate) fn clear_stale_provider_requests(&self, session_id: &str, tab_id: &str, had_no_ui_pending: bool, background_work: bool) {
+        let provider_holds_requests = !self.structured_chat.pending_requests(session_id, tab_id).is_empty();
+        if Self::interrupts_for_stale_requests(had_no_ui_pending, provider_holds_requests, background_work) {
+            let _ = self.structured_chat.cancel_turn(session_id, tab_id);
+        } else if had_no_ui_pending && provider_holds_requests {
+            self.structured_chat.decline_pending_requests(session_id, tab_id, "No longer asked: a new message was sent.");
+        }
     }
 
     /// Whether the tab has a turn open (sent and not yet settled).
@@ -5326,6 +5412,10 @@ impl SessionManager {
     }
 
     pub fn is_running(&self, session_id: &str, tab_id: &str) -> bool {
+        #[cfg(test)]
+        if PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key_of(session_id, tab_id)) {
+            return true;
+        }
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         runtime.is_some_and(|runtime| {
             let runtime = runtime.lock().unwrap();
@@ -5441,8 +5531,8 @@ impl SessionManager {
                 Engine::StructuredStdio(_) => self.structured_chat.last_activity(&runtime.session_id, &runtime.tab_id).map_or(runtime.last_activity, |at| at.max(runtime.last_activity)),
                 _ => runtime.last_activity,
             };
-            // The watcher changes the display status to Waiting after five
-            // quiet minutes, without closing the turn. That guess is not a
+            // The watcher changes the display status to Waiting after a
+            // period of silence, without closing the turn. That guess is not a
             // reason to suspend live work (#419). Real errors and prompts
             // whose delivery is unconfirmed do not get this extension.
             let silence_warning = runtime.status == TabStatus::Waiting
@@ -6275,8 +6365,7 @@ impl SessionManager {
             return Err(follow::Refusal(left).into());
         }
         let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
-            && rt.pending.is_empty()
-            && self.structured_chat.supports_steering(session_id, tab_id);
+            && self.can_steer_structured_tab(session_id, tab_id, &rt);
         // PTY-backed Codex and Claude Code CLIs (such as automations and legacy
         // PTY tabs) accept mid-turn keystrokes directly in `send_to_cli`, which
         // enforces the mobile permit at the writer lock and lets the CLI absorb
@@ -6312,6 +6401,8 @@ impl SessionManager {
         if codex_stdio::selected(&tab) {
             return self.send_codex_stdio(&mut rt, &rt_arc, &entry, prompt, refs, wire_images, receipt);
         }
+
+        Self::maybe_upgrade_legacy_antigravity_tab(session_id, tab_id, &mut tab, &rt);
 
         if tab.transport == index::AgentTransport::StructuredStdio {
             return self.send_structured_stdio(
@@ -7078,6 +7169,20 @@ impl SessionManager {
         Ok(sent)
     }
 
+    /// Clear every open ask without answering the agent's own requests (its
+    /// turn or process is gone), but tell each built-in MCP question asker at
+    /// once that its question was cancelled: dropping the sender wakes it
+    /// instead of leaving it to wait out its timeout, and its card closes.
+    fn clear_asks_cancelling_mcp_questions(&self, rt: &mut TabRuntime) {
+        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+        for request_id in asks {
+            if rt.mcp_questions.remove(&request_id).is_some() {
+                self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
+            }
+        }
+        rt.mcp_questions.clear();
+    }
+
     /// The turn that asked is being interrupted, or has ended as stopped:
     /// what it was waiting to be told is no longer wanted. Each request is
     /// turned down where the agent waits on it (a parked hook, an ACP
@@ -7122,46 +7227,345 @@ impl SessionManager {
         }
     }
 
-    /// Ask the provider to deliver its pending input with its native Escape.
-    /// The provider owns the queue: neither the selected prompt nor any other
-    /// held prompt is pasted again. Acceptance, not the interrupt, removes it.
-    pub fn send_queued_now(&self, session_id: &str, tab_id: &str, seq: u64) -> Result<()> {
-        let rt_arc = self.runtime(session_id, tab_id)?;
-        {
-            let mut rt = rt_arc.lock().unwrap();
-            if matches!(rt.engine, Engine::StructuredStdio(_)) {
-                let Some(pos) = rt.queued.iter().position(|q| q.seq == seq) else { return Ok(()); };
-                if !rt.turn_open { return Ok(()); }
-                if pos > 0 {
-                    let item = rt.queued.remove(pos);
-                    rt.queued.insert(0, item);
+    /// Promote the queued follow-up matching `seq` to index 0, returning false
+    /// if `seq` is no longer present in `queued`.
+    fn promote_queued(queued: &mut [PendingMessage], seq: u64) -> bool {
+        let Some(pos) = queued.iter().position(|q| q.seq == seq) else {
+            return false;
+        };
+        if pos > 0 {
+            queued[..=pos].rotate_right(1);
+        }
+        true
+    }
+
+    /// Clear every pending ask and MCP question on `rt`, publishing a
+    /// `PermissionDecided` event for each so no stale ask card remains open.
+    fn clear_pending_asks(&self, rt: &mut TabRuntime, label: &str) {
+        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+        for request_id in asks {
+            rt.mcp_questions.remove(&request_id);
+            self.publish(
+                rt,
+                Payload::PermissionDecided {
+                    request_id,
+                    tool_use_id: None,
+                    allowed: false,
+                    label: label.into(),
+                    automatic: true,
+                },
+                None,
+            );
+        }
+        rt.mcp_questions.clear();
+    }
+
+    /// Withdraw every item remaining in `rt.queued` and clear associated
+    /// provider queue / stdio authority tracking without running `drain_provider_queue`.
+    fn withdraw_all_queued(&self, rt: &mut TabRuntime) {
+        for pending in std::mem::take(&mut rt.queued) {
+            self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
+            rt.stdio_followups.authorities.remove(&pending.seq);
+            self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
+        }
+    }
+
+    /// Close an open turn directly with `TurnStatus::Aborted` without invoking
+    /// `apply` / `drain_provider_queue` / `schedule_held`.
+    fn abort_open_turn_directly(&self, rt: &mut TabRuntime) {
+        if !rt.turn_open {
+            return;
+        }
+        let duration_ms = rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64);
+        self.publish(
+            rt,
+            Payload::TurnCompleted {
+                status: TurnStatus::Aborted,
+                final_text: None,
+                detail: None,
+                duration_ms,
+                usage: None,
+                auth_failed: false,
+                head: None,
+            },
+            None,
+        );
+        rt.turn_open = false;
+        rt.open_tool_calls.clear();
+        rt.structured_active_subagents.clear();
+    }
+
+    /// Pop the next `StructuredStdio` queued message and mark its turn started.
+    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<PendingMessage> {
+        if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
+            return None;
+        }
+        let next = rt.queued.remove(0);
+        let provider_session_id = match &rt.engine {
+            Engine::StructuredStdio(state) => state.provider_session_id.clone(),
+            _ => None,
+        };
+        self.publish(
+            rt,
+            Payload::TurnStarted {
+                model: None,
+                provider_session_id,
+                prompt_seq: Some(next.seq),
+                started_by: None,
+                initiating_prompt: None,
+            },
+            None,
+        );
+        rt.open_turn();
+        rt.turn_started_at = Some(Instant::now());
+        self.set_status(rt, TabStatus::InProgress);
+        Some(next)
+    }
+
+    /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
+    /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
+    /// entry is missing and the tab exists in `index`.
+    fn dispatch_structured_queued(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        next: PendingMessage,
+    ) -> std::result::Result<(), String> {
+        if !self.structured_chat.is_alive(session_id, tab_id) {
+            if let Ok(entry) = index::get(session_id) {
+                if let Some(tab) = entry.tab(tab_id).cloned() {
+                    let (provider, session_key, config, on_event) =
+                        self.prepare_structured_stdio_launch(rt_arc, &entry, &tab);
+                    match self.structured_chat.start_session(config, Some(on_event)) {
+                        Ok(info) => {
+                            let mut rt = rt_arc.lock().unwrap();
+                            let provider_session_id = info.provider_session_id.or_else(|| {
+                                if let Engine::StructuredStdio(state) = &rt.engine {
+                                    state.provider_session_id.clone()
+                                } else {
+                                    None
+                                }
+                            });
+                            rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+                                session_key,
+                                provider,
+                                provider_session_id,
+                            });
+                        }
+                        Err(err) => {
+                            let message = err.to_string();
+                            let mut rt = rt_arc.lock().unwrap();
+                            self.publish(
+                                &mut rt,
+                                Payload::TurnCompleted {
+                                    status: TurnStatus::Error,
+                                    final_text: Some(message.clone()),
+                                    detail: None,
+                                    duration_ms: None,
+                                    usage: None,
+                                    auth_failed: false,
+                                    head: None,
+                                },
+                                None,
+                            );
+                            rt.turn_open = false;
+                            self.set_status(&mut rt, TabStatus::Completed);
+                            return Err(message);
+                        }
+                    }
                 }
-                self.cancel_asks(&mut rt);
-                let key = rt.key();
-                drop(rt);
-                let _ = self.structured_chat.cancel_turn(session_id, tab_id);
-                self.observer.interrupted(&key);
-                return Ok(());
-            }
-            if matches!(rt.engine, Engine::CodexStdio(_)) {
-                if !rt.turn_open || !rt.queued.iter().any(|q| q.seq == seq) { return Ok(()); }
-                if !matches!(&rt.engine, Engine::CodexStdio(engine) if engine.can_interrupt()) { return Ok(()); }
-                self.cancel_asks(&mut rt);
-                let Engine::CodexStdio(engine) = &mut rt.engine else { unreachable!() };
-                let actions = engine.interrupt()?;
-                self.apply_codex_actions(&mut rt, actions)?;
-                self.observer.interrupted(&rt.key());
-                return Ok(());
             }
         }
-        let tail = match &rt_arc.lock().unwrap().engine {
-            Engine::Cli(p) => p.tail.clone(),
-            _ => bail!("Only a Claude Code or Codex tab holds messages this way."),
+        let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
+            .message
+            .images
+            .into_iter()
+            .map(|(media_type, data)| crate::structured_chat::provider::PromptImage {
+                media_type,
+                data,
+                path: None,
+            })
+            .collect();
+        if let Err(err) = self.structured_chat.send_prompt_with_images(
+            session_id,
+            tab_id,
+            &next.message.text,
+            &prompt_images,
+        ) {
+            let message = err.to_string();
+            let mut rt = rt_arc.lock().unwrap();
+            self.publish(
+                &mut rt,
+                Payload::TurnCompleted {
+                    status: TurnStatus::Error,
+                    final_text: Some(message.clone()),
+                    detail: None,
+                    duration_ms: None,
+                    usage: None,
+                    auth_failed: false,
+                    head: None,
+                },
+                None,
+            );
+            rt.turn_open = false;
+            self.set_status(&mut rt, TabStatus::Completed);
+            return Err(message);
+        }
+        Ok(())
+    }
+
+    /// Sequences of `UserMessage { queued: true }` entries in `events` that
+    /// were never absorbed, started, or withdrawn.
+    pub(super) fn unwithdrawn_queued_seqs(events: &[AgentEvent]) -> Vec<u64> {
+        let mut pending = Vec::new();
+        for event in events.iter().filter(|event| event.subagent.is_none()) {
+            match &event.payload {
+                Payload::Conversation { .. } => pending.clear(),
+                Payload::UserMessage { queued: true, .. } => pending.push(event.seq),
+                Payload::PromptAbsorbed { prompt_seq }
+                | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. }
+                | Payload::PromptWithdrawn { prompt_seq, .. } => pending.retain(|seq| seq != prompt_seq),
+                _ => {}
+            }
+        }
+        pending
+    }
+
+    /// Withdraw any `UserMessage { queued: true }` entries left open in `events`
+    /// after a runtime restart where the in-memory queue no longer exists.
+    pub(super) fn reconcile_queued_followups_from(&self, rt: &mut TabRuntime, events: &[AgentEvent], unconfirmed: bool) -> Vec<AgentEvent> {
+        let pending = Self::unwithdrawn_queued_seqs(events);
+        let mut published = Vec::with_capacity(pending.len());
+        for prompt_seq in pending {
+            published.push(self.publish(rt, Payload::PromptWithdrawn { prompt_seq, unconfirmed }, None));
+        }
+        published
+    }
+
+    /// Ask the provider to deliver its pending input immediately.
+    /// - StructuredStdio / ACP / OpenCode: promote `seq` to the front of
+    ///   `rt.queued` and interrupt the active turn (or dispatch directly if no
+    ///   live provider process/turn remains).
+    /// - CodexStdio: interrupt the active turn so Codex advances its queue.
+    /// - Cli (PTY): the provider owns the queue; send native Escape and wait
+    ///   for acceptance to remove the pending entry.
+    pub fn send_queued_now(&self, session_id: &str, tab_id: &str, seq: u64) -> Result<()> {
+        let policy = collaboration_v2::current();
+        let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let tail = {
+            let mut rt = rt_arc.lock().unwrap();
+            if let Some(permit) = &policy {
+                Self::check_collaboration_permit(permit, &rt)?;
+            }
+            match &rt.engine {
+                Engine::StructuredStdio(_) => {
+                    if !Self::promote_queued(&mut rt.queued, seq) {
+                        return Ok(());
+                    }
+                    if !rt.turn_open {
+                        let next = self.claim_next_structured_queued(&mut rt);
+                        drop(rt);
+                        if let Some(next) = next {
+                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                                self.observer.automation_failed(session_id, tab_id, &message);
+                            }
+                        }
+                        return Ok(());
+                    }
+                    // Clear UI asks under lock without calling structured_chat.respond_request
+                    // (cancel_turn below cancels provider-side requests outside TabRuntime).
+                    self.clear_pending_asks(&mut rt, "Cancelled");
+                    let key = rt.key();
+                    drop(rt);
+                    let cancelled = self.structured_chat.cancel_turn(session_id, tab_id);
+                    self.observer.interrupted(&key);
+                    // Only treat the turn as orphaned when the driver is dead/missing:
+                    // a live driver (e.g. pooled Codex between turn/start and turn/started)
+                    // can return Ok(false) while still running its turn.
+                    if !matches!(cancelled, Ok(true)) && !self.structured_chat.is_alive(session_id, tab_id) {
+                        let next = {
+                            let mut rt = rt_arc.lock().unwrap();
+                            if matches!(rt.engine, Engine::StructuredStdio(_))
+                                && rt.turn_open
+                                && rt.queued.first().is_some_and(|q| q.seq == seq)
+                            {
+                                self.abort_open_turn_directly(&mut rt);
+                                self.clear_pending_asks(&mut rt, "Cancelled");
+                                self.claim_next_structured_queued(&mut rt)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(next) = next {
+                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                                self.observer.automation_failed(session_id, tab_id, &message);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Engine::CodexStdio(engine) => {
+                    let can_interrupt = engine.can_interrupt();
+                    if !rt.turn_open || !can_interrupt {
+                        return Ok(());
+                    }
+                    if !Self::promote_queued(&mut rt.queued, seq) {
+                        return Ok(());
+                    }
+                    self.cancel_asks(&mut rt);
+                    let Engine::CodexStdio(engine) = &mut rt.engine else { unreachable!() };
+                    let actions = engine.interrupt()?;
+                    self.apply_codex_actions(&mut rt, actions)?;
+                    self.observer.interrupted(&rt.key());
+                    return Ok(());
+                }
+                Engine::Acp(_) | Engine::OpenCode(_) => {
+                    if !Self::promote_queued(&mut rt.queued, seq) {
+                        return Ok(());
+                    }
+                    let active = rt.turn_open
+                        || matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session())
+                        || self.opencode_opening(&rt);
+                    if !active {
+                        self.drain_provider_queue(&mut rt);
+                        return Ok(());
+                    }
+                    drop(rt);
+                    let interrupted = self.interrupt(session_id, tab_id)?;
+                    if !interrupted {
+                        let mut rt = rt_arc.lock().unwrap();
+                        if matches!(rt.engine, Engine::Acp(_) | Engine::OpenCode(_)) && rt.child.is_none() {
+                            self.clear_pending_asks(&mut rt, "Cancelled");
+                            self.withdraw_all_queued(&mut rt);
+                            self.abort_open_turn_directly(&mut rt);
+                            if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
+                                self.set_status(&mut rt, TabStatus::Idle);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Engine::None => {
+                    if rt.stopping {
+                        return Ok(());
+                    }
+                    self.clear_pending_asks(&mut rt, "Cancelled");
+                    self.withdraw_all_queued(&mut rt);
+                    self.abort_open_turn_directly(&mut rt);
+                    if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
+                    return Ok(());
+                }
+                Engine::Cli(p) => p.tail.clone(),
+            }
         };
         // Reconcile an acceptance already on disk before sending any key.
         self.pump(&rt_arc, &tail);
         let mut rt = rt_arc.lock().unwrap();
-        let Engine::Cli(p) = &rt.engine else { bail!("The agent is no longer running.") };
+        let Engine::Cli(p) = &rt.engine else { return Ok(()) };
         if !p.held.contains(&seq) || p.resend_after_abort.is_some() || !rt.turn_open {
             return Ok(());
         }
@@ -7483,25 +7887,34 @@ impl SessionManager {
         if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
             return self.stop_codex_stdio(&rt_arc, keep_unread);
         }
-        if matches!(&rt_arc.lock().unwrap().engine, Engine::StructuredStdio(_)) {
-            let _ = self.structured_chat.stop_session(session_id, tab_id);
+        {
             let mut rt = rt_arc.lock().unwrap();
-            rt.engine = Engine::None;
-            rt.turn_open = false;
-            rt.open_tool_calls.clear();
-            rt.pending.clear();
-            rt.structured_active_subagents.clear();
-            rt.structured_bg_tasks.clear();
-            rt.structured_tool_labels.clear();
-            if !rt.last_background_tasks.is_empty() {
-                rt.last_background_tasks.clear();
-                self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+            if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                if rt.stop_in_flight {
+                    bail!("Stop is already in progress.");
+                }
+                rt.stop_in_flight = true;
+                rt.stopping = true;
+                self.clear_pending_asks(&mut rt, "Cancelled");
+                self.withdraw_all_queued(&mut rt);
+                self.abort_open_turn_directly(&mut rt);
+                rt.engine = Engine::None;
+                rt.structured_bg_tasks.clear();
+                rt.structured_task_calls.clear();
+                if !rt.last_background_tasks.is_empty() {
+                    rt.last_background_tasks.clear();
+                    self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+                }
+                if !(keep_unread && rt.status == TabStatus::Completed) {
+                    self.set_stopped_status(&mut rt);
+                }
+                drop(rt);
+                let _ = self.structured_chat.stop_session(session_id, tab_id);
+                let mut rt = rt_arc.lock().unwrap();
+                rt.stopping = false;
+                rt.stop_in_flight = false;
+                return Ok(());
             }
-            rt.queued.clear();
-            if !keep_unread {
-                self.set_status(&mut rt, TabStatus::Idle);
-            }
-            return Ok(());
         }
         if matches!(&rt_arc.lock().unwrap().engine, Engine::Cli(p) if p.by_hand.is_some()) {
             return self.stop_by_hand(&rt_arc);
@@ -9109,6 +9522,10 @@ impl SessionManager {
             entry = index::get(session_id)?;
             tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
         }
+        {
+            let rt = rt_arc.lock().unwrap();
+            Self::maybe_upgrade_legacy_antigravity_tab(session_id, tab_id, &mut tab, &rt);
+        }
         if tab.transport == index::AgentTransport::StructuredStdio {
             #[cfg(not(test))]
             self.prewarm_structured_stdio_tab(&entry, &tab);
@@ -9908,7 +10325,7 @@ impl SessionManager {
         rt.clear_route_mark();
         rt.background = None;
         rt.structured_bg_tasks.clear();
-        rt.structured_tool_labels.clear();
+        rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
             self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
@@ -9929,6 +10346,8 @@ impl SessionManager {
         for request_id in rt.pending.drain().map(|(id, _)| id).collect::<Vec<_>>() {
             self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
+        // An MCP question's asker learns at once that its card lapsed.
+        rt.mcp_questions.clear();
         rt.engine = Engine::None;
         self.retire_provider(rt);
         rt.turn_open = false;
@@ -13004,7 +13423,7 @@ impl SessionManager {
             std::thread::spawn(move || { if let Some(runtime) = runtime.upgrade() { manager.drain_carried_acp_queue(&runtime); } });
             return !rt.queued.is_empty();
         }
-        while !matches!(rt.engine, Engine::CodexStdio(_)) && !rt.stopping && rt.recovery.is_none() && !rt.queued.is_empty() {
+        while !matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_)) && !rt.stopping && rt.recovery.is_none() && !rt.queued.is_empty() {
             let pending = rt.queued.remove(0);
             let Some(binding) = self.provider_binding(rt) else {
                 self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
@@ -13096,6 +13515,7 @@ impl SessionManager {
         for request_id in pending {
             self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
+        rt.mcp_questions.clear();
         let recovery = rt.recovery.or((rt.turn_open && code != Some(0)).then_some(RecoveryKind::Failed));
         if rt.turn_open {
             rt.turn_open = false;

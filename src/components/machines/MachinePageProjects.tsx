@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeftRight, Ellipsis, Folder, Loader2, Plus, Trash2 } from "@/icons";
+import { ArrowLeftRight, Ellipsis, Folder, Plus, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
@@ -144,7 +145,7 @@ function ProjectRow({ node, machine, canManage, removing, onTransfer, onRemove }
       </span>
       {canManage &&
         (removing ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-faint" aria-label={`Removing ${project.name}`} />
+          <ProcessingMark label={`Removing ${project.name}`} className="size-3.5 shrink-0 text-faint" />
         ) : (
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -218,7 +219,7 @@ function RemoveMachineProjectDialog({ machine, client, node, onClose }: { machin
             Cancel
           </Button>
           <Button variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>
-            {busy ? <Loader2 className="animate-spin" /> : null} Remove project
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Remove project
           </Button>
         </div>
       </DialogContent>

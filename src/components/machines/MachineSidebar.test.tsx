@@ -243,6 +243,19 @@ describe("a machine's sidebar section (PRO-346)", () => {
     act(() => sessions.setShowArchived(false));
   });
 
+  it("lists only a machine's archived sessions in the sidebar's Archived view (G5)", async () => {
+    await mountTwo();
+    cleanup();
+    act(() => sessions.setShowArchived(true));
+    render(<TooltipProvider><nav><MachinesSection archivedOnly /></nav></TooltipProvider>);
+    await waitFor(() => expect(rows("Mac mini")).toHaveLength(1));
+    expect(within(rows("Mac mini")[0]).getByText("Old archived work")).toBeTruthy();
+    // A project with nothing archived is not listed there.
+    expect(projectNames("Mac mini")).toEqual(["terminalx"]);
+    expect(rows("dev-server")).toHaveLength(0);
+    act(() => sessions.setShowArchived(false));
+  });
+
   it("pins and archives a session on the machine from its menu, and offers nothing that only works on this Mac", async () => {
     await mountTwo();
     const titles = () => within(within(section("Mac mini")).getAllByTestId("machine-project")[0]).getAllByTestId("machine-session-row").map((row) => row.getAttribute("title"));

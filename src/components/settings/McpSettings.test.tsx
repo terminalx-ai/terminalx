@@ -1,3 +1,4 @@
+import { secretStoreShort } from "@/lib/platform";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountStatus } from "@/lib/api";
@@ -152,7 +153,7 @@ describe("the Add MCP server form (designs 10.11, 10.12)", () => {
     const dialog = await screen.findByRole("dialog");
     expect((within(dialog).getByLabelText("URL or command") as HTMLInputElement).value).toBe("https://api.githubcopilot.com/mcp/");
     expect(within(dialog).getByRole("button", { name: "Authentication" }).textContent).toContain("Bearer token");
-    expect(within(dialog).getByText("Stored in the Keychain, sent as Authorization: Bearer.")).toBeTruthy();
+    expect(within(dialog).getByText(`Stored in ${secretStoreShort}, sent as Authorization: Bearer.`)).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("Token"), { target: { value: "  ghp_secret  " } });
     fireEvent.click(within(dialog).getByRole("radio", { name: "Procyon Labs" }));
     fireEvent.keyDown(within(dialog).getByLabelText("Token"), { key: "Enter", metaKey: true });

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover, Tabs } from "radix-ui";
 import { ChevronDown, Circle, CircleCheck, CircleDashed, CircleDot, CircleX, GitBranch, GitBranchPlus, Github, GitPullRequest, GitPullRequestArrow, LogoLinear, Search } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -392,7 +393,7 @@ export function StartFromPicker({
         </Popover.Trigger>
       )}
       <Popover.Portal>
-        <Popover.Content
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align="end"
           sideOffset={8}
           collisionPadding={12}

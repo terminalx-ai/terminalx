@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode, type RefObject } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { thisComputer } from "@/lib/platform";
 import { Popover } from "radix-ui";
 import { Archive, ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarClock, Check, ChevronDown, ListFilter, Plus, Search, SlidersHorizontal, UserRound, Users, X } from "@/icons";
@@ -103,7 +104,7 @@ export function PeopleChip({ people, selected, onChange }: { people: OverviewPer
         <Chip icon={chosen.length ? <UserRound aria-hidden /> : <Users aria-hidden />} active={chosen.length > 0} aria-label={`People: ${label}`}>{label}</Chip>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Filter by people"
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Filter by people"
           className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-[270px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl bg-popover p-1.5 text-popover-foreground shadow-surface hairline animate-fade-in">
           <div className="mx-0.5 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-md border border-hairline px-2.5">
             <Search aria-hidden className="size-[13px] shrink-0 text-faint" />

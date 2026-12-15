@@ -890,13 +890,13 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "orchestrator.swarmWorkspaceMode", section: "orchestrator", title: "Default worker workspace",
-    description: "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+    description: "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
     searchTerms: ["orchestrator", "swarm", "workspace", "worktree", "inherit", "share", "branch"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkspaceMode" },
   }),
   defineSetting({
     id: "orchestrator.swarmMaxMembers", section: "orchestrator", title: "Max swarm members",
-    description: "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+    description: "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
     searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
   }),
@@ -1181,7 +1181,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "prompts.actions", section: "prompts", title: "Action prompts",
-    description: "Your own and your organization’s instructions for new chats, reviews, pull requests, failing checks, conflicts and branch names.",
+    description: "Your own and your organization’s instructions for new sessions, reviews, pull requests, failing checks, conflicts and branch names.",
     searchTerms: ["prompts", "instructions", "review", "pull request", "checks", "conflicts", "branch", "organization", "shared"], scope: "user",
     storage: { kind: "localStorage", location: "raccoon.prefs#actionPrompts, fixErrorsInstructions" }, layout: "content",
   }),

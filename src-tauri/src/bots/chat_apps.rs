@@ -2160,9 +2160,35 @@ pub(crate) fn note_for_duties(bot: &str, taken: &Taken, message: &Incoming) {
         return;
     }
     let Some(event) = super::wakes::slack_event(message) else { return };
-    if let Err(error) = super::wakes::note_slack(bot, event) {
-        log::warn!("bot chat apps: keep a Slack event for {bot}'s duties: {error:#}");
+    match super::wakes::note_slack(bot, event) {
+        Ok(_) => {
+            // Kept again: a refusal shown before is over.
+            let mut status = STATUS.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(shown) = status.get_mut(&(bot.to_owned(), SLACK.to_owned())) {
+                if shown.state == "failing" && shown.why.starts_with(DUTY_REFUSED) {
+                    shown.state = "connected";
+                    shown.why = String::new();
+                    shown.at = Utc::now();
+                }
+            }
+        }
+        Err(error) => {
+            log::warn!("bot chat apps: keep a Slack event for {bot}'s duties: {error:#}");
+            // The person sees it on the bot's Slack channel, not only in a log.
+            if let Ok(root) = crate::store::root() {
+                set_status(&root, bot, SLACK, "failing", format!("{DUTY_REFUSED}{error}"));
+            }
+        }
     }
+}
+
+/// How a Slack message the duties' inbox refused starts on the bot's Slack channel.
+const DUTY_REFUSED: &str = "A Slack message could not wake the bot's duties: ";
+
+/// How the bot's connector on `service` shows now: its state and why.
+#[cfg(test)]
+pub(crate) fn status_for_tests(bot: &str, service: &str) -> Option<(&'static str, String)> {
+    STATUS.lock().unwrap_or_else(|error| error.into_inner()).get(&(bot.to_owned(), service.to_owned())).map(|status| (status.state, status.why.clone()))
 }
 
 /// A Slack sender with their name and email as Slack has them: read once, kept half an hour.

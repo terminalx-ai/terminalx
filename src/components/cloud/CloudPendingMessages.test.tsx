@@ -67,7 +67,7 @@ describe("CloudPendingMessages (P0-8 & P2)", () => {
     expect(onSendAgain).toHaveBeenCalledWith(expect.objectContaining({ clientCommandId: "c-2" }));
   });
 
-  it("offers offline Cancel on unsent messages and uses motion-safe:animate-spin on waiting spinners", () => {
+  it("offers offline Cancel on unsent messages and uses ProcessingMark for waiting status", () => {
     const onRemove = vi.fn();
     const { container } = render(
       <CloudPendingMessages
@@ -96,11 +96,11 @@ describe("CloudPendingMessages (P0-8 & P2)", () => {
     fireEvent.click(screen.getByTestId("queued-cancel-unsent"));
     expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ clientCommandId: "c-unsent" }));
 
-    // Waiting spinner respects prefers-reduced-motion via motion-safe:animate-spin.
-    const animated = [...container.querySelectorAll("svg")].filter((svg) => (svg.getAttribute("class") ?? "").includes("animate-spin"));
-    expect(animated.length).toBeGreaterThan(0);
-    for (const svg of animated) {
-      expect(svg.getAttribute("class")).toContain("motion-safe:animate-spin");
+    // Waiting indicator uses the unified ProcessingMark rather than an unguarded animate-spin SVG.
+    const marks = container.querySelectorAll("[data-status-pinwheel]");
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) {
+      expect(mark.getAttribute("aria-hidden")).toBe("true");
     }
   });
 

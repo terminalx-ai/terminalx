@@ -1,4 +1,5 @@
-import { CircleDot, ExternalLink, GitMerge, GitPullRequest, GitPullRequestDraft, Layers, Loader2, RefreshCw } from "@/icons";
+import { CircleDot, ExternalLink, GitMerge, GitPullRequest, GitPullRequestDraft, Layers, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import type { PrStack, StackItem } from "@/lib/api";
@@ -56,7 +57,7 @@ export function PrStackCard({
           )}
           {onSyncStack && (
             <Button size="xs" variant="outline" disabled={syncing} onClick={onSyncStack}>
-              {syncing ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+              {syncing ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
               Sync stack
             </Button>
           )}

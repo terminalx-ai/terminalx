@@ -136,7 +136,7 @@ pub(crate) fn checked_url(input: &str) -> Result<String> {
         bail!("Only https:// repository URLs can be installed from.");
     }
     if !url.username().is_empty() || url.password().is_some() {
-        bail!("Leave sign-in details out of the URL; Git asks your credential helper for them.");
+        bail!("Leave sign-in details out of the URL; private repositories need a stored Git credential.");
     }
     if url.host_str().is_none_or(str::is_empty) {
         bail!("The URL names no host.");

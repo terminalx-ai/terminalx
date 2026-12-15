@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { api, errorMessage } from "@/lib/api";
@@ -78,7 +78,7 @@ function Restore({ sessionId }: { sessionId: string }) {
                   : "TerminalX puts the worktree back at the commit it was archived at."}
             </DialogDescription>
           </div>
-          {checking && <p className="mx-5 mt-4 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Checking the saved workspace…</p>}
+          {checking && <p className="mx-5 mt-4 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Checking the saved workspace…</p>}
           {preview && (
             <dl className="mx-5 mt-4 grid grid-cols-[70px_minmax(0,1fr)] gap-y-1.5 rounded-lg bg-raised px-3 py-2.5 text-xs hairline">
               <dt className="text-faint">Commit</dt>
@@ -113,12 +113,12 @@ function Restore({ sessionId }: { sessionId: string }) {
           {preview && <p className="mx-5 mt-3 text-xs text-faint">Only committed files come back. Uncommitted changes and deleted conversations can't be recovered.</p>}
           {error && <p role="alert" className="mx-5 mt-3 whitespace-pre-line text-sm text-destructive">{error}</p>}
           <div className="mt-2 flex items-center gap-2 px-5 py-4">
-            <span className="text-xs text-faint">Chats and terminals come back as they were.</span>
+            <span className="text-xs text-faint">Tabs and terminals come back as they were.</span>
             <div className="ml-auto flex gap-2">
               <Button type="button" variant="outline" size="sm" disabled={busy} onClick={closeWorkspaceRestore}>Cancel</Button>
               {error && !preview && <Button type="button" variant="outline" size="sm" disabled={busy || checking} onClick={() => setAttempt((value) => value + 1)}>Check again</Button>}
               <Button type="submit" variant="accent" size="sm" disabled={!ready} className="font-semibold">
-                {busy && <Loader2 className="animate-spin" />} Restore session
+                {busy && <ProcessingMark size="icon" tone="current" decorative />} Restore session
                 <kbd aria-hidden className="rounded-[4px] border border-current/30 px-1 font-sans text-2xs opacity-80">↵</kbd>
               </Button>
             </div>

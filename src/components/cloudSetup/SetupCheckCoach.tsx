@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { useSetupCheckCoach } from "@/lib/setupCheckDraft";
@@ -38,7 +39,7 @@ export function SetupCheckCoach({ tabId, children }: { tabId: string; children: 
         {children}
       </span>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           side="top"
           align="end"
           sideOffset={10}

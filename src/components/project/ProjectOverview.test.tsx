@@ -48,9 +48,9 @@ describe("a project's overview", () => {
     expect(within(screen.getByRole("region", { name: "Pull requests" })).getByText(/Privacy options/)).toBeTruthy();
     const branches = screen.getByRole("region", { name: "Branches" });
     expect(within(branches).getByText("↑3 ↓2")).toBeTruthy();
-    expect(within(branches).getByRole("button", { name: "New chat on feat/login" })).toBeTruthy();
+    expect(within(branches).getByRole("button", { name: "New session on feat/login" })).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Latest" })).getByText("abc1234")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "New chat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "New branch" })).toBeTruthy();
   });
 

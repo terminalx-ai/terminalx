@@ -453,6 +453,23 @@ export class ReplicaCache {
     return snapshot;
   }
 
+  /**
+   * Keep only the cached diff summaries of `repositories` (what the workspace
+   * has now): a removed repository's counts never stand in later. `null` when
+   * nothing is cached for the workspace.
+   */
+  async pruneDiffSummaries(
+    workspaceKey: string,
+    repositories: Iterable<string>,
+  ): Promise<WorkspaceReplicaSnapshot | null> {
+    const existing = await this.get(workspaceKey);
+    if (!existing) return null;
+    const keep = new Set(repositories);
+    const kept = Object.fromEntries(Object.entries(existing.diffSummaries ?? {}).filter(([repo]) => keep.has(repo)));
+    if (Object.keys(kept).length === Object.keys(existing.diffSummaries ?? {}).length) return existing;
+    return this.put({ ...existing, diffSummaries: kept });
+  }
+
   async patch(
     workspaceKey: string,
     patch: WorkspaceReplicaPatch,

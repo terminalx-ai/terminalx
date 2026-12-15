@@ -35,6 +35,8 @@ vi.mock("@/icons", () =>
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import type { SwarmBoardEvent, SwarmSnapshot } from "@/lib/swarmClient";
 import { resetSwarmSessionCache } from "@/lib/swarmCommand";
+import { patchTab, removeSessions, upsertSession } from "@/lib/sessions";
+import type { SessionEntry } from "@/types/session";
 
 const initialSnapshot: SwarmSnapshot = {
   swarmId: "swarm-live-42",
@@ -353,5 +355,60 @@ describe("LiveSwarmBoard", () => {
         name: "worker-ui",
       });
     });
+  });
+
+  it("shows the connecting state with the shared working pinwheel, not a spinner and a pulse", () => {
+    mocks.invoke.mockImplementation(() => new Promise(() => {}));
+    const { container } = render(<LiveSwarmBoard swarmId="swarm-live-42" />);
+    const loading = screen.getByTestId("live-swarm-loading");
+    expect(loading.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("working");
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(container.querySelector(".animate-pulse-soft")).toBeNull();
+  });
+
+  it("shows Needs you only while one of the swarm's agent tabs really waits on the person", async () => {
+    const snapshot: SwarmSnapshot = {
+      ...initialSnapshot,
+      workers: [{ ...initialSnapshot.workers[0], sessionId: "sess-ask", tabId: "tab-ask" }],
+      overview: {
+        revision: 1,
+        source: "coordinator",
+        updatedAt: "2026-12-04T05:02:00Z",
+        overview: {
+          version: 1,
+          goal: { title: "Goal" },
+          tasks: [{ id: "t-ok", title: "Approve the copy", owners: ["coordinator"], state: "needs_you" }],
+          threads: [{ id: "th-ok", title: "Copy", tasks: ["t-ok"] }],
+        },
+      },
+    };
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "swarm_get_snapshot") return snapshot;
+      return null;
+    });
+    upsertSession({
+      id: "sess-ask",
+      kind: "quick",
+      title: "Lead",
+      projectPath: "/repo",
+      cwd: "/repo",
+      created: "2026-12-04T05:00:00Z",
+      modified: "2026-12-04T05:00:00Z",
+      activeTab: "tab-ask",
+      tabs: [{ id: "tab-ask", harness: "claude", model: "m", permissionMode: "default", status: "in_progress", created: "", modified: "" }],
+    } as unknown as SessionEntry);
+    try {
+      render(<LiveSwarmBoard swarmId="swarm-live-42" />);
+      const thread = await screen.findByTestId("swarm-overview-thread-th-ok");
+      expect(thread.textContent).toContain("waiting for your go");
+
+      act(() => patchTab("sess-ask", "tab-ask", { status: "waiting" }));
+      expect(screen.getByTestId("swarm-overview-thread-th-ok").textContent).toContain("Needs you");
+
+      act(() => patchTab("sess-ask", "tab-ask", { status: "in_progress" }));
+      expect(screen.getByTestId("swarm-overview-thread-th-ok").textContent).toContain("waiting for your go");
+    } finally {
+      removeSessions(["sess-ask"]);
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { RegisteredSetting } from "./settingsRegistry";
 import { useState } from "react";
-import { CreditCard, Cpu, Github, KeyRound, Loader2, Settings2, SlidersHorizontal, Stethoscope, Users, Variable, Waypoints } from "@/icons";
+import { CreditCard, Cpu, Github, KeyRound, Settings2, SlidersHorizontal, Stethoscope, Users, Variable, Waypoints } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type OrganizationSummary } from "@/lib/api";
@@ -171,7 +172,7 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
               Its agent logins{managesWorkStatus(organization) ? " and work status" : ""} are changed as it is. So is your own model access in it.
             </p>
             <Button className="mt-2" size="sm" variant="outline" disabled={switching || !contextRevision} onClick={() => void makeActive()}>
-              {switching && <Loader2 className="animate-spin" />}
+              {switching && <ProcessingMark size="icon" tone="current" decorative />}
               Make {name} your {activeLabel}
             </Button>
             {error && (

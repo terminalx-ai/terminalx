@@ -3,7 +3,8 @@ import { ThisComputer, profile, thisComputer } from "@/lib/platform";
 import { DataPrivacySettings } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Check, Loader2, LogOut } from "@/icons";
+import { Check, LogOut } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineNameSettings } from "./MachineNameSettings";
 import { WorkStatusSettings } from "./WorkStatusSettings";
 import { Button } from "@/components/ui/button";
@@ -185,7 +186,7 @@ export function AccountTab() {
     return (
       <div className="flex flex-col gap-6">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" /> Loading account…
+          <ProcessingMark tone="current" decorative className="size-4" /> Loading account…
         </div>
         <section aria-label="Privacy">
           <h3 className={CARD_HEADING}>Privacy</h3>
@@ -294,7 +295,7 @@ export function AccountTab() {
                 <ConfirmDialog
                   open={confirmingSignOut}
                   title="Sign out of TerminalX?"
-                  action={<>{account.busy ? <Loader2 className="animate-spin" /> : null} Sign out</>}
+                  action={<>{account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Sign out</>}
                   destructive
                   busy={account.busy}
                   onAction={() => void signOut().finally(() => setConfirmingSignOut(false))}
@@ -338,7 +339,7 @@ export function AccountTab() {
       </div>
       {signingIn && (
         <div className="flex items-center gap-2 rounded-lg bg-well px-3 py-2.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Finish signing in in your browser, then return here.
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Finish signing in in your browser, then return here.
         </div>
       )}
       {/* The dev app asks for the link in a dialog as sign-in starts; a built app shows the field as a fallback. */}
@@ -346,7 +347,7 @@ export function AccountTab() {
       {status.lastError && !accessRevokedTitle && <p className="text-xs text-destructive">{status.lastError}</p>}
       <div>
         <Button size="sm" disabled={account.busy} onClick={() => void signIn()}>
-          {account.busy ? <Loader2 className="animate-spin" /> : null} {signingIn ? "Open sign-in again" : "Sign in"}
+          {account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {signingIn ? "Open sign-in again" : "Sign in"}
         </Button>
       </div>
       {/* Design 09.41: GitHub and Linear rows stay visible and connected even while signed out of TerminalX. */}

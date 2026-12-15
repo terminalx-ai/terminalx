@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ExternalLink, Loader2, Star, X } from "@/icons";
+import { ExternalLink, Star, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
@@ -36,7 +37,7 @@ export function StarNagCard({ view, onAction, onDismiss, variant = "card" }: {
 
   if (!view.visible) return null;
   const actionLabel = view.busy ? (view.mode === "direct" ? "Starring…" : "Opening…") : view.mode === "direct" ? "Star on GitHub" : "Open GitHub";
-  const actionIcon = view.busy ? <Loader2 aria-hidden className="animate-spin" /> : view.mode === "direct" ? <Star aria-hidden /> : <ExternalLink aria-hidden />;
+  const actionIcon = view.busy ? <ProcessingMark size="icon" tone="current" decorative /> : view.mode === "direct" ? <Star aria-hidden /> : <ExternalLink aria-hidden />;
   if (variant === "notice") {
     return (
       <aside

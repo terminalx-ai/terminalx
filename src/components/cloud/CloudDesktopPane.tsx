@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { Button } from "@/components/ui/button";
-import { Activity, Clipboard, CloudUpload, Copy, Eye, Info, Keyboard, Loader2, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
+import { Activity, Clipboard, CloudUpload, Copy, Eye, Info, Keyboard, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
+import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { VncView, type VncActions, type VncDesktopSize, type VncFitMode, type VncQuality, type VncState } from "@/components/computer/VncView";
 import { errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -593,7 +594,7 @@ export function CloudDesktopPane({
     : lastError ? lastError
     : null;
   const connecting = message === "Connecting…" || failure === "setup";
-  const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? Loader2 : Monitor;
+  const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
   const barLabel = `${state === "connected" ? "Live" : state === "connecting" ? "Connecting" : "Disconnected"} · ${workspaceName || "Cloud desktop"}`;
   const barHint = driving
     ? `${driving.agent} is driving`
@@ -640,6 +641,7 @@ export function CloudDesktopPane({
           key={String(effectiveControl)}
           openChannel={open}
           control={visible && isInteractive}
+          resizeSession={expanded}
           attempt={attempt}
           fitMode={fitMode}
           quality={effectiveQuality}
@@ -734,7 +736,7 @@ export function CloudDesktopPane({
           className="absolute inset-0 z-10 flex items-center justify-center bg-background/55 p-4 backdrop-blur-[1px]"
         >
           <div className="flex max-w-sm flex-col items-center gap-2 rounded-lg border border-hairline bg-popover/95 px-4 py-3 text-center text-xs text-muted-foreground shadow-elevated">
-            <Icon className={`size-4 ${connecting ? "motion-safe:animate-spin" : ""}`} aria-hidden />
+            <Icon className="size-4" aria-hidden />
             <p role="status" className="font-medium text-foreground">{message}</p>
             {guidance && <p>{guidance}</p>}
             {showCenteredReconnect && (
@@ -744,12 +746,12 @@ export function CloudDesktopPane({
         </div>
       ) : (asleep || !available || state !== "connected" || failure) && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
-          <Icon className={`size-5 ${connecting ? "motion-safe:animate-spin" : ""}`} aria-hidden />
+          <Icon className="size-5" aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
           {guidance && <p className="max-w-sm text-xs">{guidance}</p>}
           {asleep && onStartWorkspace && (
             <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
-              {startingWorkspace && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+              {startingWorkspace && <LoadingIcon className="size-3.5" aria-hidden />}
               <span>{startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
             </Button>
           )}
@@ -771,7 +773,7 @@ export function CloudDesktopPane({
           data-testid="cloud-desktop-status-dot"
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info motion-safe:animate-pulse" : "bg-faint",
+            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info" : "bg-faint",
           )}
           aria-hidden
         />

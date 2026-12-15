@@ -4,12 +4,12 @@ import {
   Copy,
   ExternalLink,
   Globe,
-  LoaderCircle,
   Plus,
   RefreshCw,
   Square,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
@@ -24,7 +24,13 @@ import {
   type RemotePortMapping,
   type StartRemoteDevProxyInput,
 } from "@/lib/remoteDevProxy";
+import { useSessionSelector } from "@/lib/sessions";
 import { soft } from "./machineText";
+
+/** How often the shown proxies' state is read again, so a badge never goes stale. */
+export const PROXY_POLL_MS = 5000;
+/** A proxy no session owns: it lives until it is stopped. */
+const NO_SESSION = "desktop";
 
 export interface RemoteProxyDraft {
   sessionId: string;
@@ -167,10 +173,12 @@ export function RemoteDevProxySection() {
   const mountedRef = useRef(true);
   const refreshSeqRef = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (quiet = false) => {
     const seq = ++refreshSeqRef.current;
-    setLoading(true);
-    setError(null);
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const next = await listRemoteDevProxies();
       if (!mountedRef.current || refreshSeqRef.current !== seq) return;
@@ -188,11 +196,18 @@ export function RemoteDevProxySection() {
   useEffect(() => {
     mountedRef.current = true;
     void refresh();
+    const poll = setInterval(() => void refresh(true), PROXY_POLL_MS);
     return () => {
       mountedRef.current = false;
+      clearInterval(poll);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
   }, [refresh]);
+
+  // The sessions a proxy can belong to: a deleted session closes its proxies.
+  const sessionChoices = useSessionSelector((store) => store.sessions)
+    .filter((session) => !session.archived)
+    .map((session) => ({ id: session.id, title: session.title?.trim() || session.id }));
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -311,7 +326,7 @@ export function RemoteDevProxySection() {
             disabled={loading}
             onClick={() => void refresh()}
           >
-            {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
+            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
           </Button>
         </div>
       </div>
@@ -414,17 +429,21 @@ export function RemoteDevProxySection() {
 
             <label className="space-y-1 sm:col-span-2">
               <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
-                Session ID
+                Session
               </span>
-              <input
-                type="text"
-                aria-label="Session ID"
-                placeholder="desktop"
-                spellCheck={false}
+              <select
+                aria-label="Session"
                 value={draft.sessionId}
                 onChange={(event) => setDraft((prev) => ({ ...prev, sessionId: event.target.value }))}
-                className={cn(FIELD_CLASS, "font-mono")}
-              />
+                className={FIELD_CLASS}
+              >
+                <option value={NO_SESSION}>This computer (no session)</option>
+                {sessionChoices.map((session) => (
+                  <option key={session.id} value={session.id}>
+                    {session.title}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
 
@@ -448,7 +467,7 @@ export function RemoteDevProxySection() {
               Cancel
             </Button>
             <Button type="submit" size="sm" variant="secondary" disabled={starting}>
-              {starting ? <LoaderCircle className="animate-spin" /> : null}
+              {starting ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               {starting ? "Starting…" : "Start proxy"}
             </Button>
           </div>
@@ -544,7 +563,7 @@ export function RemoteDevProxySection() {
                       aria-label={`Stop proxy ${displayName}`}
                       onClick={() => void handleStop(mapping)}
                     >
-                      {isStopping ? <LoaderCircle className="animate-spin" /> : <Square />} Stop
+                      {isStopping ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} Stop
                     </Button>
                   </div>
                 </div>

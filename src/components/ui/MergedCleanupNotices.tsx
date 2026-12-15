@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { GitMerge, Loader2, Trash2, Undo2, X } from "@/icons";
+import { GitMerge, Trash2, Undo2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { errorMessage } from "@/lib/api";
@@ -50,11 +51,11 @@ function NoticeCard({ notice }: { notice: MergedNotice }) {
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {removed ? (
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(() => restoreMergedRemoval(notice.hostId, notice.id).then((restored) => restored.notes))}>
-                  {busy ? <Loader2 aria-hidden className="animate-spin" /> : <Undo2 aria-hidden />} Undo
+                  {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Undo
                 </Button>
               ) : (
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(() => holdMergedWorkspace(notice.hostId, status.path, true))}>
-                  {busy ? <Loader2 aria-hidden className="animate-spin" /> : null} Keep workspace
+                  {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Keep workspace
                 </Button>
               )}
               {long && (

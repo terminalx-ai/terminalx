@@ -8,7 +8,7 @@
 //! `Prompt` (with concurrent mid-turn steering when supported) ->
 //! `PostSettleReactive` (when `reactive_wakeups` is enabled).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,15 +16,28 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::structured_chat::acp::dialect::{
-    build_runtime_request, encode_request_response, extract_thinking_config, AcpDialect,
-    DialectNotification, DialectRequest, PermissionDisposition, SessionLossDisposition,
+    build_runtime_request, encode_request_response, extract_thinking_config,
+    is_ask_question_tool, parse_tool_ask_questions, AcpDialect, DialectNotification,
+    DialectRequest, PermissionDisposition, SessionLossDisposition,
 };
 use crate::structured_chat::acp::dialects::dialect_for;
 use crate::structured_chat::provider::{
     looks_like_auth_error, DiscoveredModel, PromptImage, ProviderKind, StructuredEvent,
     StructuredSessionConfig, StructuredTurnStatus, StructuredUsage, ToolCallStatus,
 };
-use crate::structured_chat::runtime_request::RuntimeRequestResolution;
+use crate::structured_chat::runtime_request::{RuntimeQuestionItem, RuntimeRequestResolution};
+
+/// Request ID prefix used for synthetic question cards surfaced when an ACP
+/// server (such as `agy acp 1.5.x`) pauses an `ask_question` tool in
+/// `status: "pending"` without sending an `elicitation/create` request.
+pub const TOOL_ASK_REQUEST_PREFIX: &str = "tool-ask:";
+
+#[derive(Debug, Clone)]
+struct PendingToolQuestion {
+    call_id: String,
+    request_id: String,
+    questions: Vec<RuntimeQuestionItem>,
+}
 
 /// Output from [`AcpProtocol::parse_frame`].
 #[derive(Debug, Default)]
@@ -61,6 +74,8 @@ pub struct AcpProtocol {
     in_flight_prompts: VecDeque<(u64, QueuedPrompt)>,
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_requests: HashMap<String, (Value, DialectRequest)>,
+    pending_tool_question: Option<PendingToolQuestion>,
+    ask_tool_call_ids: HashSet<String>,
     cancel_retry_attempted: bool,
     session_rebuild_attempted: bool,
     suppress_cancelled_turn_end: bool,
@@ -75,6 +90,7 @@ pub struct AcpProtocol {
     active_native_mode: Option<String>,
     discovered_models: Vec<DiscoveredModel>,
     last_assistant_text: String,
+    last_usage_flushed_text: Option<String>,
     text_block_seq: u64,
     active_text_block_id: Option<String>,
     committed_assistant_text_in_turn: bool,
@@ -99,6 +115,8 @@ impl AcpProtocol {
             in_flight_prompts: VecDeque::new(),
             queued_prompts: VecDeque::new(),
             pending_requests: HashMap::new(),
+            pending_tool_question: None,
+            ask_tool_call_ids: HashSet::new(),
             cancel_retry_attempted: false,
             session_rebuild_attempted: false,
             suppress_cancelled_turn_end: false,
@@ -113,6 +131,7 @@ impl AcpProtocol {
             active_native_mode: None,
             discovered_models: Vec::new(),
             last_assistant_text: String::new(),
+            last_usage_flushed_text: None,
             text_block_seq: 0,
             active_text_block_id: None,
             committed_assistant_text_in_turn: false,
@@ -133,9 +152,104 @@ impl AcpProtocol {
 
     fn reset_turn_text_state(&mut self) {
         self.last_assistant_text.clear();
+        self.last_usage_flushed_text = None;
         self.active_text_block_id = None;
         self.committed_assistant_text_in_turn = false;
         self.had_tool_call_in_turn = false;
+        self.ask_tool_call_ids.clear();
+    }
+
+    fn clear_pending_tool_question(&mut self, reason: &str, out: &mut AcpParseOutput) {
+        if let Some(q) = self.pending_tool_question.take() {
+            out.events.push(StructuredEvent::RuntimeRequestResolved {
+                request_id: q.request_id,
+                reason: Some(reason.to_string()),
+            });
+        }
+    }
+
+    /// Surface a synthetic interactive question card when an ACP server (such as
+    /// `agy acp 1.5.x`) pauses an `ask_question` tool in `status: "pending"`
+    /// without sending an `elicitation/create` or `session/request_permission`
+    /// request.
+    fn maybe_surface_pending_tool_question(
+        &mut self,
+        call_id: &str,
+        update: &Value,
+        now_ms: u64,
+        out: &mut AcpParseOutput,
+    ) {
+        if !self.pending_requests.is_empty()
+            || self
+                .pending_tool_question
+                .as_ref()
+                .is_some_and(|q| q.call_id == call_id)
+        {
+            return;
+        }
+        let known_ask_call = self.ask_tool_call_ids.contains(call_id);
+        let Some((title, questions)) = parse_tool_ask_questions(update, known_ask_call) else {
+            return;
+        };
+        // Resolve any earlier synthetic card before replacing it so no stale
+        // entry is stranded in the session's pending map.
+        self.clear_pending_tool_question("Superseded", out);
+        self.flush_pending_assistant_text(out);
+        let request_id = format!("{TOOL_ASK_REQUEST_PREFIX}{call_id}");
+        let dialect_req = DialectRequest::Questions {
+            title,
+            questions: questions.clone(),
+            interaction_option_ids: Vec::new(),
+            is_elicitation_form: false,
+            folded_other_fields: Vec::new(),
+        };
+        let mut runtime_req = build_runtime_request(
+            request_id.clone(),
+            self.session_key.clone(),
+            self.session_id
+                .clone()
+                .unwrap_or_else(|| self.session_key.clone()),
+            &dialect_req,
+            now_ms,
+        );
+        runtime_req.tool_use_id = Some(call_id.to_string());
+        self.pending_tool_question = Some(PendingToolQuestion {
+            call_id: call_id.to_string(),
+            request_id,
+            questions,
+        });
+        out.events.push(StructuredEvent::RuntimeRequest {
+            request: runtime_req,
+        });
+    }
+
+    /// Cancel an active turn paused on a synthetic `ask_question` and enqueue a
+    /// follow-up prompt so it is delivered immediately once the server
+    /// acknowledges the cancel (or immediately if idle).
+    fn cancel_paused_turn_and_queue(
+        &mut self,
+        prompt: Option<QueuedPrompt>,
+        front: bool,
+        out: &mut AcpParseOutput,
+    ) {
+        let cancel_sent = if let Some(cancel) = self.build_cancel() {
+            out.outbound_frames.push(cancel);
+            true
+        } else {
+            false
+        };
+        if let Some(p) = prompt {
+            if front {
+                self.queued_prompts.push_front(p);
+            } else {
+                self.queued_prompts.push_back(p);
+            }
+            if cancel_sent && !self.in_flight_prompts.is_empty() {
+                self.suppress_cancelled_turn_end = true;
+            } else {
+                self.flush_queued_prompt(out);
+            }
+        }
     }
 
     /// Clear a lost/expired provider session and open a fresh `session/new` once to
@@ -163,12 +277,31 @@ impl AcpProtocol {
     /// `AssistantMessage` before emitting an interleaving tool call or ask so
     /// pre-tool updates stay chronologically separated from post-tool replies.
     fn flush_pending_assistant_text(&mut self, out: &mut AcpParseOutput) -> bool {
+        self.flush_assistant_text_inner(out, false)
+    }
+
+    /// Commit completed model-step assistant text on `usage_update` (for
+    /// dialects like Antigravity whose background tasks can hold
+    /// `session/prompt` open after the reply finishes) while keeping the text
+    /// available for `TurnCompleted.final_text` if no further tool or text
+    /// follows in this turn.
+    fn flush_pending_assistant_text_for_usage(&mut self, out: &mut AcpParseOutput) -> bool {
+        self.flush_assistant_text_inner(out, true)
+    }
+
+    fn flush_assistant_text_inner(&mut self, out: &mut AcpParseOutput, keep_for_final: bool) -> bool {
+        if !keep_for_final {
+            self.last_usage_flushed_text = None;
+        }
         let text = std::mem::take(&mut self.last_assistant_text);
         if text.trim().is_empty() {
             return false;
         }
         let block_id = self.active_text_block_id.take();
         self.committed_assistant_text_in_turn = true;
+        if keep_for_final {
+            self.last_usage_flushed_text = Some(text.clone());
+        }
         out.events
             .push(StructuredEvent::AssistantMessage { text, block_id });
         true
@@ -358,19 +491,45 @@ impl AcpProtocol {
         prompt: &str,
         images: &[PromptImage],
     ) -> Option<Value> {
-        self.build_prompt_inner(
-            QueuedPrompt {
-                text: prompt.to_string(),
-                images: images.to_vec(),
-            },
-            true,
-        )
+        self.build_prompt_output(prompt, images)
+            .outbound_frames
+            .into_iter()
+            .next()
+    }
+
+    /// Full output variant of [`Self::build_prompt_with_images`] that also
+    /// emits any structured events needed before sending (for example, flushing
+    /// prior streamed assistant text before steering or resolving a synthetic
+    /// pending `ask_question` tool by cancelling and re-prompting).
+    pub fn build_prompt_output(
+        &mut self,
+        prompt: &str,
+        images: &[PromptImage],
+    ) -> AcpParseOutput {
+        let mut out = AcpParseOutput::default();
+        let queued = QueuedPrompt {
+            text: prompt.to_string(),
+            images: images.to_vec(),
+        };
+        if let Some(q) = self.pending_tool_question.take() {
+            out.events.push(StructuredEvent::RuntimeRequestResolved {
+                request_id: q.request_id,
+                reason: Some("Answered in chat".into()),
+            });
+            self.cancel_paused_turn_and_queue(Some(queued), false, &mut out);
+            return out;
+        }
+        if let Some(frame) = self.build_prompt_inner(queued, true, &mut out) {
+            out.outbound_frames.push(frame);
+        }
+        out
     }
 
     fn build_prompt_inner(
         &mut self,
         prompt: QueuedPrompt,
         reset_cancel_retry: bool,
+        out: &mut AcpParseOutput,
     ) -> Option<Value> {
         // Never send `session/prompt` before `initialize` -> `authenticate` ->
         // `session/resume` / `session/load` / `session/new` has actually opened
@@ -410,8 +569,11 @@ impl AcpProtocol {
             return None;
         }
         // ACP rejects concurrent `session/prompt` while waiting for a permission
-        // or question answer; queue until the pending request resolves or cancels.
-        if !self.pending_requests.is_empty() {
+        // or question answer, or while awaiting a cancel turn-end before retrying.
+        if !self.pending_requests.is_empty()
+            || self.pending_tool_question.is_some()
+            || self.suppress_cancelled_turn_end
+        {
             self.queued_prompts.push_back(prompt);
             return None;
         }
@@ -420,6 +582,11 @@ impl AcpProtocol {
             return None;
         }
         let is_fresh_turn = self.in_flight_prompts.is_empty();
+        if !is_fresh_turn {
+            // Flush any buffered assistant text from the prior step before
+            // steering so it stays cleanly separated from the steered reply.
+            self.flush_pending_assistant_text(out);
+        }
         let id = self.alloc_id();
         self.pending_prompt_id = Some(id);
         let blocks = build_acp_prompt_blocks(&prompt.text, &prompt.images, self.supports_image_prompt);
@@ -471,6 +638,26 @@ impl AcpProtocol {
             .collect()
     }
 
+    /// Full output variant of cancelling the active turn: denies any wire
+    /// requests, clears any synthetic pending `ask_question` state and queued
+    /// retries, and emits `session/cancel`.
+    ///
+    /// Note: emits no `StructuredEvent` because `SessionManager::interrupt` /
+    /// `StructuredChatManager::cancel_turn` already drain pending UI/store
+    /// requests while holding the tab mutex.
+    pub fn cancel_turn_output(&mut self) -> AcpParseOutput {
+        let mut out = AcpParseOutput::default();
+        self.suppress_cancelled_turn_end = false;
+        self.pending_tool_question = None;
+        self.queued_prompts.clear();
+        out.outbound_frames
+            .extend(self.drain_cancelled_requests());
+        if let Some(cancel) = self.build_cancel() {
+            out.outbound_frames.push(cancel);
+        }
+        out
+    }
+
     /// Build the JSON-RPC response for a pending approval, `interaction_*`
     /// question, or `elicitation/create` form.
     pub fn build_permission_response(
@@ -482,15 +669,57 @@ impl AcpProtocol {
         Some(encode_request_response(wire_id, &req, resolution))
     }
 
+    /// Full output variant of responding to a pending request.
+    ///
+    /// - For a synthetic `tool-ask:` question surfaced from an un-elicited
+    ///   `ask_question` tool pause, cancels the deadlocked turn and (when the
+    ///   user supplied answers/approval rather than dismissing or cancelling)
+    ///   submits the formatted answer as the next `session/prompt`.
+    /// - For a wire `session/request_permission` or `elicitation/create`
+    ///   request, emits the JSON-RPC reply and flushes any queued prompt if no
+    ///   turn is currently in flight.
+    pub fn respond_request_output(
+        &mut self,
+        request_id: &str,
+        resolution: &RuntimeRequestResolution,
+    ) -> AcpParseOutput {
+        let mut out = AcpParseOutput::default();
+        if self
+            .pending_tool_question
+            .as_ref()
+            .is_some_and(|q| q.request_id == request_id)
+        {
+            if let Some(q) = self.pending_tool_question.take() {
+                let prompt = format_tool_question_answer(&q.questions, resolution).map(|text| {
+                    QueuedPrompt {
+                        text,
+                        images: Vec::new(),
+                    }
+                });
+                self.cancel_paused_turn_and_queue(prompt, true, &mut out);
+            }
+            return out;
+        }
+        if let Some(frame) = self.build_permission_response(request_id, resolution) {
+            out.outbound_frames.push(frame);
+            if self.pending_requests.is_empty() {
+                self.flush_queued_prompt(&mut out);
+            }
+        }
+        out
+    }
+
     fn flush_queued_prompt(&mut self, out: &mut AcpParseOutput) {
         if self.session_opened
             && self.pending_open_id.is_none()
             && self.pending_config_ids.is_empty()
             && self.pending_prompt_id.is_none()
             && self.pending_requests.is_empty()
+            && self.pending_tool_question.is_none()
+            && !self.suppress_cancelled_turn_end
         {
             if let Some(prompt) = self.queued_prompts.pop_front() {
-                if let Some(frame) = self.build_prompt_inner(prompt, false) {
+                if let Some(frame) = self.build_prompt_inner(prompt, false, out) {
                     out.outbound_frames.push(frame);
                 }
             }
@@ -601,6 +830,14 @@ impl AcpProtocol {
             }
 
             if self.in_flight_prompts.is_empty() {
+                if self.suppress_cancelled_turn_end {
+                    self.suppress_cancelled_turn_end = false;
+                    self.clear_pending_tool_question("Cancelled", &mut out);
+                    self.reset_turn_text_state();
+                    self.flush_queued_prompt(&mut out);
+                    return out;
+                }
+                self.clear_pending_tool_question("Turn failed", &mut out);
                 self.reset_turn_text_state();
             }
 
@@ -834,10 +1071,12 @@ impl AcpProtocol {
                         }
                         if self.suppress_cancelled_turn_end && self.pending_prompt_id.is_none() {
                             self.suppress_cancelled_turn_end = false;
+                            self.clear_pending_tool_question("Cancelled", &mut out);
                             self.reset_turn_text_state();
                             self.flush_queued_prompt(&mut out);
                             return out;
                         }
+                        self.clear_pending_tool_question("Turn completed", &mut out);
                         self.cancel_retry_attempted = false;
                         let stop_reason = result["stopReason"].as_str().unwrap_or("end_turn");
                         if let Some(failure_msg) = self
@@ -888,22 +1127,24 @@ impl AcpProtocol {
                             } else {
                                 StructuredTurnStatus::Completed
                             };
-                            let final_text = {
+                            let fresh_final = {
                                 let text = std::mem::take(&mut self.last_assistant_text);
                                 (!text.trim().is_empty()).then_some(text)
                             };
                             let final_block_id = self.active_text_block_id.take();
                             let had_committed_text =
                                 std::mem::take(&mut self.committed_assistant_text_in_turn);
+                            let usage_flushed = self.last_usage_flushed_text.take();
                             self.had_tool_call_in_turn = false;
                             if had_committed_text {
-                                if let Some(ref text) = final_text {
+                                if let Some(ref text) = fresh_final {
                                     out.events.push(StructuredEvent::AssistantMessage {
                                         text: text.clone(),
                                         block_id: final_block_id,
                                     });
                                 }
                             }
+                            let final_text = fresh_final.or(usage_flushed);
                             out.events.push(StructuredEvent::TurnCompleted {
                                 turn_id: None,
                                 status,
@@ -1001,12 +1242,23 @@ impl AcpProtocol {
                                 .unwrap_or("Tool")
                                 .to_string()
                         };
+                        if is_ask_question_tool(&update) && !call_id.is_empty() {
+                            self.ask_tool_call_ids.insert(call_id.clone());
+                        }
                         out.events.push(StructuredEvent::ToolUse {
-                            call_id,
+                            call_id: call_id.clone(),
                             name,
                             input: raw_input,
                             status: ToolCallStatus::Running,
                         });
+                        if update["status"].as_str() == Some("pending") {
+                            self.maybe_surface_pending_tool_question(
+                                &call_id,
+                                &update,
+                                now_ms,
+                                &mut out,
+                            );
+                        }
                     }
                     "tool_call_update" => {
                         self.dialect.normalize_tool_update(&mut update);
@@ -1017,7 +1269,22 @@ impl AcpProtocol {
                             return out;
                         }
                         let status = update["status"].as_str().unwrap_or("");
-                        if matches!(status, "completed" | "failed" | "error") {
+                        if status == "pending" {
+                            self.maybe_surface_pending_tool_question(
+                                &call_id,
+                                &update,
+                                now_ms,
+                                &mut out,
+                            );
+                        } else if matches!(status, "completed" | "failed" | "error") {
+                            self.ask_tool_call_ids.remove(&call_id);
+                            if self
+                                .pending_tool_question
+                                .as_ref()
+                                .is_some_and(|q| q.call_id == call_id)
+                            {
+                                self.clear_pending_tool_question("Resolved", &mut out);
+                            }
                             let exit_code = update["rawOutput"]["exitCode"]
                                 .as_i64()
                                 .and_then(|c| i32::try_from(c).ok());
@@ -1139,6 +1406,16 @@ impl AcpProtocol {
                             cost_usd: update["cost"]["amount"].as_f64(),
                         };
                         self.turn_usage = Some(usage);
+                        if self.dialect.launch_spec().usage_ends_model_step
+                            && !self.in_flight_prompts.is_empty()
+                            && !self.last_assistant_text.trim().is_empty()
+                            && self
+                                .dialect
+                                .detect_turn_failure_notice(&self.last_assistant_text, "end_turn")
+                                .is_none()
+                        {
+                            self.flush_pending_assistant_text_for_usage(&mut out);
+                        }
                     }
                     _ => {}
                 }
@@ -1150,25 +1427,40 @@ impl AcpProtocol {
                     .map(str::to_owned)
                     .unwrap_or_else(|| wire_id.to_string());
 
-                let dialect_req = self.dialect.classify_request(method, params).unwrap_or_else(|| {
-                    let options = params["options"].as_array().cloned().unwrap_or_default();
-                    let tool_name = params["toolCall"]["title"]
-                        .as_str()
-                        .or_else(|| params["toolCall"]["kind"].as_str())
-                        .unwrap_or("tool action")
-                        .to_string();
-                    DialectRequest::Approval {
-                        title: format!("Allow {tool_name}?"),
-                        tool_name,
-                        tool_use_id: params["toolCall"]["toolCallId"].as_str().map(str::to_owned),
-                        input: params["toolCall"]
-                            .get("rawInput")
-                            .cloned()
-                            .unwrap_or_else(|| json!({})),
-                        options,
-                        allow_always_warning: None,
+                let dialect_req = match self.dialect.classify_request(method, params) {
+                    Some(req) => req,
+                    None if method == "elicitation/create" => {
+                        // Never fall back to a permission Approval for an
+                        // unparseable `elicitation/create` (which would
+                        // auto-approve with a mismatched permission schema in
+                        // bypass mode). Decline cleanly per MCP/ACP spec.
+                        out.outbound_frames.push(json!({
+                            "jsonrpc": "2.0",
+                            "id": wire_id,
+                            "result": { "action": "decline" },
+                        }));
+                        return out;
                     }
-                });
+                    None => {
+                        let options = params["options"].as_array().cloned().unwrap_or_default();
+                        let tool_name = params["toolCall"]["title"]
+                            .as_str()
+                            .or_else(|| params["toolCall"]["kind"].as_str())
+                            .unwrap_or("tool action")
+                            .to_string();
+                        DialectRequest::Approval {
+                            title: format!("Allow {tool_name}?"),
+                            tool_name,
+                            tool_use_id: params["toolCall"]["toolCallId"].as_str().map(str::to_owned),
+                            input: params["toolCall"]
+                                .get("rawInput")
+                                .cloned()
+                                .unwrap_or_else(|| json!({})),
+                            options,
+                            allow_always_warning: None,
+                        }
+                    }
+                };
 
                 // Apply client-side auto-approval policy for non-question approvals.
                 if matches!(dialect_req, DialectRequest::Approval { .. }) {
@@ -1211,6 +1503,9 @@ impl AcpProtocol {
                     }
                 }
 
+                // A real wire elicitation/permission supersedes any synthetic
+                // `tool-ask:` card we surfaced from `tool_call_update(pending)`.
+                self.clear_pending_tool_question("Superseded", &mut out);
                 self.flush_pending_assistant_text(&mut out);
                 let runtime_req = build_runtime_request(
                     req_id.clone(),
@@ -1244,6 +1539,50 @@ impl AcpProtocol {
 
     pub fn provider_kind(&self) -> &ProviderKind {
         &self.config.provider
+    }
+}
+
+/// Format a user's resolution to a synthetic `tool-ask:` question as a clean
+/// follow-up prompt sent after cancelling the paused `ask_question` tool.
+/// Returns `None` when the user simply dismissed/cancelled with no message.
+fn format_tool_question_answer(
+    questions: &[RuntimeQuestionItem],
+    resolution: &RuntimeRequestResolution,
+) -> Option<String> {
+    match resolution {
+        RuntimeRequestResolution::Answers { answers } => {
+            if questions.is_empty() {
+                let mut pairs: Vec<(&String, &String)> = answers.iter().collect();
+                pairs.sort_by_key(|(k, _)| *k);
+                let body = pairs
+                    .into_iter()
+                    .filter(|(_, v)| !v.trim().is_empty())
+                    .map(|(k, v)| format!("- {k}: {}", v.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return (!body.is_empty()).then(|| format!("Answers to your question:\n{body}"));
+            }
+            let mut lines = Vec::new();
+            for q in questions {
+                let answer = answers
+                    .get(&q.id)
+                    .or_else(|| answers.get(&q.prompt))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(no answer)");
+                lines.push(format!("Q: {}\nA: {}", q.prompt, answer));
+            }
+            Some(format!(
+                "Here are my answers to your question:\n\n{}",
+                lines.join("\n\n")
+            ))
+        }
+        RuntimeRequestResolution::AllowOnce | RuntimeRequestResolution::AllowSession => {
+            Some("Proceed with your recommended option.".to_string())
+        }
+        // Any explicit cancel/dismiss/interrupt (`Deny`) only cancels the
+        // paused `ask_question` turn and never submits a synthetic user prompt.
+        RuntimeRequestResolution::Deny { .. } => None,
     }
 }
 

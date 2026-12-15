@@ -1,3 +1,4 @@
+import { secretStoreShort } from "@/lib/platform";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pairedMachine } from "./machineFixtures.test-utils";
@@ -225,9 +226,9 @@ describe("the Machines section", () => {
     attachRefusal = "machine_token_missing";
     await mount();
     await screen.findByTestId("machines-section");
-    expect((await within(section("Mac mini")).findByRole("alert")).textContent).toContain("Credentials missing from Keychain");
+    expect((await within(section("Mac mini")).findByRole("alert")).textContent).toContain(`Credentials missing from ${secretStoreShort}`);
     fireEvent.click(headerButton("Mac mini"));
-    expect(within(screen.getByTestId("machine-main-empty")).getByRole("alert").textContent).toContain("Credentials missing from Keychain");
+    expect(within(screen.getByTestId("machine-main-empty")).getByRole("alert").textContent).toContain(`Credentials missing from ${secretStoreShort}`);
     attachRefusal = null;
     fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
     await screen.findByTestId("workspace-view");

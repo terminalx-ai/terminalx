@@ -600,6 +600,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             unifiedClient={unified.client}
             cachedDiffSummaries={unified.cachedDiffSummaries}
             onDiffSummaryHydrated={unified.persistDiffSummary}
+            onRepositoriesListed={unified.pruneDiffSummaries}
             state={state}
             active={view.kind === "git"}
           />

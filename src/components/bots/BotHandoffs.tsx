@@ -1,9 +1,9 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowRight, BookOpen, FileText, Hourglass, Loader2, Square, TriangleAlert } from "@/icons";
+import { ArrowRight, BookOpen, FileText, Hourglass, Square, TriangleAlert } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { OnyxSelect } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api";
@@ -132,7 +132,7 @@ function Undelivered({ messages, onResent }: { messages: UndeliveredMessage[]; o
             {KIND_WORD[message.kind] ?? "A message"} from {message.from === "terminalx" ? "TerminalX" : nameOf(bots, message.from)} to {nameOf(bots, message.to)} is not delivered{message.held ? " · it goes when that bot's chat starts" : ""}: {message.error}
           </span>
           <Button size="xs" variant="outline" className="shrink-0" disabled={busy !== null} onClick={() => resend(message.id)} data-testid="bot-handoff-resend">
-            {busy === message.id ? <Loader2 className="animate-spin" /> : null} Resend
+            {busy === message.id ? <ProcessingMark size="icon" tone="current" decorative /> : null} Resend
           </Button>
         </p>
       ))}
@@ -173,7 +173,7 @@ function HandoffLine({ handoff, now, busy, onStop }: { handoff: Handoff; now: nu
         </span>
       )}
       <Button size="xs" variant="outline" className="min-w-0 max-w-[40%] shrink-0" disabled={busy} onClick={onStop} data-testid="bot-handoff-stop" aria-label={`Stop ${toName}'s work on hand-off ${handoff.number}`} title={`Stop ${toName}'s work on this hand-off`}>
-        {busy ? <Loader2 className="animate-spin" /> : <Square />} <span className="truncate @max-[26rem]/handoffs:hidden">Stop {toName}</span>
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} <span className="truncate @max-[26rem]/handoffs:hidden">Stop {toName}</span>
       </Button>
     </li>
   );
@@ -282,7 +282,7 @@ export function TeamBriefEditor({ hideHeading = false }: { hideHeading?: boolean
           {(bytes / 1024).toFixed(1)} of {limit / 1024} KB{brief?.modified ? ` · saved ${relativeTime(brief.modified)}` : ""}{saved && !changed ? " · saved" : ""}
         </p>
         {changed && <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => { setDraft(null); setBase(null); setError(null); }}>Discard</Button>}
-        <Button size="sm" variant="accent" type="submit" disabled={busy || !changed || bytes > limit} data-testid="bot-team-brief-save">{busy && <Loader2 className="animate-spin" />} Save brief</Button>
+        <Button size="sm" variant="accent" type="submit" disabled={busy || !changed || bytes > limit} data-testid="bot-team-brief-save">{busy && <ProcessingMark size="icon" tone="current" decorative />} Save brief</Button>
       </div>
       {kept !== null && (
         <p className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-veil px-3 py-2 text-xs text-muted-foreground" data-testid="bot-team-brief-kept">
@@ -417,7 +417,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
       {error && <MachineHostError error={error} onRestarted={() => hand()} onFailed={setError} />}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button size="sm" variant="ghost" type="button" onClick={onClose}>Cancel</Button>
-        <Button size="sm" variant="accent" type="submit" disabled={busy || !to} data-testid="bot-hand-submit">{busy && <Loader2 className="animate-spin" />} Hand to {target?.name ?? "bot"}</Button>
+        <Button size="sm" variant="accent" type="submit" disabled={busy || !to} data-testid="bot-hand-submit">{busy && <ProcessingMark size="icon" tone="current" decorative />} Hand to {target?.name ?? "bot"}</Button>
       </div>
     </form>
   );

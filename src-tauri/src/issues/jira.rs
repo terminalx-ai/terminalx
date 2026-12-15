@@ -152,9 +152,17 @@ pub fn browse_url(site: &str, key: &str) -> String {
 
 // ------------------------------------------------------------------ the credentials
 
+#[cfg(test)]
 pub(crate) fn load_credentials_from(secrets: &dyn crate::keychain::SecretStore) -> Option<JiraCredentials> {
-    let bytes = secrets.get(SECRET_SERVICE, SECRET_ACCOUNT).ok().flatten()?;
-    serde_json::from_slice::<JiraCredentials>(&bytes).ok().filter(|creds| !creds.site.is_empty() && !creds.email.is_empty() && !creds.token.is_empty())
+    read_credentials_from(secrets).ok().flatten()
+}
+
+/// What is kept: none, or an error when the secret store refuses the read or
+/// the record is not well formed, which is not the same as none kept.
+pub(crate) fn read_credentials_from(secrets: &dyn crate::keychain::SecretStore) -> Result<Option<JiraCredentials>> {
+    let Some(bytes) = secrets.get(SECRET_SERVICE, SECRET_ACCOUNT)? else { return Ok(None) };
+    let creds = serde_json::from_slice::<JiraCredentials>(&bytes).context("the stored Jira credentials are not well formed")?;
+    Ok(Some(creds).filter(|creds| !creds.site.is_empty() && !creds.email.is_empty() && !creds.token.is_empty()))
 }
 
 pub(crate) fn save_credentials_to(secrets: &dyn crate::keychain::SecretStore, creds: &JiraCredentials) -> Result<()> {
@@ -166,13 +174,14 @@ pub(crate) fn clear_credentials_from(secrets: &dyn crate::keychain::SecretStore)
     secrets.delete(SECRET_SERVICE, SECRET_ACCOUNT)
 }
 
-/// The credentials kept in the keychain, whether or not the switch is on.
-pub fn stored_credentials() -> Option<JiraCredentials> {
+/// The credentials kept in the keychain, whether or not the switch is on,
+/// with why they could not be read.
+fn read_stored_credentials() -> Result<Option<JiraCredentials>> {
     #[cfg(test)]
     if let Some(creds) = TEST_JIRA_CREDENTIALS.with(|slot| slot.borrow().clone()) {
-        return creds;
+        return Ok(creds);
     }
-    load_credentials_from(&crate::keychain::Keychain)
+    read_credentials_from(&crate::keychain::Keychain)
 }
 
 /// The connected site, when Jira is on and connected.
@@ -185,7 +194,12 @@ pub fn connection() -> Result<JiraCredentials> {
     if !crate::store::settings::load().experimental.jira {
         bail!(SWITCHED_OFF);
     }
-    stored_credentials().ok_or_else(|| anyhow!(NOT_CONNECTED))
+    read_stored_credentials().map_err(|error| anyhow!(unreadable(&error)))?.ok_or_else(|| anyhow!(NOT_CONNECTED))
+}
+
+/// What a stored token that cannot be read is called, with the real error.
+fn unreadable(error: &anyhow::Error) -> String {
+    format!("TerminalX can't read the stored Jira token: {error:#}. Connect again to replace it.")
 }
 
 /// Check the credentials against Jira and keep them only when Jira answers.
@@ -216,7 +230,15 @@ fn switched_on() -> Result<()> {
 /// Settings' view of the connection, while the switch is on; Jira is not asked otherwise.
 pub(crate) fn status() -> Result<JiraStatus> {
     switched_on()?;
-    Ok(status_from(stored_credentials()))
+    Ok(status_of(read_stored_credentials()))
+}
+
+/// [`status_from`], or not connected with why when the stored token cannot be read.
+pub(crate) fn status_of(stored: Result<Option<JiraCredentials>>) -> JiraStatus {
+    match stored {
+        Ok(creds) => status_from(creds),
+        Err(error) => JiraStatus { last_error: Some(unreadable(&error)), ..JiraStatus::default() },
+    }
 }
 
 /// What is kept, and who it belongs to as Jira says now.

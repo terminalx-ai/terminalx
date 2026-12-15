@@ -347,14 +347,14 @@ export function useVoiceModeSession({
         readiness: summary,
       });
       if (summary.localOnnxReady) {
-        setSetupNote("Local ONNX models and runtime verified and active.");
+        setSetupNote("Local voice models found. Local voice isn't available yet, so your system's speech recognition is used.");
       } else if (summary.vadReady && summary.sttReady && summary.runnerAvailable === false) {
         setSetupNote(
-          "ONNX weights verified, but `sherpa-onnx-offline` runtime binary was not found — using OS Speech fallback.",
+          "Local voice isn't available yet, so your system's speech recognition is used.",
         );
       } else {
         setSetupNote(
-          `Models folder ready (${result.modelsRoot}) — using OS Speech fallback until ONNX weights are installed.`,
+          "Local voice isn't available yet, so your system's speech recognition is used.",
         );
       }
     } catch (err) {
@@ -592,8 +592,7 @@ export function VoiceModeTray({ session }: { session: VoiceModeSession }) {
       onChangeInputMode={session.setInputMode}
       onPushToTalkDown={session.pushToTalkDown}
       onPushToTalkUp={session.pushToTalkUp}
-      onRefreshModels={() => void session.refreshModelStatus()}
-      onSetupModels={() => void session.setupModels()}
+      // No local model setup or refresh: local voice can't transcribe yet.
       onClose={session.toggleOpen}
       className="mb-2"
     />

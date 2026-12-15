@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, FileText, FolderInput, GitMerge, GitPullRequest, Loader2, RotateCcw, Trash2 } from "@/icons";
+import { AlertTriangle, Check, FileText, FolderInput, GitMerge, GitPullRequest, RotateCcw, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -196,7 +197,7 @@ export function WorkspaceRemoveDialog() {
             </Button>
             <Button variant="outline" size="sm" disabled={!!busy} onClick={closeWorkspaceRemove}>Keep workspace</Button>
             <Button variant="destructive" size="sm" disabled={!removable} onClick={() => void remove(failure.token)}>
-              {busy === "remove" ? <Loader2 className="animate-spin" /> : null} Remove anyway
+              {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Remove anyway
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -242,7 +243,7 @@ export function WorkspaceRemoveDialog() {
         <div className="mt-3 flex flex-col gap-1.5 rounded-lg bg-well px-3 py-2 text-xs">
           {!known && (
             <span className="flex items-center gap-2 text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> Fetching the default branch and checking the workspace…
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Fetching the default branch and checking the workspace…
             </span>
           )}
           {checkFailed && !pendingPr && <Row ok={false} text="The workspace could not be checked, so it cannot be removed from here. Close this and try again." />}
@@ -251,7 +252,7 @@ export function WorkspaceRemoveDialog() {
               <Row ok={false} text={`A pull request created from this workspace was never verified: ${pendingPr}. It stays until the pull request is merged or closed.`} />
               {host.reconcilePrCreation && (
                 <Button size="xs" variant="outline" className="self-start" disabled={!!busy} onClick={() => void verifyPendingPr()}>
-                  {busy === "verify" ? <Loader2 className="animate-spin" /> : <GitPullRequest />} Verify pull request
+                  {busy === "verify" ? <ProcessingMark size="icon" tone="current" decorative /> : <GitPullRequest />} Verify pull request
                 </Button>
               )}
             </>
@@ -322,11 +323,11 @@ export function WorkspaceRemoveDialog() {
           )}
           {settle && request.sessionId && (
             <Button variant="outline" onClick={() => void relocate()} disabled={!!busy}>
-              {busy === "relocate" ? <Loader2 className="animate-spin" /> : <FolderInput />} Move session to project
+              {busy === "relocate" ? <ProcessingMark size="icon" tone="current" decorative /> : <FolderInput />} Move session to project
             </Button>
           )}
           <Button variant={risky || !settle ? "destructive" : "default"} onClick={() => void remove()} disabled={!removable}>
-            {busy === "remove" ? <Loader2 className="animate-spin" /> : <Trash2 />} {risky ? `${verb} anyway…` : settle ? "Remove workspace" : "Delete conversations and workspace"}
+            {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} {risky ? `${verb} anyway…` : settle ? "Remove workspace" : "Delete conversations and workspace"}
           </Button>
         </DialogFooter>
       </DialogContent>

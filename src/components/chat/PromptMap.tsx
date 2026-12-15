@@ -579,13 +579,13 @@ interface MarkActions {
 function dotVisualClass(status: PromptStatus, active: boolean): string {
   if (status === "running") {
     return active
-      ? "scale-[1.25] bg-info shadow-[0_0_0_2.5px_color-mix(in_oklab,var(--info)_28%,transparent)] motion-safe:animate-pulse-soft group-hover:scale-[1.35] group-focus-visible:scale-[1.35]"
-      : "bg-info/80 motion-safe:animate-pulse-soft group-hover:scale-125 group-hover:bg-info group-focus-visible:scale-125 group-focus-visible:bg-info";
+      ? "scale-[1.25] bg-info shadow-[0_0_0_2.5px_color-mix(in_oklab,var(--info)_28%,transparent)] group-hover:scale-[1.35] group-focus-visible:scale-[1.35]"
+      : "bg-info/80 group-hover:scale-125 group-hover:bg-info group-focus-visible:scale-125 group-focus-visible:bg-info";
   }
   if (status === "pending") {
     return active
-      ? "scale-[1.25] bg-warning shadow-[0_0_0_2.5px_color-mix(in_oklab,var(--warning)_28%,transparent)] motion-safe:animate-pulse-soft group-hover:scale-[1.35] group-focus-visible:scale-[1.35]"
-      : "bg-warning/85 motion-safe:animate-pulse-soft group-hover:scale-125 group-hover:bg-warning group-focus-visible:scale-125 group-focus-visible:bg-warning";
+      ? "scale-[1.25] bg-warning shadow-[0_0_0_2.5px_color-mix(in_oklab,var(--warning)_28%,transparent)] group-hover:scale-[1.35] group-focus-visible:scale-[1.35]"
+      : "bg-warning/85 group-hover:scale-125 group-hover:bg-warning group-focus-visible:scale-125 group-focus-visible:bg-warning";
   }
   if (status === "error") {
     return active

@@ -23,6 +23,7 @@ import {
   type ExtractFiberOptions,
   type VisualElementAnnotation,
 } from "@/lib/reactFiberAnnotator";
+import { copyText } from "@/lib/clipboard";
 
 export interface VisualAnnotatorOverlayProps {
   /** Whether the visual annotator overlay is active. */
@@ -304,7 +305,7 @@ export function VisualAnnotatorOverlay({
 
   const copyHeading = async (text: string) => {
     try {
-      await navigator.clipboard?.writeText(text);
+      await copyText(text);
       setCopiedHeading(true);
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedHeading(false), 1400);

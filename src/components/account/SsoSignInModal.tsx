@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, ExternalLink, KeyRound, Loader2 } from "@/icons";
+import { AlertCircle, ExternalLink, KeyRound } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { OrganizationSummary } from "@/lib/api";
@@ -124,7 +125,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
           <div className="space-y-3 rounded-lg bg-well px-3.5 py-3" data-testid="sso-waiting-step">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="flex items-center gap-2 font-medium">
-                <Loader2 className="size-3.5 animate-spin text-accent" aria-hidden />
+                <ProcessingMark decorative className="size-3.5" />
                 Finish signing in in your browser
               </span>
               <span className="font-mono text-2xs text-muted-foreground" data-testid="sso-wait-timer">
@@ -146,7 +147,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
         ) : (
           <div className="flex flex-col gap-2 pt-1">
             <Button size="sm" disabled={busy} onClick={() => void startSso()} data-testid="sso-continue-btn">
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : <KeyRound className="size-3.5" />}
+              {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <KeyRound className="size-3.5" />}
               Continue with {providerName}
             </Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void handleUseAnotherAccount()}>

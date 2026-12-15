@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { WorkspaceRpcError, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { LoaderCircle } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
@@ -16,7 +16,7 @@ import { SessionAgentControls } from "./SessionAgentControls";
 
 /**
  * What a remote handoff hands on (#1327): a finished turn for a second
- * opinion, a failed turn's prompt to retry in a new chat, or the whole
+ * opinion, a failed turn's prompt to retry in a new tab, or the whole
  * conversation, continued by another agent (the composer's agent handoff).
  */
 export type RemoteHandoffPurpose =
@@ -25,7 +25,7 @@ export type RemoteHandoffPurpose =
   | { kind: "continue" };
 
 /**
- * A second opinion, Retry in a new chat or the agent handoff, for a cloud or
+ * A second opinion, Retry in a new tab or the agent handoff, for a cloud or
  * machine session (#1327): a new tab in the session on its runtime, opened
  * with its first prompt in one call (`HandoffActions.open`, `session.handoff`).
  * The local `ContinuationDialog` does the same on this computer.
@@ -143,7 +143,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpo
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentName = selection.harness?.name ?? "the agent";
-  const title = review ? "Second opinion" : purpose.kind === "retry" ? "Retry in a new chat" : `Hand off to ${agentName}`;
+  const title = review ? "Second opinion" : purpose.kind === "retry" ? "Retry in a new tab" : `Hand off to ${agentName}`;
   const description = review
     ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new tab in this session on ${where}.`
     : purpose.kind === "retry"
@@ -163,10 +163,10 @@ export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpo
             {selection.harness && <p role="status" className="mt-4 text-xs text-muted-foreground" data-testid="review-settings">
               {agentName} · {selection.model?.label ?? (selection.modelId || "Agent default")}{review ? " · Plan (read-only)" : ""}
             </p>}
-            {!modelsRead && !error && <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><LoaderCircle className="size-3 animate-spin" />Reading {where}'s models…</p>}
+            {!modelsRead && !error && <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Reading {where}'s models…</p>}
           </>
         ) : loading ? (
-          <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><LoaderCircle className="size-3 animate-spin" />Preparing context on {where}…</p>
+          <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context on {where}…</p>
         ) : context && (
           <>
             <div role="group" aria-label="New tab settings" className="mt-5 flex flex-col gap-2">
@@ -197,7 +197,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpo
           {!prompted && !loading && !context && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
           {!made && (!prompted || (error && !starting)) && (
             <Button disabled={starting || !selection.harness || (prompted ? !modelsRead : loading || !context)} onClick={() => void start()}>
-              {starting && <LoaderCircle className="size-3.5 animate-spin" />}
+              {starting && <ProcessingMark tone="current" decorative className="size-3.5" />}
               {prompted ? "Try Again" : "Continue"}
             </Button>
           )}

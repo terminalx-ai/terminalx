@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { CircleCheck, CircleX, Copy, ExternalLink, Loader2, RotateCcw, Search, Wrench } from "@/icons";
+import { CircleCheck, CircleX, Copy, ExternalLink, RotateCcw, Search, Wrench } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { CheckLog } from "@/lib/api";
@@ -138,7 +139,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         <Button size="sm" variant="outline" disabled={!log?.text} onClick={() => void copy()}><Copy />Copy log</Button>
         {source.rerunCheck && <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => void rerun()} title={failed ? "Re-run this run's failed jobs" : "Re-run this run"}>
-          {rerunning ? <Loader2 className="animate-spin" /> : <RotateCcw />}Re-run job
+          {rerunning ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCcw />}Re-run job
         </Button>}
         {runUrl && <WithTooltip label="Open on GitHub"><Button size="icon-sm" variant="ghost" aria-label="Open on GitHub" onClick={() => void openExternalWebUrl(runUrl).catch((e) => showError("Open check on GitHub", e))}><ExternalLink /></Button></WithTooltip>}
       </span>

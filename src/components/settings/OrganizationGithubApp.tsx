@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Loader2, RefreshCw } from "@/icons";
+import { ExternalLink, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { GithubConnectWaiting } from "@/components/GithubConnectWaiting";
 import { organizationMembers } from "@/lib/organizationMembers";
 import {
   INSTALLATION_STATE_LABEL,
@@ -18,7 +20,7 @@ import {
   type RepositoryChoice,
   type SelectedRepository,
 } from "@/lib/organizationGithubApp";
-import { CONNECT_POLL_INTERVAL_MS, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
+import { CONNECT_POLL_INTERVAL_MS, githubConnectActions, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
 
 interface Chooser {
   installationId: string;
@@ -142,13 +144,7 @@ export function OrganizationGithubApp({
     }
   };
 
-  const connect = async () => {
-    const started = await act("connect", (revision) => organizationGithubApp.connect(revision));
-    if (started) connectAttempt.start(started.value);
-  };
-
-  const cancelAttempt = () =>
-    connectAttempt.cancel((attemptId) => act("cancel", (revision) => organizationGithubApp.cancelAttempt(attemptId, revision)));
+  const { connect, cancelAttempt } = githubConnectActions(connectAttempt, act);
 
   const loadChooser = useCallback(async (installationId: string, query: string, refresh: boolean) => {
     const current = ++chooserSeq.current;
@@ -215,7 +211,7 @@ export function OrganizationGithubApp({
     setConfirmDisconnect(null);
     if (done !== null) {
       if (chooser?.installationId === installation.id) setChooser(null);
-      setNotice(`Disconnected ${installation.accountLogin}. The app stays installed on GitHub until you uninstall it there.`);
+      setNotice(`Disconnected ${installation.accountLogin}. Other TerminalX organizations keep their access.`);
       void load();
     }
   };
@@ -229,7 +225,7 @@ export function OrganizationGithubApp({
       <div className="text-sm font-medium">GitHub repositories</div>
       {summary && (
         <Button variant="ghost" size="icon-xs" aria-label="Refresh GitHub access" disabled={loading} onClick={() => void load()}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       )}
     </div>
@@ -252,7 +248,7 @@ export function OrganizationGithubApp({
         {header}
         {loading ? (
           <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading GitHub access…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading GitHub access…
           </div>
         ) : (
           <div className="mt-2 flex items-center gap-2">
@@ -329,28 +325,14 @@ export function OrganizationGithubApp({
       {canManage && (
         <div className="mt-3 flex flex-col gap-1.5">
           {waiting && attempt ? (
-            <div className="rounded-md bg-well p-2 text-2xs" role="status">
-              <div className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" />
-                {attempt.browserOpened
-                  ? "Finish in your browser: install the app on GitHub, then confirm the organization on the TerminalX page. This updates once you confirm."
-                  : "Your browser did not open. Open the install page to continue."}
-              </div>
-              <div className="mt-1.5 flex gap-2">
-                {attempt.installUrl && (
-                  <Button variant="ghost" size="xs" onClick={() => openOnGithub(attempt.installUrl!)}>
-                    Open install page
-                  </Button>
-                )}
-                <Button variant="ghost" size="xs" disabled={Boolean(busy)} onClick={() => void cancelAttempt()}>
-                  {busy === "cancel" ? <Loader2 className="animate-spin" /> : "Cancel"}
-                </Button>
-              </div>
-            </div>
+            <GithubConnectWaiting attempt={attempt} busy={Boolean(busy)} open={openOnGithub} cancel={() => void cancelAttempt()} />
           ) : (
-            <div>
+            <div className="flex flex-wrap gap-2">
               <Button size="sm" className="h-8" disabled={Boolean(busy)} onClick={() => void connect()}>
-                {busy === "connect" ? <Loader2 className="animate-spin" /> : summary.installations.length ? "Connect another installation" : "Connect GitHub"}
+                {busy === "connect" ? <ProcessingMark size="icon" tone="current" decorative /> : summary.installations.length ? "Connect another installation" : "Connect GitHub"}
+              </Button>
+              <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void connect(true)}>
+                Connect existing installation
               </Button>
             </div>
           )}
@@ -411,7 +393,7 @@ function InstallationRow({
             {state} · {installation.repositorySelection === "all" ? "All repositories" : "Selected repositories"}
           </div>
         </div>
-        {busy === `disconnect:${installation.id}` && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+        {busy === `disconnect:${installation.id}` && <ProcessingMark decorative className="size-3.5 text-muted-foreground" />}
         <ManageLink url={installation.manageUrl} onOpen={onOpen} />
         {manage && (
           <>
@@ -444,7 +426,7 @@ function InstallationRow({
       {confirming && (
         <div className="mt-2 rounded-md border border-destructive/25 bg-destructive/5 p-2">
           <p className="text-2xs leading-relaxed text-muted-foreground">
-            Cloud workspaces lose access to {installation.accountLogin}'s repositories, and its repository choices are removed. The app stays installed on GitHub; uninstall it there if you no longer need it.
+            This organization’s cloud workspaces will lose access to {installation.accountLogin}’s repositories and its selections will be cleared. The app stays installed on GitHub. Other TerminalX organizations keep their access.
           </p>
           <div className="mt-2 flex gap-2">
             <Button variant="destructive" size="xs" disabled={Boolean(busy)} onClick={onConfirmDisconnect}>
@@ -537,12 +519,12 @@ function RepositoryChooser({
           Search
         </Button>
         <Button size="icon-xs" type="button" variant="ghost" aria-label="Refresh from GitHub" disabled={chooser.loading} onClick={onRefresh}>
-          <RefreshCw className={chooser.loading ? "animate-spin" : undefined} />
+          {chooser.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </form>
       {chooser.loading && !live && (
         <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Loading repositories from GitHub…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
         </div>
       )}
       {chooser.error && <p className="mt-2 text-xs text-destructive">{chooser.error}</p>}
@@ -589,7 +571,7 @@ function RepositoryChooser({
           {tooMany && <p className="mt-1 text-2xs text-destructive">Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</p>}
           <div className="mt-2 flex items-center gap-2">
             <Button size="xs" disabled={Boolean(busy) || tooMany || !chooser.draft} onClick={onSave}>
-              {busy === "save" ? <Loader2 className="animate-spin" /> : "Save selection"}
+              {busy === "save" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save selection"}
             </Button>
             <span className="text-2xs text-faint">{draft.size} selected</span>
           </div>

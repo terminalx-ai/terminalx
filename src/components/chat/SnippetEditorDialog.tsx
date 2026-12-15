@@ -1,3 +1,4 @@
+import { bindingText, bindingsOf } from "@/lib/shortcuts";
 import { useState } from "react";
 import { Trash2 } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -105,7 +106,7 @@ export function SnippetEditorDialog({
       }}>
         <DialogHeader>
           <DialogTitle>{editing ? "Edit snippet" : "New snippet"}</DialogTitle>
-          <DialogDescription>Snippets live in $TERMINALX_HOME/snippets. Type ;keyword or press ⌘; in any composer.</DialogDescription>
+          <DialogDescription>Snippets live in $TERMINALX_HOME/snippets. Type ;keyword or press {bindingText(bindingsOf("composer.snippets")[0] ?? "mod+;")} in any composer.</DialogDescription>
         </DialogHeader>
         <form
           className="my-4 space-y-3 text-sm"

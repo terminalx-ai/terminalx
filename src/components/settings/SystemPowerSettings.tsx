@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ExternalLink, Loader2 } from "@/icons";
+import { Check, ExternalLink } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { RegisteredSetting } from "./settingsRegistry";
 import { errorMessage } from "@/lib/api";
 import { loadKeepAwakeStatus, setKeepAwakeAgents, useKeepAwake } from "@/lib/keepAwake";
-import { isMac } from "@/lib/platform";
+import { isMac, thisComputer } from "@/lib/platform";
 
 export interface FullDiskAccessStatus {
   supported: boolean;
@@ -59,7 +60,7 @@ export function KeepAwakeAgentsRow() {
         setting="general.keepAwakeAgents"
         control={
           <Switch
-            aria-label="Keep this Mac awake while agents work"
+            aria-label={`Keep ${thisComputer} awake while agents work`}
             checked={keepAwake.agentsEnabled}
             disabled={busy}
             onCheckedChange={(enabled) => void toggle(enabled)}
@@ -133,7 +134,7 @@ export function FullDiskAccessRow() {
                 disabled={opening}
                 onClick={() => void openSettings()}
               >
-                {opening ? <Loader2 className="animate-spin" /> : <ExternalLink className="size-3.5" />}
+                {opening ? <ProcessingMark size="icon" tone="current" decorative /> : <ExternalLink className="size-3.5" />}
                 Open System Settings
               </Button>
             </div>

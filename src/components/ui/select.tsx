@@ -1,4 +1,5 @@
 import * as React from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover as PopoverPrimitive, Select as SelectPrimitive } from "radix-ui";
 import { Check, ChevronDown, ChevronUp, Search } from "@/icons";
 import { cn } from "@/lib/cn";
@@ -383,7 +384,7 @@ export function OnyxSelect({
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align={align}
           sideOffset={4}
           collisionPadding={8}
@@ -590,7 +591,7 @@ export function OnyxTimePicker({
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align="start"
           sideOffset={4}
           collisionPadding={8}
@@ -844,7 +845,7 @@ export function OnyxTimezonePicker({
         )}
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align="start"
           sideOffset={4}
           collisionPadding={8}

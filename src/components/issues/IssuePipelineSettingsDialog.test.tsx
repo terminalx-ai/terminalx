@@ -2,6 +2,7 @@ import "@testing-library/dom";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openPickerSection } from "@/test/agentPicker";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project, ProjectPatch } from "@/types/session";
 import type { CloudProject } from "@/types/target";
@@ -81,37 +82,53 @@ describe("a project's issue pipeline settings", () => {
   it("puts the reviewer on the project's own model and effort, and back on the author's", async () => {
     const view = render(<IssuePipelineSettingsDialog project={project()} open onOpenChange={() => {}} />);
     // Part of the orchestrator work: not shown until its switch in Settings → Experimental is on.
-    expect(screen.queryByRole("combobox", { name: "Reviewer model" })).toBeNull();
+    expect(screen.queryByTestId("reviewer-model")).toBeNull();
     act(() => noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: true }));
-    const model = () => screen.getByRole("combobox", { name: "Reviewer model" }) as HTMLButtonElement;
-    const effort = () => screen.getByRole("combobox", { name: "Reviewer effort" }) as HTMLButtonElement;
+    // One field opens the shared picker (P8, automation): it reads as the agent, the model and the effort.
+    const field = () => screen.getByTestId("reviewer-model") as HTMLButtonElement;
+    const shown = () => field().getAttribute("aria-label");
     // Left alone: the reviewer copies the author, and nothing is stored.
-    expect([model().getAttribute("data-value"), effort().getAttribute("data-value"), effort().textContent?.trim()]).toEqual(["", "", "The author's effort"]);
-    fireEvent.click(model());
-    await waitFor(() => expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["The author's model", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "GPT-6.1-Terra"]));
-    fireEvent.click(screen.getByRole("option", { name: "Sonnet 5.5" }));
+    expect(shown()).toBe("Reviewer model: Claude Code, The author's model, The author's effort");
+    const models = await openPickerSection("Model", "reviewer-model");
+    await waitFor(() => expect(within(models).getAllByRole("menuitemradio").map((option) => option.textContent)).toEqual(["The author's model", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]));
+    fireEvent.click(within(models).getByRole("menuitemradio", { name: "Sonnet 5.5" }));
     expect(saved()).toEqual({ ...defaults, reviewerModel: "sonnet", reviewerEffort: null });
     view.rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, reviewerModel: "sonnet" })} open onOpenChange={() => {}} />);
-    await waitFor(() => expect(model().getAttribute("data-value")).toBe("sonnet"));
+    await waitFor(() => expect(shown()).toBe("Reviewer model: Claude Code, Sonnet 5.5, Default effort"));
     // The efforts are the chosen model's own; none named is its default.
-    fireEvent.click(effort());
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Default effort", "Low", "Medium", "High"]);
-    fireEvent.click(screen.getByRole("option", { name: "High" }));
+    const efforts = await openPickerSection("Effort", "reviewer-model");
+    expect(within(efforts).getAllByRole("menuitemradio").map((option) => option.textContent)).toEqual(["Default effort", "Low", "Medium", "High"]);
+    fireEvent.click(within(efforts).getByRole("menuitemradio", { name: "High" }));
     expect(saved()).toEqual({ ...defaults, reviewerModel: "sonnet", reviewerEffort: "high" });
     view.rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, reviewerModel: "sonnet", reviewerEffort: "high" })} open onOpenChange={() => {}} />);
-    await waitFor(() => expect(effort().getAttribute("data-value")).toBe("high"));
+    await waitFor(() => expect(shown()).toBe("Reviewer model: Claude Code, Sonnet 5.5, High"));
     // A model without that effort drops it rather than sending it an effort it does not have.
-    fireEvent.click(model());
-    fireEvent.click(screen.getByRole("option", { name: "Haiku 5.5" }));
+    fireEvent.click(within(await openPickerSection("Model", "reviewer-model")).getByRole("menuitemradio", { name: "Haiku 5.5" }));
     expect(saved()).toEqual({ ...defaults, reviewerModel: "haiku", reviewerEffort: null });
     // Back to the author's.
-    fireEvent.click(model());
-    fireEvent.click(screen.getByRole("option", { name: "The author's model" }));
+    fireEvent.click(within(await openPickerSection("Model", "reviewer-model")).getByRole("menuitemradio", { name: "The author's model" }));
     expect(saved()).toMatchObject({ reviewerModel: null });
     // With the pipeline off there is no reviewer to choose for.
     view.unmount();
     render(<IssuePipelineSettingsDialog project={project({ ...defaults, enabled: false })} open onOpenChange={() => {}} />);
-    expect(model().disabled && effort().disabled).toBe(true);
+    expect(field().disabled).toBe(true);
+  });
+
+  it("puts the reviewer on another agent's model from the shared picker, and offers no Fast (P8)", async () => {
+    const view = render(<IssuePipelineSettingsDialog project={project({ ...defaults, reviewerModel: "opus", reviewerEffort: "max" })} open onOpenChange={() => {}} />);
+    act(() => noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: true }));
+    await waitFor(() => expect(screen.getByTestId("reviewer-model").getAttribute("aria-label")).toBe("Reviewer model: Claude Code, Opus 5.5, Max"));
+    fireEvent.click(within(await openPickerSection("Agent", "reviewer-model")).getByTestId("reviewer-model-agent-codex"));
+    // Another agent starts on the author's model and effort until one of its own is picked.
+    expect(saved()).toEqual({ ...defaults, reviewerModel: null, reviewerEffort: null });
+    view.rerender(<IssuePipelineSettingsDialog project={project({ ...defaults })} open onOpenChange={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("reviewer-model").getAttribute("aria-label")).toBe("Reviewer model: Codex, The author's model, The author's effort"));
+    const models = await openPickerSection("Model", "reviewer-model");
+    expect(within(models).getAllByRole("menuitemradio").map((option) => option.textContent)).toEqual(["The author's model", "GPT-6.1-Terra"]);
+    // The pipeline stores no Fast for its reviewer, so the picker offers none.
+    expect(screen.queryByText("Fast")).toBeNull();
+    fireEvent.click(within(models).getByRole("menuitemradio", { name: "GPT-6.1-Terra" }));
+    expect(saved()).toEqual({ ...defaults, reviewerModel: "gpt-6.1-terra", reviewerEffort: null });
   });
 
   it.each([["left to its default", undefined], ["turned on", true]])("holds the default off, and says nothing can merge, where a person does the merge, with the switch %s", (_, autoMerge) => {

@@ -9,13 +9,13 @@ import {
   Copy,
   ExternalLink,
   Globe,
-  Loader2,
   QrCode,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
@@ -323,7 +323,7 @@ function MachineAnywhereAccessSection({ machine, ssh }: { machine: PairedMachine
                 data-testid="ssh-enable-relay-button"
                 className="shrink-0"
               >
-                {loginState.phase === "starting" ? <Loader2 className="animate-spin" /> : <Globe />}
+                {loginState.phase === "starting" ? <ProcessingMark size="icon" tone="current" decorative /> : <Globe />}
                 Enable Relay &amp; Anywhere Access
               </Button>
             )}
@@ -374,7 +374,7 @@ function MachineAnywhereAccessSection({ machine, ssh }: { machine: PairedMachine
                     {copiedCode ? "Copied" : "Copy"}
                   </Button>
                   <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
-                    <Loader2 className="size-3 animate-spin" aria-hidden /> Waiting for approval…
+                    <ProcessingMark tone="current" decorative className="size-3" /> Waiting for approval…
                   </span>
                 </div>
               )}
@@ -710,7 +710,7 @@ function SshPairPhoneModal({
         <div className="mt-4 grid min-w-0 gap-3">
           {state.phase === "loading" && (
             <div className="flex h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-well text-xs text-muted-foreground">
-              <Loader2 className="size-5 animate-spin" aria-hidden />
+              <ProcessingMark tone="current" decorative className="size-5" />
               <span>Starting phone pairing on {machine.name}…</span>
             </div>
           )}
@@ -780,7 +780,7 @@ function SshPairPhoneModal({
                             {copiedCode ? "Copied" : "Copy"}
                           </Button>
                           <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
-                            <Loader2 className="size-3 animate-spin" aria-hidden /> Waiting…
+                            <ProcessingMark tone="current" decorative className="size-3" /> Waiting…
                           </span>
                         </div>
                       )}
@@ -795,7 +795,7 @@ function SshPairPhoneModal({
                       data-testid="ssh-phone-enable-relay-button"
                       className="w-full"
                     >
-                      {loginState.phase === "starting" ? <Loader2 className="animate-spin" /> : <Globe />}
+                      {loginState.phase === "starting" ? <ProcessingMark size="icon" tone="current" decorative /> : <Globe />}
                       Enable Relay &amp; Anywhere Access
                     </Button>
                   )}
@@ -832,7 +832,7 @@ function SshPairPhoneModal({
                       className="size-full"
                     />
                   ) : (
-                    <Loader2 className="size-5 animate-spin text-black/50" aria-hidden />
+                    <ProcessingMark decorative className="size-5 text-black/50" />
                   )}
                 </div>
                 <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
@@ -905,7 +905,7 @@ function SshPairPhoneModal({
                   onClick={() => void decide(true)}
                   data-testid="ssh-phone-pair-allow"
                 >
-                  {state.approving ? <Loader2 className="animate-spin" /> : null} Allow
+                  {state.approving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Allow
                 </Button>
               </div>
             </div>
@@ -988,7 +988,7 @@ function RenameForm({ machine, onDone }: { machine: PairedMachine; onDone: () =>
           className="h-8 w-64 min-w-0 rounded-md border border-hairline bg-background px-2 text-sm outline-none focus:border-border"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === machine.name}>
-          {saving ? <Loader2 className="animate-spin" /> : null} Save
+          {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save
         </Button>
         <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={onDone}>
           Cancel

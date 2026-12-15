@@ -171,17 +171,17 @@ describe("BrowserAnnotationOverlay: the Element tool (7.6)", () => {
     expect(saved[0]).toMatchObject({ tool: "element", selector: element.selector, element, start: { x: 0.125, y: 0.125 }, end: { x: 0.375, y: 0.225 } });
   });
 
-  it("makes a pin where it was clicked when the page names no element", async () => {
+  it("says it couldn't read the element when the page names none, and keeps the note an Element note where it was clicked (G48)", async () => {
     const onNotes = vi.fn();
     render(<Harness resolveElement={vi.fn(async () => null)} onNotes={onNotes} />);
     const stage = mockStageRect();
     fireEvent.click(screen.getByTestId("annotation-tool-element"));
     fireEvent.pointerDown(stage, { button: 0, clientX: 100, clientY: 60 });
-    await waitFor(() => expect(screen.getByTestId("annotation-note-editor")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("annotation-element-unread").textContent).toBe("Couldn’t read the element"));
     fireEvent.change(screen.getByTestId("annotation-note-input"), { target: { value: "Here" } });
     fireEvent.click(screen.getByTestId("annotation-note-save"));
     const saved = onNotes.mock.calls.at(-1)![0] as BrowserAnnotation[];
-    expect(saved[0]).toMatchObject({ tool: "pin", start: { x: 0.25, y: 0.3 }, end: { x: 0.25, y: 0.3 } });
+    expect(saved[0]).toMatchObject({ tool: "element", start: { x: 0.25, y: 0.3 }, end: { x: 0.25, y: 0.3 } });
     expect(saved[0].element ?? null).toBeNull();
   });
 

@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AppWindow, ChevronDown, Code, Copy, ExternalLink, Folder, GitBranch, RefreshCw, Terminal } from "@/icons";
@@ -101,7 +102,7 @@ export function OpenInSplitButton({
   );
 
   const target = { path, line, col };
-  const shortName = title || path.split("/").filter(Boolean).pop() || path;
+  const shortName = title || basename(path);
   const heading = line ? `Open at line ${line} in` : `Open ${shortName} in`;
 
   const handleOpenDefault = () => {

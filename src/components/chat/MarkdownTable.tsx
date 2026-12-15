@@ -1,4 +1,5 @@
 import { useContext, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Dialog as DialogPrimitive, DropdownMenu as MenuPrimitive } from "radix-ui";
 import { StreamdownContext, extractTableDataFromElement, tableDataToCSV, tableDataToMarkdown, tableDataToTSV } from "streamdown";
 import { ArrowsExpand, Copy, Download, X } from "@/icons";
@@ -60,7 +61,7 @@ function TableActions({ table, disabled, floating = false, children }: { table: 
             zoom as well as escaping transcript clipping. Use an opaque surface:
             this transform also isolates backdrop filters from the transcript. */}
         <div className="pointer-events-none fixed inset-0 z-(--z-menu) transform-gpu">
-          <MenuPrimitive.Content align="end" sideOffset={4} collisionPadding={12} sticky="always" className="pointer-events-auto min-w-40 max-h-[min(var(--radix-dropdown-menu-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-control bg-background p-1 text-popover-foreground shadow-elevated hairline">
+          <MenuPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} align="end" sideOffset={4} collisionPadding={12} sticky="always" className="pointer-events-auto min-w-40 max-h-[min(var(--radix-dropdown-menu-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-control bg-background p-1 text-popover-foreground shadow-elevated hairline">
             {(download ? ["CSV", "Markdown"] as const : ["Markdown", "CSV", "TSV"] as const).map((format) => <DropdownMenuItem key={format} onSelect={() => { void exportTable(format, download); }}>{format}</DropdownMenuItem>)}
           </MenuPrimitive.Content>
         </div>

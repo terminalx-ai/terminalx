@@ -11,23 +11,7 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
-import { BYPASS_MODE, PERMISSION_MODES, modeIsUnguarded } from "@/lib/models";
-
-const SHORT_LABELS: Record<string, string> = {
-  plan: "Plan",
-  manual: "Ask",
-  auto: "Auto",
-  acceptEdits: "Accept edits",
-  [BYPASS_MODE]: "Bypass",
-};
-
-const MENU_TITLES: Record<string, string> = {
-  [BYPASS_MODE]: "Bypass",
-};
-
-const MENU_HINTS: Record<string, string> = {
-  [BYPASS_MODE]: "Run all commands without restrictions.",
-};
+import { BYPASS_MODE, PERMISSION_MODES, modeIsUnguarded, pickerMode } from "@/lib/models";
 
 function modeIcon(modeId: string | null | undefined, unguarded: boolean) {
   if (unguarded || modeId === BYPASS_MODE) return ShieldAlert;
@@ -100,7 +84,7 @@ export function ComposerPermissionMenu({
   const bypassActive = modeIsUnguarded(effectiveId);
   const planActive = activeId === "plan";
   const TriggerIcon = modeIcon(picked, triggerBypass);
-  const short = (picked && SHORT_LABELS[picked]) || label;
+  const short = (picked && pickerMode(picked)?.label) || label;
   const currentValue = picked ?? reported ?? "";
   const isDisabled = disabled || !!lockReason;
   const ariaLabel = lockReason ? `Permission mode: ${lockReason}` : `Permission mode: ${label}`;
@@ -170,8 +154,6 @@ export function ComposerPermissionMenu({
           )}
           {PERMISSION_MODES.map((m) => {
             const RowIcon = modeIcon(m.id, m.id === BYPASS_MODE);
-            const title = MENU_TITLES[m.id] ?? m.label;
-            const hint = MENU_HINTS[m.id] ?? m.hint;
             const fromSettings = settingsMode === m.id;
             return (
               <DropdownMenuRadioItem
@@ -193,7 +175,7 @@ export function ComposerPermissionMenu({
                 />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
-                    <span>{title}</span>
+                    <span>{m.label}</span>
                     {fromSettings && (
                       <span className="rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
                         From settings
@@ -206,7 +188,7 @@ export function ComposerPermissionMenu({
                       <MenuShortcut keys={planShortcut} />
                     )}
                   </span>
-                  {hint && <span className="text-2xs leading-snug text-faint">{hint}</span>}
+                  {m.hint && <span className="text-2xs leading-snug text-faint">{m.hint}</span>}
                 </span>
               </DropdownMenuRadioItem>
             );

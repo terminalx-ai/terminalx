@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Circle, CircleAlert, Clock, ListChecks, Loader2, Plus } from "@/icons";
+import { ChevronDown, ChevronRight, Circle, CircleAlert, Clock, ListChecks, Plus } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { itemRunChip } from "@/lib/botRuns";
 import { errorMessage } from "@/lib/api";
@@ -94,7 +94,7 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
 const KNOWN = ["planned", "inProgress", "needsYou", "waiting", "done", "dropped"];
 
 function Reading() {
-  return <span className="inline-flex items-center gap-1.5"><Loader2 className="size-3.5 animate-spin" /> Reading the list…</span>;
+  return <span className="inline-flex items-center gap-1.5"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading the list…</span>;
 }
 
 function Section({ label, count, accent = false, action, testId, children }: { label: string; count: number; accent?: boolean; action?: ReactNode; testId: string; children: ReactNode }) {
@@ -214,7 +214,7 @@ function GiveWork({ bot, onClose, onGiven }: { bot: Bot; onClose: () => void; on
         <p className="mr-auto min-w-0 text-xs text-faint">{bot.name} is told in its home chat, and plans it in its list.</p>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         <Button size="sm" variant="ghost" type="button" onClick={onClose}>Cancel</Button>
-        <Button size="sm" variant="accent" type="submit" disabled={busy || !title.trim()}>{busy && <Loader2 className="animate-spin" />} Give work</Button>
+        <Button size="sm" variant="accent" type="submit" disabled={busy || !title.trim()}>{busy && <ProcessingMark size="icon" tone="current" decorative />} Give work</Button>
       </div>
     </form>
   );

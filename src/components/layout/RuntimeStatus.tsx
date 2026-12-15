@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { Loader2, Server, TriangleAlert } from "@/icons";
+import { Server, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { suppressNativeContextMenu } from "@/lib/contextMenu";
@@ -26,7 +28,7 @@ export function RuntimeStatus({ tier }: { tier: "full" | "compact" | "icon" }) {
     return (
       <span role="status" aria-label={label} title={wait ? handoverWaitText(runtime.from, wait) : undefined}
         className={cn("flex h-[19px] items-center gap-1 px-1.5", wait ? "text-warning" : "text-muted-foreground")}>
-        <Loader2 className="size-3 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3" />
         {tier !== "icon" ? <span className="tabular-nums">{tier === "full" ? `${label}…` : wait ? `Runtime waiting (${wait.attempts})…` : "Updating runtime…"}</span> : null}
       </span>
     );
@@ -58,7 +60,7 @@ export function RuntimeStatus({ tier }: { tier: "full" | "compact" | "icon" }) {
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           side="top"
           align="end"
           sideOffset={5}

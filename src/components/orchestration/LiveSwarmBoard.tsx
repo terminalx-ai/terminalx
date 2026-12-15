@@ -3,8 +3,9 @@
  * `SwarmBoardView` (PRO-616 / PRO-624).
  */
 
-import { CircleAlert, LoaderCircle, RotateCw } from "@/icons";
+import { CircleAlert, RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import {
   SwarmBoardView,
   type AddWorkerDraft,
@@ -13,8 +14,8 @@ import {
 } from "@/components/orchestration/SwarmBoardView";
 import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import type { SwarmWorker } from "@/lib/swarmBoard";
+import { useSessionSelector } from "@/lib/sessions";
 import { useLiveSwarmBoard } from "@/lib/swarmClient";
 import { useResolvedSwarmId } from "@/lib/swarmCommand";
 
@@ -38,6 +39,23 @@ export interface LiveSwarmBoardProps {
   className?: string;
 }
 
+/**
+ * Whether one of the swarm's agent tabs waits on the person right now: a question or an approval it asked
+ * (`waiting`). A worker names its own tab; a worker that names only its session counts every tab in it, and the
+ * lead's session counts as the coordinator's.
+ */
+export function swarmAwaitsPerson(
+  sessions: readonly { id: string; tabs: readonly { id: string; status: string }[] }[],
+  workers: readonly Pick<SwarmWorker, "sessionId" | "tabId">[],
+  leadSessionId?: string,
+): boolean {
+  const waiting = (sessionId: string | undefined, tabId?: string) => {
+    const session = sessionId ? sessions.find((item) => item.id === sessionId) : undefined;
+    return !!session?.tabs.some((tab) => tab.status === "waiting" && (!tabId || tab.id === tabId));
+  };
+  return waiting(leadSessionId) || workers.some((worker) => waiting(worker.sessionId, worker.tabId));
+}
+
 export function LiveSwarmBoard({
   swarmId,
   sessionId,
@@ -52,7 +70,6 @@ export function LiveSwarmBoard({
   onStartNode,
   className,
 }: LiveSwarmBoardProps) {
-  const reduced = useReducedMotion();
   const { swarmId: effectiveSwarmId, resolving } = useResolvedSwarmId(swarmId, sessionId);
   const {
     state,
@@ -68,6 +85,10 @@ export function LiveSwarmBoard({
     markRead,
     refresh,
   } = useLiveSwarmBoard(effectiveSwarmId, currentHandle);
+  const workers = state?.workers;
+  const questionPending = useSessionSelector((store) =>
+    swarmAwaitsPerson(store.sessions, workers ?? [], sessionId),
+  );
 
   if (!effectiveSwarmId && !resolving) {
     return (
@@ -105,11 +126,7 @@ export function LiveSwarmBoard({
         )}
       >
         <div className="flex items-center gap-2.5 rounded-lg border border-hairline bg-well/60 px-3.5 py-2">
-          <span
-            aria-hidden
-            className={cn("size-2 rounded-full bg-accent", !reduced && "animate-pulse-soft")}
-          />
-          <LoaderCircle aria-hidden className={cn("size-3.5 text-accent", !reduced && "animate-spin")} />
+          <StatusPinwheel state="working" decorative />
           <span>Connecting to live swarm board…</span>
         </div>
       </div>
@@ -207,6 +224,7 @@ export function LiveSwarmBoard({
       onStartNode={handleStartNode}
       hideExpandToggle={hideExpandToggle}
       inlineWorkerInspector={inlineWorkerInspector}
+      questionPending={questionPending}
       className={className}
     />
   );

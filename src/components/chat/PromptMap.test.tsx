@@ -143,6 +143,8 @@ describe("the prompt map", () => {
     );
     let marks = getDots();
     expect(marks.map((m) => m.getAttribute("data-status"))).toEqual(["idle", "error", "running"]);
+    // The dots mark where each prompt is; a running one holds its colour without pulsing.
+    expect(view.container.querySelector("[class*='animate-pulse']")).toBeNull();
     fireEvent.mouseEnter(marks[1]);
     expect(screen.getByRole("tooltip").textContent).toContain("Failed");
     fireEvent.mouseEnter(marks[2]);
@@ -157,6 +159,7 @@ describe("the prompt map", () => {
     );
     marks = getDots();
     expect(marks[2].getAttribute("data-status")).toBe("pending");
+    expect(view.container.querySelector("[class*='animate-pulse']")).toBeNull();
     fireEvent.mouseEnter(marks[2]);
     expect(screen.getByRole("tooltip").textContent).toContain("Needs input");
   });

@@ -1,3 +1,4 @@
+import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { sortSessions, useSessionStore } from "@/lib/sessions";
@@ -23,13 +24,8 @@ export function inScratch(session: Pick<SessionEntry, "kind" | "projectPath" | "
   return isQuickChat(session) && trimmed(session.cwd) === trimmed(session.projectPath);
 }
 
-function trimmed(path: string): string {
-  return path.replace(/\/+$/, "");
-}
-
-function baseName(path: string): string {
-  return trimmed(path).split("/").pop() || path;
-}
+const trimmed = trimTrailingSeparators;
+const baseName = basename;
 
 /** Where a quick chat runs, for a label: "Scratch folder", or the folder it was pointed at. */
 export function quickChatPlace(session: Pick<SessionEntry, "kind" | "projectPath" | "cwd">): string {

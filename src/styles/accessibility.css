@@ -351,8 +351,7 @@
   scroll-behavior: auto !important;
 }
 
-/* The status pinwheel holds its state's still frame. */
-[data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-rotor,
+/* The status mark holds its state's still frame. */
 [data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-dot {
   animation: none !important;
 }

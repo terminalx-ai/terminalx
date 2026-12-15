@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
-import { Check, ChevronDown, CircleDot, ListFilter, Loader2, Search, Tag, UserRound, Users, X } from "@/icons";
+import { Check, ChevronDown, CircleDot, ListFilter, Search, Tag, UserRound, Users, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { PeoplePicker, PeoplePickerAction } from "@/components/issues/People";
@@ -147,7 +149,7 @@ function useFilterChoices(projectPath: string | null, provider: IssueListProvide
 
 function ChoicesStatus({ choices, what }: { choices: FilterChoices; what: string }) {
   if (choices.error) return <div role="alert" className="px-3 py-2 text-xs text-destructive">{choices.error}</div>;
-  if (choices.loading) return <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint"><Loader2 className="size-3.5 animate-spin" /> Loading {what}…</div>;
+  if (choices.loading) return <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading {what}…</div>;
   return null;
 }
 
@@ -193,7 +195,7 @@ function AssigneeFilterMenu({
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label="Filter by assignee" sideOffset={4} align="start" collisionPadding={12} sticky="always" className={popoverClass}>
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} aria-label="Filter by assignee" sideOffset={4} align="start" collisionPadding={12} sticky="always" className={popoverClass}>
           {choices.error || (choices.loading && !choices.people.length) ? (
             <>
               <div className="flex flex-col border-b border-hairline p-1">
@@ -281,7 +283,7 @@ function LabelFilterMenu({
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label="Filter by labels" sideOffset={4} align="start" collisionPadding={12} sticky="always" className={popoverClass}>
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} aria-label="Filter by labels" sideOffset={4} align="start" collisionPadding={12} sticky="always" className={popoverClass}>
           <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline px-2">
             <Search className="size-3.5 shrink-0 text-faint" />
             <input

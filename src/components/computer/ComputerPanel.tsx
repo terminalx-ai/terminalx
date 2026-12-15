@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Clipboard, Cloud, Ellipsis, LoaderCircle, Monitor, Play } from "@/icons";
+import { Clipboard, Cloud, Ellipsis, Monitor, Play } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -202,7 +203,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   if (busy) {
     return idle(
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
-        <LoaderCircle className="size-4 animate-spin" />
+        <ProcessingMark tone="current" decorative className="size-4" />
         <span className="max-w-[34ch] leading-relaxed">{BUSY_TEXT[busy]}</span>
       </div>,
     );
@@ -277,7 +278,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
             <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground">
               {view === "connecting" ? (
                 <>
-                  <LoaderCircle className="size-3.5 motion-safe:animate-spin" /> Connecting…
+                  <ProcessingMark tone="current" decorative className="size-3.5" /> Connecting…
                 </>
               ) : (
                 <Button size="sm" variant="outline" onClick={() => { setAutoRetry(0); setAttempt((n) => n + 1); }}>
@@ -509,13 +510,14 @@ function CloudVm({ active }: { active: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="cloud-vm-panel">
       <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2.5 py-1.5 text-xs">
-        <span
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            isRunning ? "bg-add" : isStarting ? "bg-info animate-pulse" : isSuspended ? "bg-faint" : "bg-warning",
-          )}
-          aria-hidden
-        />
+        {isStarting && !isRunning ? (
+          <ProcessingMark state="processing" tone="info" decorative className="size-3" />
+        ) : (
+          <span
+            className={cn("size-1.5 shrink-0 rounded-full", isRunning ? "bg-add" : isSuspended ? "bg-faint" : "bg-warning")}
+            aria-hidden
+          />
+        )}
         <OnyxSelect
           variant="compact"
           aria-label="Cloud VM"
@@ -581,7 +583,7 @@ function CloudVm({ active }: { active: boolean }) {
                       .finally(() => setResumingVm(false));
                   }}
                 >
-                  {resumingVm ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
+                  {resumingVm ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Play className="size-3.5" aria-hidden />}
                   <span>{resumingVm ? "Resuming…" : "Resume VM"}</span>
                 </Button>
               }
@@ -593,7 +595,7 @@ function CloudVm({ active }: { active: boolean }) {
         ) : selected && isStarting ? (
           <Screen>
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
-              <LoaderCircle className="size-4 animate-spin" aria-hidden />
+              <ProcessingMark tone="current" decorative className="size-4" />
               <p className="text-sm font-medium text-foreground">Starting {selected.workspace.name}…</p>
               <span className="max-w-[34ch] leading-relaxed">The live desktop will connect automatically once the VM is ready.</span>
             </div>

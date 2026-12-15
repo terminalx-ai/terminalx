@@ -9,7 +9,8 @@ import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
-import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, Loader2, MessageSquare, PanelRight, Search, X } from "@/icons";
+import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, MessageSquare, PanelRight, Search, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
 import { CombinedDiffView } from "./CombinedDiffView";
@@ -767,7 +768,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             <span className="text-muted-foreground tabular-nums">({behindTotal} {behindTotal === 1 ? "commit" : "commits"})</span>
           </span>
           <Button size="xs" variant="secondary" disabled={pulling} onClick={() => void handlePullLatest()}>
-            {pulling && <Loader2 className="size-3 animate-spin" />}
+            {pulling && <ProcessingMark tone="current" decorative className="size-3" />}
             Pull
           </Button>
         </div>

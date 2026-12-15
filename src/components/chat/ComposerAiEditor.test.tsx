@@ -136,6 +136,23 @@ describe("ComposerAiEditor", () => {
     expect(onApply).toHaveBeenCalledWith("please fix the prompt now", { start: 11, end: 21, replacement: "the prompt" });
   });
 
+  it("applies the accepted changes with Enter", async () => {
+    const { onApply } = setup(async () => "Fix the prompt");
+    fireEvent.click(screen.getByTestId("ai-editor-run"));
+    await screen.findByTestId("ai-editor-apply");
+    fireEvent.keyDown(screen.getByTestId("ai-editor-panel"), { key: "Enter" });
+    expect(onApply).toHaveBeenCalledWith("Fix the prompt");
+  });
+
+  it("shows the status mark while checking, never a spinner", async () => {
+    setup(() => new Promise<string>(() => undefined));
+    fireEvent.click(screen.getByTestId("ai-editor-run"));
+    const status = await screen.findByText(/Checking with/);
+    const row = status.closest("[role='status']")!;
+    expect(row.querySelector("svg")).toBeTruthy();
+    expect(row.querySelector(".animate-spin, [class*='animate-spin']")).toBeNull();
+  });
+
   it("shows a Retry button when checking fails", async () => {
     setup(() => Promise.reject("Sign in to Claude Code to use the AI Editor."));
     fireEvent.click(screen.getByTestId("ai-editor-run"));

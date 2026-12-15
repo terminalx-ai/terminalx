@@ -33,7 +33,7 @@ it("waits for the check, shows the commit and path on one line each, and restore
   expect(screen.getByText(plan.commit.slice(0, 7)).getAttribute("title")).toBe(plan.commit);
   expect(screen.getByText(/reopens its 2 conversations there/)).toBeTruthy();
   expect(screen.getByText(/Only committed files come back/)).toBeTruthy();
-  expect(screen.getByText("Chats and terminals come back as they were.")).toBeTruthy();
+  expect(screen.getByText("Tabs and terminals come back as they were.")).toBeTruthy();
   expect(mocks.restore).not.toHaveBeenCalled();
   fireEvent.click(button());
   await waitFor(() => expect(mocks.restore).toHaveBeenCalledWith("session", plan, null));

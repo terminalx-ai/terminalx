@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Loader2, MoreHorizontal, RefreshCw } from "@/icons";
+import { Check, Copy, MoreHorizontal, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { OrganizationPlan } from "@/lib/api";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { readOrganizationRoster, mutateOrganizationRoster, useOrganizationRoster
 import { useFeatureFlag, featureFlags } from "@/lib/featureFlags";
 import { MemberProfile } from "@/components/people/MemberProfile";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/menu";
+import { copyText } from "@/lib/clipboard";
 
 const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 const roleLabel = (role: string) => ROLE_LABEL[role] ?? role;
@@ -174,7 +176,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Members</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh members" disabled={loading || rosterLoading} onClick={() => void load()}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       {plan?.plan === "teams" && (
@@ -269,7 +271,7 @@ function OrganizationMembersContent({ accountEmail, contextRevision, organizatio
               <option value="admin">Admin</option>
             </select>
             <Button size="sm" className="h-8" type="submit" disabled={Boolean(busy) || !trimmed || emailInvalid || alreadyMember}>
-              {busy?.startsWith("invite:") ? <Loader2 className="animate-spin" /> : "Invite"}
+              {busy?.startsWith("invite:") ? <ProcessingMark size="icon" tone="current" decorative /> : "Invite"}
             </Button>
           </div>
           {emailInvalid && <p className="text-2xs text-destructive">Enter a valid email address.</p>}
@@ -320,7 +322,7 @@ function MemberRow({
   }, [copyNotice]);
   const copyInfo = async () => {
     try {
-      await navigator.clipboard.writeText(`Name: ${name}\nEmail: ${member.email}\nUser ID: ${member.userId}`);
+      await copyText(`Name: ${name}\nEmail: ${member.email}\nUser ID: ${member.userId}`);
       setCopyNotice("User info copied.");
     } catch { setCopyNotice("Could not copy user info. Try again."); }
   };
@@ -356,7 +358,7 @@ function MemberRow({
           </div>
           {member.displayName && <div className="truncate text-2xs text-muted-foreground">{member.email}</div>}
         </div>
-        {rowBusy && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+        {rowBusy && <ProcessingMark decorative className="size-3.5 text-muted-foreground" />}
         {editable ? (
           <>
             <select
@@ -436,11 +438,11 @@ function InviteRow({
         <>
           {canResend && (
             <Button variant="ghost" size="xs" disabled={Boolean(busy)} onClick={onResend} aria-label={`Resend invite to ${invite.email}`}>
-              {busy === `invite:${invite.email}` ? <Loader2 className="animate-spin" /> : "Resend"}
+              {busy === `invite:${invite.email}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Resend"}
             </Button>
           )}
           <Button variant="ghost" size="xs" disabled={Boolean(busy)} onClick={onRevoke} aria-label={`Revoke invite to ${invite.email}`}>
-            {busy === `revoke:${invite.email}` ? <Loader2 className="animate-spin" /> : "Revoke"}
+            {busy === `revoke:${invite.email}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Revoke"}
           </Button>
         </>
       )}
@@ -470,7 +472,7 @@ function IssuedNotice({ invite, copied, onCopied }: { invite: IssuedInvite; copi
             variant="ghost"
             size="icon-xs"
             aria-label="Copy invite link"
-            onClick={() => void navigator.clipboard?.writeText(invite.inviteUrl!).then(onCopied, () => {})}
+            onClick={() => void copyText(invite.inviteUrl!).then(onCopied, () => {})}
           >
             {copied ? <Check /> : <Copy />}
           </Button>

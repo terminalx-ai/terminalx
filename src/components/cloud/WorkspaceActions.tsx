@@ -8,7 +8,8 @@ import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceReassignDialog 
 import { useAccount } from "@/lib/account";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useState } from "react";
-import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Loader2, Copy, Info, Lock, RotateCcw, Pause, Play, Trash2, Users } from "@/icons";
+import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Copy, Info, Lock, RotateCcw, Pause, Play, Trash2, Users } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { copyWorkspaceLink, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { useShortcutKeys } from "@/lib/hotkeys";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -262,7 +263,7 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
       <DropdownMenuSubContent className="max-w-64">
         {!view && !failed && (
           <DropdownMenuItem disabled>
-            <Loader2 className="animate-spin" /> Loading…
+            <ProcessingMark size="icon" tone="current" decorative /> Loading…
           </DropdownMenuItem>
         )}
         {failed && (

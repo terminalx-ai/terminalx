@@ -1440,8 +1440,14 @@ impl PairingManager {
         let manager = self;
         {
             loop {
-                let Ok((mut stream, peer)) = listener.accept().await else {
-                    return;
+                let (mut stream, peer) = match listener.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(error) if crate::ipc::is_fatal_accept_error(&error) => return,
+                    Err(error) => {
+                        log::warn!("accept on the direct phone listener: {error}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        continue;
+                    }
                 };
                 // Before a byte is read: a caller from a public address is
                 // not answered unless the person allowed it (PRO-487).

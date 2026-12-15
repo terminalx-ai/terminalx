@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, GitBranch, Search } from "@/icons";
 import { errorMessage } from "@/lib/api";
@@ -12,6 +13,8 @@ import { branchByline, updatedLine } from "./StartFromPicker";
  * The header's `from main` chip: the branch a new worktree's branch is made
  * from. The session still gets a branch of its own, so a branch another
  * session has checked out can be chosen too; the row says who has it.
+ * A paired machine's new session uses it too, reading the branches on the
+ * machine through `loadBranches`.
  */
 export function BaseBranchMenu({
   projectPath,
@@ -19,6 +22,10 @@ export function BaseBranchMenu({
   defaultBranch,
   onChange,
   disabled,
+  loadBranches,
+  note = null,
+  title,
+  testId = "base-branch-chip",
 }: {
   projectPath: string;
   /** The branch the worktree starts from now. */
@@ -26,6 +33,12 @@ export function BaseBranchMenu({
   defaultBranch: string;
   onChange: (branch: string) => void;
   disabled: boolean;
+  /** Where the branches come from when they are not this computer's (a paired machine). */
+  loadBranches?: () => Promise<BranchInfo[]>;
+  /** A line above the branches, such as why only the default can be chosen. */
+  note?: string | null;
+  title?: string;
+  testId?: string;
 }) {
   const store = useSessionStore();
   const [open, setOpen] = useState(false);
@@ -36,15 +49,18 @@ export function BaseBranchMenu({
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
+  const load = useRef(loadBranches);
+  load.current = loadBranches;
+  const remote = !!loadBranches;
 
   useEffect(() => {
     if (!open) return;
     let live = true;
     setQuery("");
     setError(null);
-    const cached = peekBranches(projectPath);
+    const cached = load.current ? null : peekBranches(projectPath);
     setBranches(cached);
-    fetchBranches(projectPath, true).then(
+    (load.current ? load.current() : fetchBranches(projectPath, true)).then(
       (items) => live && setBranches(items),
       (e) => live && !cached && setError(errorMessage(e)),
     );
@@ -60,7 +76,7 @@ export function BaseBranchMenu({
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const titles = new Map<string, string>();
-    for (const ws of store.workspaces[projectPath] ?? []) {
+    for (const ws of remote ? [] : (store.workspaces[projectPath] ?? [])) {
       if (!ws.branch || ws.isMain) continue;
       const session = (store.sessions ?? [])
         .filter((s) => s.projectPath === projectPath && s.cwd === ws.path && !s.archived && !s.worktreeRemoved)
@@ -78,7 +94,7 @@ export function BaseBranchMenu({
         second: isDefault(branch) ? ["default branch", updatedLine(branch.updated)].filter(Boolean).join(" · ") : (titles.get(branch.name) ?? null),
         byline: branchByline(branch),
       }));
-  }, [branches, query, store.workspaces, store.sessions, projectPath, defaultBranch]);
+  }, [branches, query, store.workspaces, store.sessions, projectPath, defaultBranch, remote]);
   const active = Math.min(highlight, Math.max(0, rows.length - 1));
   const choose = (name: string) => {
     onChange(name);
@@ -92,8 +108,8 @@ export function BaseBranchMenu({
           type="button"
           disabled={disabled}
           aria-label={`Base branch: ${value}`}
-          title={`Works on a new branch of its own, made from ${value}, so it never touches your other work.`}
-          data-testid="base-branch-chip"
+          title={title ?? `Works on a new branch of its own, made from ${value}, so it never touches your other work.`}
+          data-testid={testId}
           className={cn("flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50", open && "bg-veil-raised text-foreground")}
         >
           <GitBranch className="size-[13px] shrink-0" aria-hidden />
@@ -102,7 +118,7 @@ export function BaseBranchMenu({
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align="start"
           sideOffset={8}
           collisionPadding={12}
@@ -143,6 +159,7 @@ export function BaseBranchMenu({
           </div>
           <div className="flex min-h-0 flex-1 flex-col p-1">
             <div className="shrink-0 px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Start the worktree from</div>
+            {note && <p className="shrink-0 px-2.5 pb-1.5 text-xs leading-snug text-muted-foreground">{note}</p>}
             <div ref={list} id={`${id}-list`} role="listbox" aria-label="Base branch" className="min-h-0 flex-1 max-h-64 overflow-y-auto overscroll-contain scrollbar-thin">
               {rows.map(({ branch, second, byline }, index) => (
                 <button

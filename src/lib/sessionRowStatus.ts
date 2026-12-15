@@ -11,6 +11,8 @@ const listeners = new Set<() => void>();
 let snapshot: Record<string, SessionStatusInput> = {};
 let timer: ReturnType<typeof setTimeout> | undefined;
 let reading = false;
+/** Asked for while a read was under way: read again as soon as it ends. */
+let again = false;
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 async function refresh() {
@@ -35,8 +37,23 @@ async function refresh() {
     }
   } finally {
     reading = false;
-    if (visible.size) timer = setTimeout(() => void refresh(), 10_000);
+    if (visible.size) timer = setTimeout(() => void refresh(), again ? 0 : 10_000);
+    again = false;
   }
+}
+
+/**
+ * Read a drawn row again now, not at the next poll: its session's background tasks changed, so the
+ * sidebar's pinwheel appears (or goes) at once. A session that is not drawn costs nothing.
+ */
+export function refreshSessionRowSoon(sessionId: string) {
+  if (!visible.has(sessionId)) return;
+  if (reading) {
+    again = true;
+    return;
+  }
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(() => void refresh(), 0);
 }
 
 /** Keep the runtime's status of these rows read while they are drawn. */

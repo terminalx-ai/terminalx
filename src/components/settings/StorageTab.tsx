@@ -1,6 +1,7 @@
 import { RegisteredSetting } from "./settingsRegistry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, RefreshCw, Trash2 } from "@/icons";
+import { RefreshCw, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { api, errorMessage } from "@/lib/api";
@@ -145,7 +146,7 @@ export function StorageTab() {
 
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void scan()}>
-              {scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />} Scan again
+              {scanning ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Scan again
             </Button>
             <Button variant="outline" size="sm" disabled={busy || !removable.length} onClick={() => setSelected(new Set(removable.map((item) => item.id)))}>
               Select all removable
@@ -184,7 +185,7 @@ export function StorageTab() {
             </span>
           </div>
           <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
+            <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate">
               {run?.checking ? "Checking everything again before anything is deleted…" : progress.current ? `Deleting ${progress.current.label}…` : "Working…"}
             </span>

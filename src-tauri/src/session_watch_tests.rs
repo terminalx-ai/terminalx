@@ -455,7 +455,7 @@ impl Rig {
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
             structured_active_subagents: HashSet::new(),
-            structured_tool_labels: HashMap::new(),
+            structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
             log_path: dir.path().join("tab.jsonl"),
@@ -5046,6 +5046,45 @@ fn handover_protects_work_for_every_structured_provider() {
     }
 }
 
+#[test]
+fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
+    use crate::structured_chat::provider::{StructuredEvent, ToolCallStatus};
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let emit = |event| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    let run = |name: &str, input, output: &str| {
+        emit(StructuredEvent::ToolUse {
+            call_id: "call".into(), name: name.into(), input, status: ToolCallStatus::Running,
+        });
+        emit(StructuredEvent::ToolResult {
+            call_id: "call".into(), output: output.into(), is_error: false, exit_code: None,
+        });
+    };
+    let report = "Tool is running as a background task with task id: conv/task-1\nTask Description: pnpm dev";
+    run("File transcript.jsonl", json!({ "Path": "transcript.jsonl" }), &json!({"output": report}).to_string());
+    run("Read", json!({ "description": "Inspect logs" }), report);
+    run("execute", json!({ "command": "cat log" }), report);
+    run("execute", json!({ "command": "cat log" }), &format!("Command output:\n{report}"));
+    run("execute", json!({ "command": "cat log" }), &report.replace('\n', "\\n"));
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+
+    run("execute", json!({ "command": "pnpm dev --host", "description": "  ", "isDaemon": true }), report);
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-1"].label.as_deref(), Some("pnpm dev --host"));
+    run("Read", json!({}), "Task: conv/task-1\nStatus: DONE");
+    run("manage_task", json!({ "TaskId": "other" }), "Task: conv/task-1\nStatus: DONE");
+    run("manage_task", json!({ "TaskId": "conv/task-1" }), "Task: conv/task-1\nStatus: RUNNING\nLog output:\nStatus: DONE");
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks.len(), 1);
+    run("manage_task", json!({ "TaskId": "conv/task-1" }), "Task: conv/task-1\nStatus: DONE");
+    assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+
+    run("execute", json!({ "isDaemon": true }), report);
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-1"].label.as_deref(), Some("pnpm dev"));
+    run("Run schedule", json!({ "Prompt": "Check CI" }), "Tool is running as a background task with task id: conv/task-2");
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-2"].label.as_deref(), Some("Check CI"));
+    run("execute", json!({ "command": "pnpm dev" }), &report.replace("task-1", "task-3"));
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-3"].label.as_deref(), Some("pnpm dev"));
+}
+
 #[cfg(unix)]
 #[test]
 fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
@@ -5104,6 +5143,10 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
         if native {
             notify("task_notification");
         } else {
+            emit(StructuredEvent::ToolUse {
+                call_id: "poll".into(), name: "manage_task".into(),
+                input: json!({"TaskId":"task"}), status: ToolCallStatus::Running,
+            });
             emit(StructuredEvent::ToolResult {
                 call_id: "poll".into(), is_error: false, exit_code: None,
                 output: "Task: task\nStatus: DONE".into(),
@@ -5111,6 +5154,72 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
         }
         assert!(rig.manager.unadoptable().is_empty());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+
+    let rig = Rig::of(CliKind::Codex, "");
+    let engine = &rig.manager.structured_chat;
+    // The server opens a thread first, then confirms the turn and runs a tool.
+    let script = r#"
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+                *'"method":"thread/start"'*) echo '{"id":2,"result":{"thread":{"id":"thread"}}}' ;;
+                *'"method":"turn/start"'*)
+                    echo '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn"}}}'
+                    echo '{"method":"item/started","params":{"threadId":"thread","item":{"type":"commandExecution","id":"tool"}}}'
+                    echo '{"method":"item/completed","params":{"threadId":"thread","item":{"type":"commandExecution","id":"tool","status":"completed"}}}'
+                    ;;
+            esac
+        done
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION, "tabId": TAB, "provider": "codex", "cwd": rig._dir.path(),
+        "binary": "/bin/sh", "extraArgs": ["-c", script]
+    })).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let info = engine.start_session(config, Some(Arc::new(move |ev| {
+        let _ = tx.send(ev.event.clone());
+    }))).unwrap();
+    let receive = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(receive(), StructuredEvent::TurnStarted { turn_id: None, .. }));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key, provider: ProviderKind::Codex, provider_session_id: Some("thread".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    rig.now.set(Instant::now());
+    rig.advance(PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout), "a warm server alone gets no extra time");
+
+    engine.send_prompt(SESSION, TAB, "check").unwrap();
+    let streamed = Mutex::new(String::new());
+    loop {
+        let event = receive();
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+        if matches!(event, StructuredEvent::ToolResult { .. }) { break; }
+    }
+    assert!(!rig.rt.lock().unwrap().has_open_tool_call());
+    assert_eq!(rig.banner(), None, "new work clears the prior warning");
+    // The reported turn was silent for 343 seconds after a tool result.
+    let last_output = rig.rt.lock().unwrap().last_activity;
+    rig.now.set(last_output + Duration::from_secs(343));
+    rig.tick();
+    assert_eq!(rig.banner(), None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+    rig.now.set(last_output + PATIENCE.stall * 2);
+    rig.tick();
+    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
+    assert_eq!(rig.status(), TabStatus::Waiting);
+    engine.shutdown_all();
 }
 
 #[test]
@@ -5716,4 +5825,345 @@ fn structured_stdio_turn_completion_and_failure_notify_automation_observer() {
             "The automation turn was interrupted.".to_string()
         ]
     );
+}
+
+#[test]
+fn mcp_question_open_when_the_structured_turn_closes_reports_cancelled_at_once() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredTurnStatus};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("psid-mcp-question".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let manager = rig.manager.clone();
+    let asking = std::thread::spawn(move || {
+        manager.ask_mcp_question(SESSION, TAB, json!({"questions":[{"question":"Ship it?","header":"Release","options":[],"multiSelect":false}]}), Duration::from_secs(30))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let request = loop {
+        if let Some(request) = rig.rt.lock().unwrap().pending.keys().next().cloned() { break request; }
+        assert!(Instant::now() < deadline, "the question must be published");
+        std::thread::sleep(MOMENT);
+    };
+    let started = Instant::now();
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: None, usage: None },
+        &streamed,
+    );
+    assert!(rig.rt.lock().unwrap().mcp_questions.is_empty(), "no sender may outlive its card");
+    assert_eq!(asking.join().unwrap().unwrap(), McpQuestionOutcome::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(10), "the asker must not wait out its timeout");
+    assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { request_id, label, .. } if *request_id == request && label == "Cancelled")));
+}
+
+#[test]
+fn a_new_prompt_never_interrupts_running_background_work_for_stale_requests() {
+    // Requests no card shows, nothing in the background: clear them as before.
+    assert!(SessionManager::interrupts_for_stale_requests(true, true, false));
+    // Background agents or tasks running: their requests are live; never interrupt.
+    assert!(!SessionManager::interrupts_for_stale_requests(true, true, true));
+    assert!(!SessionManager::interrupts_for_stale_requests(false, true, false));
+    assert!(!SessionManager::interrupts_for_stale_requests(true, false, false));
+}
+
+#[test]
+fn a_new_prompt_turns_down_stale_requests_while_background_work_keeps_running() {
+    use crate::structured_chat::runtime_request::{ResponseCapability, RuntimeRequest, RuntimeRequestKind, RuntimeRequestStatus};
+
+    let rig = Rig::new();
+    let stale = |id: &str| RuntimeRequest {
+        request_id: id.into(),
+        session_key: format!("{SESSION}:{TAB}"),
+        kind: RuntimeRequestKind::Approval,
+        status: RuntimeRequestStatus::Pending,
+        capability: ResponseCapability::Live { provider_session_id: "psid-stale".into() },
+        title: "Allow Bash?".into(),
+        tool_name: Some("Bash".into()),
+        tool_use_id: None,
+        input: json!({}),
+        questions: Vec::new(),
+        can_allow_session: false,
+        created_at_ms: 0,
+        resolved_at_ms: None,
+        cancel_reason: None,
+    };
+    rig.manager.structured_chat.register_request_for_tests(stale("stale-1"));
+    // A card shows it: the person answers it, nothing is cleared.
+    rig.manager.clear_stale_provider_requests(SESSION, TAB, false, true);
+    assert_eq!(rig.manager.structured_chat.pending_requests(SESSION, TAB).len(), 1);
+    // No card shows it and background work runs: it is turned down, never left to hang the turn.
+    rig.manager.clear_stale_provider_requests(SESSION, TAB, true, true);
+    assert!(rig.manager.structured_chat.pending_requests(SESSION, TAB).is_empty(), "a stale request must not hang the task");
+}
+
+#[test]
+fn send_queued_now_on_engine_none_settles_stale_turn_without_error() {
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "n1".into(), text: "orphaned".into(), images: vec![] },
+            privacy: None,
+            seq: 99,
+        });
+    }
+
+    rig.manager
+        .send_queued_now(SESSION, TAB, 99)
+        .expect("stale Send now on Engine::None must not fail");
+
+    let rt = rig.rt.lock().unwrap();
+    assert!(!rt.turn_open, "orphaned turn should be closed");
+    assert_eq!(rt.status, TabStatus::Idle, "stale status should settle to Idle");
+    assert!(rt.queued.is_empty(), "orphaned queue should be withdrawn");
+    drop(rt);
+    let events = rig.events();
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev.payload, Payload::PromptWithdrawn { prompt_seq: 99, unconfirmed: false })),
+        "orphaned queued prompt should be withdrawn cleanly"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev.payload, Payload::TurnCompleted { status: TurnStatus::Aborted, .. })),
+        "orphaned open turn should emit TurnCompleted::Aborted"
+    );
+}
+
+#[test]
+fn send_queued_now_on_structured_stdio_dispatches_when_provider_has_no_active_turn() {
+    use crate::structured_chat::provider::ProviderKind;
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("psid-send-now".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "q1".into(), text: "first".into(), images: vec![] },
+            privacy: None,
+            seq: 10,
+        });
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "q2".into(), text: "second".into(), images: vec![] },
+            privacy: None,
+            seq: 11,
+        });
+    }
+
+    // No live structured_chat session -> cancel_turn returns Ok(false) and is_alive is false;
+    // send_queued_now must close the orphaned turn, promote seq=11, and claim it for dispatch.
+    rig.manager
+        .send_queued_now(SESSION, TAB, 11)
+        .expect("Send now on StructuredStdio must succeed");
+
+    let events = rig.events();
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev.payload, Payload::TurnCompleted { status: TurnStatus::Aborted, .. })),
+        "orphaned turn must be closed"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev.payload, Payload::TurnStarted { prompt_seq: Some(11), .. })),
+        "chosen queued item (seq=11) must be promoted and started"
+    );
+    let remaining: Vec<u64> = rig.rt.lock().unwrap().queued.iter().map(|q| q.seq).collect();
+    assert_eq!(remaining, vec![10], "other queued message stays queued behind it");
+}
+
+#[test]
+fn send_queued_now_on_acp_engine_promotes_and_settles_without_error() {
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::Acp(acp::Acp::new(rig._dir.path().to_str().unwrap(), None, None, "default"));
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "a1".into(), text: "first".into(), images: vec![] },
+            privacy: None,
+            seq: 20,
+        });
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "a2".into(), text: "second".into(), images: vec![] },
+            privacy: None,
+            seq: 21,
+        });
+    }
+
+    rig.manager
+        .send_queued_now(SESSION, TAB, 21)
+        .expect("Send now on ACP engine must not fail with unsupported-engine error");
+
+    let rt = rig.rt.lock().unwrap();
+    assert!(!rt.turn_open, "ACP turn with no child process should settle");
+    assert_eq!(rt.status, TabStatus::Idle);
+    assert!(rt.queued.is_empty());
+    drop(rt);
+    let withdrawn: Vec<u64> = rig
+        .events()
+        .iter()
+        .filter_map(|ev| match ev.payload {
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } => Some(prompt_seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(withdrawn, vec![21, 20], "chosen ACP follow-up must be promoted ahead of earlier ones");
+}
+
+#[test]
+fn stop_structured_stdio_withdraws_queued_prompts_and_closes_open_turn() {
+    use crate::structured_chat::provider::ProviderKind;
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Claude,
+            provider_session_id: Some("psid-stop".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "s1".into(), text: "queued 1".into(), images: vec![] },
+            privacy: None,
+            seq: 30,
+        });
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "s2".into(), text: "queued 2".into(), images: vec![] },
+            privacy: None,
+            seq: 31,
+        });
+    }
+
+    rig.manager.stop(SESSION, TAB).expect("stop StructuredStdio tab");
+
+    let rt = rig.rt.lock().unwrap();
+    assert!(matches!(rt.engine, Engine::None));
+    assert!(!rt.turn_open);
+    assert!(!rt.stopping);
+    assert!(!rt.stop_in_flight);
+    assert!(rt.queued.is_empty());
+    assert_eq!(rt.status, TabStatus::Idle);
+    drop(rt);
+
+    let events = rig.events();
+    let withdrawn: Vec<u64> = events
+        .iter()
+        .filter_map(|ev| match ev.payload {
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } => Some(prompt_seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(withdrawn, vec![30, 31]);
+    assert!(events
+        .iter()
+        .any(|ev| matches!(ev.payload, Payload::TurnCompleted { status: TurnStatus::Aborted, .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn adopt_tab_without_cli_settles_open_turn_and_withdraws_orphaned_queue() {
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.pending.insert(
+            "ask-1".into(),
+            PendingAsk {
+                tool_use_id: "tu-1".into(),
+                tool_name: "Bash".into(),
+                input: json!({}),
+                suggestions: Vec::new(),
+            },
+        );
+        rt.queued.push(PendingMessage {
+            message: QueuedMessage { id: "h1".into(), text: "orphaned".into(), images: vec![] },
+            privacy: None,
+            seq: 40,
+        });
+    }
+
+    let record = rig
+        .manager
+        .hold_tabs(Duration::from_secs(1), |mut held| held.tabs.remove(0))
+        .unwrap();
+    assert!(record.cli.is_none());
+    let record = serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+    rig.manager.adopt_tab(record).unwrap();
+
+    let rt = rig.rt.lock().unwrap();
+    assert!(!rt.turn_open, "adopted tab with no live engine must not leave turn_open true");
+    assert_eq!(rt.status, TabStatus::Idle, "adopted tab with no live engine must not stay InProgress");
+    assert!(rt.pending.is_empty(), "orphaned pending asks must be cleared");
+    assert!(rt.queued.is_empty(), "orphaned queue must be withdrawn on adopt_tab");
+    drop(rt);
+
+    let events = rig.events();
+    assert!(events.iter().any(|ev| matches!(
+        &ev.payload,
+        Payload::PermissionDecided { request_id, label, .. } if request_id == "ask-1" && label == "Lapsed"
+    )));
+    assert!(events
+        .iter()
+        .any(|ev| matches!(ev.payload, Payload::PromptWithdrawn { prompt_seq: 40, unconfirmed: false })));
+    assert!(events
+        .iter()
+        .any(|ev| matches!(ev.payload, Payload::TurnCompleted { status: TurnStatus::Aborted, .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn adopt_tab_with_left_at_preserves_by_hand_tab_state() {
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.left_at = Some((rig.transcript.clone(), 0));
+    }
+
+    let record = rig
+        .manager
+        .hold_tabs(Duration::from_secs(1), |mut held| held.tabs.remove(0))
+        .unwrap();
+    assert!(record.cli.is_none());
+    assert!(record.left_at.is_some());
+    let record = serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+    rig.manager.adopt_tab(record).unwrap();
+
+    let rt = rig.rt.lock().unwrap();
+    assert!(rt.turn_open, "by-hand tab handed over via left_at must not be falsely aborted");
+    assert_eq!(rt.status, TabStatus::InProgress);
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { LoaderCircle, LogoJira } from "@/icons";
+import { LogoJira } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { errorMessage, issues as issuesApi, type JiraStatus } from "@/lib/api";
@@ -83,7 +84,7 @@ export function JiraConnectForm({ onConnected, autoFocus = false }: { onConnecte
           Create a token in Atlassian
         </button>
         <Button size="sm" type="submit" disabled={saving || (tried && !!problem)}>
-          {saving && <LoaderCircle className="animate-spin" />}
+          {saving && <ProcessingMark size="icon" tone="current" decorative />}
           Connect
         </Button>
       </div>

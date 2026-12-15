@@ -50,7 +50,7 @@ import { WindowControls } from "@/components/layout/WindowControls";
 import { isMac } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { isEditable, useHotkey } from "@/lib/hotkeys";
+import { isEditable, openOverlays, useHotkey } from "@/lib/hotkeys";
 import { useSessionStore } from "@/lib/sessions";
 import { userFileKeys } from "@/lib/settingSources";
 import {
@@ -476,8 +476,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
   const hasChildOverlay = useCallback(
     () =>
-      Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
-        .some((element) => element !== dialogRef.current && element !== resultsRef.current),
+      openOverlays().some((element) => element !== dialogRef.current && element !== resultsRef.current),
     [],
   );
 

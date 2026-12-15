@@ -1,3 +1,5 @@
+import { basename } from "@/lib/paths";
+import { tabLinkFor } from "@/lib/tabDeepLink";
 import { localCommands } from "@/lib/localCommands";
 import { buildCreatePrPrompt } from "@/lib/gitPrompts";
 import { useSharedPromptsFor, withActionPrompt } from "@/lib/sharedSetups";
@@ -17,15 +19,15 @@ import type { Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
-import { clearComposerSendError, composerSendScope, finishComposerSend, hasArrived, returnToDraft, useComposerSend } from "@/lib/composerSends";
+import { cancelComposerSend, clearComposerSendError, composerSendScope, hasArrived, useComposerSend } from "@/lib/composerSends";
 import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
-import { showError } from "@/lib/errorToasts";
+import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
 import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { changeRange, useChanges } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
-import { applyLiveTab, syncLiveTabs } from "@/lib/cloudAgents";
+import { applyLiveTab, closeCloudAgentTab, syncLiveTabs } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
 import { CloudOutbox, SignInNotice, commandError as cloudCommandError } from "@/components/cloud/CloudAgents";
 import { CloudPendingMessages, usePendingCloudMessages } from "@/components/cloud/CloudPendingMessages";
@@ -85,7 +87,7 @@ import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
-import { MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
+import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { usePickerModels, useRuntimeModels } from "@/lib/cloudModels";
@@ -509,7 +511,11 @@ export function TabView({
   // Only while the turn it met runs: once that has ended, the message in the composer is simply unsent. A command
   // native Codex cannot run (#1498) is refused whatever the turn is doing, so that notice stays until the next send.
   const commandNotice = local && sendState.error != null ? unsupportedCommandNotice(sendState.error) : null;
-  const busyNotice = commandNotice ?? (live ? sendNotice ?? busyRefused : null);
+  // G27: a cancelled message the runtime took after all is sent; the composer says so until the next send.
+  const lateNotice = sendState.deliveredAfterCancel
+    ? "That message had already reached the agent, so cancelling couldn’t stop it. It was sent and taken out of the composer."
+    : null;
+  const busyNotice = commandNotice ?? lateNotice ?? (live ? sendNotice ?? busyRefused : null);
   useEffect(() => {
     if (!live) setBusyRefused(null);
   }, [live]);
@@ -574,7 +580,7 @@ export function TabView({
     if (change.type === "edit") {
       const item = heldQueue.items.find(item => item.id === change.id);
       const problem = goalCommandProblem(change.text, tab.harness, !!(item?.images.length || item?.files?.length), (backend.commands?.(tab) ?? (local ? localCommands(session.cwd, tab.harness) : null))?.known()?.commands ?? []);
-      if (problem === "unsupported") throw new Error("Goals work in Codex chats only. Open a Codex tab to set a goal, or change this held message's text.");
+      if (problem === "unsupported") throw new Error("Goals work in Codex tabs only. Open a Codex tab to set a goal, or change this held message's text.");
       if (problem === "empty") throw new Error("Type a goal after /goal, like “/goal ship saved views with tests”.");
     }
     const out = await backend.changeHeldQueue(tab.id, change);
@@ -720,7 +726,7 @@ export function TabView({
     [backend, local, tab.id, tab.harness, tab.transport, send, setError],
   );
 
-  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string }): Promise<boolean> => {
+  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
     const client = backend.modelClient;
     const canAdd =
       !!client &&
@@ -748,6 +754,8 @@ export function TabView({
       else void syncLiveTabs(scope, client).catch(() => undefined);
     }
     selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
+    // An empty tab switched to another agent is replaced, not left behind (P6).
+    if (scope && params.replaceTabId) await closeCloudAgentTab(scope, params.replaceTabId, client).catch(() => undefined);
     return true;
   }, [backend.key, backend.logSessionId, backend.modelClient, shared?.you]);
 
@@ -840,7 +848,7 @@ export function TabView({
     () => (local ? {
       shells: sessionShells,
       onDumpTerminal: (shellPaneId: string) => filesApi.dumpTerminalOutput(session.id, tab.id, shellPaneId, 400),
-      onNewTerminal: () => { void openTerminal(session.id, session.cwd); },
+      onNewTerminal: () => { void runTerminalOpen(session.id, () => openTerminal(session.id, session.cwd)); },
       onOpenLinkDirectory: () => setLinkDirOpen(true),
       onRemoveDirectory: (dir: string) => {
         void filesApi.removeTabDirectory(session.id, tab.id, dir).catch((e) => setError(errorMessage(e)));
@@ -852,12 +860,15 @@ export function TabView({
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
   const sending = useMemo(() => (pendingMessage && !readOnly && !hasArrived(events, pendingMessage) ? pendingMessage : null), [pendingMessage, events, readOnly]);
+  // "Copy link to turn" (G29): an app link to this tab at that turn. Links open this computer's tabs only.
+  const turnLinkFor = useMemo(
+    () => (local ? (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey) : undefined),
+    [local, session.id, tab.id],
+  );
   const cancelPendingSend = useCallback(() => {
     const pendingOp = sendState.pending;
     if (!pendingOp) return;
-    const text = pendingOp.message?.text ?? "";
-    finishComposerSend(sendScope, pendingOp);
-    if (text) returnToDraft(tab.id, text);
+    cancelComposerSend(sendScope, pendingOp, tab.id);
   }, [sendScope, sendState.pending, tab.id]);
 
   // A message the agent dropped unanswered (#722) goes again as a new message, as it was sent, images and all.
@@ -1006,7 +1017,8 @@ export function TabView({
     finally { recoveryLock.current = false; setRecovering(false); }
   };
 
-  const retry = (model?: string, surface: Surface = "banner") => {
+  // `effort`: a favourite's own effort, kept when the recovery switches model (G22).
+  const retry = (model?: string, surface: Surface = "banner", effort?: string | null) => {
     if (!model && recovery === "signed_out" && signInAgent && !loginIncident.cancelled) return requestSignIn();
     cancelLogin();
     return recover(model ? "choose_model" : "retry", surface, async () => {
@@ -1015,7 +1027,8 @@ export function TabView({
       await backend.stop(tab.id);
       if (model) {
         await backend.setModel(tab.id, model);
-        backend.patchTab(tab.id, { model });
+        if (effort !== undefined) await backend.setEffort(tab.id, effort);
+        backend.patchTab(tab.id, { model, ...(effort !== undefined ? { effort } : {}) });
       }
       return backend.send(tab.id, RECOVERY_PROMPT, []);
     });
@@ -1060,7 +1073,7 @@ export function TabView({
   useShortcut("session.interrupt", () => (takesKey() ? (actions.pressedWith("shortcut"), interrupt(), true) : false), {
     enabled: focused && active && !continuationOpen && !terminalMode && interrupts,
   });
-  // Persist local chat model/effort choices so new sessions reflect them when Slot 1 is empty.
+  // A model or effort picked in a local chat is remembered for new chats.
   const rememberLocalLaunch = useCallback((agent: string, patch: { model?: string; effort?: string | null }) => {
     if (!local) return;
     const currentPrefs = getPrefs();
@@ -1112,6 +1125,8 @@ export function TabView({
             model: target.model,
             effort: target.effort,
             mode,
+            // A remote tab with no conversation yet is replaced too, not left behind empty.
+            ...(replaceEmptyTab ? { replaceTabId: tab.id } : {}),
           });
           if (!opened) {
             setError(`Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`);
@@ -1124,24 +1139,46 @@ export function TabView({
     [backend, local, openRemoteAgentTab, rememberLocalLaunch, session.id, tab.id, tab.permissionMode],
   );
 
+  // A favourite or shortcut that cannot apply says why, rather than doing nothing.
+  const refuseSwitch = useCallback((req: ModelSwitchRequest, why: string) => {
+    const provider = req.provider.trim().toLowerCase();
+    const label = req.model ? modelLabel(provider, req.model) : providerDisplayName(provider);
+    const effort = req.effort ? ` ${EFFORT_LABEL[req.effort] ?? req.effort}` : "";
+    showError(`Couldn't switch to ${label}${effort}`, why, { key: `model-switch-refused:${tab.id}`, tone: "warning", title: "Model not changed" });
+  }, [tab.id]);
+  const switchBlocker = useCallback((): string | null => {
+    if (blockedRef.current) return blockedRef.current;
+    if (optimistic) return "This session is still being created. Try again in a moment.";
+    if (readOnly) return "This tab is read-only here, so its model can't change.";
+    if (!local && !backend.caps.write) return backend.readOnlyReason ?? "This session is read-only here, so its model can't change.";
+    if (gate && !gate.mayConfigure) return "Only the person driving this session can change its model.";
+    return null;
+  }, [backend.caps.write, backend.readOnlyReason, gate, local, optimistic, readOnly]);
+
   // Unified model switch handler (P6 / P7 / P8):
   // - same agent: switches model/effort/fast live;
-  // - another agent on a tab with history: asks whether to continue the chat or open a new empty tab;
-  // - another agent on a tab with no turns yet: replaces the empty tab in place.
+  // - another agent on a tab with history (or a turn running): asks whether to continue the chat or open a new empty tab;
+  // - another agent on a tab with no turns yet: replaces the empty tab in place, local or remote.
   const switchModel = useCallback(
     async (req: ModelSwitchRequest) => {
-      if (blockedRef.current || optimistic || readOnly) return;
-      if (!local && !backend.caps.write) return;
-      if (gate && !gate.mayConfigure) return;
+      const blocker = switchBlocker();
+      if (blocker) {
+        refuseSwitch(req, blocker);
+        return;
+      }
       const provider = req.provider.trim().toLowerCase();
       if (!provider) return;
       const currentProvider = tab.harness.trim().toLowerCase();
       if (provider === currentProvider) {
         const targetModelInfo = models.find((m) => m.id === req.model);
-        if (handLock.model || (!req.model && !targetModelInfo?.isDefault)) return;
+        if (handLock.model) {
+          refuseSwitch(req, handLock.model);
+          return;
+        }
+        if (!req.model && !targetModelInfo?.isDefault) return;
         rememberLocalLaunch(provider, { model: req.model, effort: req.effort ?? null });
         if (recovery) {
-          await retryRef.current(req.model, "chat");
+          await retryRef.current(req.model, "chat", req.effort ?? null);
           return;
         }
         const supportsEffort = targetModelInfo
@@ -1183,10 +1220,7 @@ export function TabView({
       }
 
       if (local) {
-        const available = harnesses.some(
-          (h) => h.id.trim().toLowerCase() === provider && h.available,
-        );
-        if (!available) {
+        if (!harnesses.some((h) => h.id.trim().toLowerCase() === provider && h.available)) {
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
@@ -1208,7 +1242,7 @@ export function TabView({
         fast: provider === "claude" && req.fast === true,
       };
 
-      if (transcript.turns.length > 0) {
+      if (transcript.turns.length > 0 || live) {
         setPendingCrossAgentSwitch(target);
         return;
       }
@@ -1217,17 +1251,17 @@ export function TabView({
     [
       allLocalModels,
       backend,
-      gate,
       handLock.model,
       harnesses,
+      live,
       local,
       models,
       openCrossAgentTab,
-      optimistic,
-      readOnly,
       recovery,
+      refuseSwitch,
       rememberLocalLaunch,
       runtimeModels,
+      switchBlocker,
       tab.effort,
       tab.fastMode,
       tab.harness,
@@ -1577,7 +1611,7 @@ export function TabView({
   // Only while the tab waits on it, as the banner did: once the turn moves on, an answer on its way is no request.
   const asksInChat = !recovery && tab.status === "waiting" && transcript.pendingAsks.length > 0;
   // A quick chat (`isQuickChat`) has no project: its path is a scratch directory that names nothing.
-  const projectName = session.kind === "quick" ? null : session.projectPath.split("/").filter(Boolean).pop() ?? null;
+  const projectName = session.kind === "quick" ? null : basename(session.projectPath) || null;
   const askMeta = [tab.permissionMode ? modeLabel(tab.permissionMode) : null, projectName].filter(Boolean).join(" · ") || null;
   // A question the agent's CLI drew in its own terminal and is stopped on (PRO-460). A request or a recovery says
   // more; over the terminal the reader is looking at the question itself.
@@ -1765,16 +1799,19 @@ export function TabView({
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
     let preview: ResetChatPreview | null = null;
+    let previewFailed = false;
     if (turnActions.previewReset) {
       try {
         preview = await turnActions.previewReset(tab.id, request.seq, "beforeTurn");
       } catch {
-        preview = null;
+        previewFailed = true;
       }
     }
-    const needsConfirm =
+    // Never rewind without asking when what it does to files is unknown (the check failed) or
+    // when changed files can't be put back: the dialog says which, and the person decides.
+    const needsConfirm = previewFailed || (
       preview !== null &&
-      ((preview.files.length > 0 && preview.canRevertFiles) || preview.overlap.length > 0 || preview.isRunning);
+      (preview.files.length > 0 || preview.overlap.length > 0 || preview.isRunning));
     if (needsConfirm) {
       return new Promise<boolean>((resolve) => {
         let settled = false;
@@ -1787,7 +1824,8 @@ export function TabView({
           endSeq: request.seq,
           boundary: "beforeTurn",
           mode: "edit",
-          initialPreview: preview,
+          // A failed check is tried again by the dialog, which says so if it fails again.
+          initialPreview: previewFailed ? undefined : preview,
           onConfirmed: async () => {
             try {
               await sendEditedMessage(request);
@@ -1826,7 +1864,7 @@ export function TabView({
   }, [session, tab]);
   const handleRemoteRetryInNewChat = useCallback((turn: Transcript["turns"][number]) => {
     if (!turn.prompt || !handoff) return;
-    if (turn.prompt.images?.length || turn.prompt.files?.length) showError("Couldn't retry in a new chat", RESEND_ATTACHMENTS);
+    if (turn.prompt.images?.length || turn.prompt.files?.length) showError("Couldn't retry in a new tab", RESEND_ATTACHMENTS);
     else setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: turn.prompt.text }, actions: handoff });
   }, [tab.harness, handoff]);
   const onRetryInNewChat = local && mayHandOff ? handleLocalRetryInNewChat : handoff ? handleRemoteRetryInNewChat : undefined;
@@ -1974,6 +2012,7 @@ export function TabView({
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
       sending={sending}
       onCancelSending={sending ? cancelPendingSend : undefined}
+      turnLinkFor={turnLinkFor}
       pending={outbox && chatPending.length > 0 && (
         <CloudPendingMessages
           messages={chatPending}
@@ -2129,6 +2168,8 @@ export function TabView({
             onDismissFastModeNotice: backend.dismissFastModeNotice ? () => {
               void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? safeError(e) : commandError(e)));
             } : undefined,
+            // Only an agent that takes permission modes enforces Plan (G23).
+            planMode: harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
             onSwitchModel: local || canConfigureTab ? (req) => { void switchModel(req); } : undefined,
             unifiedModels,
             reportedModel: transcript.model,
@@ -2307,7 +2348,7 @@ export function TabView({
           <DropdownMenuContent align="end" className="min-w-[16rem]">
             <DropdownMenuLabel>This tab's conversations</DropdownMenuLabel>
             <DropdownMenuItem onSelect={() => setViewing(null)} data-testid="conversation-current">
-              <AgentMark id={tab.harness} decorative />
+              <AgentMark id={tab.harness} decorative brand />
               <span className="min-w-0 truncate">{tab.title?.trim() || agentLabel}</span>
               <span className="ml-auto pl-3 text-2xs text-faint">{terminalTab ? "last" : "current"}</span>
             </DropdownMenuItem>
@@ -2321,7 +2362,7 @@ export function TabView({
                   if (terminalMode) void leaveTerminalView(session, tab);
                 }}
               >
-                <AgentMark id={past.harness} decorative />
+                <AgentMark id={past.harness} decorative brand />
                 <span className="min-w-0 truncate">{past.title?.trim() || agentName(past.harness)}</span>
                 {past.ended ? <span className="ml-auto pl-3 text-2xs text-faint">{endedAt(past.ended)}</span> : null}
               </DropdownMenuItem>

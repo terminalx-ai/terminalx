@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleCheck, Loader2, TriangleAlert } from "@/icons";
+import { CircleCheck, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
@@ -307,7 +308,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-            <Loader2 className="size-3.5 animate-spin" /> Loading compute providers…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading compute providers…
           </div>
         )
       ) : providers.length === 0 ? (
@@ -400,7 +401,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   </>
                 ) : detailLoading && !connection ? (
                   <span className="flex items-center gap-2 text-muted-foreground">
-                    <Loader2 className="size-3.5 animate-spin" /> Checking the connection…
+                    <ProcessingMark tone="current" decorative className="size-3.5" /> Checking the connection…
                   </span>
                 ) : connection && connection.state !== "not-connected" ? (
                   <>
@@ -462,7 +463,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
               </span>
               {manage && (
                 <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void allow()}>
-                  {busy === "allow" && <Loader2 className="animate-spin" />}
+                  {busy === "allow" && <ProcessingMark size="icon" tone="current" decorative />}
                   Allow new machines
                 </Button>
               )}
@@ -505,7 +506,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
               </Checkbox>
               <div className="mt-3 flex gap-2">
                 <Button size="sm" disabled={!consented || Boolean(busy) || !hasSecureDialog} onClick={() => void connect()}>
-                  {busy === "connect" && <Loader2 className="animate-spin" />}
+                  {busy === "connect" && <ProcessingMark size="icon" tone="current" decorative />}
                   {connection.state === "not-connected" ? `Connect ${provider.displayName}` : "Enter the new key"}
                 </Button>
                 {replacing && (
@@ -588,7 +589,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 </span>
               ) : connected ? (
                 <span className="flex items-center gap-2">
-                  <Loader2 className="size-3.5 animate-spin" /> Loading {provider.displayName}'s regions and machine sizes…
+                  <ProcessingMark tone="current" decorative className="size-3.5" /> Loading {provider.displayName}'s regions and machine sizes…
                 </span>
               ) : platform ? (
                 `Regions, machine sizes and prices show here once ${provider.displayName} is available again.`

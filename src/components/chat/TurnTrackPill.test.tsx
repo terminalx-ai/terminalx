@@ -43,6 +43,9 @@ describe("TurnTrackPill (PRO-611)", () => {
     expect(screen.getByTestId("turn-track-pill").getAttribute("data-track")).toBe("queue");
     expect(screen.getByTestId("turn-track-queue").getAttribute("aria-checked")).toBe("true");
     expect(screen.getByTestId("turn-track-queue-count").textContent).toBe("2");
+    // Stopping the turn to send this one is "Send now"; "Stop" only ever ends a turn.
+    expect(screen.getByTestId("turn-track-interrupt").textContent).toBe("Send now");
+    expect(screen.getByTestId("turn-track-interrupt").getAttribute("title")).toBe("Stop the current turn and send this now");
 
     fireEvent.click(screen.getByTestId("turn-track-steer"));
     expect(onChange).toHaveBeenCalledWith("steer");

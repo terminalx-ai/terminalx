@@ -193,7 +193,15 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             groupByStatus={byStatus}
             onBack={() => setShowArchived(false)}
           />
-        ) : (
+        ) : null}
+        {showArchived && showRemote && (
+          // Machines' and organizations' archives are reachable here too (cloud lists show only archived sessions while it is on).
+          <>
+            <MachinesSection archivedOnly />
+            <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
+          </>
+        )}
+        {showArchived ? null : (
         <>
         {/* In flat list mode, show the Bots tree above Sessions; in By-status mode, bot sessions join the unified status groups. */}
         {!byStatus && visibility.showBots && showLocal && <BotsSidebarSection />}

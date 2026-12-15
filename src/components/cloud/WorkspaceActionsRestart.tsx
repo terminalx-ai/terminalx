@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -89,7 +89,7 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
       >
         <span>I understand running work may be interrupted</span>
       </Checkbox>
-      {pending && <p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="size-4 motion-safe:animate-spin" /> Restart pending… You can close this dialog and keep working.</p>}
+      {pending && <p role="status" className="flex items-center gap-2 text-sm"><ProcessingMark tone="current" decorative className="size-4" /> Restart pending… You can close this dialog and keep working.</p>}
       {!pending && unavailableReason && <p role="status" className="text-xs text-muted-foreground">{unavailableReason}</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <DialogFooter>

@@ -47,6 +47,14 @@ describe("issue confirmation", () => {
     expect(invoke).not.toHaveBeenCalledWith("issue_confirmation_reply", expect.anything());
   });
 
+  it("joins the window's notice deck, which keeps it clear of the composer, instead of a fixed corner of its own (G21)", async () => {
+    const { NoticeColumn } = await import("@/components/ui/NoticeColumn");
+    render(<><NoticeColumn><div>Claude Code finished</div></NoticeColumn><IssueConfirmation /></>);
+    const pending = await screen.findByRole("alert", { name: "Pending issue request" });
+    await waitFor(() => expect(pending.closest("[data-notice-stack]")).not.toBeNull());
+    expect(pending.className).not.toContain("fixed");
+  });
+
   it("renders long Markdown in a bounded keyboard-scrollable area with actions outside it", async () => {
     render(<IssueConfirmation />);
     const dialog = await review();

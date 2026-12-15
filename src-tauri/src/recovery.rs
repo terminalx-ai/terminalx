@@ -493,7 +493,7 @@ pub fn startup_failure(agent: &str, exit: &EarlyExit) -> String {
 /// How long the session watcher waits before it says anything about a turn.
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
-    /// Silence on every channel for this long is a stall.
+    /// Base silence interval. A confirmed live Codex turn gets a second interval.
     pub stall: std::time::Duration,
     /// How long the hooks get to close a turn the transcript says has ended.
     pub settle: std::time::Duration,

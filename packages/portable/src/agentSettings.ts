@@ -171,7 +171,7 @@ export const PERMISSION_MODES: { id: string; label: string; hint: string }[] = [
   { id: "manual", label: "Ask every time", hint: "Every edit and command waits for you." },
   { id: "auto", label: "Auto", hint: "Routine actions are approved; risky ones ask." },
   { id: "acceptEdits", label: "Accept edits", hint: "File edits go through; commands still ask." },
-  { id: BYPASS_MODE, label: "Bypass permissions", hint: "Nothing asks. Only in a tree you can throw away." },
+  { id: BYPASS_MODE, label: "Bypass permissions", hint: "Runs every command and edit without asking. Only in a tree you can throw away." },
 ];
 
 /** Spellings of a picker mode that older tabs and other clients still carry. */

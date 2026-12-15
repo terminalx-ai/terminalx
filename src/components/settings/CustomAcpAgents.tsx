@@ -1,5 +1,7 @@
+import { isAbsolute } from "@/lib/paths";
 import { useEffect, useState, type ReactNode } from "react";
-import { BookOpen, Globe, Loader2, Pencil, Plus, Search, Trash2 } from "@/icons";
+import { BookOpen, Globe, Pencil, Plus, Search, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -49,9 +51,7 @@ export interface CustomAgentFields {
   env: string;
 }
 
-function isFullPath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-}
+const isFullPath = isAbsolute;
 
 /** The agent to send, or what is wrong with the fields. The app checks it again before it asks for approval. */
 export function readFields(fields: CustomAgentFields, id?: string): { draft: CustomAgentDraft } | { error: string } {
@@ -143,7 +143,7 @@ export function CustomAgentDialog({ agent, onClose, onSaved }: {
         </div>
         <div className="mt-4 flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
           <Button size="sm" variant="outline" type="button" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button size="sm" type="submit" disabled={saving}>{saving ? <Loader2 className="animate-spin" /> : null} Save…</Button>
+          <Button size="sm" type="submit" disabled={saving}>{saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save…</Button>
         </div>
       </form>
     </DialogContent>
@@ -224,7 +224,7 @@ export function CustomAgentDetails({ harness }: { harness: HarnessInfo }) {
     <div className="mt-2 flex items-center gap-2">
       <Button size="sm" variant="outline" disabled={!agent || busy} onClick={() => setEditing(true)}><Pencil /> Edit…</Button>
       <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={() => setRemoving(true)}>
-        {busy ? <Loader2 className="animate-spin" /> : <Trash2 />} Remove
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Remove
       </Button>
     </div>
     {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
@@ -308,7 +308,7 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
           <div className="mt-3 max-h-[24rem] overflow-y-auto scrollbar-thin border-t border-hairline px-5 py-2">
             {loading && (
               <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Loading ACP Registry…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Loading ACP Registry…
               </div>
             )}
             {error && <p className="py-2 text-xs text-destructive">{error}</p>}

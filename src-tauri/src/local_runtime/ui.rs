@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::client::unanswered;
+use super::client::{dropped, unanswered};
 pub use super::supervisor::ConnectionState;
 use crate::{AppState, store::settings::{self, QuitBehavior}};
 
@@ -15,6 +15,10 @@ const PROBE_EVERY: Duration = Duration::from_secs(5);
 /// Failed probes in a row before a window says the runtime is not responding:
 /// one slow answer is a busy runtime, not a wedged one.
 const FAILED_PROBES: u32 = 2;
+/// Consecutive unanswered control-socket probe failures before the watchdog
+/// disconnects a stale attachment so the supervisor can reconnect and
+/// automatically recover the wedged runtime.
+const DISCONNECT_PROBES: u32 = 3;
 
 /// What the watchdog has found about the attached runtime, for every window.
 #[derive(Default)]
@@ -25,6 +29,10 @@ struct Watch {
     /// The runtime the failures were counted against.
     epoch: Option<String>,
     failures: u32,
+    /// Consecutive `ConnectionDropped` attach failures: one can happen during
+    /// a clean shutdown mid-request, whereas two in a row mean a live owner is
+    /// stuck dropping connections.
+    dropped_attaches: u32,
     unresponsive: Option<String>,
 }
 
@@ -33,8 +41,11 @@ impl Health {
         self.0.lock().unwrap().unresponsive.clone()
     }
 
-    /// Count one probe of runtime `epoch`. True when that changes whether it is answering.
-    fn probed(&self, epoch: &str, outcome: anyhow::Result<()>) -> bool {
+    /// Count one probe of runtime `epoch`. Returns `(changed, disconnect_stale)`
+    /// where `changed` is true when whether it is answering flipped, and
+    /// `disconnect_stale` is true once consecutive unanswered control probes
+    /// reach [`DISCONNECT_PROBES`].
+    fn probed(&self, epoch: &str, outcome: anyhow::Result<()>) -> (bool, bool) {
         let mut watch = self.0.lock().unwrap();
         // Before any reset: windows showing the last runtime's finding are told
         // when its replacement is judged differently.
@@ -42,9 +53,11 @@ impl Health {
         if watch.epoch.as_deref() != Some(epoch) {
             *watch = Watch { epoch: Some(epoch.into()), ..Watch::default() };
         }
+        let mut disconnect = false;
         match outcome {
             Ok(()) => {
                 watch.failures = 0;
+                watch.dropped_attaches = 0;
                 watch.unresponsive = None;
             }
             Err(error) => {
@@ -52,17 +65,37 @@ impl Health {
                 if watch.failures >= FAILED_PROBES {
                     watch.unresponsive = Some(format!("{error:#}"));
                 }
+                if watch.failures >= DISCONNECT_PROBES && unanswered(&error) {
+                    disconnect = true;
+                }
             }
         }
-        was != watch.unresponsive.is_some()
+        (was != watch.unresponsive.is_some(), disconnect)
     }
 
     /// Attaching failed. A runtime that took the connection and never
     /// answered, or turned it away as too busy, is not responding: only a
-    /// restart reaches it, however often the supervisor tries again. Any
-    /// other failure is not this watch's to say.
+    /// restart reaches it, however often the supervisor tries again.
+    ///
+    /// A runtime that accepts a connection and drops it unanswered (e.g. out
+    /// of file descriptors) is also not responding once it happens twice in a
+    /// row or while already marked unresponsive (so flipping from a timeout to
+    /// `Broken pipe`/`EOF` never clears the unresponsive state). Any other
+    /// failure is not this watch's to say.
     pub(crate) fn attach_failed(&self, error: &anyhow::Error) {
-        *self.0.lock().unwrap() = Watch { unresponsive: unanswered(error).then(|| format!("{error:#}")), ..Watch::default() };
+        let mut watch = self.0.lock().unwrap();
+        if dropped(error) {
+            watch.dropped_attaches = watch.dropped_attaches.saturating_add(1);
+            if watch.unresponsive.is_some() || watch.dropped_attaches >= FAILED_PROBES {
+                watch.unresponsive = Some(format!("{error:#}"));
+            }
+            watch.epoch = None;
+            watch.failures = 0;
+        } else if unanswered(error) {
+            *watch = Watch { unresponsive: Some(format!("{error:#}")), ..Watch::default() };
+        } else {
+            *watch = Watch::default();
+        }
     }
 
     /// A new attachment, or a restart: nothing is known about it yet.
@@ -84,8 +117,13 @@ pub(crate) fn watch(app: &AppHandle) {
         let Some(runtime) = state.runtime().filter(|runtime| runtime.attachment().is_ok()) else { continue };
         let outcome = runtime.probe();
         if let Err(error) = &outcome { log::warn!("local runtime probe: {error:#}"); }
-        if state.runtime_health.probed(runtime.epoch(), outcome) {
+        let (changed, disconnect) = state.runtime_health.probed(runtime.epoch(), outcome);
+        if changed {
             let _ = app.emit("local_runtime_state", ());
+        }
+        if disconnect {
+            log::warn!("local runtime control socket failed {DISCONNECT_PROBES} probes in a row; disconnecting stale attachment so supervisor can recover");
+            runtime.disconnect();
         }
     });
     if let Err(error) = spawned { log::error!("start the local runtime watchdog: {error}"); }
@@ -419,7 +457,7 @@ pub fn set_local_runtime_quit_behavior(quit_behavior: QuitBehavior) -> Result<Ru
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_runtime::client::{Refused, Unresponsive};
+    use crate::local_runtime::client::{ConnectionDropped, Refused, Unresponsive};
 
     /// PRO-489 M2: a connected window the runtime did not take for its window
     /// is told why; any other state is left as it is.
@@ -445,24 +483,28 @@ mod tests {
         Refused { code: code.into(), message: "refused".into() }.into()
     }
 
+    fn dropped_err() -> anyhow::Error {
+        ConnectionDropped { command: "runtime.liveness".into(), detail: "Broken pipe (os error 32)".into() }.into()
+    }
+
     #[test]
     fn a_runtime_is_flagged_after_failed_probes_in_a_row_and_each_runtime_is_judged_alone() {
         let health = Health::default();
-        assert!(!health.probed("first", Err(timed_out())), "one slow answer is a busy runtime");
+        assert_eq!(health.probed("first", Err(timed_out())), (false, false), "one slow answer is a busy runtime");
         assert!(health.unresponsive().is_none());
-        assert!(!health.probed("first", Ok(())));
-        assert!(!health.probed("first", Err(timed_out())), "an answer in between starts the count again");
-        assert!(health.probed("first", Err(refused("busy"))), "the second failure in a row is news");
+        assert_eq!(health.probed("first", Ok(())), (false, false));
+        assert_eq!(health.probed("first", Err(timed_out())), (false, false), "an answer in between starts the count again");
+        assert_eq!(health.probed("first", Err(refused("busy"))), (true, false), "the second failure in a row is news");
         assert!(health.unresponsive().is_some_and(|message| message.contains("busy")));
-        assert!(!health.probed("first", Err(timed_out())), "still not responding is not news");
+        assert_eq!(health.probed("first", Err(timed_out())), (false, true), "third unanswered probe triggers stale disconnect");
         // Its replacement starts clean, and windows still showing the old
         // finding hear that it no longer holds.
-        assert!(health.probed("second", Err(timed_out())));
+        assert_eq!(health.probed("second", Err(timed_out())), (true, false));
         assert!(health.unresponsive().is_none());
-        assert!(!health.probed("second", Ok(())));
-        assert!(!health.probed("second", Err(timed_out())));
-        assert!(health.probed("second", Err(timed_out())));
-        assert!(health.probed("second", Ok(())), "answering again is news");
+        assert_eq!(health.probed("second", Ok(())), (false, false));
+        assert_eq!(health.probed("second", Err(timed_out())), (false, false));
+        assert_eq!(health.probed("second", Err(timed_out())), (true, false));
+        assert_eq!(health.probed("second", Ok(())), (true, false), "answering again is news");
         assert!(health.unresponsive().is_none());
     }
 
@@ -471,11 +513,21 @@ mod tests {
         let health = Health::default();
         health.attach_failed(&timed_out());
         assert!(health.unresponsive().is_some());
+        // Flipping from timeout to dropped connection (e.g. EMFILE Broken pipe / EOF)
+        // must keep the runtime flagged unresponsive instead of clearing it.
+        health.attach_failed(&dropped_err());
+        assert!(health.unresponsive().is_some_and(|m| m.contains("Broken pipe")));
         // Every request place held by stuck work: reconnecting meets the same refusal.
         health.attach_failed(&refused("busy").context("attach to the local runtime"));
         assert!(health.unresponsive().is_some());
         health.attach_failed(&refused("runtime_incompatible"));
         assert!(health.unresponsive().is_none(), "an answer that refuses for a reason is not a wedge");
+        // A single dropped attach stays quiet (clean shutdown mid-request), while
+        // repeated drops against a live socket flag it unresponsive.
+        health.attach_failed(&dropped_err());
+        assert!(health.unresponsive().is_none(), "single transient drop should not flash unresponsive");
+        health.attach_failed(&dropped_err());
+        assert!(health.unresponsive().is_some(), "consecutive drops flag unresponsive");
         health.attach_failed(&anyhow::anyhow!("local runtime exited before attachment"));
         assert!(health.unresponsive().is_none());
     }

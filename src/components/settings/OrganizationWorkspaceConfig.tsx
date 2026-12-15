@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, RefreshCw } from "@/icons";
+import { RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
@@ -188,7 +189,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
             </Button>
           </div>
         ) : (
-          <Loader2 className="mt-2 size-4 animate-spin" aria-label="Loading workspace configuration" />
+          <ProcessingMark tone="current" label="Loading workspace configuration" className="mt-2 size-4" />
         )}
       </div>
     );
@@ -246,7 +247,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Workspace configuration</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh workspace configuration" disabled={loading} onClick={() => (dirty ? setConfirmAction({ kind: "discard-refresh" }) : void load(true))}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" aria-label="Configuration precedence">
@@ -290,7 +291,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
               <input aria-label="Locked variables" className={inputClass} value={locked} disabled={Boolean(busy)} onChange={(event) => setLocked(event.target.value)} />
             </label>
             <Button size="sm" className="h-7 self-start" disabled={Boolean(busy)} onClick={saveOrganization}>
-              {busy === "organization" ? <Loader2 className="animate-spin" /> : "Save organization defaults"}
+              {busy === "organization" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save organization defaults"}
             </Button>
           </>
         ) : (
@@ -338,7 +339,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
             <input aria-label="Repository" placeholder="github.com/owner/name" className={inputClass} value={repository} disabled={Boolean(busy)} onChange={(event) => setRepository(event.target.value)} />
             <LayerFields label="Repository" draft={repoDraft} disabled={Boolean(busy)} onChange={setRepoDraft} />
             <Button size="sm" className="h-7 self-start" disabled={Boolean(busy) || !repository.trim()} onClick={saveRepository}>
-              {busy === "repository" ? <Loader2 className="animate-spin" /> : "Save repository configuration"}
+              {busy === "repository" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save repository configuration"}
             </Button>
           </>
         )}
@@ -403,7 +404,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
                 <option value="all-workspaces">All workspaces, including shared</option>
               </select>
               <Button type="submit" size="sm" className="h-7" disabled={Boolean(busy) || !isEnvName(secretName.trim()) || !secretValue}>
-                {busy === "secret" ? <Loader2 className="animate-spin" /> : "Save secret"}
+                {busy === "secret" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save secret"}
               </Button>
             </form>
             {secrets.secrets.length > 0 && (
@@ -438,7 +439,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
                   className="h-7"
                   disabled={Boolean(busy) || !binding.name || !isEnvName(binding.envName.trim()) || (binding.scope !== "organization" && !binding.target.trim())}
                 >
-                  {busy === "bind" ? <Loader2 className="animate-spin" /> : "Bind"}
+                  {busy === "bind" ? <ProcessingMark size="icon" tone="current" decorative /> : "Bind"}
                 </Button>
               </form>
             )}

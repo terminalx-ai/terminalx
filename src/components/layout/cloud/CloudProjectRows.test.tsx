@@ -11,7 +11,7 @@ import { resetPanelTabs, takePanelTab } from "@/lib/panelTab";
 import { OPEN_CLOUD_DESKTOP_EVENT } from "@/lib/cloudBrowser";
 import { getSessionStore, openWelcome } from "@/lib/sessions";
 import { loadedSidebarSessions, sidebarOwner, unavailableSidebarOwner } from "./cloudSessionFixtures.test-utils";
-import { ArchivedWorkspaces, CloudProjectGroup } from "./CloudProjectRows";
+import { ArchivedWorkspaces, CloudProjectGroup, RowToneMark } from "./CloudProjectRows";
 import { CloudSessionTabRows } from "./CloudSessionTabRows";
 import { DEFAULT_SIDEBAR_VISIBILITY, SidebarVisibilityContext } from "../ProjectRail";
 import { handleSidebarListKeyDown } from "../SessionSidebar";
@@ -312,5 +312,23 @@ describe("cloud sidebar row parity, focus rings, pointer blur, unread dot & tree
     expect(document.activeElement).toBe(sessionB);
     fireEvent.keyDown(sessionB, { key: "ArrowUp" });
     expect(document.activeElement).toBe(tabRows[1]);
+  });
+});
+
+describe("row tone marks", () => {
+  it("draws working and changing rows as the working pinwheel, and every other tone as a still dot", () => {
+    for (const tone of ["working", "changing"] as const) {
+      const { container, unmount } = render(<RowToneMark tone={tone} />);
+      const glyph = container.querySelector('[data-status-pinwheel="working"]');
+      expect(glyph?.getAttribute("aria-hidden"), tone).toBe("true");
+      expect(container.querySelector("[class*='animate-pulse']"), tone).toBeNull();
+      unmount();
+    }
+    for (const tone of ["ready", "idle", "done", "needs-you", "stopped", "attention", "archived"] as const) {
+      const { container, unmount } = render(<RowToneMark tone={tone} />);
+      expect(container.querySelector("[data-status-pinwheel]"), tone).toBeNull();
+      expect(container.querySelector("[class*='animate-pulse']"), tone).toBeNull();
+      unmount();
+    }
   });
 });

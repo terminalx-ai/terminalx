@@ -5,7 +5,6 @@ import {
   CircleAlert,
   Cloud,
   GitBranch,
-  Loader2,
   Lock,
   MessageSquare,
   Monitor,
@@ -19,6 +18,7 @@ import {
   Users,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { OnyxSelect } from "@/components/ui/select";
@@ -75,7 +75,7 @@ const STATUS_DOT: Record<RowTone, string> = {
   idle: "bg-add",
   done: "bg-add",
   working: "bg-add",
-  changing: "bg-info motion-safe:animate-pulse",
+  changing: "bg-info",
   "needs-you": "bg-warning",
   attention: "bg-destructive",
   stopped: "bg-faint",
@@ -407,7 +407,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
               onClick={() => void handleRefresh()}
               data-testid="cloud-vms-refresh"
             >
-              <RefreshCw className={cn(refreshing && "motion-safe:animate-spin")} />
+              {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
               Refresh
             </Button>
 
@@ -481,7 +481,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                   <>
                     <span aria-hidden className="text-hairline-strong">·</span>
                     <span className="inline-flex items-center gap-1.5 text-info tabular-nums">
-                      <Loader2 className="size-3 motion-safe:animate-spin" />
+                      <ProcessingMark tone="current" decorative className="size-3" />
                       {counts.starting} starting
                     </span>
                   </>
@@ -749,14 +749,21 @@ function CloudVmCard({
           className="relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground transition-colors group-hover:border-hairline-strong group-hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <ProviderIcon className="size-4" />
-          <span
-            aria-hidden
-            data-testid="cloud-vm-status-dot"
-            className={cn(
-              "absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-card",
-              waking ? "bg-info motion-safe:animate-pulse" : STATUS_DOT[activity.tone],
-            )}
-          />
+          {waking || activity.tone === "changing" ? (
+            <span
+              aria-hidden
+              data-testid="cloud-vm-status-dot"
+              className="absolute -bottom-1 -right-1 flex size-3.5 items-center justify-center rounded-full bg-card"
+            >
+              <ProcessingMark state="processing" tone="info" decorative className="size-3" />
+            </span>
+          ) : (
+            <span
+              aria-hidden
+              data-testid="cloud-vm-status-dot"
+              className={cn("absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-card", STATUS_DOT[activity.tone])}
+            />
+          )}
         </button>
 
         <div className="min-w-0 flex-1">
@@ -873,7 +880,7 @@ function CloudVmCard({
             onClick={onWake}
             data-testid="cloud-vm-wake"
           >
-            {waking ? <Loader2 className="motion-safe:animate-spin" /> : <Play />}
+            {waking ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}
             Wake
           </Button>
         )}
@@ -902,7 +909,7 @@ function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: b
         className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
         data-testid="cloud-vm-status-pill"
       >
-        <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" />
+        <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
         <span>{waking ? "Waking" : activity.label}</span>
       </span>
     );
@@ -913,7 +920,7 @@ function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: b
         className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
         data-testid="cloud-vm-status-pill"
       >
-        <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" />
+        <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
         <span>{activity.label}</span>
       </span>
     );
@@ -1118,7 +1125,7 @@ function CloudVmDesktopDrawer({
             <CircleAlert className="size-3.5 shrink-0" />
             <span className="min-w-0 flex-1">{displayError}</span>
             <Button variant="outline" size="xs" disabled={waking} onClick={asleep && wakeError ? onRetryWake : handleReconnect}>
-              {waking ? <Loader2 className="motion-safe:animate-spin" /> : null}
+              {waking ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               Retry
             </Button>
           </div>
@@ -1219,7 +1226,7 @@ function ZeroVmsEmptyState({
           )}
         </Button>
         <Button variant="outline" size="sm" disabled={refreshing} onClick={onRefresh} data-testid="cloud-vms-empty-refresh">
-          <RefreshCw className={cn(refreshing && "motion-safe:animate-spin")} />
+          {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
           Refresh
         </Button>
       </div>

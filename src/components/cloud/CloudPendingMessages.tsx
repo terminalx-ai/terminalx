@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, Loader2, Send, Trash2, X } from "@/icons";
+import { CircleAlert, Send, Trash2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { QueuedCard } from "@/components/chat/TurnBlock";
 import { inputRefusalText } from "@/lib/cloudCollab";
@@ -215,7 +216,7 @@ export function CloudPendingMessages({
               </div>
             ) : (
               <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-faint" role="status" data-testid="queued-status">
-                {moving && <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" aria-hidden />}
+                {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                 <span className="min-w-0 flex-1 break-words">{line}</span>
                 {canCancelUnsent && (
                   <Button size="xs" variant="ghost" className="shrink-0" onClick={() => onRemove!(message.entry!)} data-testid="queued-cancel-unsent">

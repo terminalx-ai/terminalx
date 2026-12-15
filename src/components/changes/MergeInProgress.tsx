@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { primeSharedPrompts, withActionPrompt } from "@/lib/sharedSetups";
-import { GitMerge, Info, Loader2, Sparkles, X } from "@/icons";
+import { GitMerge, Info, Sparkles, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
@@ -155,10 +156,10 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
       {sent && <div role="status" className="rounded bg-well px-2 py-1 text-muted-foreground">{sent}</div>}
       {(canAct || (resolvesHere && conflicts > 0)) && <div className="mt-1 flex flex-wrap gap-2">
         {conflicts > 0 && resolvesHere && <Button size="sm" disabled={!!busy || !!ask.unavailable} title={ask.unavailable ?? undefined} onClick={() => void askToResolve()}>
-          {busy === "agent" ? <Loader2 className="animate-spin" /> : <Sparkles />} Ask the agent to resolve
+          {busy === "agent" ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />} Ask the agent to resolve
         </Button>}
         {canAct && (conflicts === 0 || !resolvesHere) && <Button size="sm" variant={conflicts === 0 ? "default" : "outline"} className="border" disabled={conflicts > 0 || !!busy} onClick={() => void act("commit", () => source.commitMerge!(merge))}>
-          {busy === "commit" ? <Loader2 className="animate-spin" /> : <GitMerge />} Commit merge
+          {busy === "commit" ? <ProcessingMark size="icon" tone="current" decorative /> : <GitMerge />} Commit merge
         </Button>}
         {canAct && <Button size="sm" variant="outline" className="border" disabled={!!busy} onClick={() => setConfirming(true)}><X /> Abort merge…</Button>}
       </div>}
@@ -202,7 +203,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
         <DialogFooter>
           <Button variant="ghost" disabled={!!busy} onClick={() => setConfirming(false)}>Keep the merge</Button>
           <Button variant="destructive" disabled={!!busy} onClick={() => void act("abort", () => source.abortMerge!(merge))}>
-            {busy === "abort" && <Loader2 className="animate-spin" />} Abort merge
+            {busy === "abort" && <ProcessingMark size="icon" tone="current" decorative />} Abort merge
           </Button>
         </DialogFooter>
       </DialogContent>

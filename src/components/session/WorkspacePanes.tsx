@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { joinKeycaps } from "@/lib/shortcuts";
+import { joinKeycaps, bindingText } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
 import { openRowTab, peerEditor, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
@@ -37,6 +37,7 @@ import {
 } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
+import { runTerminalOpen } from "@/lib/errorToasts";
 import { openTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { setActiveTab } from "@/lib/sessions";
 import { appendToDraftAndFocus } from "@/lib/drafts";
@@ -270,7 +271,7 @@ export function SplitPaneMenuButton({
         >
           <Columns2 className="size-3.5 text-muted-foreground" />
           <span className="flex-1">2-way split</span>
-          <Kbd>⌘D</Kbd>
+          <Kbd>{bindingText("mod+d")}</Kbd>
         </DropdownMenuItem>
         <DropdownMenuItem
           data-testid="split-preset-3way"
@@ -284,7 +285,7 @@ export function SplitPaneMenuButton({
         >
           <Columns3 className="size-3.5 text-muted-foreground" />
           <span className="flex-1">3-way workbench</span>
-          <Kbd>⇧⌘D</Kbd>
+          <Kbd>{bindingText("mod+shift+d")}</Kbd>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
@@ -433,15 +434,14 @@ function SplitTerminalPaneBody({
           data-testid={`split-open-terminal-${leaf.id}`}
           onClick={() => {
             setOpening(true);
-            void openTerminal(session.id, session.cwd)
-              .then((pane) => {
-                updateWorkspaceSplitLeaf(workspace, leaf.id, {
-                  title: pane.title ?? "Terminal",
-                  payload: { terminalId: pane.id },
-                });
-              })
-              .catch(() => {})
-              .finally(() => setOpening(false));
+            void runTerminalOpen(session.id, async () => {
+              const pane = await openTerminal(session.id, session.cwd);
+              updateWorkspaceSplitLeaf(workspace, leaf.id, {
+                title: pane.title ?? "Terminal",
+                payload: { terminalId: pane.id },
+              });
+              return pane;
+            }).finally(() => setOpening(false));
           }}
         >
           <Plus className="size-3" aria-hidden />
@@ -896,7 +896,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 type="button"
                 data-testid={`split-pane-h-${leaf.id}`}
                 aria-label="Split pane horizontally"
-                title="Split right (⌘D)"
+                title={`Split right (${bindingText("mod+d")})`}
                 onClick={(e) => {
                   e.stopPropagation();
                   ctx.onSplit("horizontal", createSplitPaneLeaf(nextQuickKind));
@@ -1009,7 +1009,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   >
                     <Columns2 className="size-3.5 text-muted-foreground" />
                     <span className="flex-1">Split right</span>
-                    <Kbd>⌘D</Kbd>
+                    <Kbd>{bindingText("mod+d")}</Kbd>
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onSelect={() =>
@@ -1022,7 +1022,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   >
                     <Columns3 className="size-3.5 text-muted-foreground" />
                     <span className="flex-1">3-way workbench</span>
-                    <Kbd>⇧⌘D</Kbd>
+                    <Kbd>{bindingText("mod+shift+d")}</Kbd>
                   </DropdownMenuItem>
                   {ctx.canSwap && !ctx.isZoomed && (
                     <DropdownMenuItem onSelect={() => ctx.onSwapNext()}>

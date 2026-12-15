@@ -1,22 +1,43 @@
-/** A path with the home directory folded to ~ and long middles elided. */
+/** A path with the home directory folded to ~ and a leading cwd dropped, on POSIX and Windows. */
 export function shortPath(p: string, cwd?: string): string {
   if (!p) return "";
   let s = p;
-  if (cwd && s.startsWith(cwd + "/")) s = s.slice(cwd.length + 1);
-  const home = typeof navigator !== "undefined" ? undefined : undefined;
-  void home;
-  const m = s.match(/^\/Users\/[^/]+|^\/home\/[^/]+/);
+  if (cwd) {
+    const root = trimTrailingSeparators(cwd);
+    if (s.length > root.length && s.startsWith(root) && /[\\/]/.test(s[root.length])) s = s.slice(root.length + 1);
+  }
+  const m = s.match(/^\/Users\/[^/]+|^\/home\/[^/]+|^[A-Za-z]:[\\/]Users[\\/][^\\/]+/);
   if (m) s = "~" + s.slice(m[0].length);
   return s;
 }
 
+/** True for a POSIX path (/x), a drive path (C:\x or C:/x) or a UNC path (\\server\share). */
+export function isAbsolute(p: string | null | undefined): boolean {
+  return !!p && (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\"));
+}
+
+/** The path without trailing / or \ separators, keeping a bare root such as / or C:\. */
+export function trimTrailingSeparators(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, "");
+  if (!trimmed) return p ? p[0] : p;
+  if (/^[A-Za-z]:$/.test(trimmed) && trimmed.length < p.length) return p.slice(0, 3);
+  return trimmed;
+}
+
+/** The last part of a path split on / or \, ignoring trailing separators; a root or bare name stays as it is. */
+export function basename(p: string): string {
+  const trimmed = trimTrailingSeparators(p);
+  return trimmed.split(/[\\/]/).pop() || trimmed;
+}
+
+/** The part after the last / or \ (empty for a path that ends in a separator). */
 export function fileName(p: string): string {
-  const i = p.lastIndexOf("/");
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return i >= 0 ? p.slice(i + 1) : p;
 }
 
 export function dirName(p: string): string {
-  const i = p.lastIndexOf("/");
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return i >= 0 ? p.slice(0, i) : "";
 }
 

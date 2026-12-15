@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Loader2, Sparkles, X } from "@/icons";
+import { Check, Copy, Sparkles, X } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Segmented } from "@/components/ui/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { OnyxSelect } from "@/components/ui/select";
 import { aiEditorModelInfo, type AiEdit, type AiEditorBackend, type AiEditStyle } from "@/lib/aiEdit";
 import { cn } from "@/lib/cn";
+import { copyText } from "@/lib/clipboard";
 import { getPrefs } from "@/lib/prefs";
 import { applyDiffDecisions, diffHunks, wordDiff, type DiffSegment } from "@/lib/wordDiff";
 
@@ -425,7 +427,7 @@ export function ComposerAiEditor({
         <div className="mb-2 text-2xs text-muted-foreground">
           {run.state === "running" && (
             <div role="status" className="mb-1 flex items-center gap-1.5 text-xs text-foreground">
-              <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" aria-hidden />
+              <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
               <span>Checking with {modelLabel}…</span>
             </div>
           )}
@@ -499,7 +501,7 @@ export function ComposerAiEditor({
               className="ml-auto"
               aria-label={copied ? "Copied" : "Copy result"}
               onClick={() => {
-                void navigator.clipboard.writeText(appliedPiece).then(() => setCopied(true), () => setCopied(false));
+                void copyText(appliedPiece).then(() => setCopied(true), () => setCopied(false));
               }}
             >
               <Copy />

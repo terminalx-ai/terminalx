@@ -1,4 +1,5 @@
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { FileLock, Info, Lock, Play, ShieldAlert } from "lucide-react";
@@ -323,7 +324,7 @@ function SetupEnvironmentInfo({ projectPath, environmentId }: { projectPath: str
   return <PopoverPrimitive.Root>
     <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>
     <PopoverPrimitive.Portal>
-      <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Environment info"
+      <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} side="bottom" align="end" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Environment info"
         className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[20.5rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover px-4 py-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in">
         {help}
       </PopoverPrimitive.Content>

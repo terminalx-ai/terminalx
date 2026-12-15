@@ -32,6 +32,76 @@ const STABLE: Duration = Duration::from_secs(30);
 const LOST_EVENTS: &str = "The connection to the background runtime closed. Agents and terminal commands keep running.";
 const LOST_VIEW: &str = "Live terminal output in this window disconnected. Agents and terminal commands keep running.";
 
+/// Consecutive unanswered attach failures against the same live runtime PID
+/// before the desktop automatically stops and restarts the wedged runtime.
+const AUTO_RECOVER_MIN_FAILURES: u32 = 3;
+/// Minimum continuous outage against that same PID before auto-recovery fires:
+/// outlasts normal handovers and brief hiccups while still recovering promptly.
+const AUTO_RECOVER_MIN_DOWN: Duration = Duration::from_secs(20);
+/// Minimum interval between automatic recoveries so a systemic fault never
+/// turns into a restart loop.
+const AUTO_RECOVER_COOLDOWN: Duration = Duration::from_secs(60);
+/// Sliding window for capping automatic recoveries.
+const AUTO_RECOVER_WINDOW: Duration = Duration::from_secs(300);
+/// Maximum automatic recoveries allowed within [`AUTO_RECOVER_WINDOW`].
+const AUTO_RECOVER_MAX_PER_WINDOW: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AutoRecoverTrigger {
+    pid: super::launch::Pid,
+    failures: u32,
+    down: Duration,
+}
+
+/// Pure policy deciding when a persistently unresponsive local runtime should
+/// be stopped and restarted automatically without user intervention.
+#[derive(Default)]
+struct AutoRecover {
+    pid: Option<super::launch::Pid>,
+    since: Option<Instant>,
+    failures: u32,
+    recoveries: Vec<Instant>,
+}
+
+impl AutoRecover {
+    fn record_success(&mut self) {
+        self.pid = None;
+        self.since = None;
+        self.failures = 0;
+    }
+
+    fn evaluate(&mut self, pid: Option<super::launch::Pid>, unanswered: bool, now: Instant) -> Option<AutoRecoverTrigger> {
+        let Some(pid) = pid.filter(|_| unanswered) else {
+            self.record_success();
+            return None;
+        };
+        if self.pid != Some(pid) {
+            self.pid = Some(pid);
+            self.since = Some(now);
+            self.failures = 1;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+        }
+        let down = now.saturating_duration_since(self.since.unwrap_or(now));
+        if self.failures < AUTO_RECOVER_MIN_FAILURES || down < AUTO_RECOVER_MIN_DOWN {
+            return None;
+        }
+        self.recoveries.retain(|at| now.saturating_duration_since(*at) < AUTO_RECOVER_WINDOW);
+        if self.recoveries.last().is_some_and(|last| now.saturating_duration_since(*last) < AUTO_RECOVER_COOLDOWN) {
+            return None;
+        }
+        if self.recoveries.len() >= AUTO_RECOVER_MAX_PER_WINDOW {
+            return None;
+        }
+        Some(AutoRecoverTrigger { pid, failures: self.failures, down })
+    }
+
+    fn record_recovery(&mut self, now: Instant) {
+        self.recoveries.push(now);
+        self.record_success();
+    }
+}
+
 pub use super::desktop::UnprovenWindow;
 
 /// What one window shows. Read without asking the owner anything, so it never
@@ -283,14 +353,19 @@ impl Supervisor {
         std::thread::Builder::new().name("local-runtime-supervisor".into()).spawn(move || {
             let state = app.state::<AppState>();
             let supervisor = &state.runtime_supervisor;
+            let mut auto_recover = AutoRecover::default();
             loop {
                 let (target, loss) = supervisor.next();
+                let mut events_unanswered: Option<String> = None;
                 let outcome = match &target {
                     Target::Events => attach(&app).map_err(|error| {
                         // An owner that holds its socket and never answers is
                         // not reached by trying again: say so (#661).
                         state.runtime_health.attach_failed(&error);
                         state.runtime_replacement.attach_failed();
+                        if super::client::unanswered(&error) {
+                            events_unanswered = Some(format!("{error:#}"));
+                        }
                         Failure::attaching(&error, "reconnect")
                     }),
                     Target::View(window) => reopen(&app, window)
@@ -300,9 +375,22 @@ impl Supervisor {
                     *state.runtime_error.lock().unwrap() = failure.message.clone();
                 }
                 let reattached = match (&target, &outcome) { (Target::Events, Ok(generation)) => Some(*generation), _ => None };
-                if reattached.is_some() { state.runtime_health.clear(); }
+                if reattached.is_some() {
+                    state.runtime_health.clear();
+                    auto_recover.record_success();
+                }
+                let events_failed = matches!(&target, Target::Events) && outcome.is_err();
                 let report = supervisor.inner.lock().unwrap().settle(&target, loss, outcome, Instant::now(), jitter());
                 if let Some(report) = report { log_report(&target, &report); }
+                if events_failed && !supervisor.is_halted() {
+                    let now = Instant::now();
+                    let pid = events_unanswered.as_ref().and_then(|_| crate::store::root().ok().and_then(|home| super::launch::listener_pid(&home)));
+                    if let Some(trigger) = auto_recover.evaluate(pid, events_unanswered.is_some(), now) {
+                        if try_auto_recover(&state, trigger, events_unanswered.as_deref().unwrap_or("")) {
+                            auto_recover.record_recovery(now);
+                        }
+                    }
+                }
                 supervisor.emit();
                 // Every window re-reads what the gap may have changed.
                 if let Some(generation) = reattached { let _ = app.emit("local_runtime_reattached", serde_json::json!({"generation": generation})); }
@@ -391,6 +479,26 @@ impl Supervisor {
         self.emit();
     }
 
+    /// Schedule an immediate fresh attach after automatic recovery stopped a
+    /// wedged runtime, resetting the event backoff so replacement starts now.
+    fn recover_now(&self) {
+        let now = Instant::now();
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(retry) = inner.pending.get_mut(&Target::Events) {
+            retry.due = now;
+            retry.attempt = 0;
+            retry.blocked = false;
+            retry.start_failed = None;
+        }
+        drop(inner);
+        self.wake.notify_all();
+        self.emit();
+    }
+
+    fn is_halted(&self) -> bool {
+        self.inner.lock().unwrap().halted
+    }
+
     /// Quitting: never reconnect to, or start, a runtime that is being left
     /// or stopped.
     pub(crate) fn halt(&self) {
@@ -449,6 +557,56 @@ fn log_report(target: &Target, report: &Report) {
             log::warn!("{target} is still down after {} and {}: {message}; trying again in {}", attempts(*tries), span(*down), span(*retry_in));
         }
     }
+}
+
+/// Automatically stop a persistently unresponsive local runtime so the
+/// supervisor immediately starts and attaches a fresh one. Returns `true`
+/// when a recovery attempt ran (so the circuit breaker counts it) and `false`
+/// when a manual restart or update handover already holds the restart lock.
+fn try_auto_recover(state: &AppState, trigger: AutoRecoverTrigger, last_error: &str) -> bool {
+    let Ok(_restart) = super::ui::RESTART.try_lock() else {
+        log::info!(
+            "skipping automatic recovery of local runtime (pid {}): a restart or update is already in progress",
+            trigger.pid
+        );
+        return false;
+    };
+    if state.runtime_supervisor.is_halted() {
+        return false;
+    }
+    let home = match crate::store::root() {
+        Ok(home) => home,
+        Err(error) => {
+            log::warn!("automatic recovery could not resolve TerminalX home: {error:#}");
+            return true;
+        }
+    };
+    log::warn!(
+        "local runtime (pid {}) has been unresponsive for {} ({} consecutive attempts: {last_error}); automatically restarting it",
+        trigger.pid,
+        super::log_file::span(trigger.down),
+        trigger.failures,
+    );
+    match super::launch::kill_holder(&home, Some(trigger.pid)) {
+        Ok(true) => {
+            log::info!("stopped unresponsive local runtime (pid {}); starting a fresh runtime automatically", trigger.pid);
+            *state.runtime_error.lock().unwrap() = "The TerminalX runtime stopped responding and is restarting automatically.".into();
+            state.runtime_health.clear();
+            if let Some(previous) = state.runtime() {
+                previous.disconnect();
+            }
+            state.runtime_supervisor.recover_now();
+        }
+        Ok(false) => {
+            log::info!("local runtime (pid {}) already exited or was replaced before automatic recovery; reconnecting", trigger.pid);
+            state.runtime_health.clear();
+            state.runtime_supervisor.recover_now();
+        }
+        Err(error) => {
+            log::warn!("automatic recovery could not stop local runtime (pid {}): {error:#}", trigger.pid);
+        }
+    }
+    true
 }
 
 /// The runtime bundled with this app.
@@ -786,5 +944,58 @@ mod tests {
         let closed = Some(Snapshot { generation: 1, epoch: None, view: 0 });
         assert!(matches!(inner.status("main", closed, "", now), ConnectionState::Connecting { terminal: false, .. }));
         assert_eq!(inner.status("main", None, "not attached", now), ConnectionState::Unavailable { message: "not attached".into(), start_failed: None });
+    }
+
+    #[test]
+    fn auto_recover_triggers_only_after_sustained_unanswered_failures_for_same_pid() {
+        let start = Instant::now();
+        let mut policy = AutoRecover::default();
+        // Below failure count or below down duration: does not trigger yet.
+        assert_eq!(policy.evaluate(Some(42), true, start), None);
+        assert_eq!(policy.evaluate(Some(42), true, start + 10 * SECOND), None);
+        assert_eq!(policy.evaluate(Some(42), true, start + 19 * SECOND), None, "not yet down for AUTO_RECOVER_MIN_DOWN");
+        // Crosses both min failures (>= 3) and min down (>= 20 s): triggers!
+        let trigger = policy.evaluate(Some(42), true, start + 20 * SECOND).expect("should trigger auto-recovery");
+        assert_eq!(trigger, AutoRecoverTrigger { pid: 42, failures: 4, down: 20 * SECOND });
+        policy.record_recovery(start + 20 * SECOND);
+
+        // Cooldown prevents another recovery within 60 s even if a new pid wedges.
+        let t = start + 25 * SECOND;
+        assert_eq!(policy.evaluate(Some(99), true, t), None);
+        assert_eq!(policy.evaluate(Some(99), true, t + 10 * SECOND), None);
+        assert_eq!(policy.evaluate(Some(99), true, t + 25 * SECOND), None, "still in 60s cooldown");
+
+        // After cooldown elapses, a second recovery in the 5-minute window is allowed.
+        let t2 = start + 81 * SECOND;
+        let trigger2 = policy.evaluate(Some(99), true, t2).expect("second recovery allowed after cooldown");
+        assert_eq!(trigger2.pid, 99);
+        policy.record_recovery(t2);
+
+        // A third recovery within the 5-minute window is capped by the circuit breaker.
+        let t3 = t2 + 70 * SECOND;
+        assert_eq!(policy.evaluate(Some(100), true, t3), None);
+        assert_eq!(policy.evaluate(Some(100), true, t3 + 10 * SECOND), None);
+        assert_eq!(policy.evaluate(Some(100), true, t3 + 25 * SECOND), None, "window cap reached");
+
+        // Once the 5-minute window slides past the first recovery, recovery is allowed again.
+        let t4 = start + 325 * SECOND;
+        assert!(policy.evaluate(Some(100), true, t4).is_some(), "allowed again once oldest recovery expires");
+    }
+
+    #[test]
+    fn auto_recover_resets_when_pid_changes_error_is_answered_or_runtime_exited() {
+        let start = Instant::now();
+        let mut policy = AutoRecover::default();
+        assert_eq!(policy.evaluate(Some(42), true, start), None);
+        assert_eq!(policy.evaluate(Some(42), true, start + 15 * SECOND), None);
+        // PID changes (new runtime took over): counter and timer reset.
+        assert_eq!(policy.evaluate(Some(43), true, start + 25 * SECOND), None);
+        assert_eq!(policy.evaluate(Some(43), true, start + 35 * SECOND), None);
+        // Non-unanswered error (e.g. refused/incompatible) resets state.
+        assert_eq!(policy.evaluate(Some(43), false, start + 50 * SECOND), None);
+        assert_eq!(policy.evaluate(Some(43), true, start + 51 * SECOND), None);
+        // Missing listener PID (runtime exited cleanly) resets state.
+        assert_eq!(policy.evaluate(None, true, start + 80 * SECOND), None);
+        assert_eq!(policy.evaluate(Some(43), true, start + 81 * SECOND), None);
     }
 }

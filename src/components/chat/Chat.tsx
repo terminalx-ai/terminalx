@@ -2,15 +2,16 @@ import type { ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDown, ChevronRight, Loader2, TriangleAlert } from "@/icons";
+import { ArrowDown, ChevronRight, TriangleAlert } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock, type EditMessageRequest } from "./TurnBlock";
 export type { EditMessageRequest };
-import { parseTurnAnchorHash } from "./MessageActions";
+import { parseTurnAnchorHash, TurnLinkContext } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
 import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
@@ -29,6 +30,7 @@ import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
 import { showPanelOverview } from "@/lib/panelTab";
 import { extractBackgroundTasksFromTranscript } from "@/lib/rightPanelOverview";
+import { SignalLine, useRowSignal } from "@/components/ui/StatusSignal";
 import { useTerminals } from "@/lib/terminal";
 
 const NEAR_BOTTOM_PX = 40;
@@ -160,6 +162,7 @@ export const Chat = memo(function Chat({
   onSendQueuedNow,
   sending = null,
   onCancelSending,
+  turnLinkFor,
   pending,
   firstMessage,
   onSendAgain,
@@ -224,6 +227,8 @@ export const Chat = memo(function Chat({
   sending?: { text: string; images: { url: string; name?: string }[]; files?: { name: string }[]; pressedAt: number } | null;
   /** Cancel an in-flight sending message before the runtime accepts it and restore its draft. */
   onCancelSending?: () => void;
+  /** The app link to one of this chat's turns, for "Copy link to turn"; absent where no link can open it. */
+  turnLinkFor?: (turnKey: string) => Promise<string>;
   /**
    * Messages on their way to a cloud tab's agent (#1291): drawn last, as the
    * Queued cards a local session draws, until the conversation has them.
@@ -298,6 +303,7 @@ export const Chat = memo(function Chat({
   const boardTurn = streamingBoard ? turns.at(-1) : board?.turn;
   const liveSteps = useMemo(() => stepsForLiveTurn(turns, extractTurnSteps), [turns]);
   const terminalsState = useTerminals();
+  const quietSignal = useRowSignal(sessionId, false);
   const activeBackgroundTasks = useMemo<Transcript["tasks"]>(() => {
     const merged: Transcript["tasks"] = [...(transcript.tasks ?? [])];
     const seen = new Set(merged.map((t) => t.id));
@@ -879,12 +885,13 @@ export const Chat = memo(function Chat({
   const handleResetAt = useCallback(
     (endSeq: number, turnIndex: number, boundary: ResetBoundary = "afterTurn") => {
       setUndoPreviewSeq(null);
-      onReset?.(endSeq, resetTarget(turnList.current, turnIndex, boundary));
+      onReset?.(endSeq, resetTarget(turnList.current, turnIndex, boundary, cwd));
     },
-    [onReset],
+    [onReset, cwd],
   );
 
   return (
+    <TurnLinkContext.Provider value={turnLinkFor ?? null}>
     <div ref={root} data-find-scope="chat" tabIndex={-1} className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col outline-none"
       onPointerDown={(event) => {
         // Plain transcript text is not focusable. Clicking it gives this region Cmd+F,
@@ -983,6 +990,11 @@ export const Chat = memo(function Chat({
           <div data-spacer aria-hidden style={{ height: turnTops[turns.length] - turnTops[end] }} />
           {activeBackgroundTasks.length > 0 && (
             <RunningTasksIndicator tasks={activeBackgroundTasks} onOpenOverview={showPanelOverview} />
+          )}
+          {quietSignal && (
+            <div className="mb-4" role="status" aria-live="polite" data-testid="chat-status-signal">
+              <SignalLine signal={quietSignal} />
+            </div>
           )}
           {firstMessage}
           {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
@@ -1092,20 +1104,16 @@ export const Chat = memo(function Chat({
               pinToBottom(!live);
             }}
           >
-            {latestState !== "idle" && (
-              <span
-                aria-hidden
+            {latestState === "pending" || latestState === "streaming" ? (
+              <StatusPinwheel
+                decorative
+                state={latestState === "pending" ? "needs-you" : "working"}
+                className="size-3"
                 data-testid="latest-activity-dot"
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  latestState === "pending"
-                    ? "bg-warning motion-safe:animate-pulse-soft"
-                    : latestState === "streaming"
-                      ? "bg-info motion-safe:animate-pulse-soft"
-                      : "bg-accent",
-                )}
               />
-            )}
+            ) : latestState === "unread" ? (
+              <span aria-hidden data-testid="latest-activity-dot" className="size-1.5 shrink-0 rounded-full bg-accent" />
+            ) : null}
             <ArrowDown /> Latest
             {unreadCount > 0 && (
               <span
@@ -1121,6 +1129,7 @@ export const Chat = memo(function Chat({
         {footer}
       </div>
     </div>
+    </TurnLinkContext.Provider>
   );
 });
 
@@ -1145,9 +1154,10 @@ export interface ResetTarget {
   };
 }
 
-export function resetTarget(turns: Turn[], index: number, boundary: ResetBoundary = "afterTurn"): ResetTarget {
+/** `root`: the workspace; files outside it are not counted, as on the turn bar. */
+export function resetTarget(turns: Turn[], index: number, boundary: ResetBoundary = "afterTurn", root?: string): ResetTarget {
   const affected = boundary === "beforeTurn" ? turns.slice(index) : turns.slice(index + 1);
-  const files = new Set(affected.flatMap((t) => (t.completed ? turnFileChanges(t).map((change) => change.path) : [])));
+  const files = new Set(affected.flatMap((t) => (t.completed ? turnFileChanges(t, root).map((change) => change.path) : [])));
   const removed = boundary === "beforeTurn"
     ? affected.map((_, i) => index + 1 + i)
     : affected.map((_, i) => index + 2 + i);
@@ -1185,7 +1195,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
     // Loading is a label alone; the scene is for a conversation that really is empty.
     return (
       <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
-        <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3" />
         Loading the conversation…
       </p>
     );
@@ -1193,7 +1203,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
   return (
     <div role="status" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-slow">
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3" />
         Still loading the conversation…
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
@@ -1244,7 +1254,7 @@ function RunningTasksIndicator({
         data-testid="chat-background-tasks-toggle"
         className="group/tasks -mx-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-info/80 motion-safe:animate-pulse-soft" />
+        <StatusPinwheel decorative state="working" className="size-3" />
         <span className="min-w-0 truncate tabular-nums">{label}</span>
         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
