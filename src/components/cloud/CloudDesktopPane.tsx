@@ -1,17 +1,63 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { Button } from "@/components/ui/button";
-import { Clipboard, Eye, Info, Keyboard, Loader2, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
-import { VncView, type VncActions, type VncFitMode, type VncQuality, type VncState } from "@/components/computer/VncView";
+import { Activity, Clipboard, CloudUpload, Copy, Eye, Info, Keyboard, Loader2, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
+import { VncView, type VncActions, type VncDesktopSize, type VncFitMode, type VncQuality, type VncState } from "@/components/computer/VncView";
 import { errorMessage } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { applyCloudDesktopAgentResult, type CloudDesktopAgent } from "@/lib/cloudBrowser";
-import { CloudDesktopChannel } from "@/lib/cloudDesktopChannel";
+import { CloudDesktopChannel, type CloudDesktopMetrics } from "@/lib/cloudDesktopChannel";
 import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 
 const SETUP_RETRY_MS = 10_000;
 const BACKPRESSURE_RETRY_MS = 250;
+const AUTO_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 15_000] as const;
+const NO_FRAME_WARN_MS = 10_000;
+const CLIPBOARD_FALLBACK_MS = 10_000;
+const UPLOAD_NOTICE_MS = 4_000;
+const MAX_DROP_FILES = 10;
+const MAX_DROP_FILE_BYTES = 16 * 1024 * 1024;
 
 type FailureKind = "image" | "setup" | "access" | "chrome" | "start" | null;
+type QualityMode = "auto" | VncQuality;
+
+const QUALITY_CYCLE: readonly QualityMode[] = ["auto", "balanced", "low", "sharp"];
+
+function resolveAdaptiveQuality(mode: QualityMode, metrics: CloudDesktopMetrics | null): VncQuality {
+  if (mode !== "auto") return mode;
+  if (!metrics) return "sharp";
+  if ((metrics.rttMs !== null && metrics.rttMs > 200) || metrics.queuedBytes > 64 * 1024) return "low";
+  if (metrics.rttMs !== null && metrics.rttMs >= 80) return "balanced";
+  return "sharp";
+}
+
+function qualityLabel(mode: QualityMode, resolved: VncQuality): string {
+  if (mode === "auto") return resolved === "sharp" ? "Auto" : `Auto · ${resolved === "low" ? "Low" : "Balanced"}`;
+  if (mode === "sharp") return "Sharp";
+  if (mode === "low") return "Low";
+  return "Balanced";
+}
+
+function networkHealth(metrics: CloudDesktopMetrics | null): { label: string; tone: string } {
+  if (!metrics || metrics.rttMs === null) return { label: "Measuring", tone: "text-muted-foreground" };
+  if (metrics.rttMs < 80 && metrics.queuedBytes < 32 * 1024) return { label: "Good", tone: "text-add" };
+  if (metrics.rttMs <= 200) return { label: "Fair", tone: "text-warning" };
+  return { label: "Slow", tone: "text-destructive" };
+}
+
+function sanitizeDroppedName(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return null;
+  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("\0")) return null;
+  return trimmed;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function CloudDesktopPane({
   client,
@@ -43,18 +89,33 @@ export function CloudDesktopPane({
   const [interactive, setInteractive] = useState(true);
   const [focused, setFocused] = useState(false);
   const [fitMode, setFitMode] = useState<VncFitMode>("fit");
-  const [quality, setQuality] = useState<VncQuality>("sharp");
+  const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
+  const [metrics, setMetrics] = useState<CloudDesktopMetrics | null>(null);
+  const [desktopSize, setDesktopSize] = useState<VncDesktopSize | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [autoRetryIndex, setAutoRetryIndex] = useState(0);
+  const [reconnectCount, setReconnectCount] = useState(0);
   const [pasted, setPasted] = useState(false);
+  const [clipboardFallback, setClipboardFallback] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [watchFallback, setWatchFallback] = useState<typeof client>(null);
   const effectiveControl = control && watchFallback !== client;
   const [failure, setFailure] = useState<FailureKind>(null);
   const [handing, setHanding] = useState(false);
   const [handError, setHandError] = useState<string | null>(null);
   const [localAgent, setLocalAgent] = useState<{ base: CloudDesktopAgent | null; override: CloudDesktopAgent | null } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const vncActions = useRef<VncActions | null>(null);
   const backpressureRetried = useRef(false);
   const backpressureTimer = useRef<number | null>(null);
+  const autoReconnectTimer = useRef<number | null>(null);
+  const closeReasonRef = useRef<string | null>(null);
   const pastedTimer = useRef<number | null>(null);
+  const clipFallbackTimer = useRef<number | null>(null);
+  const uploadTimer = useRef<number | null>(null);
+  const dragDepthRef = useRef(0);
   const asleepRef = useRef(asleep);
   asleepRef.current = asleep;
 
@@ -65,10 +126,35 @@ export function CloudDesktopPane({
     }
   }, []);
 
+  const clearAutoReconnectTimer = useCallback(() => {
+    if (autoReconnectTimer.current !== null) {
+      window.clearTimeout(autoReconnectTimer.current);
+      autoReconnectTimer.current = null;
+    }
+  }, []);
+
   useEffect(() => () => {
     clearBackpressureTimer();
+    clearAutoReconnectTimer();
     if (pastedTimer.current !== null) window.clearTimeout(pastedTimer.current);
-  }, [clearBackpressureTimer]);
+    if (clipFallbackTimer.current !== null) window.clearTimeout(clipFallbackTimer.current);
+    if (uploadTimer.current !== null) window.clearTimeout(uploadTimer.current);
+  }, [clearBackpressureTimer, clearAutoReconnectTimer]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const current = document.fullscreenElement
+        ?? (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
+        ?? null;
+      setIsFullscreen(Boolean(rootRef.current && current === rootRef.current));
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
+    };
+  }, []);
 
   // Reset local control snapshot whenever the client changes or a fresh prop arrives.
   useEffect(() => {
@@ -99,63 +185,134 @@ export function CloudDesktopPane({
       prevEpoch = nextEpoch;
       if ((recovered || swapped) && !asleepRef.current) {
         clearBackpressureTimer();
+        clearAutoReconnectTimer();
+        closeReasonRef.current = null;
         backpressureRetried.current = false;
+        setAutoRetryIndex(0);
         setWatchFallback(null);
         setFailure(null);
         setState("connecting");
         setAttempt((previous) => previous + 1);
       }
     });
-  }, [client, clearBackpressureTimer]);
+  }, [client, clearBackpressureTimer, clearAutoReconnectTimer]);
 
   const handleVncState = useCallback((next: VncState) => {
     if (next === "connected") {
       backpressureRetried.current = false;
+      closeReasonRef.current = null;
       clearBackpressureTimer();
+      clearAutoReconnectTimer();
+      setAutoRetryIndex(0);
     } else {
       setFocused(false);
+      if (next === "disconnected") {
+        setMetrics(null);
+      }
     }
     setState(next);
-  }, [clearBackpressureTimer]);
+  }, [clearBackpressureTimer, clearAutoReconnectTimer]);
 
-  const open = useCallback(() => new CloudDesktopChannel(client!, effectiveControl, (error) => {
-    const code = error && typeof error === "object" && "code" in error ? error.code : null;
-    if (code === "backpressure" && !backpressureRetried.current) {
-      backpressureRetried.current = true;
-      setState("connecting");
-      clearBackpressureTimer();
-      backpressureTimer.current = window.setTimeout(() => {
-        backpressureTimer.current = null;
-        setAttempt((previous) => previous + 1);
-      }, BACKPRESSURE_RETRY_MS);
-      return;
-    }
-    if (code === "cloud_desktop_image_unavailable") setFailure("image");
-    if (code === "cloud_desktop_setting_up") setFailure("setup");
-    if (code === "cloud_desktop_chrome_start_failed") setFailure("chrome");
-    if (code === "cloud_desktop_start_failed") setFailure("start");
-    if (code === "forbidden") {
-      if (effectiveControl) {
-        setWatchFallback(client);
-        setState("connecting");
-        return;
-      }
-      setFailure("access");
-    }
-    setState("disconnected");
-  }), [client, effectiveControl, clearBackpressureTimer]);
+  const open = useCallback(() => {
+    closeReasonRef.current = null;
+    return new CloudDesktopChannel(
+      client!,
+      effectiveControl,
+      (error) => {
+        const code = error && typeof error === "object" && "code" in error ? error.code : null;
+        if (code === "backpressure" && !backpressureRetried.current) {
+          backpressureRetried.current = true;
+          setState("connecting");
+          clearBackpressureTimer();
+          backpressureTimer.current = window.setTimeout(() => {
+            backpressureTimer.current = null;
+            setReconnectCount((n) => n + 1);
+            setAttempt((previous) => previous + 1);
+          }, BACKPRESSURE_RETRY_MS);
+          return;
+        }
+        if (code === "cloud_desktop_image_unavailable") setFailure("image");
+        if (code === "cloud_desktop_setting_up") setFailure("setup");
+        if (code === "cloud_desktop_chrome_start_failed") setFailure("chrome");
+        if (code === "cloud_desktop_start_failed") setFailure("start");
+        if (code === "forbidden") {
+          if (effectiveControl) {
+            setWatchFallback(client);
+            setState("connecting");
+            return;
+          }
+          setFailure("access");
+        }
+        setState("disconnected");
+      },
+      {
+        onMetrics: (next) => setMetrics(next),
+        onCloseReason: (reason) => {
+          closeReasonRef.current = reason;
+        },
+      },
+    );
+  }, [client, effectiveControl, clearBackpressureTimer]);
 
   const online = client?.connection.state === "connected";
   const available = online && client?.hasCapability("cloud-desktop/1");
-  const reconnect = () => {
+  const reconnect = useCallback(() => {
     clearBackpressureTimer();
+    clearAutoReconnectTimer();
+    closeReasonRef.current = null;
     backpressureRetried.current = false;
+    setAutoRetryIndex(0);
     setWatchFallback(null);
     setFailure(null);
+    setMetrics(null);
     setState("connecting");
+    setReconnectCount((n) => n + 1);
     setAttempt((previous) => previous + 1);
     if (!online) onReconnect();
-  };
+  }, [clearBackpressureTimer, clearAutoReconnectTimer, online, onReconnect]);
+
+  // Bounded exponential-backoff auto-reconnect for transient stream drops
+  // (network jitter, idle/limit rollover, or brief daemon hiccups) without losing VM state.
+  const canAutoReconnect = available
+    && !asleep
+    && visible
+    && !failure
+    && state === "disconnected"
+    && closeReasonRef.current !== "superseded"
+    && closeReasonRef.current !== "revoked"
+    && autoRetryIndex < AUTO_RECONNECT_DELAYS_MS.length;
+
+  useEffect(() => {
+    clearAutoReconnectTimer();
+    if (!canAutoReconnect) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const delay = AUTO_RECONNECT_DELAYS_MS[autoRetryIndex];
+    autoReconnectTimer.current = window.setTimeout(() => {
+      autoReconnectTimer.current = null;
+      setAutoRetryIndex((i) => i + 1);
+      setReconnectCount((n) => n + 1);
+      setState("connecting");
+      setAttempt((previous) => previous + 1);
+    }, delay);
+    return clearAutoReconnectTimer;
+  }, [canAutoReconnect, autoRetryIndex, clearAutoReconnectTimer]);
+
+  // Resume immediately when the tab becomes visible again or the network comes back online.
+  useEffect(() => {
+    const resumeIfNeeded = () => {
+      if (asleepRef.current || !visible || failure) return;
+      if (state === "disconnected" && closeReasonRef.current !== "superseded" && closeReasonRef.current !== "revoked") {
+        if (typeof document !== "undefined" && document.hidden) return;
+        reconnect();
+      }
+    };
+    document.addEventListener("visibilitychange", resumeIfNeeded);
+    window.addEventListener("online", resumeIfNeeded);
+    return () => {
+      document.removeEventListener("visibilitychange", resumeIfNeeded);
+      window.removeEventListener("online", resumeIfNeeded);
+    };
+  }, [visible, failure, state, reconnect]);
 
   // The workspace is still installing the desktop's programs: try again
   // until they are there, without asking.
@@ -170,6 +327,7 @@ export function CloudDesktopPane({
 
   const effectiveAgent = localAgent && localAgent.base === agent ? localAgent.override : agent;
   const watchOnly = available && !effectiveControl;
+  const driving = available && !asleep && effectiveAgent && !effectiveAgent.held ? effectiveAgent : null;
   // Take control pauses the agent; it waits until the desktop is handed back.
   const hand = async (method: "desktop.takeControl" | "desktop.handBack") => {
     if (!client) return;
@@ -207,10 +365,127 @@ export function CloudDesktopPane({
     }
   };
 
-  const driving = available && !asleep && effectiveAgent && !effectiveAgent.held ? effectiveAgent : null;
+  const handleClipboardFallback = useCallback((text: string) => {
+    setClipboardFallback(text);
+    if (clipFallbackTimer.current !== null) window.clearTimeout(clipFallbackTimer.current);
+    clipFallbackTimer.current = window.setTimeout(() => {
+      clipFallbackTimer.current = null;
+      setClipboardFallback(null);
+    }, CLIPBOARD_FALLBACK_MS);
+  }, []);
+
+  const copyFallbackNow = async () => {
+    if (!clipboardFallback) return;
+    try {
+      await copyText(clipboardFallback);
+      setClipboardFallback(null);
+      if (clipFallbackTimer.current !== null) {
+        window.clearTimeout(clipFallbackTimer.current);
+        clipFallbackTimer.current = null;
+      }
+    } catch {
+      // Keep fallback visible if host still refuses.
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    const el = rootRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null;
+    if (!el) return;
+    try {
+      const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void; webkitFullscreenElement?: Element | null };
+      if (doc.fullscreenElement === el || doc.webkitFullscreenElement === el) {
+        if (typeof doc.exitFullscreen === "function") await doc.exitFullscreen();
+        else await doc.webkitExitFullscreen?.();
+      } else if (typeof el.requestFullscreen === "function") {
+        await el.requestFullscreen();
+      } else if (typeof el.webkitRequestFullscreen === "function") {
+        await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Fullscreen may be unavailable in embedded WebViews.
+    }
+  };
+
+  const showUploadNotice = useCallback((text: string, error = false) => {
+    setUploadNotice({ text, error });
+    if (uploadTimer.current !== null) window.clearTimeout(uploadTimer.current);
+    uploadTimer.current = window.setTimeout(() => {
+      uploadTimer.current = null;
+      setUploadNotice(null);
+    }, UPLOAD_NOTICE_MS);
+  }, []);
+
+  const canDropUpload = Boolean(
+    client && online && !asleep && effectiveControl && !driving && state === "connected" && client.hasCapability("fs/1"),
+  );
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!canDropUpload || !event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragOver(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!canDropUpload || !event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!canDropUpload) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragOver(false);
+  };
+
+  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
+    if (!canDropUpload || !client) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragOver(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    if (files.length > MAX_DROP_FILES) {
+      showUploadNotice(`Drop up to ${MAX_DROP_FILES} files at once.`, true);
+      return;
+    }
+    const uploaded: string[] = [];
+    for (const file of files) {
+      const safeName = sanitizeDroppedName(file.name);
+      if (!safeName) {
+        showUploadNotice(`Skipped invalid filename "${file.name}".`, true);
+        continue;
+      }
+      if (file.size > MAX_DROP_FILE_BYTES) {
+        showUploadNotice(`${safeName} exceeds ${formatBytes(MAX_DROP_FILE_BYTES)} limit.`, true);
+        continue;
+      }
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await writeRemoteFile(client, safeName, bytes, undefined);
+        uploaded.push(safeName);
+      } catch (error) {
+        showUploadNotice(`Could not upload ${safeName}: ${errorMessage(error)}`, true);
+      }
+    }
+    if (uploaded.length === 1) {
+      showUploadNotice(`Uploaded ${uploaded[0]} to workspace`);
+    } else if (uploaded.length > 1) {
+      showUploadNotice(`Uploaded ${uploaded.length} files to workspace`);
+    }
+  };
+
   const showBar = available && !asleep && !failure;
   const isInteractive = effectiveControl && !driving && interactive;
   const ringActive = showBar && state === "connected" && isInteractive && focused;
+  const effectiveQuality = resolveAdaptiveQuality(qualityMode, metrics);
+  const noFirstFrame = showBar && state === "connected" && metrics !== null && !metrics.receivedFrame && metrics.sinceLastFrameMs >= NO_FRAME_WARN_MS;
+  const health = networkHealth(metrics);
+  const fullscreenSupported = typeof document !== "undefined" && (
+    typeof document.documentElement?.requestFullscreen === "function"
+    || typeof (document.documentElement as HTMLElement & { webkitRequestFullscreen?: unknown })?.webkitRequestFullscreen === "function"
+  );
 
   useEffect(() => {
     if (!showBar || state !== "connected" || !isInteractive) setFocused(false);
@@ -232,6 +507,7 @@ export function CloudDesktopPane({
     : failure === "start" ? "The desktop session failed to start. Reconnect to try again, or restart the workspace if this continues."
     : failure === "access" ? "Ask a workspace manager for access to view or control the cloud desktop."
     : online && !available ? "Enable Cloud Desktop for this workspace or update the workspace runtime to use the live desktop."
+    : canAutoReconnect ? `Reconnecting automatically (attempt ${autoRetryIndex + 1} of ${AUTO_RECONNECT_DELAYS_MS.length})…`
     : null;
   const connecting = message === "Connecting…" || failure === "setup";
   const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? Loader2 : Monitor;
@@ -247,7 +523,15 @@ export function CloudDesktopPane({
     !online || (available && state === "disconnected" && failure !== "image" && failure !== "setup")
   );
 
-  return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="cloud-desktop">
+  return <div
+    ref={rootRef}
+    className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+    data-testid="cloud-desktop"
+    onDragEnter={handleDragEnter}
+    onDragOver={handleDragOver}
+    onDragLeave={handleDragLeave}
+    onDrop={(event) => void handleDrop(event)}
+  >
     {watchOnly && <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 text-xs text-muted-foreground">
       <Eye className="size-3.5 shrink-0" aria-hidden />
       <span>You need edit access to use the cloud desktop</span>
@@ -275,9 +559,11 @@ export function CloudDesktopPane({
           control={visible && isInteractive}
           attempt={attempt}
           fitMode={fitMode}
-          quality={quality}
+          quality={effectiveQuality}
           onState={handleVncState}
           onFocusChange={setFocused}
+          onDesktopSize={setDesktopSize}
+          onClipboardFallback={handleClipboardFallback}
           actionsRef={vncActions}
           className="min-h-0 flex-1"
         />
@@ -289,9 +575,71 @@ export function CloudDesktopPane({
           aria-hidden
         />
       )}
+      {dragOver && (
+        <div
+          data-testid="cloud-desktop-drop-overlay"
+          className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent bg-background/85 p-4 text-center text-xs text-foreground backdrop-blur-xs"
+        >
+          <CloudUpload className="size-5 text-accent" aria-hidden />
+          <p className="font-medium">Drop files to upload to workspace</p>
+          <p className="text-muted-foreground">Up to {MAX_DROP_FILES} files, {formatBytes(MAX_DROP_FILE_BYTES)} each</p>
+        </div>
+      )}
+      {noFirstFrame && (
+        <div
+          data-testid="cloud-desktop-no-frame"
+          className="absolute right-3 top-3 z-20 flex items-center gap-2 rounded-md border border-hairline bg-popover/95 px-2.5 py-1.5 text-xs text-muted-foreground shadow-sm"
+        >
+          <span>Waiting for desktop frame…</span>
+          <Button size="xs" variant="outline" onClick={reconnect}>Reconnect</Button>
+        </div>
+      )}
+      {uploadNotice && (
+        <div
+          role={uploadNotice.error ? "alert" : "status"}
+          data-testid="cloud-desktop-upload-notice"
+          className={cn(
+            "absolute bottom-3 right-3 z-20 rounded-md border px-2.5 py-1.5 text-xs shadow-sm",
+            uploadNotice.error
+              ? "border-destructive/30 bg-popover text-destructive"
+              : "border-hairline bg-popover text-foreground",
+          )}
+        >
+          {uploadNotice.text}
+        </div>
+      )}
+      {statsOpen && showBar && (
+        <div
+          data-testid="cloud-desktop-stats-popover"
+          className="absolute bottom-2 right-2 z-20 w-60 rounded-lg border border-hairline bg-popover/95 p-3 text-xs text-popover-foreground shadow-elevated backdrop-blur-xs"
+        >
+          <div className="mb-2 flex items-center justify-between border-b border-hairline pb-1.5">
+            <span className="font-medium text-foreground">Desktop telemetry</span>
+            <span className={cn("font-medium", health.tone)}>{health.label}</span>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-muted-foreground">
+            <dt>Latency</dt>
+            <dd className="text-right font-mono tabular-nums text-foreground">{metrics?.rttMs != null ? `${metrics.rttMs} ms` : "—"}</dd>
+            <dt>Frame rate</dt>
+            <dd className="text-right font-mono tabular-nums text-foreground">{metrics ? `${metrics.frameRate} fps` : "—"}</dd>
+            <dt>Bandwidth</dt>
+            <dd className="text-right font-mono tabular-nums text-foreground">{metrics ? `${metrics.kbpsIn}↓ / ${metrics.kbpsOut}↑ KB/s` : "—"}</dd>
+            <dt>Resolution</dt>
+            <dd className="text-right font-mono tabular-nums text-foreground">{desktopSize ? `${desktopSize.width}×${desktopSize.height}` : "1280×800"}</dd>
+            <dt>Quality</dt>
+            <dd className="text-right text-foreground">{qualityLabel(qualityMode, effectiveQuality)}</dd>
+            <dt>Queue</dt>
+            <dd className="text-right font-mono tabular-nums text-foreground">{metrics ? formatBytes(metrics.inFlightBytes + metrics.queuedBytes) : "0 B"}</dd>
+            <dt>Reconnects</dt>
+            <dd className="text-right font-mono tabular-nums text-foreground">{reconnectCount}</dd>
+            <dt>Audio</dt>
+            <dd className="text-right text-muted-foreground">Video only (RFB)</dd>
+          </dl>
+        </div>
+      )}
       {(asleep || !available || state !== "connected" || failure) &&
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
-          <Icon className={`size-5 ${connecting ? "animate-spin" : ""}`} aria-hidden />
+          <Icon className={`size-5 ${connecting ? "motion-safe:animate-spin" : ""}`} aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
           {guidance && <p className="max-w-sm text-xs">{guidance}</p>}
           {showCenteredReconnect &&
@@ -310,7 +658,7 @@ export function CloudDesktopPane({
           data-testid="cloud-desktop-status-dot"
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info animate-pulse" : "bg-faint",
+            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info motion-safe:animate-pulse" : "bg-faint",
           )}
           aria-hidden
         />
@@ -319,6 +667,29 @@ export function CloudDesktopPane({
           <span className="min-w-0 truncate text-muted-foreground" title={barHint}>· {barHint}</span>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {clipboardFallback && (
+            <Button
+              size="xs"
+              variant="outline"
+              data-testid="cloud-desktop-copy-fallback"
+              title="Browser blocked background clipboard write — click to copy text from VM"
+              onClick={() => void copyFallbackNow()}
+            >
+              <Copy className="size-3" aria-hidden />
+              <span>Copy from VM</span>
+            </Button>
+          )}
+          <Button
+            size="xs"
+            variant={statsOpen ? "outline" : "ghost"}
+            aria-pressed={statsOpen}
+            data-testid="cloud-desktop-stats-toggle"
+            title="Show desktop latency, FPS, and bandwidth telemetry"
+            onClick={() => setStatsOpen((openStats) => !openStats)}
+          >
+            <Activity className={cn("size-3", health.tone)} aria-hidden />
+            <span className="font-mono tabular-nums">{metrics?.rttMs != null ? `${metrics.rttMs} ms` : "Stats"}</span>
+          </Button>
           <Button
             size="xs"
             variant="ghost"
@@ -332,10 +703,10 @@ export function CloudDesktopPane({
             size="xs"
             variant="ghost"
             data-testid="cloud-desktop-quality-toggle"
-            title={quality === "sharp" ? "Quality: Sharp (click for Balanced)" : "Quality: Balanced (click for Sharp)"}
-            onClick={() => setQuality((mode) => (mode === "sharp" ? "balanced" : "sharp"))}
+            title={`Quality: ${qualityLabel(qualityMode, effectiveQuality)} (click to cycle Auto / Balanced / Low / Sharp)`}
+            onClick={() => setQualityMode((mode) => QUALITY_CYCLE[(QUALITY_CYCLE.indexOf(mode) + 1) % QUALITY_CYCLE.length])}
           >
-            <span>{quality === "sharp" ? "Sharp" : "Balanced"}</span>
+            <span>{qualityLabel(qualityMode, effectiveQuality)}</span>
           </Button>
           {effectiveControl && !driving && (
             <>
@@ -384,6 +755,18 @@ export function CloudDesktopPane({
           >
             <RefreshCw className="size-3" aria-hidden />
           </Button>
+          {fullscreenSupported && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              data-testid="cloud-desktop-fullscreen-toggle"
+              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+              title={isFullscreen ? "Exit fullscreen" : "Fullscreen desktop"}
+              onClick={() => void toggleFullscreen()}
+            >
+              {isFullscreen ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+            </Button>
+          )}
           {onToggleExpand && (
             <Button
               size="xs"

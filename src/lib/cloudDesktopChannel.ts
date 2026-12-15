@@ -3,10 +3,47 @@ import type { WorkspaceNotification, WorkspaceRpcClient } from "@terminalx/porta
 const MAX_WINDOW = 4 * 1024 * 1024;
 const MAX_CHUNK = 32 * 1024;
 const ACK_BATCH_BYTES = 64 * 1024;
+const ACK_FLUSH_MS = 16;
+const METRICS_INTERVAL_MS = 1_000;
+const BASE64_CHUNK_BYTES = 8 * 1024;
 const MAX_SEND_QUEUE_BYTES = 16 * 1024 * 1024;
 
 type Client = Pick<WorkspaceRpcClient, "call" | "connection" | "onNotification" | "onState">;
 type Opened = { streamId: string; window: number; maxWriteBytes: number };
+
+export interface CloudDesktopMetrics {
+  /** Smoothed desktop.ack round-trip latency in milliseconds, or null before first ack. */
+  rttMs: number | null;
+  /** Approximate desktop frame-chunk arrival rate (chunks/sec) over the last interval. */
+  frameRate: number;
+  /** Inbound stream throughput in KB/s over the last interval. */
+  kbpsIn: number;
+  /** Outbound input/clipboard throughput in KB/s over the last interval. */
+  kbpsOut: number;
+  /** Unacknowledged outbound bytes currently in flight. */
+  inFlightBytes: number;
+  /** Queued outbound bytes waiting for stream window credit. */
+  queuedBytes: number;
+  /** Total bytes received on this stream. */
+  totalBytesIn: number;
+  /** Total bytes sent on this stream. */
+  totalBytesOut: number;
+  /** Whether at least one RFB frame chunk has arrived on this stream. */
+  receivedFrame: boolean;
+  /** Milliseconds since the last inbound RFB chunk (or since open if none arrived yet). */
+  sinceLastFrameMs: number;
+}
+
+export interface CloudDesktopChannelOptions {
+  onMetrics?: (metrics: CloudDesktopMetrics) => void;
+  onCloseReason?: (reason: string) => void;
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
 
 function decodeBase64(data: string): Uint8Array {
   const raw = atob(data);
@@ -16,9 +53,15 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 function encodeBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
+  if (bytes.length <= BASE64_CHUNK_BYTES) {
+    return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_BYTES) {
+    const slice = bytes.subarray(i, Math.min(i + BASE64_CHUNK_BYTES, bytes.length));
+    parts.push(String.fromCharCode.apply(null, slice as unknown as number[]));
+  }
+  return btoa(parts.join(""));
 }
 
 /** noVNC's raw channel backed by the already authenticated workspace link. */
@@ -41,10 +84,26 @@ export class CloudDesktopChannel {
   private inFlight = 0;
   private flushScheduled = false;
   private pendingAck = 0;
-  private ackScheduled = false;
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private metricsTimer: ReturnType<typeof setInterval> | null = null;
   private linkCurrent = true;
+  private openedAt = 0;
+  private lastFrameAt = 0;
+  private receivedFrame = false;
+  private rttMs: number | null = null;
+  private intervalFrames = 0;
+  private intervalBytesIn = 0;
+  private intervalBytesOut = 0;
+  private intervalStart = 0;
+  private totalBytesIn = 0;
+  private totalBytesOut = 0;
 
-  constructor(private readonly client: Client, control: boolean, private readonly onFailure?: (error: unknown) => void) {
+  constructor(
+    private readonly client: Client,
+    control: boolean,
+    private readonly onFailure?: (error: unknown) => void,
+    private readonly options?: CloudDesktopChannelOptions,
+  ) {
     this.connection = client.connection;
     if (this.connection.state !== "connected") {
       queueMicrotask(() => this.fail(new Error("Cloud workspace is not connected")));
@@ -77,11 +136,18 @@ export class CloudDesktopChannel {
         throw new Error("Invalid desktop stream limits");
       }
       this.readyState = "open";
+      const now = nowMs();
+      this.openedAt = now;
+      this.intervalStart = now;
+      if (this.options?.onMetrics) {
+        this.metricsTimer = setInterval(() => this.emitMetrics(), METRICS_INTERVAL_MS);
+      }
       this.onopen?.();
       const early = this.early;
       this.early = [];
       this.earlySize = 0;
       for (const event of early) this.receive(event);
+      this.emitMetrics();
     } catch (error) {
       this.fail(error);
     }
@@ -97,7 +163,11 @@ export class CloudDesktopChannel {
       return;
     }
     if (this.stream.streamId !== streamId) return;
-    if (event.event === "desktop.closed") return this.close(false, false);
+    if (event.event === "desktop.closed") {
+      const reason = typeof event.params.reason === "string" ? event.params.reason : "closed";
+      this.options?.onCloseReason?.(reason);
+      return this.close(false, false);
+    }
     if (event.event === "desktop.drained") {
       if (typeof bytes !== "number" || !Number.isInteger(bytes) || bytes <= 0 || bytes > this.inFlight) return this.fail(new Error("Invalid desktop write receipt"));
       this.inFlight -= bytes;
@@ -108,18 +178,25 @@ export class CloudDesktopChannel {
       if (typeof data !== "string" || data.length > Math.ceil(MAX_CHUNK / 3) * 4) throw new Error("Invalid desktop frame");
       const frame = decodeBase64(data);
       if (!frame.length || frame.length > MAX_CHUNK) throw new Error("Invalid desktop frame");
+      const now = nowMs();
+      const firstFrame = !this.receivedFrame;
+      this.receivedFrame = true;
+      this.lastFrameAt = now;
+      this.intervalFrames += 1;
+      this.intervalBytesIn += frame.length;
+      this.totalBytesIn += frame.length;
       this.onmessage?.({ data: frame.buffer });
+      if (firstFrame) this.emitMetrics();
       if (this.readyState === "open") {
         this.pendingAck += frame.length;
         const threshold = Math.min(ACK_BATCH_BYTES, Math.max(1, Math.floor(this.stream.window / 4)));
         if (this.pendingAck >= threshold) {
           this.flushAck();
-        } else if (!this.ackScheduled) {
-          this.ackScheduled = true;
-          queueMicrotask(() => {
-            this.ackScheduled = false;
+        } else if (this.ackTimer === null) {
+          this.ackTimer = setTimeout(() => {
+            this.ackTimer = null;
             this.flushAck();
-          });
+          }, ACK_FLUSH_MS);
         }
       }
     } catch (error) {
@@ -127,12 +204,50 @@ export class CloudDesktopChannel {
     }
   }
 
+  private emitMetrics() {
+    if (!this.options?.onMetrics || this.readyState !== "open") return;
+    const now = nowMs();
+    const elapsedSec = Math.max(0.1, (now - this.intervalStart) / 1000);
+    const frameRate = Math.round((this.intervalFrames / elapsedSec) * 10) / 10;
+    const kbpsIn = Math.round(((this.intervalBytesIn / 1024) / elapsedSec) * 10) / 10;
+    const kbpsOut = Math.round(((this.intervalBytesOut / 1024) / elapsedSec) * 10) / 10;
+    this.intervalFrames = 0;
+    this.intervalBytesIn = 0;
+    this.intervalBytesOut = 0;
+    this.intervalStart = now;
+    const refTime = this.receivedFrame ? this.lastFrameAt : this.openedAt;
+    this.options.onMetrics({
+      rttMs: this.rttMs !== null ? Math.round(this.rttMs) : null,
+      frameRate,
+      kbpsIn,
+      kbpsOut,
+      inFlightBytes: this.inFlight,
+      queuedBytes: this.queued,
+      totalBytesIn: this.totalBytesIn,
+      totalBytesOut: this.totalBytesOut,
+      receivedFrame: this.receivedFrame,
+      sinceLastFrameMs: refTime > 0 ? Math.max(0, Math.round(now - refTime)) : 0,
+    });
+  }
+
   private flushAck() {
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
     if (this.readyState !== "open" || !this.stream || !this.linkCurrent || this.pendingAck <= 0) return;
     const bytes = this.pendingAck;
     this.pendingAck = 0;
+    const sentAt = nowMs();
     void this.client
       .call("desktop.ack", { streamId: this.stream.streamId, bytes })
+      .then(() => {
+        if (this.readyState !== "open") return;
+        const sample = Math.max(0, nowMs() - sentAt);
+        const firstRtt = this.rttMs === null;
+        this.rttMs = firstRtt ? sample : this.rttMs! * 0.7 + sample * 0.3;
+        if (firstRtt) this.emitMetrics();
+      })
       .catch((error) => this.fail(error));
   }
 
@@ -194,6 +309,8 @@ export class CloudDesktopChannel {
       const chunk = this.takeQueued(Math.min(maxWriteBytes, available));
       if (chunk.length === 0) break;
       this.inFlight += chunk.length;
+      this.intervalBytesOut += chunk.length;
+      this.totalBytesOut += chunk.length;
       void this.client
         .call("desktop.write", { streamId, data: encodeBase64(chunk) })
         .catch((error) => this.fail(error));
@@ -203,11 +320,21 @@ export class CloudDesktopChannel {
   close(clean = true, tellRuntime = true) {
     if (this.readyState === "closed") return;
     this.readyState = "closed";
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
+    if (this.metricsTimer !== null) {
+      clearInterval(this.metricsTimer);
+      this.metricsTimer = null;
+    }
     for (const stop of this.stop.splice(0)) stop();
     this.queue = [];
     this.queued = 0;
+    this.inFlight = 0;
     this.pendingAck = 0;
     this.early = [];
+    this.earlySize = 0;
     if (tellRuntime && this.stream && this.linkCurrent) {
       void this.client.call("desktop.close", { streamId: this.stream.streamId }).catch(() => {});
     }

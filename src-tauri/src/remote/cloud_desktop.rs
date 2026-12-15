@@ -743,6 +743,15 @@ impl Desktop {
                 "-localhost",
                 "-norc",
                 "-nopw",
+                "-wait",
+                "10",
+                "-defer",
+                "5",
+                "-ncache",
+                "0",
+                "-nodpms",
+                "-sb",
+                "0",
                 "-cursor",
                 "most",
                 "-novncconnect",
@@ -1883,6 +1892,11 @@ mod tests {
             assert!(flags.lines().any(|arg| arg == "-no6"));
             assert!(flags.lines().any(|arg| arg == "-localhost"));
             assert!(flags.contains("-rfbport\n0\n"));
+            assert!(flags.contains("-wait\n10\n"));
+            assert!(flags.contains("-defer\n5\n"));
+            assert!(flags.contains("-ncache\n0\n"));
+            assert!(flags.lines().any(|arg| arg == "-nodpms"));
+            assert!(flags.contains("-sb\n0\n"));
             assert!(flags.contains("-cursor\nmost\n"));
             assert_eq!(flags.lines().any(|arg| arg == "-viewonly"), view_only);
             assert_eq!(flags.lines().any(|arg| arg == "-nosel"), view_only);

@@ -135,4 +135,57 @@ describe("VncView", () => {
       input.remove();
     }
   });
+
+  it("releases modifier keys on blur/control-loss, suppresses right-click menu in control mode, supports low quality, and fires clipboard fallback on write refusal", async () => {
+    const onClipboardFallback = vi.fn();
+    mocks.copyText.mockRejectedValueOnce(new Error("NotAllowedError"));
+
+    const { rerender } = render(
+      <VncView
+        port={5900}
+        control
+        quality="low"
+        onClipboardFallback={onClipboardFallback}
+      />,
+    );
+
+    await waitFor(() => expect(mocks.instances).toHaveLength(1));
+    const rfb = mocks.instances[0];
+    expect(rfb.qualityLevel).toBe(3);
+    expect(rfb.compressionLevel).toBe(8);
+
+    act(() => {
+      rfb.dispatchEvent(new Event("connect"));
+    });
+
+    const host = screen.getByTestId("vnc-view");
+    // Right-click menu is suppressed while interactive.
+    const ctxEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    host.dispatchEvent(ctxEvent);
+    expect(ctxEvent.defaultPrevented).toBe(true);
+
+    // Window blur releases all modifier keys so Alt+Tab never leaves stuck keys.
+    rfb.sendKey.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(rfb.sendKey).toHaveBeenCalledWith(0xffe3, "ControlLeft", false);
+    expect(rfb.sendKey).toHaveBeenCalledWith(0xffe1, "ShiftLeft", false);
+    expect(rfb.sendKey).toHaveBeenCalledWith(0xffe9, "AltLeft", false);
+    expect(rfb.sendKey).toHaveBeenCalledWith(0xffe7, "MetaLeft", false);
+
+    // Clipboard write refusal triggers gesture fallback instead of silently dropping copied text.
+    act(() => {
+      rfb.dispatchEvent(new CustomEvent("clipboard", { detail: { text: "from-vm-safari" } }));
+    });
+    await waitFor(() => expect(onClipboardFallback).toHaveBeenCalledWith("from-vm-safari"));
+
+    // Switching to watch-only releases modifiers and restores normal right-click behavior.
+    rfb.sendKey.mockClear();
+    rerender(<VncView port={5900} control={false} quality="low" onClipboardFallback={onClipboardFallback} />);
+    expect(rfb.sendKey).toHaveBeenCalledWith(0xffe3, "ControlLeft", false);
+    const watchCtxEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    host.dispatchEvent(watchCtxEvent);
+    expect(watchCtxEvent.defaultPrevented).toBe(false);
+  });
 });

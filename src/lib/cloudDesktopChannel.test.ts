@@ -10,7 +10,7 @@ function fixture() {
   let notify!: (value: WorkspaceNotification) => void;
   let stateChange!: (value: WorkspaceConnectionState) => void;
   let opened!: (result: unknown) => void;
-  const call = vi.fn((method: string) => method === "desktop.open"
+  const call = vi.fn((method: string, _params?: unknown) => method === "desktop.open"
     ? new Promise((resolve) => { opened = resolve; })
     : Promise.resolve({}));
   const stop = vi.fn();
@@ -112,9 +112,48 @@ describe("CloudDesktopChannel", () => {
     expect(f.call).toHaveBeenNthCalledWith(2, "desktop.ack", { streamId: "desktop-1", bytes: 64 * 1024 });
     expect(received).toEqual([32 * 1024, 32 * 1024]);
 
-    // A single smaller frame still flushes via microtask so the window never stalls.
+    // A single smaller frame still flushes via short coalescing timer so the window never stalls.
     f.notify("desktop.data", { streamId: "desktop-1", data: btoa("hello") });
     await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(3));
     expect(f.call).toHaveBeenNthCalledWith(3, "desktop.ack", { streamId: "desktop-1", bytes: 5 });
+  });
+
+  it("reports live RTT/byte metrics, encodes >8 KiB payloads cleanly, and surfaces desktop.closed reasons", async () => {
+    const f = fixture();
+    const metrics = vi.fn();
+    const onCloseReason = vi.fn();
+    const channel = new CloudDesktopChannel(f.client, true, undefined, { onMetrics: metrics, onCloseReason });
+    f.open({ window: 512 * 1024, maxWriteBytes: 32 * 1024 });
+    await vi.waitFor(() => expect(channel.readyState).toBe("open"));
+
+    // Send a 12 KiB payload (> 8 KiB chunk boundary) to verify chunked base64 encoding.
+    const big = new Uint8Array(12 * 1024);
+    for (let i = 0; i < big.length; i++) big[i] = i & 0xff;
+    channel.send(big);
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledWith("desktop.write", expect.objectContaining({ streamId: "desktop-1" })));
+    const writeCall = f.call.mock.calls.find(([method]) => method === "desktop.write")!;
+    const decoded = atob(((writeCall[1] as unknown) as { data: string }).data);
+    expect(decoded.length).toBe(big.length);
+    expect(decoded.charCodeAt(0)).toBe(0);
+    expect(decoded.charCodeAt(8193)).toBe(8193 & 0xff);
+
+    // Receive two small frames in the same tick -> coalesced into one desktop.ack and triggers metrics.
+    f.notify("desktop.data", { streamId: "desktop-1", data: btoa("abc") });
+    f.notify("desktop.data", { streamId: "desktop-1", data: btoa("defg") });
+    await vi.waitFor(() =>
+      expect(f.call).toHaveBeenCalledWith("desktop.ack", { streamId: "desktop-1", bytes: 7 }),
+    );
+    await vi.waitFor(() =>
+      expect(metrics).toHaveBeenCalledWith(expect.objectContaining({
+        receivedFrame: true,
+        totalBytesIn: 7,
+        rttMs: expect.any(Number),
+      })),
+    );
+
+    // Server closes with reason -> propagated cleanly and channel closes without calling desktop.close back.
+    f.notify("desktop.closed", { streamId: "desktop-1", reason: "superseded" });
+    expect(onCloseReason).toHaveBeenCalledWith("superseded");
+    expect(channel.readyState).toBe("closed");
   });
 });

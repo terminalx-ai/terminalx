@@ -7,36 +7,63 @@ import { CloudDesktopPane } from "./CloudDesktopPane";
 
 const fixture = vi.hoisted(() => ({
   fail: null as ((error: unknown) => void) | null,
+  onMetrics: null as ((metrics: Record<string, unknown>) => void) | null,
+  onCloseReason: null as ((reason: string) => void) | null,
+  onClipboardFallback: null as ((text: string) => void) | null,
+  onDesktopSize: null as ((size: { width: number; height: number } | null) => void) | null,
   opens: [] as boolean[],
   pasteText: vi.fn(),
   sendCtrlAltDel: vi.fn(),
+  releaseModifiers: vi.fn(),
   focus: vi.fn(),
+  writeRemoteFile: vi.fn(async () => ({ etag: "e1", version: "1", size: 4 })),
+  copyText: vi.fn(async () => undefined),
+}));
+
+vi.mock("@terminalx/portable/workspaceFiles", () => ({
+  writeRemoteFile: fixture.writeRemoteFile,
+}));
+
+vi.mock("@/lib/clipboard", () => ({
+  copyText: fixture.copyText,
 }));
 
 vi.mock("@/lib/cloudDesktopChannel", () => ({
   CloudDesktopChannel: class {
-    constructor(_client: unknown, control: boolean, fail: (error: unknown) => void) {
+    constructor(
+      _client: unknown,
+      control: boolean,
+      fail: (error: unknown) => void,
+      options?: { onMetrics?: (m: Record<string, unknown>) => void; onCloseReason?: (r: string) => void },
+    ) {
       fixture.opens.push(control);
       fixture.fail = fail;
+      fixture.onMetrics = options?.onMetrics ?? null;
+      fixture.onCloseReason = options?.onCloseReason ?? null;
     }
   },
 }));
 
 vi.mock("@/components/computer/VncView", () => ({
-  VncView: ({ attempt, control, fitMode, quality, onState, onFocusChange, actionsRef, openChannel }: {
+  VncView: ({ attempt, control, fitMode, quality, onState, onFocusChange, onDesktopSize, onClipboardFallback, actionsRef, openChannel }: {
     attempt: number;
     control: boolean;
     fitMode?: VncFitMode;
     quality?: VncQuality;
     onState: (state: VncState) => void;
     onFocusChange?: (focused: boolean) => void;
+    onDesktopSize?: (size: { width: number; height: number } | null) => void;
+    onClipboardFallback?: (text: string) => void;
     actionsRef?: MutableRefObject<VncActions | null>;
     openChannel: () => unknown;
   }) => {
+    fixture.onClipboardFallback = onClipboardFallback ?? null;
+    fixture.onDesktopSize = onDesktopSize ?? null;
     if (actionsRef) {
       actionsRef.current = {
         pasteText: fixture.pasteText,
         sendCtrlAltDel: fixture.sendCtrlAltDel,
+        releaseModifiers: fixture.releaseModifiers,
         focus: fixture.focus,
       };
     }
@@ -58,10 +85,17 @@ vi.mock("@/components/computer/VncView", () => ({
 afterEach(() => {
   cleanup();
   fixture.fail = null;
+  fixture.onMetrics = null;
+  fixture.onCloseReason = null;
+  fixture.onClipboardFallback = null;
+  fixture.onDesktopSize = null;
   fixture.opens.length = 0;
   fixture.pasteText.mockReset();
   fixture.sendCtrlAltDel.mockReset();
+  fixture.releaseModifiers.mockReset();
   fixture.focus.mockReset();
+  fixture.writeRemoteFile.mockClear();
+  fixture.copyText.mockClear();
 });
 
 const client = {
@@ -351,4 +385,96 @@ it("applies returned snapshot from desktop.takeControl immediately and surfaces 
 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Hand back" })); });
   expect(screen.getByRole("alert").textContent).toContain("permission revoked");
+});
+
+it("auto-reconnects with exponential backoff on transient stream drops, but does not loop when superseded", () => {
+  vi.useFakeTimers();
+  try {
+    render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("0");
+
+    // Transient drop schedules automatic retry after 1s.
+    fireEvent.click(screen.getByRole("button", { name: "Drop widget" }));
+    expect(screen.getByRole("status").textContent).toBe("Disconnected");
+    expect(screen.getByText(/Reconnecting automatically \(attempt 1 of 6\)/)).toBeTruthy();
+
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("1");
+
+    // Second drop backs off to 2s.
+    fireEvent.click(screen.getByRole("button", { name: "Drop widget" }));
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("1");
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("2");
+
+    // Superseded stream closes without entering an auto-reconnect loop.
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    act(() => fixture.onCloseReason?.("superseded"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop widget" }));
+    act(() => { vi.advanceTimersByTime(20_000); });
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("2");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("adapts Auto quality from live RTT metrics, renders telemetry popover, warns on missing first frame, and offers clipboard fallback", async () => {
+  render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+
+  // Starts sharp under low latency, adapts to balanced at 120ms and low at 260ms.
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-quality")).toBe("sharp");
+  act(() => {
+    fixture.onDesktopSize?.({ width: 1440, height: 900 });
+    fixture.onMetrics?.({
+      rttMs: 120, frameRate: 28, kbpsIn: 512, kbpsOut: 8,
+      inFlightBytes: 1024, queuedBytes: 0, totalBytesIn: 100_000, totalBytesOut: 2048,
+      receivedFrame: true, sinceLastFrameMs: 30,
+    });
+  });
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-quality")).toBe("balanced");
+
+  act(() => {
+    fixture.onMetrics?.({
+      rttMs: 260, frameRate: 12, kbpsIn: 140, kbpsOut: 4,
+      inFlightBytes: 2048, queuedBytes: 0, totalBytesIn: 150_000, totalBytesOut: 4096,
+      receivedFrame: false, sinceLastFrameMs: 11_000,
+    });
+  });
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-quality")).toBe("low");
+  expect(screen.getByTestId("cloud-desktop-no-frame").textContent).toContain("Waiting for desktop frame");
+
+  // Open telemetry popover and verify metrics + honest RFB audio label.
+  fireEvent.click(screen.getByTestId("cloud-desktop-stats-toggle"));
+  const popover = screen.getByTestId("cloud-desktop-stats-popover");
+  expect(popover.textContent).toContain("260 ms");
+  expect(popover.textContent).toContain("12 fps");
+  expect(popover.textContent).toContain("1440×900");
+  expect(popover.textContent).toContain("Video only (RFB)");
+
+  // Clipboard fallback button copies VM clipboard text with a fresh user gesture.
+  act(() => fixture.onClipboardFallback?.("vm-copied-token"));
+  const copyBtn = screen.getByTestId("cloud-desktop-copy-fallback");
+  await act(async () => { fireEvent.click(copyBtn); });
+  expect(fixture.copyText).toHaveBeenCalledWith("vm-copied-token");
+  expect(screen.queryByTestId("cloud-desktop-copy-fallback")).toBeNull();
+});
+
+it("uploads valid dropped files to the workspace and rejects path traversal names", async () => {
+  render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+
+  const root = screen.getByTestId("cloud-desktop");
+  const validFile = { name: "demo.txt", size: 5, arrayBuffer: async () => new TextEncoder().encode("hello").buffer };
+  const badFile = { name: "../escape.txt", size: 4, arrayBuffer: async () => new TextEncoder().encode("nope").buffer };
+
+  await act(async () => {
+    fireEvent.drop(root, { dataTransfer: { files: [badFile, validFile], types: ["Files"] } });
+  });
+
+  expect(fixture.writeRemoteFile).toHaveBeenCalledTimes(1);
+  expect(fixture.writeRemoteFile).toHaveBeenCalledWith(client, "demo.txt", expect.any(Uint8Array), undefined);
+  expect(screen.getByTestId("cloud-desktop-upload-notice").textContent).toContain("Uploaded demo.txt to workspace");
 });

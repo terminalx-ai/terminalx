@@ -58,8 +58,14 @@ const MAX_OPENS_IN_FLIGHT: usize = 8;
 /// A stream nothing has crossed for this long is ended. Long enough for a
 /// development server's reload socket, which is quiet between edits.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Cloud desktop streams stay alive across long sessions even when the screen
+/// is static between user interactions.
+const DESKTOP_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 /// Bytes one stream may carry in its life, both directions together.
 const LIFETIME_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Long-lived cloud desktop RFB sessions (8-24h) carry high-FPS frame updates
+/// continuously without hitting the ordinary port stream cap.
+const DESKTOP_LIFETIME_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
 /// Bytes sent toward a connection that it has not acknowledged yet.
 #[derive(Default)]
@@ -91,6 +97,8 @@ struct Stream {
     started: Notify,
     /// Bytes carried so far, both directions.
     carried: AtomicU64,
+    /// Maximum cumulative bytes this stream may carry.
+    lifetime_bytes: u64,
     /// When something last crossed, in milliseconds since the stream opened.
     last_activity: AtomicU64,
     opened: std::time::Instant,
@@ -114,7 +122,7 @@ impl Stream {
     /// Count `bytes` carried. False once the stream has carried its lifetime's worth.
     fn carry(&self, bytes: usize) -> bool {
         self.last_activity.store(self.opened.elapsed().as_millis() as u64, Ordering::Relaxed);
-        self.carried.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64 <= LIFETIME_BYTES
+        self.carried.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64 <= self.lifetime_bytes
     }
 
     fn idle_for(&self) -> Duration {
@@ -171,6 +179,14 @@ impl Ports {
 
     fn stream_window(&self) -> usize {
         if self.desktop { DESKTOP_STREAM_WINDOW } else { STREAM_WINDOW }
+    }
+
+    fn idle_timeout(&self) -> Duration {
+        if self.desktop { DESKTOP_IDLE_TIMEOUT } else { IDLE_TIMEOUT }
+    }
+
+    fn lifetime_bytes(&self) -> u64 {
+        if self.desktop { DESKTOP_LIFETIME_BYTES } else { LIFETIME_BYTES }
     }
 
     #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -362,6 +378,7 @@ impl Ports {
                 cancel: CancellationToken::new(),
                 started: Notify::new(),
                 carried: AtomicU64::new(0),
+                lifetime_bytes: self.lifetime_bytes(),
                 last_activity: AtomicU64::new(0),
                 opened: std::time::Instant::now(),
             });
@@ -487,6 +504,7 @@ impl Ports {
             _ = stream.started.notified() => {}
         }
         let stream_window = self.stream_window();
+        let idle_timeout = self.idle_timeout();
         let mut buffer = vec![0u8; CHUNK];
         let reason = loop {
             // Read only what the client has room for. The connection's share
@@ -510,7 +528,7 @@ impl Ports {
                     return;
                 }
                 // A client that stopped acknowledging holds nothing open.
-                if stream.idle_for() >= IDLE_TIMEOUT {
+                if stream.idle_for() >= idle_timeout {
                     self.end(&stream, Some((&peer, "idle")));
                     return;
                 }
@@ -525,7 +543,7 @@ impl Ports {
                         Ok(read) => break Some(read),
                         // Quiet: still worth keeping?
                         Err(_) if peer.hung_up() => break None,
-                        Err(_) if stream.idle_for() >= IDLE_TIMEOUT => break Some(Err(std::io::ErrorKind::TimedOut.into())),
+                        Err(_) if stream.idle_for() >= idle_timeout => break Some(Err(std::io::ErrorKind::TimedOut.into())),
                         Err(_) => {}
                     },
                 }
@@ -582,7 +600,7 @@ impl Ports {
                                 sent = true;
                                 break;
                             }
-                            if stream.idle_for() >= IDLE_TIMEOUT {
+                            if stream.idle_for() >= idle_timeout {
                                 release(&stream.peer_window.unacked, count);
                                 break;
                             }
@@ -901,6 +919,18 @@ mod tests {
         }
         assert!(saw_desktop_data, "desktop.data should be delivered once outbound queue drains");
         assert!(!peer.hung_up());
+    }
+
+    #[test]
+    fn desktop_stream_uses_long_session_limits_without_relaxing_port_streams() {
+        let port_mux = Ports::default();
+        let desktop_mux = Ports { desktop: true, ..Ports::default() };
+        assert_eq!(port_mux.idle_timeout(), IDLE_TIMEOUT);
+        assert_eq!(port_mux.lifetime_bytes(), LIFETIME_BYTES);
+        assert_eq!(desktop_mux.idle_timeout(), DESKTOP_IDLE_TIMEOUT);
+        assert_eq!(desktop_mux.lifetime_bytes(), DESKTOP_LIFETIME_BYTES);
+        assert!(desktop_mux.idle_timeout() >= Duration::from_secs(4 * 60 * 60));
+        assert!(desktop_mux.lifetime_bytes() >= 1024 * 1024 * 1024 * 1024);
     }
 }
 
