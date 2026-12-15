@@ -330,6 +330,9 @@ pub fn open_notification_settings(bundle_id: Option<&str>) -> Result<(), String>
                 .map(|_| ())
                 .map_err(|err| err.to_string())
         }
+        #[cfg(not(windows))]
+        TargetOs::Windows => unreachable!("TargetOs::current() only returns Windows on Windows"),
+        #[cfg(windows)]
         TargetOs::Windows => {
             let url = notification_settings_url(TargetOs::Windows, bundle_id)
                 .ok_or_else(|| "missing Windows notification settings URL".to_string())?;
