@@ -16,6 +16,8 @@ export interface PendingCloudMessage {
   text: string;
   /** How many images it carries, when the mailbox says. */
   images: number;
+  /** How many other files it carries, when the mailbox says. */
+  files: number;
   /** Who queued it, when the runtime holds it as someone's follow-up. */
   actorId: string | null;
   /**
@@ -51,7 +53,7 @@ export function isMessageCommand(entry: Pick<OutboxEntry, "kind">): boolean {
   return MESSAGE_KINDS.has(entry.kind);
 }
 const WAITING_STATES = new Set(["unsent", "queued", "leased"]);
-const FAILED_STATES = new Set(["rejected", "outcome-unknown"]);
+const FAILED_STATES = new Set(["rejected", "outcome-unknown", "expired"]);
 
 /**
  * Note each message first seen on its way, by command id, with the tab's
@@ -90,11 +92,12 @@ export function trackPending(
  * some. A message of images alone has no words to go by: only a message of
  * images with no words is it (who sent it is in `author`, not in the text).
  */
-function sameMessage(event: AgentEvent, text: string, images: number): boolean {
+function sameMessage(event: AgentEvent, text: string, images: number, files: number): boolean {
   const payload = event.payload;
   if (payload.type !== "user_message") return false;
   if (images > 0 && !payload.images?.length) return false;
-  if (!text) return images > 0 && payload.text.trim() === "";
+  if (files > 0 && !payload.files?.length) return false;
+  if (!text) return (images > 0 || files > 0) && payload.text.trim() === "";
   return payload.text === text || payload.text.endsWith(text);
 }
 
@@ -114,11 +117,11 @@ export function pendingCloudMessages(
 ): PendingCloudMessage[] {
   const byId = new Map(entries.map((entry) => [entry.clientCommandId, entry]));
   const claimed = new Set<number>();
-  const arrived = (id: string, text: string, images: number): boolean => {
+  const arrived = (id: string, text: string, images: number, files: number): boolean => {
     const track = tracks.get(id);
     if (!track) return false;
     for (const event of events) {
-      if (event.seq <= track.afterSeq || claimed.has(event.seq) || !sameMessage(event, text, images)) continue;
+      if (event.seq <= track.afterSeq || claimed.has(event.seq) || !sameMessage(event, text, images, files)) continue;
       claimed.add(event.seq);
       return true;
     }
@@ -136,24 +139,25 @@ export function pendingCloudMessages(
         later.state !== "cancelled" &&
         !FAILED_STATES.has(later.state) &&
         (later.text ?? "") === (failed.text ?? "") &&
-        (later.images ?? 0) === (failed.images ?? 0),
+        (later.images ?? 0) === (failed.images ?? 0) &&
+        (later.files ?? 0) === (failed.files ?? 0),
     );
   const typed: PendingCloudMessage[] = [];
   const later: PendingCloudMessage[] = [];
   for (const entry of sorted) {
     if (held.has(entry.clientCommandId)) continue;
-    const base = { id: entry.clientCommandId, kind: entry.kind as "send" | "steer", text: entry.text ?? "", images: entry.images ?? 0, actorId: null, entry };
+    const base = { id: entry.clientCommandId, kind: entry.kind as "send" | "steer", text: entry.text ?? "", images: entry.images ?? 0, files: entry.files ?? 0, actorId: null, entry };
     if (FAILED_STATES.has(entry.state)) {
       if (!sentAgain(entry)) later.push({ ...base, phase: "failed" });
       continue;
     }
     if (WAITING_STATES.has(entry.state)) {
-      if (!arrived(entry.clientCommandId, base.text, base.images)) later.push({ ...base, phase: "waiting" });
+      if (!arrived(entry.clientCommandId, base.text, base.images, base.files)) later.push({ ...base, phase: "waiting" });
       continue;
     }
     // Applied: typed, or handed on from the runtime's follow-ups; drawn until its own event is in, within the grace.
     const track = tracks.get(entry.clientCommandId);
-    if (entry.state !== "applied" || !track || arrived(entry.clientCommandId, base.text, base.images)) continue;
+    if (entry.state !== "applied" || !track || arrived(entry.clientCommandId, base.text, base.images, base.files)) continue;
     if (track.appliedAt !== undefined && now - track.appliedAt >= DELIVERY_GRACE_MS) continue;
     typed.push({ ...base, phase: "waiting" });
   }
@@ -161,12 +165,13 @@ export function pendingCloudMessages(
   for (const followUp of followUps) {
     const entry = byId.get(followUp.clientCommandId) ?? null;
     // Its event can come in before the runtime's list says it went.
-    if (arrived(followUp.clientCommandId, followUp.text, entry?.images ?? 0)) continue;
+    if (arrived(followUp.clientCommandId, followUp.text, entry?.images ?? 0, entry?.files ?? 0)) continue;
     queued.push({
       id: followUp.clientCommandId,
       kind: entry?.kind === "steer" ? "steer" : "send",
       text: followUp.text,
       images: entry?.images ?? 0,
+      files: entry?.files ?? 0,
       actorId: followUp.actorId ?? null,
       phase: "held",
       entry,

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Clock, GitBranch, Loader2, Pause, Trash2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Segmented } from "@/components/ui/controls";
+import { Checkbox, Segmented } from "@/components/ui/controls";
 import { api, type CloudWorkspaceDisposition, type CloudWorkspaceListItem, type CloudWorkspaceOperation, type CloudWorkspaceSnapshot } from "@/lib/api";
 import {
   checkRuntime,
@@ -88,7 +88,9 @@ export function CloudWorkspaceLifecycleDialog({
   const { workspace } = item;
   const actions = actionsFor(item);
   const [action, setAction] = useState<LifecycleAction>(actions.includes(initial) ? initial : actions[0]);
-  const [server, setServer] = useState<CloudWorkspaceDisposition | null | undefined>(undefined);
+  const [again, setAgain] = useState(0);
+  const [serverState, setServerState] = useState<{ again: number; facts: CloudWorkspaceDisposition | null } | null>(null);
+  const server = serverState && serverState.again === again ? serverState.facts : undefined;
   const [serverError, setServerError] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<RuntimeCheck | null>(null);
   const [force, setForce] = useState(false);
@@ -96,7 +98,6 @@ export function CloudWorkspaceLifecycleDialog({
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [again, setAgain] = useState(0);
   // The retention period chosen for an archive; null keeps the workspace's own.
   const [chosenDays, setChosenDays] = useState<number | null>(null);
   const [pushing, setPushing] = useState<string | null>(null);
@@ -104,23 +105,33 @@ export function CloudWorkspaceLifecycleDialog({
   // Repositories pushed from this dialog: not offered again, whatever the facts still count (a branch that tracks a differently named upstream).
   const [pushed, setPushed] = useState<ReadonlySet<string>>(new Set());
 
+  const destructive = action !== "stop";
+
   useEffect(() => {
     let live = true;
-    setServer(undefined);
+    const currentAgain = again;
     setServerError(null);
-    setRuntime(null);
+    if (destructive) setRuntime(null);
     api
       .cloudWorkspaceDisposition(workspace.id, cloudOrgArg(workspace.orgId))
       .then((facts) => {
         if (!live) return;
-        setServer(facts);
-        return check(workspace, facts).then((result) => live && setRuntime(result));
+        setServerState({ again: currentAgain, facts });
+        if (destructive) {
+          void check(workspace, facts).then((result) => {
+            if (live) setRuntime(result);
+          });
+        }
       })
       .catch((e: unknown) => {
         if (!live) return;
-        setServer(null);
+        setServerState({ again: currentAgain, facts: null });
         setServerError(lifecycleErrorMessage(errorCode(e)));
-        return check(workspace, null).then((result) => live && setRuntime(result));
+        if (destructive) {
+          void check(workspace, null).then((result) => {
+            if (live) setRuntime(result);
+          });
+        }
       });
     return () => {
       live = false;
@@ -128,8 +139,19 @@ export function CloudWorkspaceLifecycleDialog({
     // The workspace's identity is what matters; `again` re-reads after a refusal or on "Check again".
   }, [workspace.id, again]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // If the dialog opened on Stop (non-destructive) and the user later switches to Archive/Delete, probe runtime then.
+  useEffect(() => {
+    if (!destructive || server === undefined || runtime !== null) return;
+    let live = true;
+    void check(workspace, server).then((result) => {
+      if (live) setRuntime(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [destructive, server, runtime, workspace.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const risks = risksOf(server ?? null, runtime);
-  const destructive = action !== "stop";
   const needsForce = destructive && (risks.needsForce || forceAsked);
   const permanentDelete = server?.providerCapabilities.permanentDelete ?? true;
   const defaultDays = server?.archiveRetentionDays ?? 30;
@@ -225,7 +247,7 @@ export function CloudWorkspaceLifecycleDialog({
           <section className="mt-3 flex flex-col gap-1.5 rounded-lg bg-well px-3 py-2 text-xs" aria-label="Before this action" data-testid="cloud-lifecycle-facts">
             {(server === undefined || (runtime === null && server !== undefined)) && (
               <span className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Checking for running and unpublished work…
+                <Loader2 className="size-3.5 motion-safe:animate-spin" /> Checking for running and unpublished work…
               </span>
             )}
             {serverError && <span className="text-destructive">{serverError}</span>}
@@ -247,7 +269,7 @@ export function CloudWorkspaceLifecycleDialog({
                   <span className="shrink-0 text-muted-foreground">Pushed</span>
                 ) : pushable(repo) && (
                   <Button size="xs" variant="outline" className="shrink-0" disabled={busy || pushing !== null} onClick={() => void pushNow(repo.path)} aria-label={`Push ${repositoryLabel(repo, workspace.name)}`}>
-                    {pushing === repo.path && <Loader2 className="animate-spin" />} Push
+                    {pushing === repo.path && <Loader2 className="motion-safe:animate-spin" />} Push
                   </Button>
                 )}
               </div>
@@ -297,21 +319,29 @@ export function CloudWorkspaceLifecycleDialog({
           <p className="mt-2 text-xs text-destructive">This provider connection cannot delete workspaces permanently; archive it instead.</p>
         )}
         {needsForce && (
-          <label className="mt-3 flex items-start gap-2 text-xs">
-            <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} aria-label="Stop the running agent work" />
+          <Checkbox
+            checked={force}
+            onChange={setForce}
+            label="Stop the running agent work"
+            className="mt-3 items-start gap-2 text-xs text-foreground [&>span:first-child]:mt-0.5"
+          >
             <span>
               Stop the running agent work and {action === "archive" ? "archive" : "delete"} anyway. A turn that is still running is interrupted.
             </span>
-          </label>
+          </Checkbox>
         )}
         {action === "delete" && permanentDelete && (
-          <label className="mt-3 flex items-start gap-2 text-xs">
-            <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} aria-label="I understand this cannot be undone" />
+          <Checkbox
+            checked={acknowledged}
+            onChange={setAcknowledged}
+            label="I understand this cannot be undone"
+            className="mt-3 items-start gap-2 text-xs text-foreground [&>span:first-child]:mt-0.5"
+          >
             <span>
               I understand this cannot be undone: the machine, its disk and snapshots, and the saved conversations are removed
               {risks.repositories.length > 0 ? ", including the unpublished work above" : ""}.
             </span>
-          </label>
+          </Checkbox>
         )}
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
 
@@ -320,7 +350,7 @@ export function CloudWorkspaceLifecycleDialog({
             Cancel
           </Button>
           <Button variant={action === "delete" ? "destructive" : "default"} disabled={!ready} onClick={() => void run()}>
-            {busy ? <Loader2 className="animate-spin" /> : action === "stop" ? <Pause /> : action === "archive" ? <Archive /> : <Trash2 />}
+            {busy ? <Loader2 className="motion-safe:animate-spin" /> : action === "stop" ? <Pause /> : action === "archive" ? <Archive /> : <Trash2 />}
             {action === "stop" ? "Stop workspace" : action === "archive" ? "Archive workspace" : "Delete permanently"}
           </Button>
         </DialogFooter>
@@ -428,7 +458,7 @@ export function DeletionProgress({
       live = false;
       window.clearInterval(timer);
     };
-  }, [operation.id, running]);
+  }, [operation.id, item.workspace.orgId, running]);
 
   const retry = async () => {
     setBusy(true);
@@ -451,7 +481,7 @@ export function DeletionProgress({
   const failure = operation.state === "failed" ? deleteFailure(operation, item.workspace.provider, { idRead: readId === operation.id }) : null;
   return (
     <div className="flex flex-col gap-1 text-xs" data-testid="cloud-deletion-progress" data-state={operation.state}>
-      <span className={running ? "text-muted-foreground" : "text-destructive"}>
+      <span className={failure ? "text-destructive" : "text-muted-foreground"}>
         {running
           ? items.length
             ? `Deleting: ${items.length - left.length} of ${items.length} removed.`
@@ -475,7 +505,7 @@ export function DeletionProgress({
       {failure?.retry && (
         <div className="flex items-center gap-2">
           <Button size="xs" variant="outline" disabled={busy} onClick={() => void retry()}>
-            {busy && <Loader2 className="animate-spin" />} {RETRY_DELETE}
+            {busy && <Loader2 className="motion-safe:animate-spin" />} {RETRY_DELETE}
           </Button>
           <span className="text-muted-foreground">Resumes the same cleanup; nothing is created again.</span>
         </div>

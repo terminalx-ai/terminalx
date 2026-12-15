@@ -110,10 +110,11 @@ export async function forwardPort(
   connectionId: string,
   port: number,
   samePort: boolean,
-  options?: { replaceOtherWorkspaces?: boolean },
+  options?: { localPort?: number; replaceOtherWorkspaces?: boolean },
 ): Promise<CloudPortForward> {
+  const explicit = options?.localPort !== undefined;
   const forward = await api.cloudPortForward(connectionId, port, {
-    ...(samePort ? { localPort: port, exact: true } : {}),
+    ...(explicit ? { localPort: options.localPort, exact: true } : samePort ? { localPort: port, exact: true } : {}),
     ...(options?.replaceOtherWorkspaces ? { replaceOtherWorkspaces: true } : {}),
   });
   bump(connectionId);
@@ -187,7 +188,7 @@ export function usePortForwards(connectionId: string | null, enabled: boolean, g
 /** `vite · console`: the program, and the last part of its folder when that says something more. Null when the runtime did not name it. */
 export function processLabel(process: ListedProcess | null | undefined): string | null {
   if (!process?.name) return null;
-  const folder = process.cwd?.replace(/\/+$/, "").split("/").pop();
+  const folder = process.cwd?.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   return folder && folder !== process.name ? `${process.name} · ${folder}` : process.name;
 }
 
@@ -212,7 +213,7 @@ export function copyForwardUrl(localPort: number): Promise<void> {
 let previewWorkspace: Promise<string> | null = null;
 export function forwardsBrowserWorkspace(): Promise<string> {
   previewWorkspace ??= api.chatsDir().then(
-    (chats) => `${chats.replace(/\/+$/, "")}/.forwarded-ports`,
+    (chats) => `${chats.replace(/[\\/]+$/, "")}/.forwarded-ports`,
     (error: unknown) => {
       previewWorkspace = null;
       throw error;

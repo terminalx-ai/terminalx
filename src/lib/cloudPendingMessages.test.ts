@@ -145,7 +145,7 @@ describe("review of #1291", () => {
 });
 
 describe("the line under a waiting message (#1291)", () => {
-  const message = (fields: Partial<OutboxEntry> = {}, phase: "waiting" | "held" = "waiting") => ({ id: "c", kind: "send" as const, text: "hi", images: 0, actorId: null, phase, entry: entry("c", fields) });
+  const message = (fields: Partial<OutboxEntry> = {}, phase: "waiting" | "held" = "waiting") => ({ id: "c", kind: "send" as const, text: "hi", images: 0, files: 0, actorId: null, phase, entry: entry("c", fields) });
 
   it("follows the workspace while the message is in the mailbox", () => {
     expect(waitingLine(message(), "starting")).toBe("Starting the workspace…");
@@ -183,5 +183,30 @@ describe("the line under a waiting message (#1291)", () => {
     // Any other workspace state keeps its own line.
     expect(undeliverable(message(), "connecting")).toBe(false);
     expect(undeliverable(message(), "stopped")).toBe(false);
+  });
+
+  it("matches files-only cloud messages as delivered and tracks files count in sentAgain (P0-8)", () => {
+    const tracks = new Map<string, PendingTrack>();
+    const filesOnly = [entry("c-f1", { text: "", files: 1, images: 0 })];
+    const drawn = step(tracks, filesOnly, [], []);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]?.files).toBe(1);
+
+    // An unrelated text message does not claim the files-only pending card.
+    expect(step(tracks, filesOnly, [], [said(1, "other message")])).toHaveLength(1);
+    // A user_message carrying files claims it immediately (never waiting 30s).
+    const withFiles = {
+      ...said(2, ""),
+      payload: { type: "user_message", text: "", queued: false, files: [{ name: "spec.pdf" }] },
+    } as AgentEvent;
+    expect(step(tracks, filesOnly, [], [said(1, "other message"), withFiles])).toEqual([]);
+
+    // Expired state renders as failed, and resending with matching file count supersedes it.
+    const expired = entry("c-exp", { state: "expired", text: "", files: 2, createdAt: 1 });
+    expect(step(new Map(), [expired], [], []).map((m) => [m.id, m.phase, m.files])).toEqual([["c-exp", "failed", 2]]);
+    const resentDifferentCount = entry("c-new1", { state: "queued", text: "", files: 1, createdAt: 2 });
+    expect(step(new Map(), [expired, resentDifferentCount], [], []).map((m) => m.id)).toEqual(["c-exp", "c-new1"]);
+    const resentSameCount = entry("c-new2", { state: "queued", text: "", files: 2, createdAt: 3 });
+    expect(step(new Map(), [expired, resentSameCount], [], []).map((m) => m.id)).toEqual(["c-new2"]);
   });
 });

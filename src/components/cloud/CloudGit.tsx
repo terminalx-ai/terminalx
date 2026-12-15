@@ -16,6 +16,8 @@ import { PrPanel } from "@/components/changes/PrPanel";
 import { RepoPanel, type RepoView } from "@/components/changes/RepoPanel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
+import { effectiveYou, useCollab } from "@/lib/cloudCollab";
 import { cloudGitSource, desktopGitIdentity } from "@/lib/gitSource";
 import { repositoryLabel } from "@/lib/cloudLifecycle";
 import type { ReplicaDiffSummary } from "@/lib/replicaCache";
@@ -59,9 +61,9 @@ export function CloudGitView({
 }) {
   const connected = state.state === "connected";
   const machine = useMachinePlace();
-  const authority = useRef<"manage" | "participate">("participate");
-  if (connected) authority.current = state.authority;
-  const manage = authority.current === "manage";
+  const collab = useCollab(workspaceKey);
+  const you = effectiveYou(state, collab);
+  const manage = connected && state.authority === "manage" && (!you || you.role === "manager");
   const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}` : null;
   const rpcClient = useMemo(
     () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
@@ -74,7 +76,8 @@ export function CloudGitView({
   const [panel, setPanel] = useState<Panel>("repo");
   const [repoView, setRepoView] = useState<RepoView>("uncommitted");
   const [author, setAuthor] = useState<GitAuthor | null | undefined>(undefined);
-  const [branch, setBranch] = useState<string | null>(null);
+  // `undefined` while loading so the header never flashes "detached" before status arrives.
+  const [branch, setBranch] = useState<string | null | undefined>(undefined);
   const [tick, setTick] = useState(0);
 
   const onDiffSummaryHydratedRef = useRef(onDiffSummaryHydrated);
@@ -109,7 +112,7 @@ export function CloudGitView({
   );
 
   useEffect(() => {
-    setBranch(null);
+    setBranch(undefined);
     if (!source || !active || !generation) return;
     let cancelled = false;
     source
@@ -140,14 +143,7 @@ export function CloudGitView({
             });
           })
           .catch(() => {
-            if (cancelled) return;
-            void persist(selected, {
-              branch: status.branch ?? undefined,
-              filesChanged: 0,
-              additions: 0,
-              deletions: 0,
-              updatedAt: Date.now(),
-            });
+            // Do not overwrite cached diff summaries with zeros on transient workingChanges failure.
           });
       })
       .catch(() => {});
@@ -155,6 +151,23 @@ export function CloudGitView({
       cancelled = true;
     };
   }, [source, selected, active, generation, panel, tick]);
+
+  const refresh = useCallback(() => setTick((value) => value + 1), []);
+
+  // Auto-refresh when the window regains focus or becomes visible.
+  useEffect(() => {
+    if (!active || !connected) return;
+    const onFocus = () => refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [active, connected, refresh]);
 
   const hydratedCachedDiff = useMemo<{ repo: string | null; summary: ReplicaDiffSummary } | null>(() => {
     if (selected && cachedDiffSummaries?.[selected]) {
@@ -170,43 +183,46 @@ export function CloudGitView({
     return null;
   }, [selected, cachedDiffSummaries, cachedDiffSummary]);
 
-  const refresh = useCallback(() => setTick((value) => value + 1), []);
-
   return (
     <div className="flex min-h-0 flex-1" data-testid="cloud-git" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-raised/60 px-3 py-1.5">
           <GitBranch className="size-3.5 text-muted-foreground" />
           {repositories && repositories.length > 1 ? (
-            <select
+            <OnyxSelect
               aria-label="Repository"
+              variant="compact"
               value={selected ?? ""}
-              onChange={(event) => setSelected(event.target.value || null)}
-              className="h-7 rounded-md border border-hairline bg-well px-2 font-mono text-xs outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"
-            >
-              <option value="">Choose a repository…</option>
-              {repositories.map((repo) => (
-                <option key={repo.repo} value={repo.repo}>
-                  {repo.repo}
-                </option>
-              ))}
-            </select>
+              onValueChange={(next) => setSelected(next || null)}
+              placeholder="Choose a repository…"
+              className="h-7 font-mono"
+              options={[
+                { value: "", label: "Choose a repository…" },
+                ...repositories.map((repo) => ({ value: repo.repo, label: repo.repo })),
+              ]}
+            />
           ) : (
             <span className="font-mono text-xs">{selected ?? ""}</span>
           )}
-          {remote && <BranchControl remote={remote} branch={branch} manage={manage && connected} onChanged={refresh} />}
-          {selected && (
-            <Segmented<Panel>
-              aria-label="Git panel"
-              className="ml-auto"
-              value={panel}
-              onChange={setPanel}
-              options={[
-                { value: "repo", label: "Changes" },
-                { value: "pr", label: "Pull request" },
-              ]}
-            />
-          )}
+          {remote && <BranchControl remote={remote} branch={branch} manage={manage && connected} tick={tick} onChanged={refresh} />}
+          <div className="ml-auto flex items-center gap-1.5">
+            {connected && (
+              <Button size="icon-xs" variant="ghost" aria-label="Refresh Git" title="Refresh Git" onClick={refresh}>
+                <RefreshCw />
+              </Button>
+            )}
+            {selected && (
+              <Segmented<Panel>
+                aria-label="Git panel"
+                value={panel}
+                onChange={setPanel}
+                options={[
+                  { value: "repo", label: "Changes" },
+                  { value: "pr", label: "Pull request" },
+                ]}
+              />
+            )}
+          </div>
         </div>
         {!connected && <p className="px-3 py-1 text-xs text-muted-foreground">Git appears once {machine ? machine.name : "the workspace"} is connected.</p>}
         {(!connected || !repositories) && hydratedCachedDiff && (
@@ -244,7 +260,8 @@ export function CloudGitView({
           <div className="min-h-0 flex-1">
             {panel === "repo" ? (
               <RepoPanel
-                key={`${source.key}:${tick}`}
+                key={source.key}
+                revision={tick}
                 source={source}
                 active={active && connected}
                 view={repoView}
@@ -252,7 +269,7 @@ export function CloudGitView({
                 author={manage ? (author === undefined ? undefined : author ? `${author.name} <${author.email}>` : null) : undefined}
               />
             ) : (
-              <PrPanel source={source} branch={branch} active={active && connected} busy={false} />
+              <PrPanel source={source} branch={branch ?? null} active={active && connected} busy={false} />
             )}
           </div>
         )}
@@ -265,11 +282,44 @@ export function CloudGitView({
 }
 
 /** Switch to or create a branch in the chosen repository. */
-function BranchControl({ remote, branch, manage, onChanged }: { remote: RemoteGit; branch: string | null; manage: boolean; onChanged: () => void }) {
+function BranchControl({ remote, branch, manage, tick, onChanged }: { remote: RemoteGit; branch: string | null | undefined; manage: boolean; tick: number; onChanged: () => void }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [branches, setBranches] = useState<{ name: string; current: boolean; remote: boolean }[]>([]);
+
+  useEffect(() => {
+    if (!manage) {
+      setBranches([]);
+      return;
+    }
+    let cancelled = false;
+    remote
+      .branches()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.branches)) setBranches(res.branches);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [remote, manage, tick]);
+
+  const checkout = async (target: string) => {
+    if (!target || target === branch) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await remote.checkout(target);
+      onChanged();
+    } catch (e) {
+      setError(gitErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const create = async () => {
     setBusy(true);
     setError(null);
@@ -284,11 +334,44 @@ function BranchControl({ remote, branch, manage, onChanged }: { remote: RemoteGi
       setBusy(false);
     }
   };
+
+  const branchOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { value: string; label: string }[] = [];
+    if (branch) {
+      seen.add(branch);
+      list.push({ value: branch, label: branch });
+    }
+    for (const item of branches) {
+      const normalized = item.remote ? item.name.replace(/^origin\//, "") : item.name;
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      list.push({ value: normalized, label: normalized });
+    }
+    return list;
+  }, [branch, branches]);
+
+  const branchLabel = branch === undefined ? "…" : branch ?? "detached";
+
   return (
     <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-      <span className="truncate font-mono" data-testid="cloud-git-branch">
-        {branch ?? "detached"}
-      </span>
+      {manage && !creating && branch !== undefined && branchOptions.length > 0 ? (
+        <OnyxSelect
+          aria-label="Branch"
+          variant="compact"
+          value={branch ?? ""}
+          disabled={busy}
+          onValueChange={(next) => void checkout(next)}
+          placeholder={branchLabel}
+          className="h-7 font-mono"
+          data-testid="cloud-git-branch"
+          options={branchOptions}
+        />
+      ) : (
+        <span className="truncate font-mono" data-testid="cloud-git-branch">
+          {branchLabel}
+        </span>
+      )}
       {manage && !creating && (
         <Button size="icon-xs" variant="ghost" aria-label="New branch" title="New branch from here" onClick={() => setCreating(true)}>
           <Plus />

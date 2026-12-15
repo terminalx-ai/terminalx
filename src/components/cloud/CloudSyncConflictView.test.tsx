@@ -120,4 +120,43 @@ describe("CloudSyncConflictView (PRO-143)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(mocks.applyCloudConflictChoices).not.toHaveBeenCalled();
   });
+
+  it("hides Keep both for deletion conflicts and clears loading when returning to a cached preview", async () => {
+    let resolveRemoved!: (preview: CloudSyncConflictPreview) => void;
+    mocks.loadCloudConflictPreview.mockImplementation(async (_target: unknown, conflict: CloudSyncConflict) => {
+      if (conflict.path === "src/app.ts") {
+        return {
+          path: "src/app.ts",
+          kind: "modified-both",
+          local: { path: "src/app.ts", exists: true, binary: false, text: "line 1\nlocal\n", size: 13, etag: "e-local" },
+          cloud: { exists: true, binary: false, text: "line 1\ncloud\n", size: 13, etag: "e-cloud", version: "v2" },
+        };
+      }
+      return new Promise<CloudSyncConflictPreview>((resolve) => {
+        resolveRemoved = resolve;
+      });
+    });
+
+    render(<CloudSyncConflictView orgId="org-1" workspaceId="ws-1" conflicts={conflicts} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("conflict-diff-pane").textContent).toContain("local"));
+    expect(screen.getByRole("button", { name: "Keep both" })).toBeTruthy();
+
+    // Switch to deletion conflict: Keep both is hidden and preview is loading.
+    fireEvent.click(screen.getByTestId("conflict-file-src/removed.ts"));
+    expect(screen.queryByRole("button", { name: "Keep both" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete local" })).toBeTruthy();
+    expect(screen.getByText(/Loading diff/)).toBeTruthy();
+
+    // Switch back to already-cached src/app.ts before src/removed.ts finishes loading: spinner must clear.
+    fireEvent.click(screen.getByTestId("conflict-file-src/app.ts"));
+    await waitFor(() => expect(screen.queryByText(/Loading diff/)).toBeNull());
+    expect(screen.getByTestId("conflict-diff-pane").textContent).toContain("local");
+
+    resolveRemoved({
+      path: "src/removed.ts",
+      kind: "deleted-in-cloud-edited-here",
+      local: { path: "src/removed.ts", exists: true, binary: false, text: "still here\n", size: 11, etag: "e-local-2" },
+      cloud: { exists: false, binary: false, text: null, size: 0, etag: null, version: null },
+    });
+  });
 });

@@ -4221,6 +4221,9 @@ async fn cloud_desktop_requires_readiness_and_watchers_cannot_open_control_or_ge
     assert_eq!(agent, json!({ "browser": "off", "driving": null }));
     assert!(viewer.granted(protocol::CLOUD_DESKTOP));
     call(&f.rpc, &editor, "rpc.hello", hello.clone()).await.unwrap();
+    // P0-5: a peer that negotiates cloud-desktop/1 in rpc.hello while desktop_ready is true receives desktop.agent immediately.
+    let editor_agent = next_event(&mut editor_events, "desktop.agent").await;
+    assert_eq!(editor_agent, json!({ "browser": "off", "driving": null }));
     call(&f.rpc, &stranger, "rpc.hello", hello).await.unwrap();
     // Taking control from an agent needs control of the desktop.
     assert_eq!(code(call(&f.rpc, &viewer, "desktop.takeControl", json!({})).await), "forbidden");

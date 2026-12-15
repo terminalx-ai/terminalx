@@ -241,12 +241,12 @@ describe("personal named sections", () => {
     expect(workspacesIn(section("Active"))).toEqual(["fix-login", "perf-sweep"]);
     let menu = await openMenu("Actions for fix-login");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Move to section" }));
-    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitem", { name: /^Parked$/ }));
+    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitemradio", { name: /^Parked$/ }));
     await waitFor(() => expect(workspacesIn(section("Parked"))).toEqual(["fix-login"]));
     expect(workspacesIn(section("Active"))).toEqual(["perf-sweep"]);
     menu = await openMenu("Actions for fix-login");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Move to section" }));
-    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitem", { name: "Main list" }));
+    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitemradio", { name: "Main list" }));
     await waitFor(() => expect(workspacesIn(section("Parked"))).toEqual([]));
     expect(mine().map((entry) => entry.workspaces)).toEqual([["perf-sweep"], []]);
     expect(within(project("acme/api")).getByTestId("cloud-session-row").getAttribute("data-session")).toBe(`cloud:${ORG}:fix-login:s1`);
@@ -264,7 +264,7 @@ describe("personal named sections", () => {
     mount();
     const menu = await openMenu("Actions for fix-login");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Move to section" }));
-    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitem", { name: /^Web$/ }));
+    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitemradio", { name: /^Web$/ }));
     expect(mine().find((s) => s.id === "b")?.workspaces).toEqual(["site", "fix-login"]);
     fireEvent.click(within(await openMenu("Menu for Acme")).getByRole("menuitem", { name: "New section" }));
     await typeName("Filtered draft");
@@ -286,7 +286,7 @@ describe("personal named sections", () => {
     expect(within(section("Release")).getByRole("button", { name: "Release section" }).textContent).toContain("🚀");
     menu = await openMenu("Menu for section Release");
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Sort by/ }));
-    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitem", { name: "Name" }));
+    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitemradio", { name: "Name" }));
     expect(mine()[0].sort).toBe("name"); expect(mine()[1].sort).toBeUndefined();
     expect(workspacesIn(section("Release"))).toEqual(["fix-login", "perf-sweep"]);
     fireEvent.click(within(await openMenu("Menu for section Release")).getByRole("menuitem", { name: "Collapse section" }));

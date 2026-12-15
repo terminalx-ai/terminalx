@@ -20,6 +20,7 @@ import { useAccount } from "@/lib/account";
 import { resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { reconnectCloudWorkspace, retainCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
 import { useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { canTypeInTerminals } from "@/lib/cloudCollab";
 import { isArchived, machineRunning, machineStarting } from "@/lib/cloudLifecycle";
 import { openCloudVms } from "@/lib/sessions";
 import { openCloudSetup } from "@/lib/cloudSetupFlow";
@@ -400,9 +401,14 @@ function CloudVm({ active }: { active: boolean }) {
   const activeClient = lease ? (lease.current()?.client ?? lease.client) : null;
   const workspaceKey = selectedOrgId && selectedWorkspaceId ? cloudWorkspaceKey(selectedOrgId, selectedWorkspaceId) : null;
   const desktopAgent = useCloudDesktopAgent(activeClient, workspaceKey);
-  const mayControl = activeClient?.connection.state === "connected"
-    ? activeClient.connection.authority !== "participate"
-    : selected?.workspace.authority !== "participate";
+  const liveYou = activeClient?.connection.state === "connected" ? (activeClient.connection.you ?? null) : null;
+  const you = liveYou ?? (selected?.workspace.you ? { userId: "", ...selected.workspace.you } : null);
+  const isManage = activeClient?.connection.state === "connected"
+    ? activeClient.connection.authority === "manage"
+    : selected?.workspace.authority === "manage";
+  // Managers and collab drivers with approval rights control directly; when role info
+  // is absent on a participate link, allow attempting control and rely on CloudDesktopPane's forbidden fallback.
+  const mayControl = isManage ? true : you ? canTypeInTerminals(you) : true;
 
   if (!signedIn || vms.length === 0) {
     return (

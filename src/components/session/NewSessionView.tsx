@@ -31,7 +31,7 @@ import { AttachButton, DropHint, useAttachments } from "@/components/chat/useIma
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
 import { useAccount } from "@/lib/account";
-import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest } from "@/lib/api";
+import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest, type SlashCommand } from "@/lib/api";
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
 import { initialSessionTitle } from "@/lib/sessionNames";
@@ -68,7 +68,7 @@ import { useCommandChip } from "@/components/chat/CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { useNewSessionPicker } from "./useNewSessionPicker";
-import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
+import { COMMANDS_RESTRICTED_NOTE, remoteProjectFiles, type ComposerCommandList, type ComposerCommands, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
@@ -273,6 +273,7 @@ function useNewSessionSlashPicker({
   enabled,
   remote = false,
   cwd,
+  remoteCommands = null,
   harness,
   draft,
   caret,
@@ -285,6 +286,7 @@ function useNewSessionSlashPicker({
   enabled: boolean;
   remote?: boolean;
   cwd: string | null;
+  remoteCommands?: ComposerCommands | null;
   harness: string | null;
   draft: string;
   caret: number;
@@ -296,7 +298,7 @@ function useNewSessionSlashPicker({
 }) {
   const token = useMemo(() => (enabled ? tokenAtCaret(draft, caret) : null), [enabled, draft, caret]);
   const isSlash = token?.kind === "slash";
-  const key = isSlash && token ? JSON.stringify([remote, cwd, harness, "slash", token.start, token.query]) : null;
+  const key = isSlash && token ? JSON.stringify([remote, cwd, remoteCommands?.key ?? null, harness, "slash", token.start, token.query]) : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [selection, setSelection] = useState({ key: "", row: 0 });
   const snippets = useSnippets();
@@ -306,8 +308,8 @@ function useNewSessionSlashPicker({
   }, []);
 
   const commandSource = useMemo(
-    () => (cwd && harness ? localCommands(cwd, harness) : null),
-    [cwd, harness],
+    () => (remote ? (remoteCommands ?? null) : cwd && harness ? localCommands(cwd, harness) : null),
+    [remote, remoteCommands, cwd, harness],
   );
   const [commandList, setCommandList] = useState<ComposerCommandList>(() => commandSource?.known() ?? NO_SLASH_COMMANDS);
 
@@ -791,7 +793,55 @@ export function NewSessionView({
     }
     return null;
   }, [busy, machine, machineFilesClient, cloud?.project?.key, cloudModelClient]);
-  const attach = useAttachments({ textareaRef: ref, draft: text, onDraftChange: setText });
+  const remoteCommands = useMemo<ComposerCommands | null>(() => {
+    if (!remote || busy || !harness?.id) return null;
+    const rpc = machine ? (machineFilesClient ?? machine.client ?? null) : cloudModelClient;
+    if (!rpc || rpc.connection?.state !== "connected" || !rpc.hasCapability("composer/1")) return null;
+    const scopeKey = machine?.project
+      ? `machine:${machine.machineId}:${machine.project.projectId}:${harness.id}`
+      : cloud?.project
+        ? `cloud:${cloud.project.key}:${harness.id}`
+        : null;
+    if (!scopeKey) return null;
+    return {
+      key: scopeKey,
+      known: () => null,
+      load: async () => {
+        try {
+          const result = await rpc.call<{ commands?: unknown; restricted?: unknown }>("session.commands", { harness: harness.id });
+          const raw = Array.isArray(result?.commands) ? result.commands : [];
+          const commands: SlashCommand[] = [];
+          for (const entry of raw) {
+            const cmd = entry as Partial<SlashCommand> | null;
+            if (!cmd || typeof cmd.name !== "string" || !cmd.name) continue;
+            commands.push({
+              name: cmd.name,
+              description: typeof cmd.description === "string" ? cmd.description : "",
+              argumentHint: typeof cmd.argumentHint === "string" ? cmd.argumentHint : undefined,
+              source: cmd.source === "plugin" || cmd.source === "user" || cmd.source === "skill" ? cmd.source : "builtin",
+            });
+          }
+          return { commands, note: result?.restricted === true ? COMMANDS_RESTRICTED_NOTE : null };
+        } catch {
+          return NO_SLASH_COMMANDS;
+        }
+      },
+    };
+  }, [remote, busy, harness?.id, machine, machineFilesClient, cloud?.project?.key, cloudModelClient]);
+  const attach = useAttachments({
+    textareaRef: ref,
+    draft: text,
+    onDraftChange: setText,
+    mentionFiles: !remote,
+    anyFile: !remote,
+    disabledReason: remote ? "Attachments can be added once the cloud session starts." : null,
+  });
+  // Drop any local attachments if the target switches to a cloud/remote workspace so Create is never silently disabled.
+  useEffect(() => {
+    if (remote && (attach.images.length > 0 || attach.files.length > 0)) {
+      attach.clear();
+    }
+  }, [remote, attach]);
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
   const currentSwarmProblem = swarmError ? swarmCommandProblem(text, hasImages) : null;
@@ -812,6 +862,7 @@ export function NewSessionView({
     enabled: !busy,
     remote,
     cwd: pickerCwd,
+    remoteCommands,
     harness: harness?.id ?? null,
     draft: text,
     caret,
@@ -1881,6 +1932,11 @@ export function NewSessionView({
                 {slashPicker.menu}
                 {picker.menu}
                 <AttachmentChips attach={attach} />
+                {attach.notice && (
+                  <p className="mb-1.5 text-xs text-warning" role="status" data-testid="new-session-attach-notice">
+                    {attach.notice}
+                  </p>
+                )}
                 <div className="relative min-w-0">
                 {commandChip.overlay}
                 <textarea

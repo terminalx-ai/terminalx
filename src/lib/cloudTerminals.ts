@@ -348,6 +348,8 @@ async function attach(workspace: string, client: WorkspaceRpcClient, terminal: C
   // Streaming on this client already, or about to: a second attach (the list
   // is read again every few seconds) would print the same output twice.
   if (existing?.client === client && (existing.attachment || existing.attaching)) return;
+  const cursor = existing?.attachment?.cursor();
+  if (cursor) cursors.set(terminal.id, cursor);
   existing?.attachment?.detach();
   const binding: Binding = { client, attachment: null, attaching: true };
   bindings.set(terminal.id, binding);
@@ -414,7 +416,7 @@ async function attach(workspace: string, client: WorkspaceRpcClient, terminal: C
   binding.attachment = attachment;
   reassertTerminalResize(instance.term);
   // Attached: who controls it and its size are now the runtime's word.
-  if (terminal.tabId && !terminalOf(workspace, terminal.id)?.gone) patch(workspace, terminal.id, { live: true });
+  if (!terminalOf(workspace, terminal.id)?.gone) patch(workspace, terminal.id, { live: true });
 }
 
 // ---- an agent tab's own terminal (PRO-86) --------------------------------------
@@ -669,9 +671,13 @@ export function detachCloudTerminals(workspace: string) {
     binding.attachment?.detach();
     bindings.delete(id);
   }
-  // Nothing streams any more; an agent terminal's view attaches again when it next shows over a connection.
-  if (state[workspace]?.agents?.some((terminal) => terminal.live)) {
-    update(workspace, (current) => ({ ...current, agents: current.agents?.map((terminal) => (terminal.live ? { ...terminal, live: false } : terminal)) }));
+  // Nothing streams any more; shells and agent terminals attach again when next synced or shown.
+  if (state[workspace]?.terminals.some((terminal) => terminal.live) || state[workspace]?.agents?.some((terminal) => terminal.live)) {
+    update(workspace, (current) => ({
+      ...current,
+      terminals: current.terminals.map((terminal) => (terminal.live ? { ...terminal, live: false } : terminal)),
+      agents: current.agents?.map((terminal) => (terminal.live ? { ...terminal, live: false } : terminal)),
+    }));
   }
 }
 

@@ -291,7 +291,7 @@ const UNIFIED_TO_LEGACY_METHOD: Readonly<Record<string, string>> = {
   "terminal.kill": "pty.kill",
   "terminal.snapshot": "pty.snapshot",
   "structuredChat.sendTurn": "session.send",
-  "structuredChat.cancelTurn": "session.stop",
+  "structuredChat.cancelTurn": "session.interrupt",
   "structuredChat.decideTool": "session.decide",
   "structuredChat.queueFollowUp": "session.followUp",
   "structuredChat.getTranscript": "session.transcript",
@@ -421,12 +421,13 @@ export function createRemoteWorkspaceTransport(
       return legacyClient.call<TResult>(legacyMethod, wireParams);
     },
 
-    subscribe<TPayload = unknown>(
+    async subscribe<TPayload = unknown>(
       params: WorkspaceRpcSubscribeParams,
       listener: (frame: WorkspaceRpcStreamFrame<TPayload>) => void,
-    ): () => void {
+    ): Promise<() => void> {
+      let unsubscribed = false;
       const detach = legacyClient.onNotification((notification) => {
-        if (!notificationMatchesChannel(notification, params)) return;
+        if (unsubscribed || !notificationMatchesChannel(notification, params)) return;
         const payload = (notification.params ?? {}) as Record<string, unknown>;
         const rawSeq = typeof payload.seq === "number" ? payload.seq : ++syntheticSeq;
         syntheticSeq = Math.max(syntheticSeq, rawSeq);
@@ -441,13 +442,45 @@ export function createRemoteWorkspaceTransport(
         });
       });
 
-      listener({
-        kind: "replayComplete",
-        channel: params.channel,
-        latestSequence: Math.max(syntheticSeq, params.afterSequence ?? 0),
-      });
+      const isSessionChannel =
+        params.channel === "sessions" ||
+        params.channel.startsWith("sessions:") ||
+        params.channel === "structuredChat" ||
+        params.channel.startsWith("structuredChat:");
 
-      return detach;
+      let latestSequence = Math.max(syntheticSeq, params.afterSequence ?? 0);
+      if (isSessionChannel && params.sessionId) {
+        try {
+          const result = await legacyClient.call<{ latestSequence?: unknown; replay?: unknown }>("session.subscribe", {
+            sessionId: params.sessionId,
+            ...(params.afterSequence != null ? { afterSequence: params.afterSequence } : {}),
+          });
+          if (unsubscribed) {
+            detach();
+            return () => {};
+          }
+          if (typeof result?.latestSequence === "number") {
+            latestSequence = Math.max(latestSequence, result.latestSequence);
+            syntheticSeq = Math.max(syntheticSeq, result.latestSequence);
+          }
+        } catch (error) {
+          detach();
+          throw error;
+        }
+      }
+
+      if (!unsubscribed) {
+        listener({
+          kind: "replayComplete",
+          channel: params.channel,
+          latestSequence: Math.max(syntheticSeq, latestSequence),
+        });
+      }
+
+      return () => {
+        unsubscribed = true;
+        detach();
+      };
     },
 
     onStateChange(listener) {
@@ -750,6 +783,37 @@ export function useUnifiedSessionStream<TPayload = unknown>(
     }
 
     let cancelled = false;
+    let rafId: number | null = null;
+    const queuedEvents: WorkspaceRpcEventFrame<TPayload>[] = [];
+    const clearPendingBatch = () => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      queuedEvents.length = 0;
+    };
+    const commitBatch = (batch: WorkspaceRpcEventFrame<TPayload>[]) => {
+      if (cancelled || batch.length === 0) return;
+      const last = batch[batch.length - 1]!;
+      setEvents((prev) => [...prev, ...batch]);
+      setCursor(last.seq);
+      setIsStale(false);
+      setStatus("streaming");
+      for (const item of batch) {
+        onEventRef.current?.(item);
+      }
+      if (replicaCache) {
+        void replicaCache.patch(workspaceKey, {
+          lastSeq: last.seq,
+        });
+      }
+    };
+    const flushPendingBatch = () => {
+      rafId = null;
+      if (cancelled || queuedEvents.length === 0) return;
+      const batch = queuedEvents.splice(0, queuedEvents.length);
+      commitBatch(batch);
+    };
     setEvents([]);
     setError(null);
     setGapCount(0);
@@ -784,25 +848,26 @@ export function useUnifiedSessionStream<TPayload = unknown>(
         strictContiguousSequence,
         onEvent: (event: WorkspaceRpcEventFrame<TPayload>) => {
           if (cancelled) return;
-          setEvents((prev) => [...prev, event]);
-          setCursor(event.seq);
-          setIsStale(false);
-          setStatus("streaming");
-          onEventRef.current?.(event);
-
-          if (replicaCache) {
-            void replicaCache.patch(workspaceKey, {
-              lastSeq: event.seq,
-            });
+          // Leading-edge rAF batching: commit the first chunk immediately, then coalesce
+          // rapid streaming deltas arriving within the same frame to cap commits at <=60Hz.
+          if (rafId === null) {
+            commitBatch([event]);
+            if (typeof requestAnimationFrame === "function") {
+              rafId = requestAnimationFrame(flushPendingBatch);
+            }
+          } else {
+            queuedEvents.push(event);
           }
         },
         onCursorGap: (gap: WorkspaceRpcCursorGapFrame) => {
           if (cancelled) return;
+          clearPendingBatch();
           setGapCount((c) => c + 1);
           setStatus("resyncing");
           onCursorGapRef.current?.(gap);
         },
         onSnapshotResync: async (gap: WorkspaceRpcCursorGapFrame): Promise<SnapshotResyncResult> => {
+          clearPendingBatch();
           if (fetchSnapshotRef.current) {
             const snap = await fetchSnapshotRef.current(gap);
             if (!cancelled) {
@@ -883,6 +948,7 @@ export function useUnifiedSessionStream<TPayload = unknown>(
 
     return () => {
       cancelled = true;
+      clearPendingBatch();
       if (handleRef.current) {
         handleRef.current.unsubscribe();
         handleRef.current = null;

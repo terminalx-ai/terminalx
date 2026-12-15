@@ -95,3 +95,12 @@ it("resumes saved progress only after selecting the requested organization", asy
   await screen.findByText("Environment for org-1");
   expect(api.organizationCreate).not.toHaveBeenCalled();
 });
+
+it("renders a signed-out prompt instead of a disabled OrganizationStep and places Finish later in the titlebar flex row", () => {
+  mocks.status = { state: "signed-out", identity: null, organizations: [], expiresAt: null, lastError: null } as unknown as AccountStatus;
+  mount();
+  expect(screen.getByTestId("cloud-setup-signed-out")).toBeTruthy();
+  const finishLater = screen.getByRole("button", { name: "Finish later" });
+  expect(finishLater.className).toContain("ml-auto");
+  expect(finishLater.className).not.toContain("right-[144px]");
+});

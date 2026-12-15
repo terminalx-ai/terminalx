@@ -1,10 +1,25 @@
 import type { WorkspaceNotification, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 
-const WINDOW = 256 * 1024;
+const MAX_WINDOW = 4 * 1024 * 1024;
 const MAX_CHUNK = 32 * 1024;
+const ACK_BATCH_BYTES = 64 * 1024;
+const MAX_SEND_QUEUE_BYTES = 16 * 1024 * 1024;
 
 type Client = Pick<WorkspaceRpcClient, "call" | "connection" | "onNotification" | "onState">;
 type Opened = { streamId: string; window: number; maxWriteBytes: number };
+
+function decodeBase64(data: string): Uint8Array {
+  const raw = atob(data);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
 
 /** noVNC's raw channel backed by the already authenticated workspace link. */
 export class CloudDesktopChannel {
@@ -21,10 +36,12 @@ export class CloudDesktopChannel {
   private readonly stop: (() => void)[] = [];
   private early: WorkspaceNotification[] = [];
   private earlySize = 0;
-  private queue: { data: string; bytes: number }[] = [];
+  private queue: Uint8Array[] = [];
   private queued = 0;
   private inFlight = 0;
-  private sending = false;
+  private flushScheduled = false;
+  private pendingAck = 0;
+  private ackScheduled = false;
   private linkCurrent = true;
 
   constructor(private readonly client: Client, control: boolean, private readonly onFailure?: (error: unknown) => void) {
@@ -55,7 +72,7 @@ export class CloudDesktopChannel {
         return;
       }
       this.stream = stream;
-      if (!Number.isInteger(stream.window) || stream.window < 1 || stream.window > WINDOW
+      if (!Number.isInteger(stream.window) || stream.window < 1 || stream.window > MAX_WINDOW
         || !Number.isInteger(stream.maxWriteBytes) || stream.maxWriteBytes < 1 || stream.maxWriteBytes > stream.window) {
         throw new Error("Invalid desktop stream limits");
       }
@@ -75,7 +92,7 @@ export class CloudDesktopChannel {
     const { data, streamId, bytes } = event.params;
     if (!this.stream) {
       this.earlySize += typeof data === "string" ? data.length : 0;
-      if (this.early.length >= 128 || this.earlySize > WINDOW * 2) return this.fail(new Error("Desktop receive limit exceeded"));
+      if (this.early.length >= 128 || this.earlySize > MAX_WINDOW * 2) return this.fail(new Error("Desktop receive limit exceeded"));
       this.early.push(event);
       return;
     }
@@ -84,49 +101,102 @@ export class CloudDesktopChannel {
     if (event.event === "desktop.drained") {
       if (typeof bytes !== "number" || !Number.isInteger(bytes) || bytes <= 0 || bytes > this.inFlight) return this.fail(new Error("Invalid desktop write receipt"));
       this.inFlight -= bytes;
-      void this.flush();
+      this.flush();
       return;
     }
     try {
       if (typeof data !== "string" || data.length > Math.ceil(MAX_CHUNK / 3) * 4) throw new Error("Invalid desktop frame");
-      const frame = Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0));
+      const frame = decodeBase64(data);
       if (!frame.length || frame.length > MAX_CHUNK) throw new Error("Invalid desktop frame");
       this.onmessage?.({ data: frame.buffer });
       if (this.readyState === "open") {
-        void this.client.call("desktop.ack", { streamId, bytes: frame.length }).catch((error) => this.fail(error));
+        this.pendingAck += frame.length;
+        const threshold = Math.min(ACK_BATCH_BYTES, Math.max(1, Math.floor(this.stream.window / 4)));
+        if (this.pendingAck >= threshold) {
+          this.flushAck();
+        } else if (!this.ackScheduled) {
+          this.ackScheduled = true;
+          queueMicrotask(() => {
+            this.ackScheduled = false;
+            this.flushAck();
+          });
+        }
       }
     } catch (error) {
       this.fail(error);
     }
+  }
+
+  private flushAck() {
+    if (this.readyState !== "open" || !this.stream || !this.linkCurrent || this.pendingAck <= 0) return;
+    const bytes = this.pendingAck;
+    this.pendingAck = 0;
+    void this.client
+      .call("desktop.ack", { streamId: this.stream.streamId, bytes })
+      .catch((error) => this.fail(error));
   }
 
   send(data: Uint8Array) {
-    if (this.readyState !== "open" || !this.stream || !this.linkCurrent) return;
-    if (this.queued + this.inFlight + data.length > this.stream.window) {
+    if (this.readyState !== "open" || !this.stream || !this.linkCurrent || data.length === 0) return;
+    if (this.queued + data.length > MAX_SEND_QUEUE_BYTES) {
       return this.fail(new Error("Desktop send limit exceeded"));
     }
-    for (let offset = 0; offset < data.length; offset += this.stream.maxWriteBytes) {
-      const chunk = data.subarray(offset, offset + this.stream.maxWriteBytes);
-      this.queue.push({ data: btoa(Array.from(chunk, (byte) => String.fromCharCode(byte)).join("")), bytes: chunk.length });
-      this.queued += chunk.length;
+    this.queue.push(data.slice());
+    this.queued += data.length;
+    if (!this.flushScheduled) {
+      this.flushScheduled = true;
+      queueMicrotask(() => {
+        this.flushScheduled = false;
+        this.flush();
+      });
     }
-    void this.flush();
   }
 
-  private async flush() {
-    if (this.sending || this.readyState !== "open" || !this.stream) return;
-    this.sending = true;
-    try {
-      let item: typeof this.queue[number] | undefined;
-      while (this.readyState === "open" && this.linkCurrent && (item = this.queue.shift())) {
-        this.queued -= item.bytes;
-        this.inFlight += item.bytes;
-        await this.client.call("desktop.write", { streamId: this.stream.streamId, data: item.data });
+  private takeQueued(limit: number): Uint8Array {
+    const first = this.queue[0];
+    if (first.length <= limit && (this.queue.length === 1 || first.length === limit)) {
+      this.queue.shift();
+      this.queued -= first.length;
+      return first;
+    }
+    if (first.length > limit) {
+      const chunk = first.subarray(0, limit);
+      this.queue[0] = first.subarray(limit);
+      this.queued -= limit;
+      return chunk;
+    }
+    const size = Math.min(limit, this.queued);
+    const merged = new Uint8Array(size);
+    let offset = 0;
+    while (offset < size && this.queue.length > 0) {
+      const head = this.queue[0];
+      const need = size - offset;
+      if (head.length <= need) {
+        merged.set(head, offset);
+        offset += head.length;
+        this.queue.shift();
+      } else {
+        merged.set(head.subarray(0, need), offset);
+        this.queue[0] = head.subarray(need);
+        offset += need;
       }
-    } catch (error) {
-      this.fail(error);
-    } finally {
-      this.sending = false;
+    }
+    this.queued -= offset;
+    return merged;
+  }
+
+  private flush() {
+    if (this.readyState !== "open" || !this.stream || !this.linkCurrent) return;
+    const { streamId, window: streamWindow, maxWriteBytes } = this.stream;
+    while (this.readyState === "open" && this.linkCurrent && this.queued > 0) {
+      const available = streamWindow - this.inFlight;
+      if (available <= 0) break;
+      const chunk = this.takeQueued(Math.min(maxWriteBytes, available));
+      if (chunk.length === 0) break;
+      this.inFlight += chunk.length;
+      void this.client
+        .call("desktop.write", { streamId, data: encodeBase64(chunk) })
+        .catch((error) => this.fail(error));
     }
   }
 
@@ -135,6 +205,8 @@ export class CloudDesktopChannel {
     this.readyState = "closed";
     for (const stop of this.stop.splice(0)) stop();
     this.queue = [];
+    this.queued = 0;
+    this.pendingAck = 0;
     this.early = [];
     if (tellRuntime && this.stream && this.linkCurrent) {
       void this.client.call("desktop.close", { streamId: this.stream.streamId }).catch(() => {});

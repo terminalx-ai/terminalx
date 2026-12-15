@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 import { getCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -79,8 +80,16 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
         <DialogTitle>Restart {name}?</DialogTitle>
         <DialogDescription>The workspace keeps its disk, pinned setup and saved conversations. Running processes will be interrupted. A checkpoint can time out and unsaved in-memory work may be lost.</DialogDescription>
       </DialogHeader>
-      <label className="my-4 flex gap-2 text-sm"><input type="checkbox" checked={confirmed} disabled={pending} onChange={(event) => setConfirmed(event.target.checked)} />I understand running work may be interrupted</label>
-      {pending && <p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="size-4 animate-spin" /> Restart pending… You can close this dialog and keep working.</p>}
+      <Checkbox
+        checked={confirmed}
+        disabled={pending}
+        onChange={setConfirmed}
+        label="I understand running work may be interrupted"
+        className="my-4 items-start gap-2 text-sm text-foreground [&>span:first-child]:mt-0.5"
+      >
+        <span>I understand running work may be interrupted</span>
+      </Checkbox>
+      {pending && <p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="size-4 motion-safe:animate-spin" /> Restart pending… You can close this dialog and keep working.</p>}
       {!pending && unavailableReason && <p role="status" className="text-xs text-muted-foreground">{unavailableReason}</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <DialogFooter>

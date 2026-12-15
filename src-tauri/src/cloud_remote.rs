@@ -540,15 +540,7 @@ impl AttachSource for ApiSource {
             if workspace.workspace.org_id != self.identity.organization_id {
                 anyhow::bail!("cloud_remote_identity_changed");
             }
-            let resuming = workspace.latest_operation.as_ref().is_some_and(|operation| {
-                matches!(operation.action, Some(crate::cloud_workspaces::OperationAction::Resume))
-                    && matches!(
-                        operation.state,
-                        crate::cloud_workspaces::OperationState::Queued
-                            | crate::cloud_workspaces::OperationState::Running
-                            | crate::cloud_workspaces::OperationState::CancelRequested
-                    )
-            });
+            let resuming = is_resume_in_flight(workspace.latest_operation.as_ref());
             match open_gate(workspace.workspace.state, resuming, activation) {
                 Gate::Answer(outcome) => return Ok(outcome),
                 Gate::Fail(code) => anyhow::bail!(code),
@@ -592,6 +584,16 @@ enum Gate {
     Resume,
     /// Ready: ask for an attachment.
     Attach,
+}
+
+fn is_resume_in_flight(operation: Option<&crate::cloud_workspaces::CloudWorkspaceOperation>) -> bool {
+    operation.is_some_and(|operation| {
+        matches!(operation.action, Some(crate::cloud_workspaces::OperationAction::Resume))
+            && matches!(
+                operation.state,
+                crate::cloud_workspaces::OperationState::Queued | crate::cloud_workspaces::OperationState::Running
+            )
+    })
 }
 
 fn open_gate(state: WorkspaceState, resuming: bool, activation: Activation) -> Gate {
@@ -1062,6 +1064,43 @@ mod intercept_tests {
         assert!(matches!(open_gate(WorkspaceState::Suspended, false, Activation::Wake), Gate::Resume));
         assert!(matches!(open_gate(WorkspaceState::Archived, false, Activation::Wake), Gate::Fail("cloud_workspace_archived")));
         assert!(matches!(open_gate(WorkspaceState::Provisioning, false, Activation::Connect), Gate::Answer(OpenOutcome::WaitingForRuntime)));
+    }
+
+    #[test]
+    fn cancel_requested_resume_is_not_treated_as_resuming() {
+        use crate::cloud_workspaces::{CloudWorkspaceOperation, OperationAction, OperationStage, OperationState, OperationType};
+        let op = |state| CloudWorkspaceOperation {
+            id: "op-1".into(),
+            workspace_id: "ws-1".into(),
+            operation_type: OperationType::Create,
+            action: Some(OperationAction::Resume),
+            state,
+            stage: OperationStage::Queued,
+            cancelable: false,
+            created_at: 1,
+            updated_at: 1,
+            last_provider_contact_at: None,
+            next_attempt_at: None,
+            retry_reason: None,
+            error_code: None,
+            provider_error_code: None,
+            detail_code: None,
+            progress: None,
+            events: None,
+            checkpoint: None,
+            checkpoint_at: None,
+            cleanup: None,
+            logs: None,
+            reason: None,
+            reason_detail: None,
+        };
+        assert!(is_resume_in_flight(Some(&op(OperationState::Queued))));
+        assert!(is_resume_in_flight(Some(&op(OperationState::Running))));
+        assert!(!is_resume_in_flight(Some(&op(OperationState::CancelRequested))));
+        assert!(matches!(
+            open_gate(WorkspaceState::Suspended, is_resume_in_flight(Some(&op(OperationState::CancelRequested))), Activation::Connect),
+            Gate::Answer(OpenOutcome::Suspended)
+        ));
     }
 
     #[test]

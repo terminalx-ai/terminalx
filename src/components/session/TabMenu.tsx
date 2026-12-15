@@ -50,6 +50,8 @@ import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { getTabLog, loadTab } from "@/lib/agentEvents";
+import { markCloudAgentUnread } from "@/lib/cloudAgents";
+import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { tabLinkFor } from "@/lib/tabDeepLink";
 import { serializeTranscriptMarkdown, type TranscriptMarkdownMode } from "@/lib/transcriptCopy";
 import { openSessionShare } from "@/lib/localSharing";
@@ -710,6 +712,43 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
   const toggleView = tab.kind === "agent" ? row.remote!.terminalView(tab.tab) : null;
   const inTerminalView = tab.kind === "agent" && tabViewIn(tabViews.views, tab.tab) === "terminal";
   const label = peerLabel(tab, row.layout, cloudAgentLabel);
+  const agentTab = tab.kind === "agent" ? tab.tab : null;
+  const muted = row.layout.muted.includes(tab.key);
+  const cloudParsed = parseCloudWorkspaceKey(row.session.id);
+  const machineParsed = cloudParsed ? null : parseMachineKey(row.session.id);
+  const logSessionId = cloudParsed?.sessionId ?? machineParsed?.sessionId ?? row.session.id;
+  const cloudScope = cloudParsed ? { organizationId: cloudParsed.orgId, workspaceId: cloudParsed.workspaceId } : null;
+  const unread = agentTab?.status === "completed";
+  const others = whole.tabs.filter((peer) => peer.key !== tab.key);
+  const copyRemoteTranscript = async (mode: TranscriptMarkdownMode) => {
+    if (!agentTab) return;
+    const key = `copy-transcript:${row.session.id}:${agentTab.id}`;
+    try {
+      const result = serializeTranscriptMarkdown(getTabLog(logSessionId, agentTab.id).events, {
+        mode,
+        agent: cloudAgentLabel(agentTab.harness),
+        conversationId: agentTab.providerSessionId,
+      });
+      if (!result.markdown) {
+        showError("", undefined, {
+          title: "Nothing to copy — this chat has no messages yet",
+          key,
+          tone: "warning",
+          copy: false,
+        });
+        return;
+      }
+      await copyText(result.markdown);
+      showError(`${result.turnCount} ${result.turnCount === 1 ? "turn" : "turns"} copied as Markdown`, undefined, {
+        title: mode === "concise" ? "Copied concise transcript" : "Copied full transcript",
+        key,
+        tone: "success",
+        copy: false,
+      });
+    } catch (error) {
+      showError("Couldn't copy the transcript", error, { key });
+    }
+  };
   const move = (how: TabMove, text: string, icon: ReactNode, action?: ShortcutId) => (
     <ContextMenuItem disabled={!canMoveTab(row, tab, how)} onSelect={() => moveTabBy(row, tab, how)}>
       {icon} {text}
@@ -718,9 +757,20 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
   );
   return (
     <>
+      {agentTab && cloudScope ? (
+        <ContextMenuItem disabled={unread} onSelect={() => markCloudAgentUnread(cloudScope, agentTab.id)}>
+          <Mail /> Mark as unread
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem onSelect={() => setTabPinned(whole, tab, !tab.pinned)}>
         {tab.pinned ? <PinOff /> : <Pin />} {tab.pinned ? "Unpin tab" : "Pin tab"}
       </ContextMenuItem>
+      {agentTab ? (
+        <ContextMenuItem onSelect={() => setTabMuted(whole, tab, !muted)}>
+          {muted ? <BellRing /> : <BellOff />} {muted ? "Unmute notifications for this tab" : "Mute notifications for this tab"}
+        </ContextMenuItem>
+      ) : null}
+      <ContextMenuSeparator />
       {!isCompactWindow() ? <PaneMoveItems whole={whole} panes={panes} tab={tab} selected={selected} disabled={false} shortcut={shortcut} /> : null}
       {toggleView && tab.kind === "agent" ? (
         <ContextMenuItem disabled={!!tabViews.switching[tab.id]} onSelect={toggleView}>
@@ -728,6 +778,22 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
           {shortcut("session.toggleTerminalView")}
         </ContextMenuItem>
       ) : null}
+      {agentTab ? (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => void copyRemoteTranscript("concise")}>
+            <Copy /> Copy concise transcript
+            {shortcut("session.copyConciseTranscript")}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => void copyRemoteTranscript("full")}>
+            <Copy /> Copy full transcript
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => void copyTabLink(row.session, agentTab)}>
+            <Link /> Copy link to this tab
+          </ContextMenuItem>
+        </>
+      ) : null}
+      <ContextMenuSeparator />
       <ContextMenuSub>
         <ContextMenuSubTrigger>
           <MoveHorizontal /> Move tab
@@ -746,6 +812,18 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
         <X /> Close tab
         {shortcut("session.closeTab")}
       </ContextMenuItem>
+      {others.length > 0 ? (
+        <ContextMenuItem
+          disabled={off}
+          onSelect={() => {
+            for (const peer of others) {
+              void closeRowTabTelling(whole, peer, selected, peerLabel(peer, whole.layout, cloudAgentLabel));
+            }
+          }}
+        >
+          <X /> Close others
+        </ContextMenuItem>
+      ) : null}
     </>
   );
 }

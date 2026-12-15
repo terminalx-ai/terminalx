@@ -718,4 +718,37 @@ describe("the local mirror's sync loop", () => {
     expect(order).toEqual(["setWritable:start", "setWritable:done", "plan", "publish"]);
     expect(mirror.cloudMirrorState(KEY).phase).toBe("synced");
   });
+
+  it("enforces expectedEtag on Keep local and rejects Keep both when a side is missing", async () => {
+    const writableClient = {
+      hasCapability: (capability: string) => ["fs/1", "mirror/1"].includes(capability),
+      connection: { state: "connected", authority: "manage", you: { role: "manager" } },
+      mutate: vi.fn(async () => ({})),
+    };
+    const conflict = {
+      path: "src/a.ts",
+      kind: "modified-both" as const,
+      baseEtag: "e0",
+      localEtag: "e-local",
+      cloudEtag: "e-cloud",
+      cloudVersion: "v2",
+      detectedAtMs: 100,
+    };
+    mocks.api.cloudMirrorStatus.mockResolvedValue({ ...status(true, "m1"), conflicts: [conflict] });
+    connect(writableClient);
+    await settle();
+
+    mocks.api.cloudSyncReadConflictLocal.mockResolvedValueOnce({ path: "src/a.ts", exists: true, binary: false, text: "local", size: 5, etag: "e-local" });
+    mocks.api.cloudSyncReadUpload.mockResolvedValueOnce({ path: "src/a.ts", dataB64: btoa("local"), size: 5, etag: "e-local", expectedEtag: "e0" });
+    mocks.writeRemoteFile.mockResolvedValueOnce({ path: "src/a.ts", etag: "e-local", size: 5, version: "v3" });
+    mocks.api.cloudSyncResolveConflict.mockResolvedValueOnce({ conflicts: [], cloudCopyPath: null });
+
+    await mirror.applyCloudConflictChoices(target, { "src/a.ts": "keep-local" });
+    expect(mocks.writeRemoteFile).toHaveBeenCalledWith(writableClient, "src/a.ts", expect.any(Uint8Array), "e-cloud");
+
+    // Reject keep-both when cloud side is missing (not_found).
+    mocks.readRemoteFile.mockRejectedValueOnce(Object.assign(new Error("not found"), { code: "not_found" }));
+    mocks.api.cloudSyncReadConflictLocal.mockResolvedValueOnce({ path: "src/gone.ts", exists: true, binary: false, text: "local", size: 5, etag: "e-local" });
+    await expect(mirror.applyCloudConflictChoices(target, { "src/gone.ts": "keep-both" })).rejects.toThrow(/Keep both requires both/);
+  });
 });

@@ -33,12 +33,12 @@ export function AllowNewMachines({ providers, onAllowed }: { providers: readonly
       <div className="flex flex-wrap gap-2">
         {allowable.map((provider) => (
           <Button key={provider.id} type="button" size="sm" disabled={busy} onClick={() => void allow(provider)}>
-            {busy ? <Loader2 className="animate-spin" /> : allowable.length > 1 ? `Allow new machines on ${provider.displayName}` : "Allow new machines"}
+            {busy ? <Loader2 className="motion-safe:animate-spin" /> : allowable.length > 1 ? `Allow new machines on ${provider.displayName}` : "Allow new machines"}
           </Button>
         ))}
       </div>
       {error && (
-        <p className="text-red-500" role="alert">
+        <p className="text-destructive" role="alert">
           {error}
         </p>
       )}

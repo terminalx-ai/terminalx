@@ -454,7 +454,46 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
   }, [session.id]);
   const positions = useMemo(() => TAB_POSITION_SHORTCUTS.map((action, index) => ({ action, open: () => openAt(index + 1) })), [openAt]);
   const openLast = useCallback(() => openAt(now.current.length), [openAt]);
-  useShortcut("session.newTab", () => picker.setOpen(true), { enabled: newTabs });
+  const blocked = newTabBlockedReason(cloud);
+  // A stopped workspace this attachment may manage: Terminal is the one item that wakes it, and only when chosen.
+  // Not for a viewer or a driver (PRO-30): terminals are a manager's, so their wake would end in a refusal.
+  const wakesForTerminal = cloud.canWakeForTerminal;
+  const run = useCallback((label: string, action: () => Promise<unknown>) => {
+    setError(null);
+    void action().catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      showError(label, e);
+    });
+  }, []);
+  const openDefaultNewTab = useCallback(() => {
+    const currentPrefs = getPrefs();
+    const resolved = resolveDefaultNewTab(
+      currentPrefs.defaultNewTab,
+      cloud.agents.map((agent) => ({ id: agent.id, available: true })),
+      [],
+    );
+    if (resolved.kind === "terminal") {
+      if (wakesForTerminal) {
+        run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }));
+        return;
+      }
+      if (!blocked) {
+        run("Couldn’t open a new terminal", () => cloud.openTerminal());
+        return;
+      }
+    } else if (resolved.kind === "agent" && !blocked && cloud.canAddTabs) {
+      const match = cloud.agents.find((agent) => agent.id === resolved.harness);
+      if (match) {
+        run(`Couldn’t open a new ${match.name} tab`, () =>
+          cloud.addAgentTab({ agent: match.id, ...cloudTabModel(models, foreign, match.id, currentPrefs), mode: currentPrefs.lastMode }),
+        );
+        return;
+      }
+    }
+    picker.setOpen(true);
+  }, [blocked, cloud, foreign, models, picker, run, wakesForTerminal]);
+  useShortcut("session.newTab", openDefaultNewTab, { enabled: newTabs });
   useShortcut("session.nextTab", () => step(1));
   useShortcut("session.previousTab", () => step(-1));
   useShortcut("session.lastTab", openLast);
@@ -467,18 +506,6 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
     if (!current || !shown || cloud.closeBlockedReason) return;
     void closeRowTabTelling(current, shown, selected, peerLabel(shown, current.layout, cloudAgentLabel));
   }, { enabled: !!row });
-  const blocked = newTabBlockedReason(cloud);
-  // A stopped workspace this attachment may manage: Terminal is the one item that wakes it, and only when chosen.
-  // Not for a viewer or a driver (PRO-30): terminals are a manager's, so their wake would end in a refusal.
-  const wakesForTerminal = cloud.canWakeForTerminal;
-  const run = (label: string, action: () => Promise<unknown>) => {
-    setError(null);
-    void action().catch((e: unknown) => {
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(msg);
-      showError(label, e);
-    });
-  };
   const prefs = getPrefs();
   const positionKeys = positions.map(({ action, open }) => <TabPositionShortcut key={action} action={action} open={open} />);
   if (!newTabs) return <>{positionKeys}</>;

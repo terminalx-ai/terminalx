@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { shouldPreventSelectAll } from "@/lib/selectAllGuard";
+import { inVnc, shouldPreventSelectAll } from "@/lib/selectAllGuard";
 import {
   HOLD_CODES,
   chordOf,
@@ -36,7 +36,7 @@ import {
  * closes it.
  */
 
-export { chordOf, isMac, joinKeycaps, keycaps };
+export { chordOf, inVnc, isMac, joinKeycaps, keycaps };
 
 type Handler = (e: KeyboardEvent) => void | boolean;
 
@@ -132,7 +132,7 @@ function holdKeyDown(e: KeyboardEvent) {
     if (e.code !== hold.code) endHold(true);
     return;
   }
-  if (e.repeat || !(HOLD_CODES as readonly string[]).includes(e.code) || withOtherModifiers(e) || inTerminal(e.target)) return;
+  if (e.repeat || !(HOLD_CODES as readonly string[]).includes(e.code) || withOtherModifiers(e) || inTerminal(e.target) || inVnc(e.target)) return;
   const wanted = holdBinding(e.code);
   const keymap = currentKeymap();
   let binding: HeldBinding | undefined;
@@ -162,6 +162,8 @@ function install() {
       holdKeyDown(e);
       // A key while an input method composes is the IME's (WebKit marks the one that ends it with 229).
       if (e.isComposing || e.keyCode === 229) return;
+      // An interactive VNC surface owns every key chord (Ctrl/Cmd+A/T/W/F/C/V, Escape, Backspace, etc.).
+      if (inVnc(e.target)) return;
       // PRO-138: keep ⌘A from selecting the entire window outside editable fields, terminals and the editor.
       if (shouldPreventSelectAll(e)) {
         e.preventDefault();

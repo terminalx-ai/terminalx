@@ -78,7 +78,7 @@ import { openForwardCount, usePortForwards } from "@/lib/portForwards";
 import { MachineSessionChip, MachineSessionStrips, MachineTerminalDock, showMachineTabStrip } from "@/components/machines/MachineSession";
 import { MachineRunMenu } from "@/components/machines/MachineRunPanes";
 import { selectCloudTerminal } from "@/lib/cloudTerminals";
-import { showPanelTab } from "@/lib/panelTab";
+import { onPanelTab, rememberedPanelTab, showPanelTab, takePanelTab } from "@/lib/panelTab";
 import { useAccount } from "@/lib/account";
 import { isQuickChat, quickChatPlace, sessionProjectName, useSessionIsGit } from "@/lib/quickChats";
 import { WorkspaceTabStrip, stripTabId } from "./WorkspaceTabStrip";
@@ -403,7 +403,22 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         : undefined,
     [cloud.manage, chatTabId, session.id],
   );
+  const [offlineDesktop, setOfflineDesktop] = useState(
+    () => !cloud.fileSource && !!cloudDesktop && rememberedPanelTab(session.id) === "computer",
+  );
+  useEffect(() => {
+    if (cloud.fileSource || !cloudDesktop) return;
+    if (takePanelTab() === "computer") setOfflineDesktop(true);
+    return onPanelTab((next) => setOfflineDesktop(next === "computer"));
+  }, [cloud.fileSource, cloudDesktop]);
   if (!cloud.fileSource) {
+    if (cloudDesktop && offlineDesktop) {
+      return (
+        <CloudPanelPlaceholder testId="cloud-panel-desktop">
+          <div className="flex min-h-0 flex-1 flex-col">{cloudDesktop()}</div>
+        </CloudPanelPlaceholder>
+      );
+    }
     return (
       <CloudPanelPlaceholder testId="cloud-panel-offline">
         <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
@@ -873,7 +888,7 @@ export const SessionView = memo(function SessionView({
   const [pieceColumn, setPieceColumn] = useState<HTMLDivElement | null>(null);
   const prefs = usePrefs();
   const zenMode = !compact && prefs.zenMode;
-  const cloudPanelReady = !!desktopScope && !!cloud?.fileSource;
+  const cloudPanelReady = !!desktopScope && !!renderSideBySideDesktop;
   useEffect(() => {
     if (!desktopScope) return;
     const apply = (detail?: { sideBySide?: boolean }) => {
@@ -1072,8 +1087,8 @@ export const SessionView = memo(function SessionView({
   const hasEditors = !filesInPanes && ed.editors.some((e) => e.sessionId === session.id && !isPanelEditor(e));
   const shownFile = filesInPanes && selected?.kind === "review" ? (ed.editors.find((e) => e.id === selected.id && e.sessionId === session.id && isFileTab(e))?.id ?? null) : null;
   useFileTabShortcuts(session.id, shownFile, filesInPanes);
-  // The same switch as a row of the title bar's '…' menu (hidden when Experimental handoff is OFF).
-  const menuTerminalView: SessionMenuTerminalView | null = chatTerminalHandoffEnabled
+  // The same switch as a row of the title bar's '…' menu (always offered on Cloud; locally gated by Experimental handoff).
+  const menuTerminalView: SessionMenuTerminalView | null = (cloud || chatTerminalHandoffEnabled)
     ? {
         available: !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation),
         label: activeInTerminal ? viewSwitch.toChat : activeIsTerminal ? viewSwitch.toTerminal : "Open in terminal view",
@@ -1187,7 +1202,7 @@ export const SessionView = memo(function SessionView({
                   {cloud ? cloud.projectName : quick ? sessionProjectName(session, project) : (project?.name ?? "project")}
                 </span>
                 {calmHeader ? (
-                  <span aria-hidden className="shrink-0 text-faint">/</span>
+                  <span aria-hidden className={cn("shrink-0 text-faint", cloud && HEADER_TIGHT)}>/</span>
                 ) : (
                   <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint", cloud && HEADER_TIGHT)} />
                 )}
@@ -1478,6 +1493,7 @@ export const SessionView = memo(function SessionView({
             {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
               <SplitPaneMenuButton
                 workspace={paneLayout.row.workspace}
+                remote={!!cloud}
                 initialKind={selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat"}
                 initialTitle={
                   selected?.kind === "agent"
@@ -1679,7 +1695,7 @@ export const SessionView = memo(function SessionView({
                     }}>{label}</button>;
                 })}
               </div>
-              {!desktopShown && !compact && !zenMode && (
+              {!compact && !zenMode && (
                 <Button
                   size="xs"
                   variant="ghost"
@@ -1773,29 +1789,32 @@ export const SessionView = memo(function SessionView({
                   )}
                 </div>
               ))}
-              {cloud && !machine && cloud.client && cloudTerminals.map((terminal) => (
+              {cloud && !machine && cloud.client && cloudTerminals.map((terminal) => {
+                const isActive = selected?.kind === "terminal" && terminal.id === selected.id;
+                return (
                 <div
                   key={terminal.id}
                   id={tabPanelId({ kind: "terminal", id: terminal.id })}
                   role="tabpanel"
                   aria-labelledby={`session-terminal-tab-${encodeURIComponent(terminal.id)}`}
-                  aria-hidden={selected?.kind !== "terminal" || terminal.id !== selected.id}
-                  className={cn("absolute inset-0 flex flex-col", (selected?.kind !== "terminal" || terminal.id !== selected.id) && "invisible")}
+                  aria-hidden={!isActive}
+                  className={cn("absolute inset-0 flex flex-col", !isActive && "invisible")}
                 >
-                  {selected?.kind === "terminal" && terminal.id === selected.id && (
-                    <CloudTerminalPane
-                      workspace={cloud.workspaceKey}
-                      terminal={terminal}
-                      client={cloud.client!}
-                      connected={cloud.connected}
-                      manage={cloud.manage}
-                      mayControl={cloud.mayControlTerminals}
-                      you={cloud.collab.live ? cloud.collab.you : null}
-                      base={cloud.terminalBase}
-                    />
-                  )}
+                  <CloudTerminalPane
+                    workspace={cloud.workspaceKey}
+                    terminal={terminal}
+                    client={cloud.client!}
+                    connected={cloud.connected}
+                    manage={cloud.manage}
+                    mayControl={cloud.mayControlTerminals}
+                    you={cloud.collab.live ? cloud.collab.you : null}
+                    base={cloud.terminalBase}
+                    visible={isActive}
+                    focused={isActive}
+                  />
                 </div>
-              ))}
+                );
+              })}
               {browserPages.map((page) => {
                 const isActive = selected?.kind === "browser" && page.id === selected.id;
                 return (

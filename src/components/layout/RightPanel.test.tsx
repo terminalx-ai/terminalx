@@ -1136,3 +1136,24 @@ it("labels the computer tab Desktop and renders cloudDesktop when provided on a 
   expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Cloud VM Desktop");
   expect(computerPanel).not.toHaveBeenCalled();
 });
+
+it("keeps cloudDesktop mounted with hidden class while switching to another right-panel tab", () => {
+  showPanelTab("computer");
+  render(
+    <RightPanel
+      cwd="/repo"
+      isGit
+      branch="main"
+      sessionId="sess-cloud-keep-mounted"
+      computer
+      cloudDesktop={() => <div data-testid="live-cloud-desktop-body">Persistent VNC</div>}
+    />,
+  );
+  const desktopWrap = screen.getByTestId("panel-cloud-desktop");
+  expect(desktopWrap.className).not.toContain("hidden");
+
+  act(() => showPanelTab("files"));
+  const hiddenWrap = screen.getByTestId("panel-cloud-desktop");
+  expect(hiddenWrap.className).toContain("hidden");
+  expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Persistent VNC");
+});

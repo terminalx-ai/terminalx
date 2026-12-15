@@ -34,6 +34,10 @@ import type { ChatLinkContext } from "@/lib/chatLinks";
 import { LinkedText } from "./LinkedText";
 import { cloudBrowserAskDetail, isCloudBrowserAsk, openCloudDesktop } from "@/lib/cloudBrowser";
 
+function inVnc(el: Element | null): boolean {
+  return !!el?.closest('[data-testid="vnc-view"][data-interactive="true"]');
+}
+
 /**
  * Someone is typing outside the card: in the composer, a field, a terminal or
  * the editor. A card that took the focus then would turn their next Return or
@@ -45,6 +49,7 @@ export function typingElsewhere(card: Element | null): boolean {
   return (
     isEditable(active) ||
     inTerminal(active) ||
+    inVnc(active) ||
     !!active.closest('.editor-pane, [data-testid="browser-surface"], [role="tree"], [role="dialog"], [role="menu"], .diff-pane, [data-testid="conflict-view"]')
   );
 }
@@ -238,7 +243,7 @@ export function PermissionCard({
 
   // Escape denies, ahead of the interrupt it otherwise is: the turn is held on this card anyway.
   const denyKey = useCallback(() => {
-    if (!deny || busy || blocked || hasEscapeOverlay() || document.activeElement?.closest(".editor-pane")) return false;
+    if (!deny || busy || blocked || hasEscapeOverlay() || inVnc(document.activeElement) || document.activeElement?.closest(".editor-pane")) return false;
     onAnswer(deny.id);
     return true;
   }, [deny, busy, blocked, onAnswer]);
@@ -250,7 +255,7 @@ export function PermissionCard({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || hasEscapeOverlay()) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target && (isEditable(target) || inTerminal(target) || target.closest(".editor-pane"))) return;
+      if (target && (isEditable(target) || inTerminal(target) || inVnc(target) || target.closest(".editor-pane"))) return;
       if (event.key === "Backspace" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && deny) {
         event.preventDefault();
         event.stopPropagation();
@@ -372,6 +377,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
   const blocked = !!blockedReason;
   const deny = denyOption(ask);
   const options = barOrder(ask.options ?? []);
+  const primaryOption = options.find((t) => t.primary)?.option ?? null;
   const render = ({ option: o, primary }: (typeof options)[number]) => (
     <Button key={o.id} size="sm" variant={blocked || o.kind === "deny" ? "outline" : primary ? "accent" : "outline"}
       disabled={busy || blocked} title={blockedReason ?? undefined} onClick={() => onAnswer(o.id)} data-primary={primary || undefined}
@@ -383,6 +389,8 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
       )}
     </Button>
   );
+  const denyButtons = options.filter(({ option }) => option.kind === "deny").map(render);
+  const nonDenyButtons = options.filter(({ option }) => option.kind !== "deny").map(render);
   return (
     <AskShell
       ref={cardRef}
@@ -395,22 +403,26 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
           <Monitor className="size-3" aria-hidden /> Cloud browser
         </span>
       </>}
-      // Deny stands apart on the left, as on the other side of a decision.
-      aside={aside ?? options.filter(({ option }) => option.kind === "deny").map(render)}
+      // Deny stands apart on the left, composed alongside any RecoveryBanner aside (e.g. Stop).
+      aside={aside || denyButtons.length > 0 ? <>{aside}{denyButtons}</> : undefined}
       note={blocked ? blockedReason : null}
+      onKeyDown={(event) => {
+        if (!takesKeys || busy || blocked || !primaryOption) return;
+        if (event.target === cardRef.current && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+          event.preventDefault();
+          onAnswer(primaryOption.id);
+        }
+      }}
       actions={<>
-        {options.filter(({ option }) => option.kind !== "deny").map(({ option: o, primary }) => {
-          const button = render({ option: o, primary });
-          // "Open Desktop tab" sits between Deny and the answer.
-          return primary ? [<Button key="open-desktop" size="sm" variant="outline" onClick={() => openCloudDesktop()}><Monitor /> Open Desktop tab</Button>, button] : button;
-        })}
+        <Button key="open-desktop" size="sm" variant="outline" onClick={() => openCloudDesktop({ sideBySide: true })}><Monitor /> Open Desktop tab</Button>
+        {nonDenyButtons}
       </>}
     >
       <div className="space-y-2 px-4 py-2.5 text-xs" data-testid="cloud-browser-ask">
         <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-md border border-hairline px-2.5 py-1.5 text-muted-foreground">
           <Globe className="size-3.5 shrink-0" aria-hidden />
           <span className="text-foreground">Chrome on the cloud desktop</span>
-          {url && <><span>· starts at</span><code className="truncate font-mono text-foreground">{url}</code></>}
+          {url && <><span>· starts at</span><code className="min-w-0 max-w-full truncate font-mono text-foreground">{url}</code></>}
         </p>
         <p className="leading-relaxed text-muted-foreground">
           {agent} and its sub-agents in this tab can open pages, click and type in a new tab until it closes this browser session. It uses the desktop’s Chrome, with any sites signed in there. One approval covers the whole session; a new session asks again. You and anyone watching see every step in the Desktop tab, and can take control there.
@@ -646,7 +658,7 @@ export function QuestionCard({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || hasEscapeOverlay()) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target && inTerminal(target)) return;
+      if (target && (inTerminal(target) || inVnc(target))) return;
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key === "Backspace" && onCancel) {
         event.preventDefault();
         event.stopPropagation();

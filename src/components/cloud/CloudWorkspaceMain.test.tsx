@@ -516,4 +516,32 @@ describe("a workspace that cannot be opened (3.7)", () => {
     expect(await screen.findByTestId("workspace-view")).toBeTruthy();
     expect(screen.queryByText(/Could not open this workspace/)).toBeNull();
   });
+
+  it("renders calm Connected status with telemetry tooltip and @container header with AppMenu + NavigationButtons when sidebar is closed", async () => {
+    const { TooltipProvider } = await import("@/components/ui/tooltip");
+    render(
+      <TooltipProvider>
+        <CloudWorkspaceMain workspaceKey={KEY} sidebarOpen={false} onToggleSidebar={() => undefined} />
+      </TooltipProvider>,
+    );
+    await screen.findByTestId("workspace-view");
+    await waitFor(() => expect(listeners.size).toBe(1));
+    await act(async () =>
+      emit({
+        state: "connected",
+        runtimeGeneration: 4,
+        runtimeVersion: "0.3.0",
+        capabilities: ["pty/1"],
+        authority: "manage",
+      }),
+    );
+    const header = screen.getByTestId("cloud-workspace-main").querySelector("header")!;
+    expect(header.className).toContain("@container/cloud-header");
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Back/i })).toBeTruthy();
+    const statusEl = screen.getByTestId("cloud-connection-state");
+    expect(statusEl.textContent).toContain("Connected");
+    expect(statusEl.textContent).not.toContain("generation 4");
+    expect(statusEl.getAttribute("title")).toContain("runtime 0.3.0 · generation 4 · manage");
+  });
 });

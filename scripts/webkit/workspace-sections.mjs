@@ -82,7 +82,7 @@ try {
       panel = await menu(page, longName);
       await panel.getByRole("menuitem", { name: /Sort by/ }).hover();
       await reachable(page.getByRole("menu").last(), `${width}px sort submenu`);
-      await page.getByRole("menuitem", { name: "Name", exact: true }).click();
+      await page.getByRole("menuitemradio", { name: "Name", exact: true }).click();
       panel = await menu(page, longName);
       await panel.getByRole("menuitem", { name: "Collapse section", exact: true }).click();
       check(await release.getByRole("button", { name: `${longName} section`, exact: true }).getAttribute("aria-expanded") === "false", `${width}px collapse`);

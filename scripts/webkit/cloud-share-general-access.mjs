@@ -83,9 +83,10 @@ try {
       const panel = page.getByRole("region", { name: "General access" });
       const picker = panel.getByRole("combobox", { name: "General access" });
       await picker.waitFor();
-      assert.equal(await picker.inputValue(), "invited_only");
-      assert.deepEqual(await picker.locator("option").allTextContents(), ["Only people invited", "Everyone at Procyon Labs"]);
-      await picker.selectOption("organisation");
+      assert.match((await picker.textContent()) ?? "", /Only people invited/);
+      await picker.click();
+      assert.deepEqual(await page.getByRole("option").allTextContents(), ["Only people invited", "Everyone at Procyon Labs"]);
+      await page.getByRole("option", { name: "Everyone at Procyon Labs", exact: true }).click();
       const save = panel.getByRole("button", { name: "Save General access" });
       assert.ok(await panel.getByText("Read", { exact: true }).isVisible());
       assert.deepEqual(await page.evaluate(() => window.shareRequests), []);
@@ -98,7 +99,7 @@ try {
         generalAccess: { mode: "organisation", role: "read" },
         contextRevision: "share-fixture:1",
       }]);
-      assert.equal(await picker.inputValue(), "organisation");
+      assert.match((await picker.textContent()) ?? "", /Everyone at Procyon Labs/);
       assert.ok(await panel.evaluate((node) => node.scrollWidth === node.clientWidth));
       await page.evaluate(() => window.disableGeneralAccess());
       await panel.waitFor({ state: "hidden" });

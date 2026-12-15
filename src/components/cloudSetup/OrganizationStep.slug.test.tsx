@@ -85,4 +85,40 @@ describe("OrganizationStep Organization ID field (PRO-163)", () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("org-1"));
     expect(api.organizationCreate).toHaveBeenCalledWith("Acme Labs", expect.any(String), "acme-labs");
   });
+
+  it("debounces slug availability checks by 300ms and preserves autoFocus on Organization name", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.organizationSlugAvailability).mockResolvedValue({
+        slug: "acme-team",
+        available: true,
+        reason: "available",
+      });
+      render(
+        <OrganizationStep
+          accountEmail="owner@example.test"
+          contextRevision="rev-1"
+          creation={null}
+          onRecord={vi.fn()}
+          onCreated={vi.fn()}
+        />,
+      );
+      const nameInput = screen.getByLabelText("Organization name");
+      expect(document.activeElement).toBe(nameInput);
+
+      const idInput = screen.getByLabelText("Organization ID");
+      fireEvent.change(idInput, { target: { value: "acm" } });
+      vi.advanceTimersByTime(150);
+      fireEvent.change(idInput, { target: { value: "acme" } });
+      vi.advanceTimersByTime(150);
+      fireEvent.change(idInput, { target: { value: "acme-team" } });
+      expect(api.organizationSlugAvailability).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(300);
+      expect(api.organizationSlugAvailability).toHaveBeenCalledTimes(1);
+      expect(api.organizationSlugAvailability).toHaveBeenCalledWith("acme-team");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

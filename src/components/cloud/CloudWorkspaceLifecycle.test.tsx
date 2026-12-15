@@ -249,9 +249,12 @@ describe("CloudWorkspaceLifecycleDialog", () => {
   it("stops a workspace without asking the runtime anything destructive", async () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition());
     mocked.cloudWorkspaceSuspend.mockResolvedValue(snapshot("suspend") as never);
-    const { onDone } = renderDialog(item("ready"), "stop", clean);
+    const { onDone, check } = renderDialog(item("ready"), "stop", clean);
     expect(screen.getByTestId("cloud-lifecycle-summary").textContent).toMatch(/Kept: the files in the workspace/);
     expect(screen.queryByTestId("cloud-lifecycle-facts")).toBeNull();
+    // Runtime probe is skipped while on the non-destructive Stop tab.
+    await act(async () => undefined);
+    expect(check).not.toHaveBeenCalled();
     fireEvent.click(button(/Stop workspace/));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(mocked.cloudWorkspaceSuspend).toHaveBeenCalledWith("ws-1", null);
@@ -586,5 +589,14 @@ describe("DeletionProgress", () => {
     render(<DeletionProgress item={item("attention-required", {}, failed)} onChanged={() => undefined} onForceNeeded={onForceNeeded} />);
     fireEvent.click(screen.getByRole("button", { name: /Retry delete/ }));
     await waitFor(() => expect(onForceNeeded).toHaveBeenCalled());
+  });
+
+  it("renders succeeded Deleted status with muted tone instead of destructive red", () => {
+    const done = operation({ state: "succeeded", cleanup: { complete: true, items: [] } });
+    mocked.cloudWorkspaceOperation.mockResolvedValue({ workspace: item("destroyed").workspace, operation: done } as never);
+    render(<DeletionProgress item={item("destroyed", {}, done)} onChanged={() => undefined} onForceNeeded={() => undefined} />);
+    const status = screen.getByText("Deleted.");
+    expect(status.className).toContain("text-muted-foreground");
+    expect(status.className).not.toContain("text-destructive");
   });
 });

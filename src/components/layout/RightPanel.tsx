@@ -2267,15 +2267,18 @@ export const RightPanel = memo(function RightPanel({
               {ports()}
             </div>
           )}
-          {/* Only while shown: it holds a live connection to the desktop. */}
-          {(computer || !!cloudDesktop) && effectiveCoreTab === "computer" && (
-            cloudDesktop ? (
-              <div className="flex h-full min-h-0 flex-col" data-testid="panel-cloud-desktop">
-                {cloudDesktop()}
-              </div>
-            ) : (
-              <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
-            )
+          {/* Keep CloudDesktopPane mounted while the Desktop tab stays open so switching right-panel tabs preserves the live VNC stream. */}
+          {cloudDesktop && visibleOpenCoreTabs.includes("computer") && (
+            <div
+              className={cn("flex h-full min-h-0 flex-col", effectiveCoreTab !== "computer" && "hidden")}
+              data-testid="panel-cloud-desktop"
+            >
+              {cloudDesktop()}
+            </div>
+          )}
+          {/* Only while shown: Local VM ComputerPanel connects on demand. */}
+          {computer && !cloudDesktop && effectiveCoreTab === "computer" && (
+            <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
           )}
           {/* Keep BrowserPanel mounted while its tab stays open so artifact pages & picked tab survive tab switches; `active` pauses screencast while hidden. */}
           {browser && sessionId && visibleOpenCoreTabs.includes("browser") && (

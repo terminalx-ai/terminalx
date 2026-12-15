@@ -182,3 +182,32 @@ describe("where a terminal is listed", () => {
     expect(sessionTerminals(all, "s1")).toEqual([]);
   });
 });
+
+describe("cursor preservation and live flag on attach", () => {
+  it("saves the previous attachment cursor before detaching on client swap and sets live: true for shell terminals", async () => {
+    const savedCursor = { epoch: "e1", offset: 4096 };
+    const detach1 = vi.fn();
+    const client1 = {
+      connection: { state: "connected" },
+      listPtys: vi.fn(async () => ({ epoch: "e1", terminals: [pty("p1", 1)] })),
+      attachPty: vi.fn(async () => ({ cursor: () => savedCursor, detach: detach1 })),
+    } as unknown as WorkspaceRpcClient;
+
+    await syncCloudTerminals(WS, client1, xterm);
+    expect(cloudTerminalsOf(WS).terminals[0]?.live).toBe(true);
+
+    const client2 = {
+      connection: { state: "connected" },
+      listPtys: vi.fn(async () => ({ epoch: "e1", terminals: [pty("p1", 1)] })),
+      attachPty: vi.fn(async () => ({ cursor: () => ({ epoch: "e1", offset: 8192 }), detach: vi.fn() })),
+    } as unknown as WorkspaceRpcClient;
+
+    await syncCloudTerminals(WS, client2, xterm);
+    expect(detach1).toHaveBeenCalledOnce();
+    expect(client2.attachPty).toHaveBeenCalledWith(
+      "p1",
+      expect.objectContaining({ since: savedCursor }),
+    );
+    expect(cloudTerminalsOf(WS).terminals[0]?.live).toBe(true);
+  });
+});

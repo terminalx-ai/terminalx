@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CaseSensitive, FileText, Loader2, Regex, Search } from "@/icons";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CaseSensitive, FileText, Loader2, Regex, Search, WholeWord } from "@/icons";
 import type { WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { EditorSplit } from "@/components/editor/EditorSplit";
 import { SearchToggle } from "@/components/editor/SearchControls";
 import { FileTreeView } from "@/components/files/FileTreeView";
+import { effectiveYou, useCollab } from "@/lib/cloudCollab";
 import { isPanelEditor, openFile, useEditors } from "@/lib/editors";
 import type { TextHit, TextSearch } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -46,10 +47,10 @@ export function CloudFilesView({
   const connected = state.state === "connected";
   const machine = useMachinePlace();
   const isMachine = !!machine;
-  // Read-only until the runtime says this attachment may manage it.
-  const authority = useRef<"manage" | "participate">("participate");
-  if (connected) authority.current = state.authority;
-  const readOnly = authority.current !== "manage";
+  const collab = useCollab(workspaceKey);
+  const you = effectiveYou(state, collab);
+  // Read-only unless connected with manage authority (and manager role when shared).
+  const readOnly = !(connected && state.authority === "manage" && (!you || you.role === "manager"));
   const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}:${state.link ?? ""}` : null;
   const rpcClient = useMemo(
     () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
@@ -110,33 +111,65 @@ export function CloudFilesView({
   );
 }
 
+/** A hit's line with each match highlighted. */
+function HitLine({ hit }: { hit: TextHit }) {
+  if (!hit.matches?.length) return <>{hit.text}</>;
+  const parts: ReactNode[] = [];
+  let last = 0;
+  hit.matches.forEach(([start, end], i) => {
+    if (start > hit.text.length || start < last) return;
+    if (start > last) parts.push(hit.text.slice(last, start));
+    parts.push(
+      <mark key={`m${i}`} className="rounded-sm bg-warning/30 text-foreground">
+        {hit.text.slice(start, end)}
+      </mark>,
+    );
+    last = Math.min(end, hit.text.length);
+  });
+  if (last < hit.text.length) parts.push(hit.text.slice(last));
+  return <>{parts}</>;
+}
+
 /**
  * Search a cloud workspace's files. A new query cancels the one before it on
- * the runtime, and only the latest query's answer is ever shown.
+ * the runtime, and only the latest query's answer is ever shown. Results
+ * persist across Files/Search tab switches while the query stays unchanged.
  */
 export function CloudSearch({ source, sessionId, root, active }: { source: FileSource; sessionId: string; root: string; active: boolean }) {
   const machine = useMachinePlace();
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
   const [result, setResult] = useState<TextSearch | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const lastCompleted = useRef<{ source: FileSource; query: string; regex: boolean; caseSensitive: boolean; wholeWord: boolean } | null>(null);
 
   useEffect(() => {
-    if (!active || !query.trim() || !source.search) {
+    if (!query.trim() || !source.search) {
+      lastCompleted.current = null;
       setResult(null);
       setError(null);
       setBusy(false);
+      return;
+    }
+    if (!active) {
+      setBusy(false);
+      return;
+    }
+    const prev = lastCompleted.current;
+    if (prev && prev.source === source && prev.query === query && prev.regex === regex && prev.caseSensitive === caseSensitive && prev.wholeWord === wholeWord) {
       return;
     }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setBusy(true);
       source
-        .search!({ query, regex, caseSensitive }, controller.signal)
+        .search!({ query, regex, caseSensitive, wholeWord }, controller.signal)
         .then((found) => {
           if (controller.signal.aborted) return;
+          lastCompleted.current = { source, query, regex, caseSensitive, wholeWord };
           setResult(found);
           setError(null);
         })
@@ -152,7 +185,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [active, query, regex, caseSensitive, source]);
+  }, [active, query, regex, caseSensitive, wholeWord, source]);
 
   const groups = useMemo(() => {
     const byFile = new Map<string, TextHit[]>();
@@ -172,6 +205,9 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
         />
         <SearchToggle label="Match case" pressed={caseSensitive} onClick={() => setCaseSensitive((on) => !on)}>
           <CaseSensitive />
+        </SearchToggle>
+        <SearchToggle label="Match whole word" pressed={wholeWord} onClick={() => setWholeWord((on) => !on)}>
+          <WholeWord />
         </SearchToggle>
         <SearchToggle label="Regular expression" pressed={regex} onClick={() => setRegex((on) => !on)}>
           <Regex />
@@ -202,7 +238,9 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
                 onClick={() => openFile(sessionId, root, hit.path, { line: hit.line, col: hit.col }, root, source.key)}
               >
                 <span className="shrink-0 tabular-nums text-faint">{hit.line}</span>
-                <span className="truncate font-mono">{hit.text}</span>
+                <span className="truncate font-mono">
+                  <HitLine hit={hit} />
+                </span>
               </button>
             ))}
           </div>

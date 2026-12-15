@@ -726,6 +726,8 @@ impl Desktop {
             return Err(io::Error::other("unexpected desktop loopback peer"));
         }
         drop(listener);
+        let _ = rfb.set_nodelay(true);
+        let _ = server.set_nodelay(true);
         let server = server.into_std()?;
         server.set_nonblocking(false)?;
         let input: OwnedFd = server.try_clone()?.into();
@@ -741,7 +743,8 @@ impl Desktop {
                 "-localhost",
                 "-norc",
                 "-nopw",
-                "-nosel",
+                "-cursor",
+                "most",
                 "-novncconnect",
                 "-noremote",
                 "-nocmds",
@@ -751,7 +754,7 @@ impl Desktop {
             .stdin(Stdio::from(input))
             .stdout(Stdio::from(output));
         if access == DesktopAccess::Watch {
-            process.arg("-viewonly");
+            process.args(["-viewonly", "-nosel"]);
         }
         let server = Process::spawn(&mut process, Some(self.files.clone()))?;
         Ok(DesktopConnection {
@@ -1880,7 +1883,9 @@ mod tests {
             assert!(flags.lines().any(|arg| arg == "-no6"));
             assert!(flags.lines().any(|arg| arg == "-localhost"));
             assert!(flags.contains("-rfbport\n0\n"));
+            assert!(flags.contains("-cursor\nmost\n"));
             assert_eq!(flags.lines().any(|arg| arg == "-viewonly"), view_only);
+            assert_eq!(flags.lines().any(|arg| arg == "-nosel"), view_only);
         }
     }
 }

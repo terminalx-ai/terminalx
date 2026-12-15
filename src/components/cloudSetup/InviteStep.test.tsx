@@ -38,8 +38,11 @@ beforeEach(() => {
 afterEach(cleanup);
 
 async function send() {
-  fireEvent.change(await screen.findByLabelText("Invite by email"), { target: { value: email } });
-  fireEvent.change(screen.getByLabelText("Role for these invites"), { target: { value: "admin" } });
+  const emailInput = await screen.findByLabelText("Invite by email");
+  expect(document.querySelectorAll("select")).toHaveLength(0);
+  fireEvent.change(emailInput, { target: { value: email } });
+  fireEvent.click(screen.getByLabelText("Role for these invites"));
+  fireEvent.click(await screen.findByRole("option", { name: "Admin" }));
   fireEvent.click(screen.getByRole("button", { name: "Send invites" }));
   await screen.findByText("Sent 1 invite.");
 }

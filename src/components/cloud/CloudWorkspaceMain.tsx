@@ -16,7 +16,7 @@ import { WorkspaceLifecycleDialog } from "./WorkspaceActions";
 import { WorkspaceRestartDialog } from "./WorkspaceActionsRestart";
 import { CloudDiagnosticsDialog, offersCloudDiagnostics } from "./CloudDiagnosticsDialog";
 import { canRestartWorkspace, detailsScope, useWorkspaceDetailsAvailable, workspaceRestarting } from "@/lib/cloudWorkspaceDetails";
-import { ExecutionLocation, WorkspaceView, describe, describeWorkspace, type OpenedWorkspace } from "./CloudWorkspaceView";
+import { ExecutionLocation, WorkspaceView, describe, describeConnectionDetail, describeWorkspace, type OpenedWorkspace } from "./CloudWorkspaceView";
 import { workspaceTargetKey, type CloudWorkspaceListItem } from "@/lib/api";
 import { accessLostReason, clearCollabAccess } from "@/lib/cloudCollab";
 import { closeCloudConnection, retainCloudConnection, setSelectedCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
@@ -34,6 +34,8 @@ import { useAccount } from "@/lib/account";
 import { computerColorCss, computerNameOf } from "@/lib/computerIdentity";
 import { managesOrganization } from "@/lib/multiOrg";
 import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
+import { AppMenu } from "@/components/layout/AppMenu";
+import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { cn } from "@/lib/cn";
 import { useReducedMotion } from "@/lib/reducedMotion";
@@ -233,44 +235,55 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
   const diagnosticsOffered = !!item && offersCloudDiagnostics(accountStatus, item.workspace.orgId);
   const health = (action: HealthAction) => setHealthAction({ key: workspaceKey, scope: healthScope, action });
 
+  const statusTooltip = useMemo(() => {
+    const workspaceText = item ? describeWorkspace(item, undefined, agentRan) : null;
+    const connectionDetail = !restarting && !startFailure && opened ? describeConnectionDetail(state) : null;
+    const parts = [workspaceText, connectionDetail].filter(Boolean);
+    return parts.length ? parts.join(" — ") : undefined;
+  }, [item, agentRan, restarting, startFailure, opened, state]);
+
   return (
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip" data-testid="cloud-workspace-main">
       <header
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center gap-1.5 border-b border-hairline bg-transparent px-2"
+        className="@container/cloud-header flex h-(--titlebar-h) shrink-0 items-center gap-1.5 border-b border-hairline bg-transparent px-2"
         style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (
-          <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-            <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}>
-              <PanelLeft />
-            </Button>
-          </WithTooltip>
+          <>
+            <AppMenu />
+            <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
+              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}>
+                <PanelLeft />
+              </Button>
+            </WithTooltip>
+            <NavigationButtons />
+          </>
         )}
         {/* The organization's cloud computer, in its name and colour (PRO-370). */}
         <Cloud className="size-4 shrink-0" style={{ color: computer ? computerColorCss(computer.computerColor) : undefined }} />
         {computer && (
           <>
-            <span className="max-w-40 shrink-0 truncate font-mono text-xs text-muted-foreground" data-testid="cloud-computer-name">{computerNameOf(computer)}</span>
-            <span className="shrink-0 text-xs text-faint" aria-hidden>›</span>
+            <span className="max-w-40 shrink-0 truncate font-mono text-xs text-muted-foreground @max-[560px]/cloud-header:hidden" data-testid="cloud-computer-name">{computerNameOf(computer)}</span>
+            <span className="shrink-0 text-xs text-faint @max-[560px]/cloud-header:hidden" aria-hidden>›</span>
           </>
         )}
         <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud workspace"}</span>
         {item && workspaceOwner(item.workspace) && (
-          <span className="truncate text-xs text-faint" data-testid="cloud-workspace-owner">
+          <span className="truncate text-xs text-faint @max-[620px]/cloud-header:hidden" data-testid="cloud-workspace-owner">
             {workspaceOwner(item.workspace)}
           </span>
         )}
         {item && !locked && <CloudWorkspaceDetails item={item} />}
         {item && !locked && <WorkspaceFollowButton key={`${item.workspace.orgId}:${item.workspace.id}`} item={item} />}
-        {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} />}
-        <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" data-testid="cloud-connection-state" title={item ? describeWorkspace(item, Date.now(), agentRan) : undefined}>
+        {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} className="@max-[680px]/cloud-header:hidden" />}
+        <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" data-testid="cloud-connection-state" title={statusTooltip}>
           {!restarting && (startFailure?.label ?? (startResuming ? "Resuming" : rowState?.label))}
           {!restarting && !startFailure && opened && state.state !== "idle" && state.state !== "suspended" ? ` · ${describe(state)}` : ""}
         </span>
         {stopped && !startFailure && !startResuming && (
           <Button size="sm" variant="outline" className="shrink-0" disabled={resuming} onClick={() => void resume()}>
-            {resuming ? <Loader2 className="animate-spin" /> : <Play />} Resume
+            {resuming ? <Loader2 className={cn(!reducedMotion && "animate-spin")} /> : <Play />} Resume
           </Button>
         )}
         <WindowControls />

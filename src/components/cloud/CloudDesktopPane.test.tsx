@@ -1,12 +1,16 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { MutableRefObject } from "react";
 import type { CloudSessionModel } from "@/lib/cloudSession";
-import type { VncState } from "@/components/computer/VncView";
+import type { VncActions, VncFitMode, VncQuality, VncState } from "@/components/computer/VncView";
 import { CloudDesktopPane } from "./CloudDesktopPane";
 
 const fixture = vi.hoisted(() => ({
   fail: null as ((error: unknown) => void) | null,
   opens: [] as boolean[],
+  pasteText: vi.fn(),
+  sendCtrlAltDel: vi.fn(),
+  focus: vi.fn(),
 }));
 
 vi.mock("@/lib/cloudDesktopChannel", () => ({
@@ -19,15 +23,46 @@ vi.mock("@/lib/cloudDesktopChannel", () => ({
 }));
 
 vi.mock("@/components/computer/VncView", () => ({
-  VncView: ({ attempt, control, onState, openChannel }: {
-    attempt: number; control: boolean; onState: (state: VncState) => void; openChannel: () => unknown;
-  }) => <div data-testid="fixture-vnc" data-attempt={attempt} data-control={control}>
-    <button type="button" onClick={() => { openChannel(); onState("connected"); }}>Connected</button>
-    <button type="button" onClick={() => onState("disconnected")}>Drop widget</button>
-  </div>,
+  VncView: ({ attempt, control, fitMode, quality, onState, onFocusChange, actionsRef, openChannel }: {
+    attempt: number;
+    control: boolean;
+    fitMode?: VncFitMode;
+    quality?: VncQuality;
+    onState: (state: VncState) => void;
+    onFocusChange?: (focused: boolean) => void;
+    actionsRef?: MutableRefObject<VncActions | null>;
+    openChannel: () => unknown;
+  }) => {
+    if (actionsRef) {
+      actionsRef.current = {
+        pasteText: fixture.pasteText,
+        sendCtrlAltDel: fixture.sendCtrlAltDel,
+        focus: fixture.focus,
+      };
+    }
+    return <div
+      data-testid="fixture-vnc"
+      data-attempt={attempt}
+      data-control={control}
+      data-fit={fitMode ?? "fit"}
+      data-quality={quality ?? "sharp"}
+    >
+      <button type="button" onClick={() => { openChannel(); onState("connected"); }}>Connected</button>
+      <button type="button" onClick={() => onState("disconnected")}>Drop widget</button>
+      <button type="button" onClick={() => onFocusChange?.(true)}>Focus canvas</button>
+      <button type="button" onClick={() => onFocusChange?.(false)}>Blur canvas</button>
+    </div>;
+  },
 }));
 
-afterEach(() => { cleanup(); fixture.fail = null; fixture.opens.length = 0; });
+afterEach(() => {
+  cleanup();
+  fixture.fail = null;
+  fixture.opens.length = 0;
+  fixture.pasteText.mockReset();
+  fixture.sendCtrlAltDel.mockReset();
+  fixture.focus.mockReset();
+});
 
 const client = {
   connection: { state: "connected" },
@@ -178,14 +213,29 @@ it("renders the live desktop control bar, toggles interactive input without reop
   expect(screen.getByTestId("cloud-desktop-status-dot").className).toContain("bg-info");
   expect(screen.queryByTestId("cloud-desktop-interactive-ring")).toBeNull();
 
-  // Connect the VNC stream -> live dot turns green, interactive focus ring appears, interactive is ON by default.
+  // Connect the VNC stream -> live dot turns green, unfocused hint shows until canvas is focused.
   fireEvent.click(screen.getByRole("button", { name: "Connected" }));
   expect(bar.textContent).toContain("Live · dev-box");
-  expect(bar.textContent).toContain("Click or type to interact with Chrome & desktop apps");
+  expect(bar.textContent).toContain("Click to focus");
   expect(screen.getByTestId("cloud-desktop-status-dot").className).toContain("bg-add");
-  expect(screen.getByTestId("cloud-desktop-interactive-ring")).toBeTruthy();
+  expect(screen.queryByTestId("cloud-desktop-interactive-ring")).toBeNull();
   expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
   expect(fixture.opens).toEqual([true]);
+
+  // Focusing the canvas activates the interactive ring and updates the focus hint.
+  fireEvent.click(screen.getByRole("button", { name: "Focus canvas" }));
+  expect(screen.getByTestId("cloud-desktop-interactive-ring")).toBeTruthy();
+  expect(bar.textContent).toContain("Focused · Keys go to desktop");
+
+  // Fit/1:1, Quality, and Ctrl+Alt+Del toolbar controls work cleanly.
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-fit")).toBe("fit");
+  fireEvent.click(screen.getByTestId("cloud-desktop-fit-toggle"));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-fit")).toBe("1:1");
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-quality")).toBe("sharp");
+  fireEvent.click(screen.getByTestId("cloud-desktop-quality-toggle"));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-quality")).toBe("balanced");
+  fireEvent.click(screen.getByTestId("cloud-desktop-cad"));
+  expect(fixture.sendCtrlAltDel).toHaveBeenCalledTimes(1);
 
   // Pause input switches VncView to watch-only without reopening the desktop channel.
   fireEvent.click(screen.getByTestId("cloud-desktop-input-toggle"));
@@ -195,10 +245,13 @@ it("renders the live desktop control bar, toggles interactive input without reop
   expect(screen.getByTestId("cloud-desktop-input-toggle").textContent).toContain("Interact");
   expect(fixture.opens).toEqual([true]);
 
-  // Resume interactive input.
+  // Resume interactive input and focus canvas again.
   fireEvent.click(screen.getByTestId("cloud-desktop-input-toggle"));
   expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Focus canvas" }));
   expect(screen.getByTestId("cloud-desktop-interactive-ring")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Blur canvas" }));
+  expect(screen.queryByTestId("cloud-desktop-interactive-ring")).toBeNull();
 
   // Expand / Side-by-side button invokes onToggleExpand.
   const expandBtn = screen.getByTestId("cloud-desktop-expand-toggle");
@@ -218,4 +271,84 @@ it("renders the live desktop control bar, toggles interactive input without reop
     />,
   );
   expect(screen.getByTestId("cloud-desktop-expand-toggle").textContent).toContain("Side-by-side");
+});
+
+it("handles cloud_desktop_start_failed, retries once on transient backpressure, and resets watchFallback on reconnect", () => {
+  vi.useFakeTimers();
+  try {
+    render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+
+    // Transient backpressure retries once cleanly while staying in Connecting.
+    act(() => fixture.fail?.({ code: "backpressure" }));
+    expect(screen.getByRole("status").textContent).toBe("Connecting…");
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("1");
+
+    // Re-connect resets the retry guard, then explicit start failure shows guidance + Reconnect.
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    act(() => fixture.fail?.({ code: "cloud_desktop_start_failed" }));
+    expect(screen.getByRole("status").textContent).toBe("Could not start the cloud desktop.");
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(screen.getByRole("status").textContent).toBe("Connecting…");
+
+    // Watch fallback resets when user explicitly clicks Reconnect.
+    fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+    act(() => fixture.fail?.({ code: "forbidden" }));
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("false");
+    fireEvent.click(screen.getByTestId("cloud-desktop-reconnect-toolbar"));
+    expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("auto-reconnects on client link swap or offline-to-online recovery", () => {
+  let listener: ((state: Record<string, unknown>) => void) | null = null;
+  const statefulClient = {
+    connection: { state: "connected", link: 1, runtimeGeneration: 1, runtimeEpoch: "a" } as Record<string, unknown>,
+    hasCapability: () => true,
+    onState: (fn: (state: Record<string, unknown>) => void) => {
+      listener = fn;
+      return () => { listener = null; };
+    },
+  };
+  render(<CloudDesktopPane client={statefulClient as unknown as CloudSessionModel["client"]} asleep={false} control onReconnect={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("0");
+
+  // Link swap auto-reconnects.
+  act(() => {
+    statefulClient.connection = { state: "connected", link: 2, runtimeGeneration: 1, runtimeEpoch: "a" };
+    listener?.(statefulClient.connection);
+  });
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("1");
+
+  // Offline -> online recovery auto-reconnects.
+  act(() => {
+    statefulClient.connection = { state: "reconnecting" };
+    listener?.(statefulClient.connection);
+  });
+  expect(screen.getByRole("status").textContent).toBe("Disconnected");
+  act(() => {
+    statefulClient.connection = { state: "connected", link: 3, runtimeGeneration: 2, runtimeEpoch: "b" };
+    listener?.(statefulClient.connection);
+  });
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-attempt")).toBe("2");
+});
+
+it("applies returned snapshot from desktop.takeControl immediately and surfaces hand errors", async () => {
+  const call = vi.fn()
+    .mockResolvedValueOnce({ browser: "on", driving: { ...driving, held: true } })
+    .mockRejectedValueOnce(new Error("permission revoked"));
+  const controlled = { ...client, call } as unknown as CloudSessionModel["client"];
+  render(<CloudDesktopPane client={controlled} asleep={false} control agent={driving} onReconnect={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Take control" })); });
+  expect(screen.getByTestId("cloud-desktop-agent").textContent).toContain("You have control · Claude Code waits");
+  expect(screen.getByRole("button", { name: "Hand back" })).toBeTruthy();
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Hand back" })); });
+  expect(screen.getByRole("alert").textContent).toContain("permission revoked");
 });

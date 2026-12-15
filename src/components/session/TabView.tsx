@@ -488,8 +488,21 @@ export function TabView({
   // Actively running a turn: the composer's working placeholder, TurnTrackPill (Steer/Queue/Interrupt),
   // and Stop button belong only to an in-progress turn, never to a stopped/waiting/Needs-attention tab.
   const working = !readOnly && tab.status === "in_progress" && !recovery;
-  // Fork from a turn (PRO-379): native fork stays gated to Claude and Codex PTY sessions.
-  const canFork = canReset && !tab.transport && (tab.harness === "claude" || tab.harness === "codex");
+  // Fork from a turn (PRO-379): supported for Claude and Codex PTY sessions locally, or cloud runtimes with fork.
+  const forkSupportedAgent = tab.harness === "claude" || tab.harness === "codex";
+  const canFork = canReset && forkSupportedAgent && (local ? !tab.transport : !!turnActions?.fork);
+  const chatUnavailable = useMemo(() => {
+    if (readOnly) return undefined;
+    if (!canFork && canReset && !backend.unavailable?.fork) {
+      return {
+        ...backend.unavailable,
+        fork: !forkSupportedAgent
+          ? `Forking a turn isn't available for ${agentLabel} tabs.`
+          : "Forking a turn isn't supported for this tab transport.",
+      };
+    }
+    return backend.unavailable;
+  }, [readOnly, canFork, canReset, backend.unavailable, forkSupportedAgent, agentLabel]);
   const turnSettings = useMemo(() => ({ effort: tab.effort, permissionMode: tab.permissionMode }), [tab.effort, tab.permissionMode]);
   // Switch account (#980): this computer's accounts, so a local tab's only, and not while it is only read.
   const accountSwitch = useAccountSwitch(session, tab, local && !readOnly);
@@ -549,7 +562,7 @@ export function TabView({
   // out of the draft (#727); a failure puts it back there.
   const { followUps } = usePrefs();
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
-  const remoteFollowUps = useMemo(() => backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS, [backend.outbox, tab.id]);
+  const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
@@ -696,6 +709,10 @@ export function TabView({
         for (const ev of out.events) applyEvent(ev);
         if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
         return;
+      }
+
+      if (!local && track === "interrupt" && files?.length && backend.caps.interrupt) {
+        await backend.interrupt(tab.id).catch(() => undefined);
       }
 
       await send(text, images, track === "interrupt", files);
@@ -1388,12 +1405,12 @@ export function TabView({
     if (!text || goalCommand(text) !== null) return;
     setError(null);
     try {
-      await backend.steer(tab.id, text);
+      await sendWithTrack("steer", text, []);
       setDraft(tab.id, "");
     } catch (e) {
       setError(commandError(e));
     }
-  }, [backend, tab.id]);
+  }, [sendWithTrack, tab.id]);
   const byHandNote = byHand
     ? `${agentLabel} was started by hand in this tab's terminal. ${handLock.model ? "Its model, effort and permission mode are" : "Its permission mode is"} changed there: TerminalX only restarts an agent it launched.`
     : null;
@@ -1406,7 +1423,7 @@ export function TabView({
   // A cloud tab's agent with no way to sign in in its workspace (PRO-78).
   const signIn = backend.signIn?.(tab.id) ?? null;
   // What Up and Down recall in the composer: this tab's own messages, plus a cloud tab's commands still on their way.
-  const outboxEntries = useMemo(() => outbox?.entries(tab.id) ?? NO_ENTRIES, [outbox, tab.id]);
+  const outboxEntries = outbox?.entries(tab.id) ?? NO_ENTRIES;
   const outboxFollowUps = remoteFollowUps;
   // Held messages are in the tray when the runtime takes changes to them (#1328), not drawn again in the chat.
   const heldInTray = !!backend.changeHeldQueue;
@@ -1434,6 +1451,11 @@ export function TabView({
     if (!outbox) return;
     setError(null);
     void outbox.remove(entry).catch((e) => setError(commandError(e)));
+  }, [outbox]);
+  const dismissCommand = useCallback((entry: OutboxEntry) => {
+    if (!outbox?.dismiss) return;
+    setError(null);
+    void outbox.dismiss(entry).catch((e) => setError(commandError(e)));
   }, [outbox]);
   const deciding = transcript.pendingAsks.some(ask => log.permissionResponses?.get(ask.requestId) === "sending" || outbox?.deciding(ask.requestId));
 
@@ -1673,6 +1695,8 @@ export function TabView({
       notifyDraftInjected(tab.id);
       focusDraftEnd();
     }
+    // Remote VM attachment paths do not exist on this desktop disk; never invoke local file reads on them.
+    if (!local) return;
     const restored: Attachment[] = [];
     if (prompt.images?.length) {
       for (const image of prompt.images) {
@@ -1704,12 +1728,21 @@ export function TabView({
     if (restored.length) {
       attachmentDraft.setAttachments((list) => (list.length === 0 ? restored : list));
     }
-  }, [tab.id, attachmentDraft, focusDraftEnd]);
+  }, [local, tab.id, attachmentDraft, focusDraftEnd]);
   const sendEditedMessage = useCallback(async (request: EditMessageRequest) => {
     if (blockedRef.current) throw new Error(blockedRef.current);
     setError(null);
     setBusyRefused(null);
     setStopped(false);
+    if (!local) {
+      if (!request.text.trim()) {
+        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud workspace.");
+      }
+      const out = await backend.send(tab.id, request.text, []);
+      for (const ev of out.events) applyEvent(ev);
+      if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+      return;
+    }
     const images: ImageInput[] = [];
     if (request.images?.length) {
       for (const image of request.images) {
@@ -1725,9 +1758,7 @@ export function TabView({
     const pressedAt = Date.now();
     const out = fileInputs?.length
       ? await backend.send(tab.id, request.text, images, { pressedAt, files: fileInputs })
-      : local
-        ? await backend.send(tab.id, request.text, images, { pressedAt })
-        : await backend.send(tab.id, request.text, images);
+      : await backend.send(tab.id, request.text, images, { pressedAt });
     for (const ev of out.events) applyEvent(ev);
     if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
   }, [backend, local, tab.id, setError]);
@@ -1918,19 +1949,26 @@ export function TabView({
       askMeta={askMeta}
       answerBlockedReason={backend.approveBlockedReason ?? null}
       stream={log.stream}
-      cwd={local ? session.cwd : undefined}
+      cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
+      remote={!local}
       live={live}
       // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
-      loading={!readOnly && (!!tab.loadingHistory || (local && !log.loaded))}
-      // A local tab whose saved conversation could not be read says so, and can read it again.
-      loadError={!readOnly && local ? (log.loadError ?? null) : null}
-      onRetryLoad={!readOnly && local ? () => void retryLoadTab(backend.logSessionId, tab.id) : undefined}
+      loading={!readOnly && !(local ? log.loadError : backend.historyError?.(tab.id)) && (!!tab.loadingHistory || (local && !log.loaded))}
+      // A local or cloud tab whose conversation could not be read says so, and can read it again.
+      loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
+      onRetryLoad={!readOnly ? (local ? () => void retryLoadTab(backend.logSessionId, tab.id) : backend.retryLoad ? () => void backend.retryLoad!(tab.id) : undefined) : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
       onAnswerQuestions={answerQuestions}
       onCancelAsk={interrupts ? interrupt : undefined}
-      onHandOffPlan={local && mayHandOff ? handleHandOffPlan : undefined}
+      onHandOffPlan={
+        local && mayHandOff
+          ? handleHandOffPlan
+          : !local && handoff
+            ? (plan) => setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff })
+            : undefined
+      }
       onSavePlan={backend.storeFiles ? handleSavePlan : undefined}
       onLeavePlanMode={handleLeavePlanMode}
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
@@ -1943,6 +1981,7 @@ export function TabView({
           nameOf={nameOf}
           onSendAgain={!readOnly && !gate?.blocked ? resendCommand : undefined}
           onRemove={!readOnly ? removeCommand : undefined}
+          onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined}
           // Escape for the running turn; the runtime then sends what it holds.
           onSendNow={interrupts && working && !readOnly && !gate?.blocked ? interrupt : undefined}
         />
@@ -1959,7 +1998,7 @@ export function TabView({
       onFork={canFork && turnActions ? handleFork : undefined}
       onSaveSnippet={setSnippetPrompt}
       // What a local tab offers and this one cannot, shown off with why (#1289).
-      unavailable={readOnly ? undefined : backend.unavailable}
+      unavailable={chatUnavailable}
       turnSettings={turnSettings}
       agent={chatAgent}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
@@ -2068,10 +2107,21 @@ export function TabView({
               // Not patched in here either: the tab's mode is the one the agent is in (#417).
               void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
             },
-            onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode ? () => {
-              if ((gate && !gate.mayConfigure) || optimistic) return;
-              void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
-            } : undefined,
+            onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode
+              ? () => {
+                  if ((gate && !gate.mayConfigure) || optimistic) return;
+                  void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
+                }
+              : !local
+                ? () => {
+                    if ((gate && !gate.mayConfigure) || optimistic) return;
+                    const cycle = ["manual", "acceptEdits", "auto", "plan"] as const;
+                    const current = pickerMode(tab.permissionMode)?.id ?? tab.permissionMode;
+                    const idx = cycle.indexOf(current as (typeof cycle)[number]);
+                    const next = cycle[(idx + 1) % cycle.length];
+                    void backend.setPermissionMode(tab.id, next).catch((e) => setError(commandError(e)));
+                  }
+                : undefined,
             onSetFastMode: tab.harness === "claude" && backend.setFastMode ? (enabled) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
               void backend.setFastMode!(tab.id, enabled).catch((e) => setError(local ? safeError(e) : commandError(e)));
@@ -2242,7 +2292,7 @@ export function TabView({
     ) : (
       <SignInNotice info={{ harness: tab.harness, signIn: signIn.signIn }} organizationId={signIn.organizationId} />
     ))}
-    {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} />}
+    {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined} />}
     {earlier.length > 0 && (
       // The tab held other conversations before this one: another agent was run in its terminal, or the same one on something else.
       <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
@@ -2434,7 +2484,7 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
 }) {
   const draft = useDraft(tabId);
   const liveFollowUps = usePrefs().followUps;
-  const showSteer = canSteer && liveFollowUps !== "now";
+  const showSteer = canSteer && composerProps.followUps === undefined && liveFollowUps !== "now";
   // A /goal or /swarm is checked as it is sent: it never goes as a steer, which would pass it to the agent as words.
   const steerable = goalCommand(draft) === null && parseSwarmCommand(draft) === null;
   return (

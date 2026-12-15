@@ -7,7 +7,7 @@ import { OrganizationPresenceCount } from "./WorkspaceFollowingSection";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeftRight, Check, Ellipsis, EyeOff, Folder, FolderGit2, FolderPlus, Loader2, Plus, RefreshCw, Settings, Trash2, X } from "@/icons";
+import { ArrowLeftRight, Check, EllipsisVertical, EyeOff, Folder, FolderGit2, FolderPlus, Loader2, Plus, RefreshCw, Settings, Trash2, X } from "@/icons";
 import { openOrganizationSettings } from "@/lib/settingsLinks";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
@@ -111,10 +111,10 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
           type="button"
           onClick={onOpenOrganizations ?? (() => openOrganizationSettings(null))}
           aria-label={`${cloud.hidden.length} organization${cloud.hidden.length === 1 ? "" : "s"} hidden${hiddenRunning ? `, ${hiddenRunning} running workspaces` : ""}`}
-          className="mb-3 flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mb-3 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           data-testid="hidden-organizations"
         >
-          <EyeOff className="size-3 shrink-0" aria-hidden />
+          <EyeOff className="size-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">
             {cloud.hidden.length} organization{cloud.hidden.length === 1 ? "" : "s"} hidden
           </span>
@@ -281,7 +281,7 @@ function OrganizationSection({
         <DropdownMenu {...menu.root}>
           <DropdownMenuTrigger asChild {...menu.trigger}>
             <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${name}`}>
-              <Ellipsis />
+              <EllipsisVertical />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-60" onCloseAutoFocus={keepFocusForNameField}>
@@ -370,19 +370,19 @@ function OrganizationSection({
           <button
             type="button"
             onClick={() => onOpenSso(org)}
-            className="shrink-0 rounded-sm font-medium text-accent underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="shrink-0 rounded-sm font-medium text-accent underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             data-testid={`cloud-org-sso-btn-${org.id}`}
           >
             Sign in with SSO
           </button>
         </div>
       )}
-      {switchError && <p className="px-2 text-2xs text-destructive">{switchError}</p>}
+      {switchError && <p role="alert" className="px-2 text-2xs text-destructive">{switchError}</p>}
       {/* Unread, the pins are not shown, and every project reads as unpinned: say so, rather than drop them silently. */}
       {live && pinsError && (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-2xs text-destructive" title={pinsError} data-testid="cloud-pins-error">
+        <div role="alert" className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-2xs text-destructive" title={pinsError} data-testid="cloud-pins-error">
           <span className="min-w-0 flex-1 truncate">Pinned projects could not be read.</span>
-          <button type="button" onClick={() => void bootCloudPins()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="cloud-pins-retry">
+          <button type="button" onClick={() => void bootCloudPins()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" data-testid="cloud-pins-retry">
             Try again
           </button>
         </div>
@@ -390,7 +390,7 @@ function OrganizationSection({
       {cloudEnabled && !live && (
         <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs text-faint" title={HINT} data-testid="cloud-org-not-live">
           <span className="min-w-0 flex-1 truncate">Its cloud sessions show when it is the default organization.</span>
-          <button type="button" onClick={() => void switchOrg()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="cloud-org-switch">
+          <button type="button" onClick={() => void switchOrg()} className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" data-testid="cloud-org-switch">
             Switch
           </button>
         </div>
@@ -421,7 +421,7 @@ function OrganizationSection({
       data-org={org.id}
     >
       {live && !unloaded && (
-        <div className={cn("min-w-0", offline && "opacity-70")}>
+        <div className="min-w-0">
           <OrgProjects orgId={org.id} projects={placed.projects} archived={placed.archived} sections={sections} filtered={filter.active} empty={filter.empty} mayCreate={mayCreate} onLifecycle={onLifecycle} />
         </div>
       )}
@@ -476,7 +476,7 @@ function OrgLoadState({ orgId, name, error }: { orgId: string; name: string; err
     );
   }
   return (
-    <div role="status" className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-failed">
+    <div role="alert" className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-failed">
       <p>
         Couldn’t load cloud projects. <span data-testid="cloud-org-failed-reason">{catalogErrorText(error)}</span>
       </p>
@@ -498,7 +498,7 @@ function RetryButton({ orgId, name }: { orgId: string; name: string }) {
       onClick={retry}
       disabled={retrying}
       aria-label={retrying ? `Retrying ${name}` : `Retry loading ${name}`}
-      className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:no-underline"
+      className="shrink-0 rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:no-underline"
       data-testid="cloud-org-retry"
     >
       {retrying ? "Retrying…" : "Retry"}

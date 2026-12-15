@@ -214,7 +214,7 @@ export function CloudAgentTerminal({
         </div>
       )}
       {failure && client && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-agent-terminal-notice" role="alert">
+        <p className="shrink-0 border-b border-destructive/20 bg-destructive/8 px-3 py-1 text-xs text-destructive" data-testid="cloud-agent-terminal-notice" role="alert">
           {error ? `That did not work: ${inputErrorText(error, true, machine?.name)}` : `Input was not delivered: ${inputErrorText(failure, true, machine?.name)}`}
         </p>
       )}

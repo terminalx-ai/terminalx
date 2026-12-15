@@ -21,6 +21,7 @@ import {
 } from "@/icons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
+import { OnyxSelect } from "@/components/ui/select";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import { CloudShareDialog } from "@/components/cloud/CloudShareDialog";
@@ -35,9 +36,11 @@ import {
   lastActivity,
   liveCloudOrgIds,
   refreshCloudCatalog,
+  refreshCloudFeed,
   repositoryOf,
   resumeCloudWorkspace,
   useCloudCatalog,
+  usesCatalogFeed,
   type CreateMemoryEntry,
 } from "@/lib/cloudCatalog";
 import { workspaceAuthority } from "@/lib/cloudCollab";
@@ -50,12 +53,13 @@ import {
 } from "@/lib/cloudConnections";
 import { useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
 import { isArchived, lifecycleErrorMessage, machineRunning, machineStarting, resuming as workspaceResuming } from "@/lib/cloudLifecycle";
-import { cloudProviderIcon, cloudProviderLabel, useCloudProviderDescriptors } from "@/lib/cloudProviders";
+import { cloudProviderIcon, cloudProviderLabel, learnCloudProviders, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
 import { openCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { errorCode } from "@/lib/cloudTerminals";
 import { workspaceLabel, workspaceOwner, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { cn } from "@/lib/cn";
+import { hasEscapeOverlay } from "@/lib/hotkeys";
 import { setPrefs } from "@/lib/prefs";
 import { showPanelTab } from "@/lib/panelTab";
 import { selectCloudSession, startCloudSessionIn } from "@/lib/sessions";
@@ -71,7 +75,7 @@ const STATUS_DOT: Record<RowTone, string> = {
   idle: "bg-add",
   done: "bg-add",
   working: "bg-add",
-  changing: "bg-info animate-pulse",
+  changing: "bg-info motion-safe:animate-pulse",
   "needs-you": "bg-warning",
   attention: "bg-destructive",
   stopped: "bg-faint",
@@ -147,7 +151,7 @@ function openVmChatWithDesktop(
 }
 
 /**
- * Cadence & Conductor-style Cloud VMs Fleet Hub & Live Interactive Desktop Drawer.
+ * Onyx Cloud VMs Fleet Hub & Live Interactive Desktop Drawer.
  */
 export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: SettingsTab) => void } = {}) {
   const { status: accountStatus } = useAccount();
@@ -176,6 +180,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wakingId, setWakingId] = useState<string | null>(null);
+  const [wakeError, setWakeError] = useState<{ workspaceId: string; message: string } | null>(null);
   const [desktopTarget, setDesktopTarget] = useState<{ orgId: string; workspaceId: string } | null>(null);
   const [shareItem, setShareItem] = useState<CloudWorkspaceListItem | null>(null);
   const [lifecycleRequest, setLifecycleRequest] = useState<LifecycleRequest | null>(null);
@@ -276,22 +281,37 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
     });
   }, [scopedVms, filter, query, catalog.viewerUserId, catalog.createMemory, orgById]);
 
+  // Ensure provider descriptors are learned for all visible VMs so labels resolve cleanly.
+  useEffect(() => {
+    if (scopedVms.length > 0) learnCloudProviders(scopedVms.map((item) => item.workspace.provider));
+  }, [scopedVms]);
+
   const activeDesktopItem = useMemo(() => {
     if (!desktopTarget) return null;
     const orgCatalog = catalog.orgs[desktopTarget.orgId];
-    return orgCatalog?.workspaces.find((item) => item.workspace.id === desktopTarget.workspaceId) ?? null;
+    const found = orgCatalog?.workspaces.find((item) => item.workspace.id === desktopTarget.workspaceId) ?? null;
+    if (!found || isArchived(found.workspace) || found.workspace.state === "destroyed" || found.workspace.deletedAt) return null;
+    return found;
   }, [desktopTarget, catalog.orgs]);
+
+  useEffect(() => {
+    if (desktopTarget && !activeDesktopItem) setDesktopTarget(null);
+  }, [desktopTarget, activeDesktopItem]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     setError(null);
     try {
-      const targets = effectiveOrgScope !== "all"
-        ? [effectiveOrgScope]
-        : liveOrgIds.length > 0
-          ? liveOrgIds
-          : [activeOrgId];
-      await Promise.all(targets.map((orgId) => refreshCloudCatalog(orgId ?? null)));
+      if (usesCatalogFeed()) {
+        await refreshCloudFeed();
+      } else {
+        const targets = effectiveOrgScope !== "all"
+          ? [effectiveOrgScope]
+          : liveOrgIds.length > 0
+            ? liveOrgIds
+            : [activeOrgId];
+        await Promise.all(targets.map((orgId) => refreshCloudCatalog(orgId ?? null)));
+      }
     } catch (cause) {
       setError(lifecycleErrorMessage(errorCode(cause)));
     } finally {
@@ -309,11 +329,14 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
 
   const handleWake = useCallback(async (item: CloudWorkspaceListItem) => {
     setError(null);
+    setWakeError((current) => (current?.workspaceId === item.workspace.id ? null : current));
     setWakingId(item.workspace.id);
     try {
       await resumeCloudWorkspace(item);
     } catch (cause) {
-      setError(lifecycleErrorMessage(errorCode(cause)));
+      const message = lifecycleErrorMessage(errorCode(cause));
+      setError(message);
+      setWakeError({ workspaceId: item.workspace.id, message });
     } finally {
       setWakingId((current) => (current === item.workspace.id ? null : current));
     }
@@ -321,17 +344,20 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
 
   const handleOpenDesktop = useCallback((item: CloudWorkspaceListItem) => {
     setError(null);
+    setWakeError((current) => (current?.workspaceId === item.workspace.id ? null : current));
     if (isSuspendedVm(item)) {
+      if (!workspaceAuthority(item.workspace).lifecycle) return;
       void handleWake(item);
     }
     setDesktopTarget({ orgId: item.workspace.orgId, workspaceId: item.workspace.id });
   }, [handleWake]);
 
-  // Close the inline desktop drawer on Escape.
+  // Close the inline desktop drawer on Escape unless another overlay owns Escape.
   useEffect(() => {
     if (!desktopTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDesktopTarget(null);
+      if (event.key !== "Escape" || event.defaultPrevented || hasEscapeOverlay()) return;
+      setDesktopTarget(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -360,23 +386,18 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {signedIn && organizations.length > 0 && (
-              <label className="inline-flex items-center">
-                <span className="sr-only">Organization scope</span>
-                <select
-                  aria-label="Organization scope"
-                  data-testid="cloud-vms-org-scope"
-                  value={effectiveOrgScope}
-                  onChange={(event) => setOrgScope(event.target.value)}
-                  className="h-7 max-w-44 truncate rounded-full border border-hairline bg-card px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:border-hairline-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                >
-                  <option value="all">All organizations</option>
-                  {organizations.map((org) => (
-                    <option key={org.id} value={org.id}>
-                      {org.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <OnyxSelect
+                aria-label="Organization scope"
+                data-testid="cloud-vms-org-scope"
+                variant="compact"
+                value={effectiveOrgScope}
+                onValueChange={(next) => setOrgScope(next)}
+                className="h-7 max-w-44 bg-card px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                options={[
+                  { value: "all", label: "All organizations" },
+                  ...organizations.map((org) => ({ value: org.id, label: org.name })),
+                ]}
+              />
             )}
 
             <Button
@@ -386,7 +407,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
               onClick={() => void handleRefresh()}
               data-testid="cloud-vms-refresh"
             >
-              <RefreshCw className={cn(refreshing && "animate-spin")} />
+              <RefreshCw className={cn(refreshing && "motion-safe:animate-spin")} />
               Refresh
             </Button>
 
@@ -460,7 +481,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                   <>
                     <span aria-hidden className="text-hairline-strong">·</span>
                     <span className="inline-flex items-center gap-1.5 text-info tabular-nums">
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3 motion-safe:animate-spin" />
                       {counts.starting} starting
                     </span>
                   </>
@@ -482,6 +503,20 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                   aria-label="Filter Cloud VMs"
                   className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-hairline bg-card/50 p-0.5"
                   data-testid="cloud-vms-filters"
+                  onKeyDown={(event) => {
+                    const currentIndex = filterTabs.findIndex((t) => t.id === filter);
+                    let nextIndex = -1;
+                    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % filterTabs.length;
+                    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + filterTabs.length) % filterTabs.length;
+                    else if (event.key === "Home") nextIndex = 0;
+                    else if (event.key === "End") nextIndex = filterTabs.length - 1;
+                    if (nextIndex < 0) return;
+                    event.preventDefault();
+                    const nextTab = filterTabs[nextIndex]!;
+                    setFilter(nextTab.id);
+                    const tabs = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                    tabs[nextIndex]?.focus();
+                  }}
                 >
                   {filterTabs.map((tab) => {
                     const active = filter === tab.id;
@@ -491,6 +526,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                         type="button"
                         role="tab"
                         aria-selected={active}
+                        tabIndex={active ? 0 : -1}
                         data-testid={`cloud-vms-filter-${tab.id}`}
                         onClick={() => setFilter(tab.id)}
                         className={cn(
@@ -588,7 +624,13 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
           key={`${activeDesktopItem.workspace.orgId}:${activeDesktopItem.workspace.id}`}
           item={activeDesktopItem}
           sessions={sessionsByWorkspace.get(`${activeDesktopItem.workspace.orgId}:${activeDesktopItem.workspace.id}`) ?? []}
-          onClose={() => setDesktopTarget(null)}
+          waking={wakingId === activeDesktopItem.workspace.id}
+          wakeError={wakeError?.workspaceId === activeDesktopItem.workspace.id ? wakeError.message : null}
+          onRetryWake={() => void handleWake(activeDesktopItem)}
+          onClose={() => {
+            setWakeError((current) => (current?.workspaceId === activeDesktopItem.workspace.id ? null : current));
+            setDesktopTarget(null);
+          }}
           onOpenSideBySide={() => {
             const targetSessions =
               sessionsByWorkspace.get(`${activeDesktopItem.workspace.orgId}:${activeDesktopItem.workspace.id}`) ?? [];
@@ -675,8 +717,9 @@ function CloudVmCard({
   const shared = isSharedWorkspace(item);
   const lastAt = lastActivity(workspace);
 
-  const desktopEnabled = !noAccess && !changing && (running || suspended);
+  const desktopEnabled = !noAccess && !changing && (running || (suspended && authority.lifecycle));
   const desktopLabel = suspended ? "Wake & Desktop" : "Desktop";
+  const desktopTitle = suspended && !authority.lifecycle ? "Only workspace managers can wake a suspended Cloud VM" : undefined;
 
   return (
     <article
@@ -711,7 +754,7 @@ function CloudVmCard({
             data-testid="cloud-vm-status-dot"
             className={cn(
               "absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-card",
-              waking ? "bg-info animate-pulse" : STATUS_DOT[activity.tone],
+              waking ? "bg-info motion-safe:animate-pulse" : STATUS_DOT[activity.tone],
             )}
           />
         </button>
@@ -737,7 +780,7 @@ function CloudVmCard({
           >
             <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
               <Cloud className="size-3 shrink-0" />
-              <span className="truncate">Cloud · {providerName}</span>
+              <span className="truncate">{providerName.toLowerCase().includes("cloud") ? providerName : `Cloud · ${providerName}`}</span>
             </span>
 
             {(repo || branch) && (
@@ -783,7 +826,7 @@ function CloudVmCard({
         </div>
       </div>
 
-      {/* Right-side 1-click Cadence/Conductor actions */}
+      {/* Right-side 1-click VM actions */}
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         <Button
           variant="outline"
@@ -800,6 +843,7 @@ function CloudVmCard({
           variant={desktopOpen ? "default" : "outline"}
           size="xs"
           disabled={!desktopEnabled}
+          title={desktopTitle}
           onClick={onOpenDesktop}
           data-testid="cloud-vm-desktop"
         >
@@ -829,7 +873,7 @@ function CloudVmCard({
             onClick={onWake}
             data-testid="cloud-vm-wake"
           >
-            {waking ? <Loader2 className="animate-spin" /> : <Play />}
+            {waking ? <Loader2 className="motion-safe:animate-spin" /> : <Play />}
             Wake
           </Button>
         )}
@@ -858,7 +902,7 @@ function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: b
         className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
         data-testid="cloud-vm-status-pill"
       >
-        <Loader2 className="size-3 shrink-0 animate-spin" />
+        <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" />
         <span>{waking ? "Waking" : activity.label}</span>
       </span>
     );
@@ -869,7 +913,7 @@ function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: b
         className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
         data-testid="cloud-vm-status-pill"
       >
-        <Loader2 className="size-3 shrink-0 animate-spin" />
+        <Loader2 className="size-3 shrink-0 motion-safe:animate-spin" />
         <span>{activity.label}</span>
       </span>
     );
@@ -911,7 +955,7 @@ function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: b
       className="inline-flex items-center gap-1 rounded-full border border-add/30 bg-add/10 px-2 py-0.5 text-2xs font-medium text-add"
       data-testid="cloud-vm-status-pill"
     >
-      <span>{activity.label === "Ready" ? "Running" : activity.label}</span>
+      <span>{activity.label === "Ready" || activity.label === "Idle" ? "Running" : activity.label}</span>
     </span>
   );
 }
@@ -920,11 +964,17 @@ function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: b
 function CloudVmDesktopDrawer({
   item,
   sessions,
+  waking,
+  wakeError,
+  onRetryWake,
   onClose,
   onOpenSideBySide,
 }: {
   item: CloudWorkspaceListItem;
   sessions: readonly CloudDashboardSession[];
+  waking: boolean;
+  wakeError: string | null;
+  onRetryWake: () => void;
   onClose: () => void;
   onOpenSideBySide: () => void;
 }) {
@@ -991,8 +1041,11 @@ function CloudVmDesktopDrawer({
     }
   }, [held, orgId, workspaceId]);
 
+  const displayError = (asleep && wakeError) ? wakeError : connectError;
   const statusText = asleep
-    ? "Waking…"
+    ? wakeError
+      ? "Wake failed"
+      : "Waking…"
     : connState.state === "connected"
       ? "Connected"
       : connectError
@@ -1004,7 +1057,7 @@ function CloudVmDesktopDrawer({
       <div
         aria-hidden
         onClick={onClose}
-        className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]"
+        className="fixed inset-0 z-40 bg-background/60 backdrop-blur-[1px]"
         data-testid="cloud-vm-desktop-backdrop"
       />
       <aside
@@ -1021,9 +1074,9 @@ function CloudVmDesktopDrawer({
             <span
               className={cn(
                 "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium",
-                connState.state === "connected" && !asleep
+                connState.state === "connected" && !asleep && !wakeError
                   ? "bg-add/10 text-add"
-                  : connectError
+                  : displayError
                     ? "bg-destructive/15 text-destructive"
                     : "bg-info/15 text-info",
               )}
@@ -1056,15 +1109,16 @@ function CloudVmDesktopDrawer({
           </div>
         </div>
 
-        {connectError && (
+        {displayError && (
           <div
             role="alert"
             className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive"
             data-testid="cloud-vm-desktop-error"
           >
             <CircleAlert className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">{connectError}</span>
-            <Button variant="outline" size="xs" onClick={handleReconnect}>
+            <span className="min-w-0 flex-1">{displayError}</span>
+            <Button variant="outline" size="xs" disabled={waking} onClick={asleep && wakeError ? onRetryWake : handleReconnect}>
+              {waking ? <Loader2 className="motion-safe:animate-spin" /> : null}
               Retry
             </Button>
           </div>
@@ -1165,7 +1219,7 @@ function ZeroVmsEmptyState({
           )}
         </Button>
         <Button variant="outline" size="sm" disabled={refreshing} onClick={onRefresh} data-testid="cloud-vms-empty-refresh">
-          <RefreshCw className={cn(refreshing && "animate-spin")} />
+          <RefreshCw className={cn(refreshing && "motion-safe:animate-spin")} />
           Refresh
         </Button>
       </div>

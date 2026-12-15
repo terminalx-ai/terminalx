@@ -75,6 +75,7 @@ export function PortRow({
   canManagePreviews,
   previewBusy,
   onCreatePreviewLink,
+  onOpenPreviewLink,
   onCopyPreviewLink,
   onTurnOffPreviewLink,
 }: {
@@ -95,6 +96,7 @@ export function PortRow({
   canManagePreviews?: boolean;
   previewBusy?: boolean;
   onCreatePreviewLink?: (port: number) => void;
+  onOpenPreviewLink?: (url: string) => void;
   onCopyPreviewLink?: (url: string) => void;
   onTurnOffPreviewLink?: (port: number) => void;
 }) {
@@ -175,6 +177,11 @@ export function PortRow({
               <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={previewLink.url} data-testid="cloud-port-preview-url">
                 {previewLink.url}
               </span>
+              {onOpenPreviewLink && (
+                <TextAction busy={false} disabled={false} onClick={() => onOpenPreviewLink(previewLink.url)}>
+                  Open
+                </TextAction>
+              )}
               {onCopyPreviewLink && (
                 <TextAction busy={false} disabled={false} onClick={() => onCopyPreviewLink(previewLink.url)}>
                   Copy link

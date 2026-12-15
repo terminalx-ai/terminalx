@@ -151,7 +151,22 @@ export function moveCloudSection(orgId: string, id: string, by: -1 | 1) {
 
 /** Delete a section; its projects go back to the organization's ungrouped list. Nothing else changes. */
 export function deleteCloudSection(orgId: string, id: string) {
-  if (!isBuiltInSection(id)) { write(orgId, read(orgId).filter((section) => section.id !== id)); pendingMoves.delete(id); }
+  if (isBuiltInSection(id)) return;
+  pendingMoves.delete(id);
+  const who = owner(getAccount().status);
+  if (who) {
+    const key = scopeOf(who, orgId);
+    const pending = drafts.get(key);
+    if (pending?.some((section) => section.id === id)) {
+      const nextPending = pending.filter((section) => section.id !== id);
+      if (nextPending.length) drafts.set(key, nextPending);
+      else drafts.delete(key);
+      if (renameNext === id) renameNext = null;
+      changedDrafts();
+      if (!(getPrefs().cloudSections[who]?.[orgId] ?? []).some((section) => section.id === id)) return;
+    }
+  }
+  write(orgId, read(orgId).filter((section) => section.id !== id));
 }
 
 /** Put a project in a section, or in none (`null`); it leaves the section it was in. */

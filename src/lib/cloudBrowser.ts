@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { WorkspaceNotification, WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import type { WorkspaceConnectionState, WorkspaceNotification, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { PendingAsk } from "@/lib/transcript";
 
 /**
@@ -53,10 +53,10 @@ export interface CloudDesktopAgentState {
 
 const OFFERS: readonly CloudBrowserOffer[] = ["off", "on", "packages-missing", "unavailable"];
 
-/** Read a `desktop.agent` notification. Anything malformed is ignored. */
-export function parseDesktopAgent(event: WorkspaceNotification): CloudDesktopAgentState | null {
-  if (event.event !== "desktop.agent") return null;
-  const { browser, driving } = event.params;
+/** Parse a `desktop.agent` params payload or `desktop.takeControl`/`desktop.handBack` result. */
+export function parseDesktopAgentParams(params: unknown): CloudDesktopAgentState | null {
+  if (!params || typeof params !== "object") return null;
+  const { browser, driving } = params as Record<string, unknown>;
   if (typeof browser !== "string" || !OFFERS.includes(browser as CloudBrowserOffer)) return null;
   if (driving === null || driving === undefined) return { browser: browser as CloudBrowserOffer, driving: null };
   if (typeof driving !== "object") return null;
@@ -73,6 +73,12 @@ export function parseDesktopAgent(event: WorkspaceNotification): CloudDesktopAge
       held: d.held === true,
     },
   };
+}
+
+/** Read a `desktop.agent` notification. Anything malformed is ignored. */
+export function parseDesktopAgent(event: WorkspaceNotification): CloudDesktopAgentState | null {
+  if (event.event !== "desktop.agent") return null;
+  return parseDesktopAgentParams(event.params);
 }
 
 /**
@@ -99,20 +105,145 @@ export function useCloudBrowserOffer(workspaceKey: string): CloudBrowserOffer | 
   return offer;
 }
 
-type AgentClient = Pick<WorkspaceRpcClient, "onNotification">;
+type AgentClient = Pick<WorkspaceRpcClient, "onNotification"> &
+  Partial<Pick<WorkspaceRpcClient, "connection" | "onState">>;
 
-/** The latest `desktop.agent` state on this link; reset when the link changes. */
+interface StoredAgentEntry {
+  state: CloudDesktopAgentState;
+  generationKey: string | null;
+}
+
+/**
+ * Full `desktop.agent` snapshot (`browser` + `driving`) persisted per workspace
+ * and per client while the current link/generation stays live, so switching
+ * tabs/sessions or toggling Right Panel never loses "You have control" / "Hand back".
+ */
+const workspaceAgentStates = new Map<string, StoredAgentEntry>();
+const clientAgentStates = new WeakMap<object, StoredAgentEntry>();
+const clientWorkspaceKeys = new WeakMap<object, Set<string>>();
+const agentStateListeners = new Set<() => void>();
+
+function notifyAgentStateListeners(): void {
+  for (const listener of agentStateListeners) listener();
+}
+
+function generationKeyOf(connection: WorkspaceConnectionState | undefined): string | null {
+  if (!connection) return null;
+  if (connection.state !== "connected") return null;
+  return `${connection.link}:${connection.runtimeGeneration}:${connection.runtimeEpoch ?? ""}`;
+}
+
+function readStoredAgentState(client: AgentClient | null, workspaceKey: string | null): CloudDesktopAgentState | null {
+  if (!client) return null;
+  const currentGen = generationKeyOf(client.connection);
+  if (client.connection && client.connection.state !== "connected") return null;
+  const matches = (entry: StoredAgentEntry | undefined): CloudDesktopAgentState | null => {
+    if (!entry) return null;
+    if (currentGen !== null && entry.generationKey !== null && entry.generationKey !== currentGen) return null;
+    return entry.state;
+  };
+  if (workspaceKey) {
+    const fromWorkspace = matches(workspaceAgentStates.get(workspaceKey));
+    if (fromWorkspace) return fromWorkspace;
+  }
+  return matches(clientAgentStates.get(client));
+}
+
+function storeAgentState(client: object | null, workspaceKey: string | null, next: CloudDesktopAgentState, generationKey: string | null): void {
+  const entry: StoredAgentEntry = { state: next, generationKey };
+  if (workspaceKey) {
+    workspaceAgentStates.set(workspaceKey, entry);
+    rememberCloudBrowserOffer(workspaceKey, next.browser);
+  }
+  if (client) {
+    clientAgentStates.set(client, entry);
+    const keys = clientWorkspaceKeys.get(client);
+    if (keys) {
+      for (const key of keys) {
+        workspaceAgentStates.set(key, entry);
+        rememberCloudBrowserOffer(key, next.browser);
+      }
+    }
+  }
+  notifyAgentStateListeners();
+}
+
+function clearStoredAgentState(client: object | null, workspaceKey: string | null): void {
+  let changed = false;
+  if (workspaceKey && workspaceAgentStates.delete(workspaceKey)) changed = true;
+  if (client) {
+    if (clientAgentStates.delete(client)) changed = true;
+    const keys = clientWorkspaceKeys.get(client);
+    if (keys) {
+      for (const key of keys) {
+        if (workspaceAgentStates.delete(key)) changed = true;
+      }
+    }
+  }
+  if (changed) notifyAgentStateListeners();
+}
+
+/** Apply an RPC snapshot returned by `desktop.takeControl` / `desktop.handBack` immediately. */
+export function applyCloudDesktopAgentResult(
+  client: Partial<Pick<WorkspaceRpcClient, "connection">> | null,
+  result: unknown,
+  workspaceKey: string | null = null,
+): CloudDesktopAgentState | null {
+  const parsed = parseDesktopAgentParams(result);
+  if (!parsed) return null;
+  storeAgentState(client, workspaceKey, parsed, generationKeyOf(client?.connection));
+  return parsed;
+}
+
+/** Reset the in-memory `desktop.agent` store (for tests). */
+export function resetCloudDesktopAgentStore(): void {
+  workspaceAgentStates.clear();
+  offers.clear();
+  notifyAgentStateListeners();
+}
+
+/** The latest `desktop.agent` state on this link; persisted across remounts until link/generation resets. */
 export function useCloudDesktopAgent(client: AgentClient | null, workspaceKey: string | null): CloudDesktopAgentState | null {
-  const [state, setState] = useState<CloudDesktopAgentState | null>(null);
+  const [state, setState] = useState<CloudDesktopAgentState | null>(() => readStoredAgentState(client, workspaceKey));
   useEffect(() => {
-    setState(null);
-    if (!client) return;
-    return client.onNotification((event) => {
+    if (!client) {
+      setState(null);
+      return;
+    }
+    if (workspaceKey) {
+      let keys = clientWorkspaceKeys.get(client);
+      if (!keys) {
+        keys = new Set();
+        clientWorkspaceKeys.set(client, keys);
+      }
+      keys.add(workspaceKey);
+    }
+    const sync = () => setState(readStoredAgentState(client, workspaceKey));
+    sync();
+    agentStateListeners.add(sync);
+
+    let lastGen = generationKeyOf(client.connection);
+    const stopNotify = client.onNotification((event) => {
       const next = parseDesktopAgent(event);
       if (!next) return;
-      if (workspaceKey) rememberCloudBrowserOffer(workspaceKey, next.browser);
-      setState(next);
+      storeAgentState(client, workspaceKey, next, generationKeyOf(client.connection));
     });
+    const stopState = typeof client.onState === "function"
+      ? client.onState((nextConnection) => {
+        const nextGen = generationKeyOf(nextConnection);
+        if (nextConnection.state !== "connected" || (lastGen !== null && nextGen !== lastGen)) {
+          clearStoredAgentState(client, workspaceKey);
+        }
+        lastGen = nextGen;
+        sync();
+      })
+      : null;
+
+    return () => {
+      agentStateListeners.delete(sync);
+      stopNotify();
+      stopState?.();
+    };
   }, [client, workspaceKey]);
   return state;
 }

@@ -41,7 +41,8 @@ const CACHE_TOTAL_LIMIT: usize = 32 * 1024 * 1024;
 const SETTLED_KEPT_PER_TAB: usize = 20;
 const STATUS_BATCH: usize = 100;
 const KINDS: [&str; 5] = ["send", "steer", "stop", "permission-decision", "follow-up"];
-const TERMINAL_STATES: [&str; 4] = ["applied", "rejected", "cancelled", "outcome-unknown"];
+const TERMINAL_STATES: [&str; 5] = ["applied", "rejected", "cancelled", "outcome-unknown", "expired"];
+const DISMISSABLE_STATES: [&str; 4] = ["rejected", "outcome-unknown", "expired", "cancelled"];
 
 /// The signed-in user and the Organizations whose cloud agent data is kept.
 pub type KeptIdentity = (String, BTreeSet<String>);
@@ -792,6 +793,7 @@ impl CloudAgentClient {
             "permission-decision" => {
                 request_id.as_deref().is_some_and(|id| !id.is_empty())
                     && (plaintext.get("optionId").is_some_and(Value::is_string) || plaintext.get("answers").is_some_and(Value::is_object))
+                    && plaintext.get("message").is_none_or(Value::is_string)
             }
             // A held follow-up's change (#1328): which one, and what to do to it; an edit says its new text.
             "follow-up" => {
@@ -1021,8 +1023,8 @@ impl CloudAgentClient {
                         }
                         Ok(())
                     }
-                    // Never reached the API: nothing to cancel there.
-                    Reply::Refused(404, _) if entry.state == "unsent" => {
+                    // Never reached the API (404 or offline while still unsent): cancel locally.
+                    Reply::Refused(404, _) | Reply::Unreachable if entry.state == "unsent" => {
                         entry.state = "cancelled".into();
                         entry.category = Some("cancelled-by-user".into());
                         Ok(())
@@ -1041,6 +1043,27 @@ impl CloudAgentClient {
             .into_iter()
             .find(|entry| entry.client_command_id == client_command_id)
             .ok_or_else(|| "cloud_agent_command_unknown".into())
+    }
+
+    /// Locally dismiss a terminal failed/expired/cancelled outbox entry so it no longer stays pinned in the UI.
+    pub fn dismiss(&self, organization_id: &str, workspace_id: &str, client_command_id: &str) -> Result<OutboxEntry, String> {
+        let ctx = self.ctx(organization_id)?;
+        let dir = self.dir(&ctx, workspace_id)?;
+        if !valid_id(client_command_id) {
+            return Err("cloud_agent_request_invalid".into());
+        }
+        let send_lock = self.send_lock(&dir);
+        let _sending = send_lock.lock().unwrap();
+        let id = client_command_id.to_string();
+        self.edit_outbox(&dir, |entries| {
+            let Some(idx) = entries.iter().position(|entry| entry.client_command_id == id) else {
+                return Err("cloud_agent_command_unknown".to_string());
+            };
+            if !DISMISSABLE_STATES.contains(&entries[idx].state.as_str()) {
+                return Err("cloud_agent_command_not_dismissable".to_string());
+            }
+            Ok(entries.remove(idx).view())
+        })?
     }
 
     // ------------------------------------------------------------ checkpoints
@@ -1366,9 +1389,22 @@ pub async fn cloud_agent_outbox_sync(client: Client<'_>, organization_id: String
 }
 
 #[tauri::command]
-pub async fn cloud_agent_cancel(client: Client<'_>, organization_id: String, workspace_id: String, client_command_id: String) -> Result<OutboxEntry, String> {
+pub async fn cloud_agent_cancel(
+    client: Client<'_>,
+    organization_id: String,
+    workspace_id: String,
+    client_command_id: String,
+    dismiss: Option<bool>,
+) -> Result<OutboxEntry, String> {
     let client = client.inner().clone();
-    blocking(move || client.cancel(&organization_id, &workspace_id, &client_command_id)).await
+    blocking(move || {
+        if dismiss.unwrap_or(false) {
+            client.dismiss(&organization_id, &workspace_id, &client_command_id)
+        } else {
+            client.cancel(&organization_id, &workspace_id, &client_command_id)
+        }
+    })
+    .await
 }
 
 #[tauri::command]

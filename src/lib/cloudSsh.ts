@@ -6,7 +6,41 @@ import { isWindows } from "@/lib/platform";
 
 type Target = { orgId: string; workspaceId: string };
 type ProxyInput = Target & { scope: string; socket: string; nonce: string };
-const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+class SshAbortError extends Error {
+  constructor() {
+    super("Cancelled opening editor");
+    this.name = "AbortError";
+  }
+}
+
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new SshAbortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new SshAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+const openControllers = new Map<string, AbortController>();
+
+/** Cancel an in-flight `openWorkspaceInEditor` attempt for `workspaceId`. */
+export function cancelWorkspaceEditorOpen(workspaceId: string): void {
+  const controller = openControllers.get(workspaceId);
+  if (controller) {
+    controller.abort();
+    openControllers.delete(workspaceId);
+  }
+}
 
 function requireSsh(orgId: string) {
   if (isWindows || !phase2Ready(getAccount().status, orgId, "workspaceSsh")) {
@@ -14,13 +48,15 @@ function requireSsh(orgId: string) {
   }
 }
 
-async function connectSsh({ orgId, workspaceId }: Target) {
+async function connectSsh({ orgId, workspaceId }: Target, signal?: AbortSignal) {
   const deadline = Date.now() + 25_000;
   do {
+    if (signal?.aborted) throw new SshAbortError();
     requireSsh(orgId);
     const connection = await workspaceSshConnection({ kind: "cloud", organizationId: orgId, workspaceId });
     try {
       while (Date.now() < deadline) {
+        if (signal?.aborted) throw new SshAbortError();
         const { state } = connection.client.connection;
         if (state === "connected") {
           const connectionId = connection.connectionId?.();
@@ -28,14 +64,14 @@ async function connectSsh({ orgId, workspaceId }: Target) {
           break;
         }
         if (state === "stopped" || state === "suspended" || state === "unavailable") throw new Error("Start the workspace before using SSH");
-        await pause(250);
+        await pause(250, signal);
       }
     } catch (error) {
       connection.close();
       throw error;
     }
     connection.close();
-    await pause(1_000);
+    await pause(1_000, signal);
   } while (Date.now() < deadline);
   throw new Error("The runtime did not offer workspace SSH");
 }
@@ -44,12 +80,16 @@ async function connectSsh({ orgId, workspaceId }: Target) {
  * The setup, with `during` run on the same runtime connection before it
  * closes (what an editor needs to know of the workspace).
  */
-async function setUp<T>(target: Target, during: (connection: CloudWorkspaceConnection) => Promise<T>): Promise<[string, T]> {
+async function setUp<T>(target: Target, during: (connection: CloudWorkspaceConnection) => Promise<T>, signal?: AbortSignal): Promise<[string, T]> {
+  if (signal?.aborted) throw new SshAbortError();
   requireSsh(target.orgId);
   const revision = await invoke<string>("cloud_ssh_prepare", target);
-  const { connection, connectionId } = await connectSsh(target);
+  if (signal?.aborted) throw new SshAbortError();
+  const { connection, connectionId } = await connectSsh(target, signal);
   try {
+    if (signal?.aborted) throw new SshAbortError();
     const command = await invoke<string>("cloud_ssh_finish", { ...target, revision, connectionId });
+    if (signal?.aborted) throw new SshAbortError();
     return [command, await during(connection)];
   } finally {
     connection.close();
@@ -157,8 +197,29 @@ export async function workspaceCheckout(connection: CloudWorkspaceConnection, pr
  * command builds the link from the workspace id, so only the
  * `<workspaceId>.terminalx` alias is ever opened.
  */
-export async function openWorkspaceInEditor(target: Target, editor: SshEditor, path?: string | null, preferredRepo?: string | null): Promise<void> {
-  const [command, checkout] = await setUp(target, async (connection) => path ?? workspaceCheckout(connection, preferredRepo));
-  workspaceSshAlias(command, target.workspaceId);
-  await invoke("cloud_open_in_editor", { editor, workspaceId: target.workspaceId, path: checkout });
+export async function openWorkspaceInEditor(
+  target: Target,
+  editor: SshEditor,
+  path?: string | null,
+  preferredRepo?: string | null,
+  signal?: AbortSignal,
+): Promise<void> {
+  const controller = new AbortController();
+  const forward = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", forward, { once: true });
+  openControllers.set(target.workspaceId, controller);
+  try {
+    const [command, checkout] = await setUp(
+      target,
+      async (connection) => path ?? workspaceCheckout(connection, preferredRepo),
+      controller.signal,
+    );
+    if (controller.signal.aborted) throw new SshAbortError();
+    workspaceSshAlias(command, target.workspaceId);
+    await invoke("cloud_open_in_editor", { editor, workspaceId: target.workspaceId, path: checkout });
+  } finally {
+    signal?.removeEventListener("abort", forward);
+    if (openControllers.get(target.workspaceId) === controller) openControllers.delete(target.workspaceId);
+  }
 }

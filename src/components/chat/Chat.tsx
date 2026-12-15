@@ -101,6 +101,35 @@ export function visibleTurns(tops: number[], top: number, viewport: number, tail
  * opened or folded in a turn is kept by the chat, not the turn, and a link to
  * a place in a turn not drawn draws every turn once to find it.
  */
+/** A URL the web view can load directly without invoking local `convertFileSrc` on a remote VM path. */
+function isLoadableMediaUrl(url: string): boolean {
+  return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("http") || url.startsWith("asset:");
+}
+
+function sanitizeRemoteMessage<T extends { images?: { url: string; name?: string }[]; files?: FileRef[] }>(msg: T): T {
+  const hasRemoteImage = msg.images?.some((im) => !isLoadableMediaUrl(im.url)) ?? false;
+  const hasRemoteFilePath = msg.files?.some((f) => Boolean(f.path)) ?? false;
+  if (!hasRemoteImage && !hasRemoteFilePath) return msg;
+  return {
+    ...msg,
+    ...(hasRemoteImage && msg.images ? { images: msg.images.filter((im) => isLoadableMediaUrl(im.url)) } : {}),
+    ...(hasRemoteFilePath && msg.files ? { files: msg.files.map(({ path: _path, ...rest }) => ({ ...rest, path: "" })) } : {}),
+  };
+}
+
+function sanitizeRemoteTurn(turn: Turn): Turn {
+  const nextPrompt = turn.prompt ? sanitizeRemoteMessage(turn.prompt) : turn.prompt;
+  let workChanged = false;
+  const nextWork = turn.work.map((item) => {
+    if (item.kind !== "queued" && item.kind !== "message") return item;
+    const cleaned = sanitizeRemoteMessage(item);
+    if (cleaned !== item) workChanged = true;
+    return cleaned;
+  });
+  if (nextPrompt === turn.prompt && !workChanged) return turn;
+  return { ...turn, prompt: nextPrompt, ...(workChanged ? { work: nextWork } : {}) };
+}
+
 export const Chat = memo(function Chat({
   sessionId,
   tabId,
@@ -110,6 +139,7 @@ export const Chat = memo(function Chat({
   active = true,
   stream,
   cwd,
+  remote = false,
   live,
   progressing = live,
   onAnswerPermission,
@@ -161,6 +191,8 @@ export const Chat = memo(function Chat({
   active?: boolean;
   stream: StreamBlock[];
   cwd?: string;
+  /** True when the session runs on a remote/cloud workspace (prevents local `convertFileSrc` calls and uses cloud loading copy). */
+  remote?: boolean;
   live: boolean;
   progressing?: boolean;
   onAnswerPermission: (requestId: string, optionId: string, message?: string) => void | Promise<void>;
@@ -889,7 +921,7 @@ export const Chat = memo(function Chat({
             <ConversationLoadFailed error={loadError} onRetry={onRetryLoad} />
           )}
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
-            <ConversationLoading onRetry={onRetryLoad} />
+            <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
             <div className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center" data-testid="empty-chat-state">
@@ -897,13 +929,14 @@ export const Chat = memo(function Chat({
             </div>
           )}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
-          {turns.slice(start, end).map((t, i) => {
+          {turns.slice(start, end).map((rawTurn, i) => {
+            const t = remote ? sanitizeRemoteTurn(rawTurn) : rawTurn;
             const isLast = start + i === turns.length - 1;
             return (
               <TurnBlock
                 key={t.key}
                 turn={t}
-                swarmBoardId={t === boardTurn ? streamingBoard ?? board?.id : null}
+                swarmBoardId={rawTurn === boardTurn ? streamingBoard ?? board?.id : null}
                 liveSteps={isLast && t.live ? liveSteps : undefined}
                 cwd={cwd}
                 sessionId={sessionId}
@@ -952,7 +985,7 @@ export const Chat = memo(function Chat({
             <RunningTasksIndicator tasks={activeBackgroundTasks} onOpenOverview={showPanelOverview} />
           )}
           {firstMessage}
-          {sending && <SendingMessage message={sending} cwd={cwd} onCancel={onCancelSending} />}
+          {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
           {pending}
           {transcript.compacting && (
             <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-working text-xs">
@@ -1140,7 +1173,7 @@ function elapsedLabel(ms: number) {
  * The saved conversation on its way. A label alone at first; after a few seconds the wait is counted, with a
  * hint why it can be slow and a Retry that reads it again.
  */
-function ConversationLoading({ onRetry }: { onRetry?: () => void }) {
+function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; onRetry?: () => void }) {
   const [startedAt] = useState(() => Date.now());
   const [now, setNow] = useState(startedAt);
   useEffect(() => {
@@ -1152,7 +1185,7 @@ function ConversationLoading({ onRetry }: { onRetry?: () => void }) {
     // Loading is a label alone; the scene is for a conversation that really is empty.
     return (
       <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
-        <Loader2 className="size-3 animate-spin" aria-hidden />
+        <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
         Loading the conversation…
       </p>
     );
@@ -1160,11 +1193,13 @@ function ConversationLoading({ onRetry }: { onRetry?: () => void }) {
   return (
     <div role="status" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-slow">
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Loader2 className="size-3 animate-spin" aria-hidden />
+        <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
         Still loading the conversation…
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
-      <p className="max-w-80 text-xs text-faint">This can take a while after the app or PC closed unexpectedly.</p>
+      <p className="max-w-80 text-xs text-faint">
+        {remote ? "Reconnecting to the cloud workspace and loading history…" : "This can take a while after the app or PC closed unexpectedly."}
+      </p>
       {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
     </div>
   );

@@ -343,6 +343,8 @@ export function TerminalView({
   moveToDock = false,
   moveToTab = false,
   shell = moveToDock || moveToTab,
+  title,
+  subtitle,
   actions,
 }: {
   id: string;
@@ -363,6 +365,10 @@ export function TerminalView({
    * screen, and ⌘K stays the command palette there. Defaults to the views that can move.
    */
   shell?: boolean;
+  /** Optional override for the terminal header title (e.g. cloud shell title). */
+  title?: string;
+  /** Optional subtitle shown beside the title (defaults to local session cwd). */
+  subtitle?: string;
   /** More controls for the header row, beside Move and Redraw. */
   actions?: ReactNode;
   /** @deprecated The header row is always on screen now; kept so existing callers compile. */
@@ -497,7 +503,7 @@ export function TerminalView({
       {/* A row of its own above the output, so no control is ever drawn over a line of it. */}
       {header && (
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card pr-2.5 pl-3 text-xs" data-testid="terminal-header">
-          <TerminalTitle id={id} />
+          <TerminalTitle id={id} title={title} subtitle={subtitle} />
           <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="terminal-toolbar">
             {actions}
             {(moveToDock || moveToTab) && <TerminalMoveButton id={id} docked={moveToTab} />}
@@ -541,15 +547,18 @@ export function TerminalView({
 }
 
 /** The shell's icon, its name and the folder it was opened in. */
-function TerminalTitle({ id }: { id: string }) {
+function TerminalTitle({ id, title, subtitle }: { id: string; title?: string; subtitle?: string }) {
   const pane = useTerminals().panes.find((entry) => entry.id === id);
   const cwd = useSessionStore().sessions.find((session) => session.id === pane?.sessionId)?.cwd;
+  const label = title ?? pane?.title ?? "Terminal";
+  const sub = subtitle ?? (cwd ? shortPath(cwd) : undefined);
+  const subTitle = subtitle ?? cwd;
   return (
     // In a narrow pane the title gives way to the buttons beside it: the folder first, then the name, cut with an ellipsis, never drawn over them.
     <div className="flex min-w-0 items-center gap-2 overflow-hidden" data-testid="terminal-title">
       <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="min-w-0 truncate font-medium text-foreground">{pane?.title ?? "Terminal"}</span>
-      {cwd && <span className="min-w-0 shrink-[4] truncate font-mono text-2xs text-muted-foreground" title={cwd}>{shortPath(cwd)}</span>}
+      <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
+      {sub && <span className="min-w-0 shrink-[4] truncate font-mono text-2xs text-muted-foreground" title={subTitle}>{sub}</span>}
     </div>
   );
 }

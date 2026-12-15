@@ -24,7 +24,7 @@ vi.mock("@/components/people/MemberProfile", () => ({
 }));
 import { ownerStorageKey, useTeamOverview, PresenceFaces, OwnerProfile, type TeamRow } from "./TeamOverview";
 import { OrganizationPresenceCount, WorkspaceFollowingSection } from "@/components/layout/WorkspaceFollowingSection";
-vi.mock("@/lib/sessions", () => ({ selectCloudWorkspace: vi.fn() }));
+vi.mock("@/lib/sessions", () => ({ selectCloudWorkspace: vi.fn(), useSessionStore: () => ({ selectedCloudWorkspace: null }) }));
 function Overview({ org = "org", rows = [{ id: "local", ownerId: "me" }] }: { org?: string; rows?: TeamRow[] }) {
   const team = useTeamOverview(rows, org, new Map([["me", "You"]]));
   return <>{team.controls}{team.views}<output aria-label="Visible rows">{team.rows.map((row) => row.id).join(",")}</output></>;

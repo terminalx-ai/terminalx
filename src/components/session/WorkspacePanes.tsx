@@ -180,12 +180,15 @@ function openSplitPresetLayout(
  */
 export function SplitPaneMenuButton({
   workspace,
+  remote = false,
   initialKind = "chat",
   initialTitle,
   initialPayload,
   className,
 }: {
   workspace: string;
+  /** Cloud / remote workspaces omit local-only split presets (Preview, Swarm). */
+  remote?: boolean;
   initialKind?: PaneKind;
   initialTitle?: string;
   initialPayload?: Record<string, unknown>;
@@ -193,6 +196,7 @@ export function SplitPaneMenuButton({
 }) {
   const splitTree = useWorkspaceSplitTree(workspace);
   const leafCount = splitTree ? countPaneLeaves(splitTree.root) : 0;
+  const presets = remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS;
 
   const triggerSplit = (direction: SplitDirection, preset: SplitPanePreset) => {
     openWorkspaceSplitPane(workspace, {
@@ -284,7 +288,7 @@ export function SplitPaneMenuButton({
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
-        {SPLIT_PANE_PRESETS.map((preset) => (
+        {presets.map((preset) => (
           <DropdownMenuItem
             key={`h-${preset.id}`}
             data-testid={`split-horizontal-${preset.id}`}
@@ -296,7 +300,7 @@ export function SplitPaneMenuButton({
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Split vertically</DropdownMenuLabel>
-        {SPLIT_PANE_PRESETS.map((preset) => (
+        {presets.map((preset) => (
           <DropdownMenuItem
             key={`v-${preset.id}`}
             data-testid={`split-vertical-${preset.id}`}
@@ -421,7 +425,7 @@ function SplitTerminalPaneBody({
         <p className="font-medium text-foreground">No shell terminal attached</p>
         <p className="text-2xs text-muted-foreground">Start a shell in this workspace to run commands side by side.</p>
       </div>
-      {!remote && (
+      {!remote ? (
         <Button
           size="xs"
           variant="secondary"
@@ -443,7 +447,23 @@ function SplitTerminalPaneBody({
           <Plus className="size-3" aria-hidden />
           {opening ? "Opening terminal…" : "Open shell terminal"}
         </Button>
-      )}
+      ) : (remote.cloud.connected || remote.cloud.canWakeForTerminal) && !remote.cloud.backend.readOnlyReason ? (
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={opening}
+          data-testid={`split-open-terminal-${leaf.id}`}
+          onClick={() => {
+            setOpening(true);
+            void remote.cloud.openTerminal({ wake: remote.cloud.canWakeForTerminal })
+              .catch(() => {})
+              .finally(() => setOpening(false));
+          }}
+        >
+          <Plus className="size-3" aria-hidden />
+          {opening ? "Opening terminal…" : "Open shell terminal"}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -913,7 +933,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-48">
                   <DropdownMenuLabel>Split right</DropdownMenuLabel>
-                  {SPLIT_PANE_PRESETS.map((preset) => (
+                  {(remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS).map((preset) => (
                     <DropdownMenuItem
                       key={`leaf-h-${preset.id}`}
                       onSelect={() => ctx.onSplit("horizontal", createPresetLeaf(preset))}
@@ -924,7 +944,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   ))}
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel>Split down</DropdownMenuLabel>
-                  {SPLIT_PANE_PRESETS.map((preset) => (
+                  {(remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS).map((preset) => (
                     <DropdownMenuItem
                       key={`leaf-v-${preset.id}`}
                       onSelect={() => ctx.onSplit("vertical", createPresetLeaf(preset))}
@@ -1172,6 +1192,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
               const splitTrigger = index === 0 ? (
                 <SplitPaneMenuButton
                   workspace={row.workspace}
+                  remote={!!remote}
                   initialKind={shown?.kind === "terminal" ? "terminal" : shown?.kind === "browser" ? "preview" : "chat"}
                   initialTitle={shown?.kind === "agent" ? (shown.tab.title?.trim() || undefined) : shown?.kind === "browser" ? "Preview" : undefined}
                   initialPayload={
@@ -1325,7 +1346,24 @@ function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: s
       </>
     );
   }
-  if (!terminal || !cloud.client) return null;
+  if (!terminal || !cloud.client) {
+    return (
+      <div
+        data-testid="remote-terminal-offline"
+        className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center text-xs text-muted-foreground"
+      >
+        <SquareTerminal className="size-4 text-faint" aria-hidden />
+        <p className="font-medium text-foreground">
+          {cloud.asleep ? "Workspace is asleep" : "Terminal disconnected"}
+        </p>
+        <p className="max-w-64 text-2xs text-muted-foreground">
+          {cloud.asleep
+            ? "This workspace is stopped. Wake it or send a message to reconnect the terminal."
+            : "Reconnecting to the cloud workspace terminal…"}
+        </p>
+      </div>
+    );
+  }
   return (
     <CloudTerminalPane
       workspace={cloud.workspaceKey}

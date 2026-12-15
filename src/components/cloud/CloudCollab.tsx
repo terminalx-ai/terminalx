@@ -1,9 +1,10 @@
-import { useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import { CloudAccessRequest, type AccessRequestTarget } from "./CloudAccessRequest";
 import { Keyboard, Loader2, Lock, StickyNote, Trash2, Users, X } from "@/icons";
 import type { WorkspaceRpcClient, WorkspaceYou } from "@terminalx/portable/workspace";
 import { leaseHeldBy, leaseLive, type TabLease } from "@terminalx/portable/workspaceCollab";
 import { Button } from "@/components/ui/button";
+import { InlineError } from "@/components/ui/SurfaceState";
 import { ACCESS_REMOVED_TITLE, type SessionLock, acquireLease, canDrive, loadNotes, postNote, releaseLease, setNotesOpen, sharingKnown, takeOverLease, useCollab } from "@/lib/cloudCollab";
 import { initials, usePeople } from "@/lib/cloudPeople";
 import { cn } from "@/lib/cn";
@@ -35,6 +36,9 @@ export function useNowUntil(until: number | null | undefined): number {
   return now;
 }
 
+/** At most this many chips in the workspace participants bar; the rest are counted. */
+const PARTICIPANT_CHIPS = 3;
+
 /** Who else is in the workspace, what they look at, and whether they are typing. */
 export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: string; you: WorkspaceYou | null; tabLabel: (tabId: string) => string | null }) {
   const collab = useCollab(collabKey);
@@ -47,10 +51,18 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
   const memberOf = (userId: string) => roster?.members.find((member) => member.userId === userId) ?? { userId, displayName: fallbackName(userId), email: "", role: "" };
   const nameOf = (userId: string) => memberName(memberOf(userId));
   if (!collab.available || !collab.participants.length) return null;
+  const describe = (person: (typeof collab.participants)[number]) => {
+    const self = person.userId === you?.userId;
+    const name = self ? "You" : nameOf(person.userId);
+    const where = person.tabId ? tabLabel(person.tabId) : null;
+    return `${name} · ${ROLE_BADGE[person.role] ?? person.role}${person.canApprove ? " · can approve" : ""}${person.surfaces > 1 ? ` · ${person.surfaces} windows` : ""}${where ? ` · on ${where}` : ""}`;
+  };
+  const visible = collab.participants.slice(0, PARTICIPANT_CHIPS);
+  const overflow = collab.participants.slice(PARTICIPANT_CHIPS);
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-testid="cloud-participants" aria-label="People in this workspace">
-      <Users className="size-3.5 shrink-0 text-muted-foreground" />
-      {collab.participants.map((person) => {
+      <Users className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      {visible.map((person) => {
         const self = person.userId === you?.userId;
         const name = self ? "You" : nameOf(person.userId);
         const where = person.tabId ? tabLabel(person.tabId) : null;
@@ -60,7 +72,7 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
             key={person.userId}
             className="inline-flex items-center gap-1 rounded-full border border-hairline py-0.5 pl-0.5 pr-2 text-2xs"
             data-testid="cloud-participant"
-            title={`${name} · ${ROLE_BADGE[person.role] ?? person.role}${person.canApprove ? " · can approve" : ""}${person.surfaces > 1 ? ` · ${person.surfaces} windows` : ""}${where ? ` · on ${where}` : ""}`}
+            title={describe(person)}
           >
             {profiles ? <MemberProfile member={memberOf(person.userId)} online className={cn("size-5 text-3xs", typing && "ring-1 ring-accent")} /> : (
               <span className={cn("flex size-5 items-center justify-center rounded-full bg-well text-3xs font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
@@ -77,6 +89,16 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
           </span>
         );
       })}
+      {overflow.length > 0 && (
+        <span
+          className="inline-flex h-5 shrink-0 items-center rounded-full border border-hairline bg-well px-1.5 text-2xs tabular-nums text-muted-foreground"
+          data-testid="cloud-participants-overflow"
+          title={overflow.map(describe).join("\n")}
+          aria-label={`${overflow.length} more ${overflow.length === 1 ? "person" : "people"} in this workspace`}
+        >
+          +{overflow.length}
+        </span>
+      )}
     </div>
   );
 }
@@ -113,17 +135,17 @@ export function PresenceAvatars({ collabKey, you, tabLabel, nudgeSession }: { co
           member={memberOf(person.userId)}
           online
           extra={nudgeSession && <SessionNudge session={nudgeSession} userId={person.userId} />}
-          className={cn("size-5 text-3xs ring-2 ring-background", person.activity === "typing" && "ring-accent")}
+          className={cn("size-5 text-3xs ring-2 ring-chrome", person.activity === "typing" && "ring-accent")}
           title={describe(person)}
           data-testid="session-presence-person"
         /> : (
-          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full bg-veil-strong text-3xs font-medium text-foreground ring-2 ring-background", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
+          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full bg-veil-strong text-3xs font-medium text-foreground ring-2 ring-chrome", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
             {initials(nameOf(person.userId))}
           </span>
         )
       ))}
       {others.length > shown.length && (
-        <span className="flex h-5 items-center rounded-full bg-veil-strong px-1 text-3xs text-muted-foreground ring-2 ring-background" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
+        <span className="flex h-5 items-center rounded-full bg-veil-strong px-1 text-3xs tabular-nums text-muted-foreground ring-2 ring-chrome" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
           +{others.length - shown.length}
         </span>
       )}
@@ -154,12 +176,12 @@ export function AccessChip({ you, viewOnly = false, className }: { you: Workspac
         : "Not shared with you: ask an organization admin or its creator to share it.";
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1 text-2xs text-muted-foreground", className)}
+      className={cn("flex shrink-0 items-center gap-1 rounded-sm border border-hairline bg-veil-raised px-1 text-2xs text-muted-foreground", className)}
       title={title}
       data-testid="cloud-access-chip"
       data-role={role}
     >
-      {role !== "driver" && <Lock className="size-2.5" />}
+      {role !== "driver" && <Lock className="size-2.5" aria-hidden />}
       {role === "viewer" ? "View only" : role === "driver" ? "Driver" : "Not shared"}
     </span>
   );
@@ -177,11 +199,11 @@ export function ShareBadge({ you, sharedWith, className }: { you?: { role: Works
   if (!sharedWith) return null;
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-0.5 text-2xs text-faint", className)}
+      className={cn("flex shrink-0 items-center gap-0.5 text-2xs tabular-nums text-faint", className)}
       title={`Shared with ${sharedWith} ${sharedWith === 1 ? "person" : "people"}`}
       data-testid="cloud-share-badge"
     >
-      <Users className="size-2.5" />
+      <Users className="size-2.5" aria-hidden />
       {sharedWith}
     </span>
   );
@@ -344,7 +366,7 @@ export function LeaseBar({
           Take over
         </Button>
       )}
-      {error && <span className="text-destructive">{error}</span>}
+      {error && <span role="alert" className="text-destructive">{error}</span>}
       <Button
         size="xs"
         variant={notesOpen ? "secondary" : "ghost"}
@@ -375,11 +397,19 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
   const [text, setText] = useState("");
   const textProps = usePromptTextProps();
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void loadNotes(collabKey, client, tabId).catch((e: unknown) => setError(`Could not load notes (${codeOf(e)}).`));
+  const fetchNotes = useCallback(() => {
+    setLoadError(null);
+    return loadNotes(collabKey, client, tabId).catch((e: unknown) => {
+      setLoadError(`Could not load notes (${codeOf(e)}).`);
+    });
   }, [collabKey, client, tabId]);
+
+  useEffect(() => {
+    void fetchNotes();
+  }, [fetchNotes]);
   // While the drawer is open its notes are read as they arrive.
   useEffect(() => {
     setNotesOpen(collabKey, tabId, true);
@@ -387,7 +417,7 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
   }, [collabKey, tabId]);
 
   const post = async () => {
-    if (!text.trim()) return;
+    if (!text.trim() || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -401,18 +431,25 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
   };
 
   return (
-    <aside className="flex min-h-0 w-72 shrink-0 flex-col border-l border-hairline bg-well/40" data-testid="cloud-agent-notes" aria-label="Notes for teammates">
-      <div className="flex items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
-        <StickyNote className="size-3.5 text-muted-foreground" />
-        <span className="font-medium">Notes</span>
-        <span className="text-faint">for people, not the agent</span>
-        <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Close notes" onClick={onClose}>
+    <aside className="flex min-h-0 w-72 max-w-[45%] min-w-52 shrink-0 flex-col border-l border-hairline bg-well" data-testid="cloud-agent-notes" aria-label="Notes for teammates">
+      <div className="flex min-w-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
+        <StickyNote className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="shrink-0 font-medium">Notes</span>
+        <span className="min-w-0 truncate text-faint">for people, not the agent</span>
+        <Button size="icon-xs" variant="ghost" className="ml-auto shrink-0" aria-label="Close notes" onClick={onClose}>
           <X />
         </Button>
       </div>
       <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2 text-xs">
-        {!tabNotes?.loaded && !tabNotes?.notes.length && <li className="text-muted-foreground">Loading notes…</li>}
-        {tabNotes?.loaded && !tabNotes.notes.length && <li className="text-muted-foreground">No notes on this tab yet.</li>}
+        {!tabNotes?.loaded && !tabNotes?.notes.length && !loadError && <li className="text-muted-foreground">Loading notes…</li>}
+        {loadError && (
+          <li>
+            <InlineError retry={{ label: "Retry", onAction: () => void fetchNotes() }}>
+              {loadError}
+            </InlineError>
+          </li>
+        )}
+        {tabNotes?.loaded && !tabNotes.notes.length && !loadError && <li className="text-muted-foreground">No notes on this tab yet.</li>}
         {tabNotes?.notes.map((note) => (
           <li key={note.id} className="flex flex-col gap-0.5" data-testid="cloud-note">
             <span className="text-2xs text-muted-foreground">
@@ -433,13 +470,19 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
         <textarea
           aria-label="Note for teammates"
           {...textProps}
-          className="min-h-14 resize-none rounded-md border border-hairline bg-transparent px-2 py-1 text-xs outline-none placeholder:text-faint"
+          className="min-h-14 resize-none rounded-md border border-hairline bg-transparent px-2 py-1 text-xs outline-none placeholder:text-faint focus:border-ring focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           placeholder="Add a note for teammates (not sent to the agent)"
           maxLength={4000}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              event.preventDefault();
+              void post();
+            }
+          }}
         />
-        {error && <span className="text-xs text-destructive">{error}</span>}
+        {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
         <Button size="xs" type="submit" disabled={busy || !text.trim()} className="self-end">
           Post note
         </Button>

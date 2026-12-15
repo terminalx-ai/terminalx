@@ -621,35 +621,36 @@ impl Mirror {
                 }
             }
             ConflictChoice::KeepBoth => {
-                if let Some(bytes) = cloud_bytes {
-                    if bytes.len() > MAX_FILE_BYTES {
-                        bail!("the file is larger than a mirror holds");
-                    }
-                    let copy_rel = format!("{relative}.cloud");
-                    let copy_target = self.local_path(&copy_rel)?;
-                    let copy_etag = etag(bytes);
-                    crate::store::ensure_dir(self.dir.join(STAGING))?;
-                    let staged = self.staged(&copy_rel, &copy_etag);
-                    crate::store::write_atomic(&staged, bytes)?;
-                    if let Some(parent) = copy_target.parent() {
-                        std::fs::create_dir_all(parent).with_context(|| format!("create folder for {copy_rel}"))?;
-                    }
-                    seal_file(&staged, record.writable, executable)?;
-                    crate::cloud_sync::note_remote_write(&self.files(), &copy_rel, &copy_etag);
-                    std::fs::rename(&staged, &copy_target).with_context(|| format!("write {copy_rel}"))?;
-                    cloud_copy_path = Some(copy_rel);
+                let Some(bytes) = cloud_bytes else {
+                    bail!("Keep both requires a cloud copy for {relative}; choose Keep local or Keep cloud instead");
+                };
+                if bytes.len() > MAX_FILE_BYTES {
+                    bail!("the file is larger than a mirror holds");
                 }
-                if let (Some(tag), Some(version)) = (uploaded_etag, uploaded_version) {
-                    let target = self.local_path(relative)?;
-                    let local = match std::fs::symlink_metadata(&target) {
-                        Ok(meta) if meta.is_file() => signature(&meta),
-                        _ => Signature { size: size.unwrap_or(0), modified_ns: 0 },
-                    };
-                    record.owned.insert(
-                        relative.to_string(),
-                        Owned { version: version.to_string(), etag: tag.to_ascii_lowercase(), size: size.unwrap_or(local.size), local },
-                    );
+                let (Some(tag), Some(version)) = (uploaded_etag, uploaded_version) else {
+                    bail!("Keep both requires both local and cloud files to exist for {relative}");
+                };
+                let target = self.local_path(relative)?;
+                let local = match std::fs::symlink_metadata(&target) {
+                    Ok(meta) if meta.is_file() => signature(&meta),
+                    _ => bail!("Keep both requires local file {relative} to exist"),
+                };
+                let (copy_rel, copy_target) = self.unique_cloud_copy_path(relative)?;
+                let copy_etag = etag(bytes);
+                crate::store::ensure_dir(self.dir.join(STAGING))?;
+                let staged = self.staged(&copy_rel, &copy_etag);
+                crate::store::write_atomic(&staged, bytes)?;
+                if let Some(parent) = copy_target.parent() {
+                    std::fs::create_dir_all(parent).with_context(|| format!("create folder for {copy_rel}"))?;
                 }
+                seal_file(&staged, record.writable, executable)?;
+                crate::cloud_sync::note_remote_write(&self.files(), &copy_rel, &copy_etag);
+                std::fs::rename(&staged, &copy_target).with_context(|| format!("write {copy_rel}"))?;
+                cloud_copy_path = Some(copy_rel);
+                record.owned.insert(
+                    relative.to_string(),
+                    Owned { version: version.to_string(), etag: tag.to_ascii_lowercase(), size: size.unwrap_or(local.size), local },
+                );
             }
         }
 
@@ -657,6 +658,26 @@ impl Mirror {
         self.save(&record)?;
         let _ = crate::cloud_sync::remove_path_from_queue(&self.dir, relative);
         Ok(ConflictResolved { conflicts: record.conflicts.values().cloned().collect(), cloud_copy_path })
+    }
+
+    /// Choose a non-colliding local `.cloud` conflict copy path (`<relative>.cloud`,
+    /// `<relative>.2.cloud`, ...) so repeated "Keep both" resolutions never overwrite
+    /// an earlier conflict copy while keeping the `.cloud` suffix recognized by
+    /// `mirror_rules::transient_local`.
+    fn unique_cloud_copy_path(&self, relative: &str) -> Result<(String, PathBuf)> {
+        let first = format!("{relative}.cloud");
+        let first_target = self.local_path(&first)?;
+        if std::fs::symlink_metadata(&first_target).is_err() {
+            return Ok((first, first_target));
+        }
+        for n in 2..=1000u32 {
+            let candidate = format!("{relative}.{n}.cloud");
+            let target = self.local_path(&candidate)?;
+            if std::fs::symlink_metadata(&target).is_err() {
+                return Ok((candidate, target));
+            }
+        }
+        bail!("too many .cloud conflict copies exist for {relative}");
     }
 
     /// Read a local file for upload back to the cloud workspace, enforcing the

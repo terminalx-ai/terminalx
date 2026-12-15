@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle } from "@/icons";
+import { AlertTriangle, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { getAccount, useAccount } from "@/lib/account";
 import { issues, type CloudWorkspaceListItem } from "@/lib/api";
@@ -106,7 +106,28 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
   };
 
   if (retrying || resuming) {
-    return <p role="status" className="shrink-0 border-b border-hairline px-4 py-3 text-xs text-muted-foreground">Resuming workspace…</p>;
+    const stage = latestOperation?.stage;
+    const detail =
+      stage === "connecting-relay"
+        ? "Connecting runtime through Relay…"
+        : stage === "bootstrapping"
+          ? "Starting workspace runtime…"
+          : stage === "ready"
+            ? "Restoring workspace session…"
+            : "Waking the cloud machine…";
+    return (
+      <div
+        role="status"
+        data-testid="cloud-resume-progress"
+        className="flex shrink-0 items-center gap-2.5 border-b border-hairline bg-well/60 px-4 py-3 text-xs text-muted-foreground"
+      >
+        <Loader2 aria-hidden className="size-3.5 shrink-0 text-info motion-safe:animate-spin" />
+        <div className="min-w-0">
+          <span className="font-medium text-foreground">Resuming workspace…</span>
+          <span className="ml-2 text-muted-foreground">{detail}</span>
+        </div>
+      </div>
+    );
   }
   if (!failure) return null;
   const repeated = retry && latestOperation?.action === "resume" && latestOperation.state === "failed"

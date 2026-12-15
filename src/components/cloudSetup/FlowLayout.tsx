@@ -47,7 +47,14 @@ export function StepPage({
   children: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [title]);
+  useEffect(() => {
+    const node = heading.current;
+    if (!node) return;
+    // Do not steal focus away from an autoFocus input inside this step section.
+    const section = node.closest("section");
+    if (section && document.activeElement && section.contains(document.activeElement)) return;
+    node.focus({ preventScroll: true });
+  }, [title]);
   return (
     <div className={cn("flex min-w-0 flex-col gap-8 xl:flex-row xl:gap-[60px]", wide ? "max-w-[1100px]" : "max-w-[1020px]")}>
       <section className={cn("min-w-0 flex-1", wide ? "max-w-[640px]" : "max-w-[660px]")} aria-labelledby="cloud-setup-step-title">

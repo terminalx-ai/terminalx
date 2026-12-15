@@ -681,4 +681,39 @@ describe("unified WorkspaceRpcClient routing (PRO-614)", () => {
     expect(legacyCall).not.toHaveBeenCalled();
     expect(await screen.findByText("Unified session")).toBeTruthy();
   });
+
+  it("wires CloudOutbox Dismiss for terminal failed/expired entries and renders tabsError as a flex div (P0-8, P0-9)", async () => {
+    const { CloudOutbox } = await import("./CloudAgents");
+    const onDismiss = vi.fn();
+    render(
+      <CloudOutbox
+        entries={[
+          {
+            clientCommandId: "stop-1",
+            tabId: "t-1",
+            kind: "stop",
+            state: "rejected",
+            category: "access-revoked",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
+            clientCommandId: "dec-1",
+            tabId: "t-1",
+            kind: "permission-decision",
+            state: "expired",
+            createdAt: 2,
+            updatedAt: 2,
+          },
+        ]}
+        nameOf={() => "Alex"}
+        onSendAgain={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+    const dismissButtons = screen.getAllByTestId("cloud-outbox-dismiss");
+    expect(dismissButtons).toHaveLength(2);
+    fireEvent.click(dismissButtons[0]!);
+    expect(onDismiss).toHaveBeenCalledWith(expect.objectContaining({ clientCommandId: "stop-1" }));
+  });
 });

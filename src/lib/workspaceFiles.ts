@@ -67,6 +67,14 @@ export interface FileSource {
   replaceText?(input: ReplaceInput): Promise<ReplaceReport>;
   /** A media file as an object URL; release it when done. */
   readMedia?(rel: string): Promise<{ url: string; state: FileState; release(): void }>;
+  /** Raw bytes of a file (up to 32 MB on cloud), used for downloading large text or media files. */
+  readBytes?(rel: string, options?: { maxBytes?: number }): Promise<{ bytes: Uint8Array; mediaType?: string | null; version: string; etag?: string }>;
+  /** Delete a file or folder. */
+  delete?(rel: string): Promise<void>;
+  /** Rename or move a file or folder. */
+  rename?(from: string, to: string): Promise<void>;
+  /** Create a directory. */
+  mkdir?(rel: string): Promise<void>;
 }
 
 export interface SearchQuery {
@@ -236,6 +244,12 @@ export function cloudFileSource(
     const suffix = rel.split("/").filter((part) => part !== ".").join("/");
     return remoteFilePath(`${root}/${suffix}`, true);
   };
+  /** The runtime's validated path for mutations (`fs.delete`, `fs.rename`, `fs.mkdir`). */
+  const validatedInside = (rel: string) => (root ? inside(rel) : remotePath(rel, machine));
+  const mutateFs = <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const fn = typeof client.mutate === "function" ? client.mutate.bind(client) : client.call.bind(client);
+    return live(fn<T>(method, params));
+  };
   /** Ours for one of the runtime's; one outside the base is not ours (null). */
   const outside = (path: string) => root ? pathInFileRoot(root, path) : path;
   let disposed = false;
@@ -386,6 +400,19 @@ export function cloudFileSource(
       const blob = new Blob([file.bytes as BlobPart], { type: file.mediaType ?? "application/octet-stream" });
       const url = URL.createObjectURL(blob);
       return { url, state: { version: file.version, etag: file.etag }, release: () => URL.revokeObjectURL(url) };
+    },
+    readBytes: async (rel, options) => {
+      const file = await live(readRemoteFile(client, inside(rel), { maxBytes: options?.maxBytes ?? CLOUD_MEDIA_LIMIT, ...scope }));
+      return { bytes: file.bytes, mediaType: file.mediaType, version: file.version, etag: file.etag };
+    },
+    delete: async (rel) => {
+      await mutateFs("fs.delete", { path: validatedInside(rel) });
+    },
+    rename: async (from, to) => {
+      await mutateFs("fs.rename", { from: validatedInside(from), to: validatedInside(to) });
+    },
+    mkdir: async (rel) => {
+      await mutateFs("fs.mkdir", { path: validatedInside(rel) });
     },
     dispose: () => {
       if (disposed) return;

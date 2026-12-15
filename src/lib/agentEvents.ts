@@ -604,6 +604,15 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
   touch(k, true);
 }
 
+/** Drop active streaming deltas (e.g. on cloud disconnect or replay catch-up) so stale blocks never freeze mid-turn. */
+export function clearStream(sessionId: string, tabId: string) {
+  const k = key(sessionId, tabId);
+  const log = logs.get(k);
+  if (!log || log.stream.length === 0) return;
+  log.stream = [];
+  touch(k, true);
+}
+
 /** The newest committed seq of a tab's log (0 when empty). */
 export function lastSeq(sessionId: string, tabId: string): number {
   const events = getTabLog(sessionId, tabId).events;

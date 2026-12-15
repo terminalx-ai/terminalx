@@ -145,7 +145,8 @@ describe("Git in a cloud workspace", () => {
     expect(fake.calls("git.status")).toEqual([]);
     expect(fake.calls("git.workingChanges")).toEqual([]);
 
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "libs/core" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "Repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "libs/core" }));
     await screen.findByText("core.txt");
     expect(fake.calls("git.workingChanges").every((params) => params.repo === "libs/core")).toBe(true);
     await screen.findByText("Committing as Ada Lovelace <ada@example.com>");
@@ -314,5 +315,62 @@ describe("CloudGitView unified transport and ReplicaCache diff summaries (PRO-61
     expect(unifiedCalls).toContain("lifecycle.dispositionFacts");
     expect(fake.sent).toHaveLength(0);
     await unifiedClient.close();
+  });
+
+  it("preserves draft commit message across refresh, switches branches, and stages/commits staged files", async () => {
+    let staged = false;
+    const fake = runtime({
+      "git.repositories": () => ({ repositories: [{ repo: "app", branch: "feature/x" }] }),
+      "git.status": (params) => ({
+        ...status(String(params.repo)),
+        files: [{ path: "app.txt", index: staged ? "M" : " ", worktree: staged ? " " : "M" }],
+      }),
+      "git.stage": () => {
+        staged = true;
+        return { paths: ["app.txt"] };
+      },
+      "git.checkout": () => ({}),
+    });
+    mount(fake);
+    await screen.findByText("app.txt");
+
+    // Draft commit message must survive a manual Refresh click (key={source.key} revision={tick}).
+    const msgInput = screen.getByPlaceholderText("Commit message (Ctrl+⏎ to commit)") as HTMLTextAreaElement;
+    fireEvent.change(msgInput, { target: { value: "WIP draft message" } });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Git" }));
+    await waitFor(() => expect(fake.calls("git.workingChanges").length).toBeGreaterThanOrEqual(2));
+    expect((screen.getByPlaceholderText("Commit message (Ctrl+⏎ to commit)") as HTMLTextAreaElement).value).toBe("WIP draft message");
+
+    // Stage file and commit -> passes { staged: true }.
+    fireEvent.click(screen.getByRole("button", { name: "Stage" }));
+    await waitFor(() => expect(fake.calls("git.stage")).toHaveLength(1));
+    await screen.findByRole("button", { name: /Commit 1 staged file/ });
+    fireEvent.click(screen.getByRole("button", { name: /Commit 1 staged file/ }));
+    await waitFor(() => expect(fake.calls("git.commit")).toHaveLength(1));
+    expect(fake.calls("git.commit")[0]).toMatchObject({ repo: "app", message: "WIP draft message", staged: true });
+
+    // Switch branch via BranchControl OnyxSelect dropdown.
+    fireEvent.click(await screen.findByRole("combobox", { name: "Branch" }));
+    fireEvent.click(await screen.findByRole("option", { name: "develop" }));
+    await waitFor(() => expect(fake.calls("git.checkout")).toContainEqual(expect.objectContaining({ repo: "app", branch: "develop" })));
+  });
+
+  it("does not persist zero diff counts on transient workingChanges failure", async () => {
+    const fake = runtime({
+      "git.repositories": () => ({ repositories: [{ repo: "app", branch: "feature/x" }] }),
+      "git.workingChanges": () => {
+        throw refusal("internal", "transient failure");
+      },
+    });
+    const client = new WorkspaceRpcClient(fake);
+    fake.setState(manage);
+    const onDiffSummaryHydrated = vi.fn();
+    render(
+      <TooltipProvider>
+        <CloudGitView workspaceKey="cloud:org-1:ws-1" client={client} onDiffSummaryHydrated={onDiffSummaryHydrated} state={manage} active />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(fake.calls("git.workingChanges").length).toBeGreaterThan(0));
+    expect(onDiffSummaryHydrated).not.toHaveBeenCalled();
   });
 });

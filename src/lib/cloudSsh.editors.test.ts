@@ -112,3 +112,10 @@ it("matches the preferred repository however it is spelled, under the root the r
   await openWorkspaceInEditor(target, "zed", null, "widgets");
   expect(opened().at(-1)).toEqual({ editor: "zed", workspaceId: "ws_1", path: "/var/lib/terminalx/workspace/widgets" });
 });
+
+it("aborts openWorkspaceInEditor when cancelled via AbortSignal", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(openWorkspaceInEditor(target, "zed", null, null, controller.signal)).rejects.toThrow(/Cancelled/);
+  expect(opened()).toEqual([]);
+});

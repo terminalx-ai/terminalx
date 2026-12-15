@@ -129,6 +129,31 @@ afterEach(() => {
 
 const dialog = () => render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" onClose={() => undefined} />);
 
+/** Read the selected value of an OnyxSelect combobox trigger. */
+const selectValue = (combobox: HTMLElement) => combobox.getAttribute("data-value");
+
+/** Open an OnyxSelect combobox, run `inspect` on its listbox, and close it again. */
+function withOptions<T>(combobox: HTMLElement, inspect: (listbox: HTMLElement) => T): T {
+  const wasOpen = combobox.getAttribute("aria-expanded") === "true";
+  if (!wasOpen) fireEvent.click(combobox);
+  const listbox = screen.getByRole("listbox");
+  try {
+    return inspect(listbox);
+  } finally {
+    if (!wasOpen && combobox.getAttribute("aria-expanded") === "true") fireEvent.click(combobox);
+  }
+}
+
+/** Choose an option from an OnyxSelect combobox by visible label or RegExp. */
+function chooseOption(combobox: HTMLElement, name: string | RegExp) {
+  if (combobox.getAttribute("aria-expanded") !== "true") fireEvent.click(combobox);
+  const listbox = screen.getByRole("listbox");
+  fireEvent.click(within(listbox).getByRole("option", { name }));
+}
+
+const ROLE_LABELS: Record<string, string> = { viewer: "Viewer", driver: "Driver", manager: "Admin" };
+const chooseRole = (combobox: HTMLElement, role: "viewer" | "driver" | "manager") => chooseOption(combobox, ROLE_LABELS[role]);
+
 describe("per-person Admin grants", () => {
   const feature = "cloud.workspaces.admin-share.v1";
   const label = "Admin";
@@ -140,8 +165,8 @@ describe("per-person Admin grants", () => {
     enable();
     dialog();
     const select = await screen.findByRole("combobox", { name: "Role for Alice" });
-    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Viewer", "Driver", label]);
-    fireEvent.change(select, { target: { value: "manager" } });
+    expect(withOptions(select, (listbox) => within(listbox).getAllByRole("option").map((option) => option.textContent))).toEqual(["Viewer", "Driver", label]);
+    chooseRole(select, "manager");
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("ws-1", "u-alice", "manager", true, "org-1", account.status.context?.revision));
     await waitFor(() => expect((screen.getByRole("switch", { name: "Can approve permissions: Alice" }) as HTMLButtonElement).disabled).toBe(true));
   });
@@ -150,7 +175,7 @@ describe("per-person Admin grants", () => {
     enable("org-2");
     const first = dialog();
     const select = await screen.findByRole("combobox", { name: "Role for Alice" });
-    expect(within(select).queryByRole("option", { name: label })).toBeNull();
+    expect(withOptions(select, (listbox) => within(listbox).queryByRole("option", { name: label }))).toBeNull();
     first.unmount();
 
     enable();
@@ -166,9 +191,9 @@ describe("per-person Admin grants", () => {
     mocks.put.mockRejectedValueOnce({ code: "cloud_workspace_last_admin", status: 409, message: "Server wording" });
     dialog();
     const select = await screen.findByRole("combobox", { name: "Role for Alice" });
-    fireEvent.change(select, { target: { value: "driver" } });
+    chooseRole(select, "driver");
     expect(await screen.findByText("A workspace must have at least one admin.")).toBeTruthy();
-    expect((select as HTMLSelectElement).value).toBe("manager");
+    expect(selectValue(select)).toBe("manager");
   });
 });
 
@@ -187,7 +212,7 @@ describe("General access", () => {
   };
   const selectEveryone = async () => {
     const picker = await screen.findByRole("combobox", { name: "General access" });
-    fireEvent.change(picker, { target: { value: "organisation" } });
+    chooseOption(picker, /^Everyone at /);
     return screen.getByRole("button", { name: "Save General access" });
   };
 
@@ -203,10 +228,10 @@ describe("General access", () => {
     expect(mocks.generalAccessPut).toHaveBeenNthCalledWith(1, "ws-1", "org-1", {
       accessRevision: "9007199254740993", generalAccess: everyone,
     }, "account-1");
-    const picker = screen.getByRole("combobox", { name: "General access" }) as HTMLSelectElement;
-    expect(picker.value).toBe("organisation");
+    const picker = screen.getByRole("combobox", { name: "General access" }) as HTMLButtonElement;
+    expect(selectValue(picker)).toBe("organisation");
     await waitFor(() => expect(picker.disabled).toBe(false));
-    fireEvent.change(picker, { target: { value: "invited_only" } });
+    chooseOption(picker, "Only people invited");
     fireEvent.click(screen.getByRole("button", { name: "Save General access" }));
     await waitFor(() => expect(screen.queryByText("Read")).toBeNull());
     expect(mocks.generalAccessPut).toHaveBeenNthCalledWith(2, "ws-1", "org-1", {
@@ -257,10 +282,10 @@ describe("General access", () => {
     dialog();
     await selectEveryone();
     listed = { ...listed, accessRevision: "77" };
-    fireEvent.change(screen.getByLabelText("Role for Alice"), { target: { value: "driver" } });
+    chooseRole(screen.getByRole("combobox", { name: "Role for Alice" }), "driver");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save General access" })).toBeNull());
     expect(mocks.generalAccessPut).not.toHaveBeenCalled();
-    expect((screen.getByRole("combobox", { name: "General access" }) as HTMLSelectElement).value).toBe("invited_only");
+    expect(selectValue(screen.getByRole("combobox", { name: "General access" }))).toBe("invited_only");
   });
 
   it("keeps the original dialog and share list for the held account without a context", async () => {
@@ -322,12 +347,12 @@ describe("share dialog", () => {
   it("adds someone from the roster who is not shared yet", async () => {
     dialog();
     await screen.findByTestId("cloud-share-row");
-    const picker = screen.getByLabelText("Add person") as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Bob/)).toBeTruthy());
+    const picker = screen.getByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
     // Already shared people are not offered again.
-    expect(within(picker).queryByText(/Alice/)).toBeNull();
-    fireEvent.change(picker, { target: { value: "u-bob" } });
-    fireEvent.change(screen.getByLabelText("New person's role"), { target: { value: "driver" } });
+    expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Alice/))).toBeNull();
+    chooseOption(picker, /Bob/);
+    chooseRole(screen.getByRole("combobox", { name: "New person's role" }), "driver");
     fireEvent.click(screen.getByRole("switch", { name: "New person can approve permissions" }));
     fireEvent.click(screen.getByRole("button", { name: /Share/ }));
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("ws-1", "u-bob", "driver", true, "org-1"));
@@ -339,7 +364,7 @@ describe("share dialog", () => {
   it("changes a share's role and approval, and revokes it", async () => {
     dialog();
     const row = await screen.findByTestId("cloud-share-row");
-    fireEvent.change(within(row).getByLabelText("Role for Alice"), { target: { value: "driver" } });
+    chooseRole(within(row).getByRole("combobox", { name: "Role for Alice" }), "driver");
     await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("ws-1", "u-alice", "driver", false, "org-1"));
     fireEvent.click(within(await screen.findByTestId("cloud-share-row")).getByRole("switch", { name: "Can approve permissions: Alice" }));
     await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("ws-1", "u-alice", "driver", true, "org-1"));
@@ -352,12 +377,13 @@ describe("share dialog", () => {
     mocks.put.mockRejectedValueOnce({ code: "cloud_workspace_share_redundant", status: 409 });
     dialog();
     await screen.findByTestId("cloud-share-row");
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeTruthy());
+    const picker = screen.getByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
     // Owners and admins always have access, so they are not offered.
-    expect(within(screen.getByLabelText("Add person")).queryByText(/Carol/)).toBeNull();
-    expect(within(screen.getByLabelText("Add person")).queryByText(/^Me/)).toBeNull();
+    expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Carol/))).toBeNull();
+    expect(withOptions(picker, (listbox) => within(listbox).queryByText(/^Me/))).toBeNull();
     // The server still refuses someone with access, such as a member who created the workspace.
-    fireEvent.change(screen.getByLabelText("Add person"), { target: { value: "u-bob" } });
+    chooseOption(picker, /Bob/);
     fireEvent.click(screen.getByRole("button", { name: /Share/ }));
     expect((await screen.findByTestId("cloud-share-error")).textContent).toBe("Bob already has access as owner/admin/creator.");
 
@@ -373,18 +399,18 @@ describe("share dialog", () => {
 
   it("reuses the roster on consecutive opens, then removes departed members after invalidation", async () => {
     dialog();
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeTruthy());
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
     cleanup();
     dialog();
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeTruthy());
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
     expect(mocks.members).toHaveBeenCalledTimes(1);
     cleanup();
     // Bob is removed from the organization while the dialog is closed.
     mocks.members.mockResolvedValue({ members: [{ userId: "u-me", email: "me@example.com", displayName: "Me", role: "owner" }, { userId: "u-erin", email: "erin@example.com", displayName: "Erin", role: "member" }], pendingInvites: [], viewerRole: "owner", canManageMembers: true, contextRevision: "r2" });
     invalidateOrganizationRoster("org-1");
     dialog();
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy());
-    expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeNull();
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy());
+    expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeNull();
     expect(mocks.members).toHaveBeenCalledTimes(2);
   });
 
@@ -392,16 +418,16 @@ describe("share dialog", () => {
     listed = { ...listed, shares: [share(), share({ userId: "u-bob", email: "bob@example.com", name: "Bob" })] };
     dialog();
     await waitFor(() => expect(screen.getAllByTestId("cloud-share-row")).toHaveLength(2));
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy());
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy());
     // Bob is removed from the organization while the dialog is open: the server revoked his share with it.
     mocks.members.mockResolvedValue({ members: [{ userId: "u-me", email: "me@example.com", displayName: "Me", role: "owner" }, { userId: "u-alice", email: "alice@example.com", displayName: "Alice", role: "member" }], pendingInvites: [], viewerRole: "owner", canManageMembers: true, contextRevision: "r2" });
     listed = { ...listed, shares: [share()] };
     mocks.put.mockRejectedValueOnce({ code: "organization_member_not_found", status: 404 });
-    fireEvent.change(screen.getByLabelText("Role for Bob"), { target: { value: "driver" } });
+    chooseRole(screen.getByRole("combobox", { name: "Role for Bob" }), "driver");
     expect((await screen.findByTestId("cloud-share-error")).textContent).toBe("Bob is no longer a member of this organization.");
     await waitFor(() => expect(screen.getAllByTestId("cloud-share-row")).toHaveLength(1));
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeNull());
-    expect(screen.queryByLabelText("Role for Bob")).toBeNull();
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeNull());
+    expect(screen.queryByRole("combobox", { name: "Role for Bob" })).toBeNull();
   });
 
   it("shows the newest read of the members, not an older one that answers late (#501)", async () => {
@@ -413,30 +439,30 @@ describe("share dialog", () => {
     await screen.findByTestId("cloud-share-row");
     listed = { ...listed, shares: [] };
     mocks.put.mockRejectedValueOnce({ code: "organization_member_not_found", status: 404 });
-    fireEvent.change(screen.getByLabelText("Role for Bob"), { target: { value: "driver" } });
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy());
+    chooseRole(screen.getByRole("combobox", { name: "Role for Bob" }), "driver");
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy());
     await act(async () => late({ members: [{ userId: "u-bob", email: "bob@example.com", displayName: "Bob", role: "member" }], pendingInvites: [], viewerRole: "owner", canManageMembers: true, contextRevision: "r1" }));
-    expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeNull();
-    expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy();
+    expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeNull();
+    expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy();
   });
 
   it("stops offering someone a share was refused for because they left the organization (#501)", async () => {
     dialog();
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeTruthy());
-    fireEvent.change(screen.getByLabelText("Add person"), { target: { value: "u-bob" } });
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
+    chooseOption(screen.getByRole("combobox", { name: "Add person" }), /Bob/);
     mocks.members.mockResolvedValue({ members: [{ userId: "u-me", email: "me@example.com", displayName: "Me", role: "owner" }, { userId: "u-erin", email: "erin@example.com", displayName: "Erin", role: "member" }], pendingInvites: [], viewerRole: "owner", canManageMembers: true, contextRevision: "r2" });
     mocks.put.mockRejectedValueOnce({ code: "organization_member_not_found", status: 404 });
     fireEvent.click(screen.getByRole("button", { name: /Share/ }));
     expect((await screen.findByTestId("cloud-share-error")).textContent).toBe("Bob is no longer a member of this organization.");
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeNull());
-    expect((screen.getByLabelText("Add person") as HTMLSelectElement).value).toBe("");
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeNull());
+    expect(selectValue(screen.getByRole("combobox", { name: "Add person" }))).toBe("");
   });
 
   it("does not offer the workspace's creator, and says why a driver share is refused for a managers-only login", async () => {
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" createdBy="u-bob" onClose={() => undefined} />);
     await screen.findByTestId("cloud-share-row");
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy());
-    expect(within(screen.getByLabelText("Add person")).queryByText(/Bob/)).toBeNull();
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy());
+    expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeNull();
     expect(shareErrorMessage({ code: "cloud_workspace_share_credential_restricted" })).toMatch(/agent login that only owners and admins may use/);
     // A creator's personal route credential (PRO-18) handed to the running workspace keeps it theirs alone until it restarts.
     expect(shareErrorMessage({ code: "cloud_workspace_share_personal_route" })).toMatch(/handed its creator's own model credential.*can't be opened to the organization or shared with Can send yet.*stops and resumes the workspace/);
@@ -495,16 +521,16 @@ describe("share dialog", () => {
     listed = { ...listed, shares: [share({ role: "manager", canApprove: true })] };
     dialog();
     const row = await screen.findByTestId("cloud-share-row");
-    const role = within(row).getByLabelText("Role for Alice") as HTMLSelectElement;
-    expect(role.value).toBe("manager");
-    expect(within(role).getByRole("option", { name: "Admin" }).hasAttribute("disabled")).toBe(true);
-    expect(within(screen.getByLabelText("New person's role")).queryByRole("option", { name: "Admin" })).toBeNull();
+    const role = within(row).getByRole("combobox", { name: "Role for Alice" });
+    expect(selectValue(role)).toBe("manager");
+    expect(withOptions(role, (listbox) => within(listbox).getByRole("option", { name: "Admin" }).getAttribute("aria-disabled"))).toBe("true");
+    expect(withOptions(screen.getByRole("combobox", { name: "New person's role" }), (listbox) => within(listbox).queryByRole("option", { name: "Admin" }))).toBeNull();
     const approval = within(row).getByRole("switch", { name: "Can approve permissions: Alice" }) as HTMLButtonElement;
     expect(approval.disabled).toBe(true);
     expect(approval.getAttribute("aria-description")).toContain("not supported");
     fireEvent.click(approval);
     expect(mocks.put).not.toHaveBeenCalled();
-    fireEvent.change(role, { target: { value: "driver" } });
+    chooseRole(role, "driver");
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("ws-1", "u-alice", "driver", true, "org-1"));
   });
 
@@ -536,10 +562,10 @@ describe("share dialog", () => {
     // Its own roster, read by its id; never the default organization's people.
     expect(mocks.membersIn).toHaveBeenCalledWith("org-2");
     expect(mocks.members).not.toHaveBeenCalled();
-    const picker = (await screen.findByLabelText("Add person")) as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Dana/)).toBeTruthy());
-    expect(within(picker).queryByText(/Bob/)).toBeNull();
-    fireEvent.change(picker, { target: { value: "u-dana" } });
+    const picker = await screen.findByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Dana/))).toBeTruthy());
+    expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeNull();
+    chooseOption(picker, /Dana/);
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("ws-1", "u-dana", "viewer", false, "org-2"));
     fireEvent.click(within(row).getByRole("button", { name: "Revoke Alice" }));
@@ -552,7 +578,7 @@ describe("share dialog", () => {
     const row = await screen.findByTestId("cloud-share-row");
     const note = await screen.findByTestId("cloud-share-roster-error");
     expect(note.textContent).toContain("This organization's members can only be read while it is your default organization (Settings).");
-    expect(screen.queryByLabelText("Add person")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Add person" })).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: "Revoke Alice" }));
     await waitFor(() => expect(mocks.revoke).toHaveBeenCalledWith("ws-1", "u-alice", "org-2"));
     // The access event also refreshes the roster; retry still recovers a refusal.
@@ -560,7 +586,7 @@ describe("share dialog", () => {
     await screen.findByTestId("cloud-share-roster-error");
     fireEvent.click(within(screen.getByTestId("cloud-share-roster-error")).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByTestId("cloud-share-roster-error")).toBeNull());
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Dana/)).toBeTruthy());
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Dana/))).toBeTruthy());
   });
 
   it("opens from anywhere through the one mounted host", async () => {
@@ -612,9 +638,9 @@ describe("sharing a private workspace", () => {
     const changed = vi.fn();
     const stop = onAccessChanged(changed);
     privateDialog();
-    const picker = (await screen.findByLabelText("Add person")) as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Bob/)).toBeTruthy());
-    fireEvent.change(picker, { target: { value: "u-bob" } });
+    const picker = await screen.findByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
+    chooseOption(picker, /Bob/);
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     // Asked first: nothing has changed yet.
     const confirm = await screen.findByTestId("cloud-share-confirm");
@@ -641,7 +667,7 @@ describe("sharing a private workspace", () => {
 
     // The next person is shared without asking again or switching again.
     mocks.access.mockClear();
-    fireEvent.change(screen.getByLabelText("Add person"), { target: { value: "u-alice" } });
+    chooseOption(screen.getByRole("combobox", { name: "Add person" }), /Alice/);
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("ws-1", "u-alice", "viewer", false, "org-1"));
     expect(screen.queryByTestId("cloud-share-confirm")).toBeNull();
@@ -652,9 +678,9 @@ describe("sharing a private workspace", () => {
   it("says who may change visibility when a member (the creator) is refused, and shares nothing", async () => {
     mocks.access.mockRejectedValueOnce({ code: "organization_admin_required", status: 403 });
     privateDialog();
-    const picker = (await screen.findByLabelText("Add person")) as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Bob/)).toBeTruthy());
-    fireEvent.change(picker, { target: { value: "u-bob" } });
+    const picker = await screen.findByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
+    chooseOption(picker, /Bob/);
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     fireEvent.click(within(await screen.findByTestId("cloud-share-confirm")).getByRole("button", { name: "Make visible and share" }));
     expect((await screen.findByTestId("cloud-share-error")).textContent).toBe(
@@ -691,7 +717,7 @@ describe("sharing a private workspace", () => {
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" accessMode="organization" createdBy="u-bob" canManage onClose={() => undefined} />);
     await screen.findByTestId("cloud-share-row");
     // The roster says who this person is (by email); Bob created it, so he is not offered.
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy());
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Make private again/ }));
     const confirm = await screen.findByTestId("cloud-private-confirm");
     expect(confirm.textContent).toContain("The 1 person it is shared with loses access now");
@@ -703,7 +729,7 @@ describe("sharing a private workspace", () => {
     const onClose = vi.fn();
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" accessMode="organization" createdBy="u-bob" canManage onClose={onClose} />);
     await screen.findByTestId("cloud-share-row");
-    await waitFor(() => expect(within(screen.getByLabelText("Add person")).queryByText(/Erin/)).toBeTruthy());
+    await waitFor(() => expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Erin/))).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Make private again/ }));
     fireEvent.click(within(await screen.findByTestId("cloud-private-confirm")).getByRole("button", { name: "Revoke all and make private" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -728,9 +754,9 @@ describe("when making it visible and sharing do not both succeed", () => {
   const open = async () => {
     listed = { shares: [], you: { role: "manager", canApprove: true, canManageShares: true } };
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" accessMode="private" createdBy="u-me" canManage onClose={() => undefined} />);
-    const picker = (await screen.findByLabelText("Add person")) as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Bob/)).toBeTruthy());
-    fireEvent.change(picker, { target: { value: "u-bob" } });
+    const picker = await screen.findByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
+    chooseOption(picker, /Bob/);
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     fireEvent.click(within(await screen.findByTestId("cloud-share-confirm")).getByRole("button", { name: "Make visible and share" }));
   };
@@ -816,9 +842,9 @@ describe("a creator who is not an owner or admin", () => {
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" accessMode="private" createdBy="u-me" canManage onClose={() => undefined} />);
     const note = await screen.findByTestId("cloud-share-private");
     expect(note.textContent).toContain(`${reason}: ask one to make it visible, then share it from here.`);
-    const picker = (await screen.findByLabelText("Add person")) as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Bob/)).toBeTruthy());
-    fireEvent.change(picker, { target: { value: "u-bob" } });
+    const picker = await screen.findByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
+    chooseOption(picker, /Bob/);
     const button = screen.getByRole("button", { name: "Share" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.getAttribute("title")).toBe(reason);
@@ -837,9 +863,9 @@ describe("a creator who is not an owner or admin", () => {
     expect(button.getAttribute("title")).toBe(reason);
     expect(screen.getByTestId("cloud-share-visibility").textContent).toBe(`Visible in the organization's sidebar. ${reason}.`);
     // Adding, changing and revoking shares all still work.
-    const picker = screen.getByLabelText("Add person") as HTMLSelectElement;
-    await waitFor(() => expect(within(picker).queryByText(/Bob/)).toBeTruthy());
-    fireEvent.change(picker, { target: { value: "u-bob" } });
+    const picker = screen.getByRole("combobox", { name: "Add person" });
+    await waitFor(() => expect(withOptions(picker, (listbox) => within(listbox).queryByText(/Bob/))).toBeTruthy());
+    chooseOption(picker, /Bob/);
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("ws-1", "u-bob", "viewer", false, "org-1"));
     fireEvent.click(within(row).getByRole("button", { name: "Revoke Alice" }));
@@ -907,9 +933,9 @@ describe("organization workspace-group readiness", () => {
         request.changes.map(({ id }) => ({ id, status: "applied" }))));
     renderEditor();
     const alice = await screen.findByRole("combobox", { name: "Role for Alice" });
-    expect(within(alice).getByRole("option", { name: "Admin" })).toBeTruthy();
-    expect(within(role(group.name)).queryByRole("option", { name: "Admin" })).toBeNull();
-    fireEvent.change(alice, { target: { value: "manager" } });
+    expect(withOptions(alice, (listbox) => within(listbox).getByRole("option", { name: "Admin" }))).toBeTruthy();
+    expect(withOptions(role(group.name), (listbox) => within(listbox).queryByRole("option", { name: "Admin" }))).toBeNull();
+    chooseRole(alice, "manager");
     fireEvent.click(save());
     await waitFor(() => expect(mocks.apply).toHaveBeenCalledWith("ws-1", "org-1", expect.objectContaining({
       changes: [expect.objectContaining({ subject: { type: "user", id: "u-alice" }, role: "manager", canApprove: true })],
@@ -923,7 +949,7 @@ describe("organization workspace-group readiness", () => {
       capabilities: { canChangeGeneralAccess: true, canGrantAdmin: false, canUseOrganisationWrite: false } };
     renderEditor();
     const mode = await screen.findByRole("combobox", { name: "General access" });
-    fireEvent.change(mode, { target: { value: "organisation" } });
+    chooseOption(mode, /^Everyone at /);
     // The dialog's one Save saves General access when no people changes are staged.
     expect(screen.queryByRole("button", { name: "Save General access" })).toBeNull();
     fireEvent.click(save());
@@ -933,7 +959,7 @@ describe("organization workspace-group readiness", () => {
     await waitFor(() => expect((save() as HTMLButtonElement).disabled).toBe(true));
     expect(mocks.apply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Revoke Alice" }));
-    expect((screen.getByRole("combobox", { name: "General access" }) as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByRole("combobox", { name: "General access" }) as HTMLButtonElement).disabled).toBe(true);
     expect(mocks.generalAccessPut).toHaveBeenCalledOnce();
   });
 
@@ -944,7 +970,7 @@ describe("organization workspace-group readiness", () => {
     expect(mocks.shares).toHaveBeenCalledWith("ws-1", "org-1");
     expect(screen.queryByText("Release crew")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-    fireEvent.change(role("Alice"), { target: { value: "driver" } });
+    chooseRole(role("Alice"), "driver");
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("ws-1", "u-alice", "driver", false, "org-1"));
     expect(mocks.groups).not.toHaveBeenCalled();
     expect(mocks.apply).not.toHaveBeenCalled();
@@ -1005,12 +1031,12 @@ describe("organization workspace-group readiness", () => {
     enabled();
     const { onClose } = renderEditor();
     await screen.findByTestId("cloud-share-you");
-    fireEvent.change(role("Alice"), { target: { value: "driver" } });
+    chooseRole(role("Alice"), "driver");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     let confirmation = await screen.findByRole("dialog", { name: "Discard access changes?" });
     expect(within(confirmation).getByText("Alice · Change to Driver, approval off")).toBeTruthy();
     fireEvent.click(within(confirmation).getByRole("button", { name: "Keep editing" }));
-    expect((role("Alice") as HTMLSelectElement).value).toBe("driver");
+    expect(selectValue(role("Alice"))).toBe("driver");
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     confirmation = await screen.findByRole("dialog", { name: "Discard access changes?" });
@@ -1031,7 +1057,7 @@ describe("organization workspace-group readiness", () => {
           request.changes.map(({ id }) => ({ id, status: "applied" }))));
     renderEditor();
     await screen.findByTestId("cloud-share-you");
-    fireEvent.change(role("Alice"), { target: { value: "driver" } });
+    chooseRole(role("Alice"), "driver");
     fireEvent.change(search(), { target: { value: "Release" } });
     fireEvent.click(await screen.findByRole("button", { name: /Release crew/ }));
     expect(screen.getByText(/2 unsaved changes/)).toBeTruthy();
@@ -1085,7 +1111,7 @@ describe("organization workspace-group readiness", () => {
       rerender(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" onClose={onClose} />);
     };
     await screen.findByTestId("cloud-share-you");
-    fireEvent.change(role("Alice"), { target: { value: "driver" } });
+    chooseRole(role("Alice"), "driver");
     refresh(false);
     expect(screen.getByText("1 unsaved change")).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Add person" })).toBeNull();
@@ -1095,7 +1121,7 @@ describe("organization workspace-group readiness", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Keep editing" }));
     expect(onClose).not.toHaveBeenCalled();
     refresh(true);
-    expect((role("Alice") as HTMLSelectElement).value).toBe("driver");
+    expect(selectValue(role("Alice"))).toBe("driver");
     refresh(false);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Discard access changes?" })).getByRole("button", { name: "Discard changes" }));
@@ -1208,7 +1234,7 @@ describe("organization workspace-group readiness", () => {
         receipt({ shares: [share({ role: "driver" })], accessRevision: "opaque:3" }, request.changes.map(({ id }) => ({ id, status: "applied" }))));
     renderEditor();
     await screen.findByTestId("cloud-share-you");
-    fireEvent.change(role("Alice"), { target: { value: "driver" } });
+    chooseRole(role("Alice"), "driver");
     fireEvent.click(save());
     const refresh = await screen.findByRole("button", { name: "Refresh access" });
     expect((save() as HTMLButtonElement).disabled).toBe(true);
@@ -1236,8 +1262,8 @@ describe("organization workspace-group readiness", () => {
           request.changes.map(({ id }) => ({ id, status: "applied" }))));
     renderEditor();
     await screen.findByTestId("cloud-share-you");
-    fireEvent.change(role("Alice"), { target: { value: "driver" } });
-    fireEvent.change(role("Bob"), { target: { value: "driver" } });
+    chooseRole(role("Alice"), "driver");
+    chooseRole(role("Bob"), "driver");
     fireEvent.click(save());
     const refresh = await screen.findByRole("button", { name: "Refresh access" });
     listed = { ...listed, accessRevision: "opaque:2", shares: [bob] };
@@ -1255,10 +1281,10 @@ describe("organization workspace-group readiness", () => {
     listed = { ...listed, shares: [share({ role: "manager", canApprove: true }), share({ userId: "u-bob", name: "Bob" })] };
     renderEditor();
     await screen.findByTestId("cloud-share-you");
-    expect((role("Alice") as HTMLSelectElement).value).toBe("manager");
-    expect((within(role("Alice")).getByRole("option", { name: "Admin" }) as HTMLOptionElement).disabled).toBe(true);
-    expect(within(role("Bob")).queryByRole("option", { name: "Admin" })).toBeNull();
-    expect(within(role(group.name)).queryByRole("option", { name: "Admin" })).toBeNull();
+    expect(selectValue(role("Alice"))).toBe("manager");
+    expect(withOptions(role("Alice"), (listbox) => within(listbox).getByRole("option", { name: "Admin" }).getAttribute("aria-disabled"))).toBe("true");
+    expect(withOptions(role("Bob"), (listbox) => within(listbox).queryByRole("option", { name: "Admin" }))).toBeNull();
+    expect(withOptions(role(group.name), (listbox) => within(listbox).queryByRole("option", { name: "Admin" }))).toBeNull();
     expect((save() as HTMLButtonElement).disabled).toBe(true);
     expect(mocks.apply).not.toHaveBeenCalled();
   });
@@ -1350,5 +1376,58 @@ describe("a share list that fails to load (3.7)", () => {
     await waitFor(() => expect(mocks.shares.mock.calls.length).toBeGreaterThan(before));
     expect(await screen.findByTestId("cloud-share-row")).toBeTruthy();
     expect(screen.queryByText(/Could not load who this workspace is shared with/)).toBeNull();
+  });
+});
+
+describe("share dialog polish (OnyxSelect, pinned layout, search dropdown)", () => {
+  it("renders SkeletonRows while loading and uses zero native <select> elements in pinned dialogs", async () => {
+    let finish!: (value: CloudWorkspaceShares) => void;
+    mocks.shares.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    dialog();
+    expect(screen.getByTestId("skeleton-rows")).toBeTruthy();
+    expect(screen.getByTestId("cloud-share-dialog").querySelector("[data-dialog-scroll-area]")).toBeTruthy();
+    await act(async () => finish(listed));
+    await screen.findByTestId("cloud-share-row");
+    expect(screen.getByTestId("cloud-share-dialog").querySelectorAll("select")).toHaveLength(0);
+  });
+
+  it("keeps previous search results while debouncing and closes dropdown on Escape (leaving dialog open) and outside click", async () => {
+    const groupA = { id: "g-a", name: "Release crew", memberCount: 3 };
+    const groupB = { id: "g-b", name: "Security crew", memberCount: 2 };
+    account.status.phase2Readiness = { "org-1": ["cloud.workspace-groups.v1"] };
+    listed = { ...listed, groupShares: [], accessRevision: "opaque:1" };
+    let resolveSecond!: (value: { groups: typeof groupB[]; nextCursor: null }) => void;
+    mocks.groups
+      .mockResolvedValueOnce({ groups: [groupA], nextCursor: null })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+
+    const onClose = vi.fn();
+    render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" onClose={onClose} />);
+    await screen.findByTestId("cloud-share-you");
+    expect(screen.getByTestId("cloud-share-dialog").querySelector("[data-dialog-scroll-area]")).toBeTruthy();
+    expect(screen.getByTestId("cloud-share-dialog").querySelectorAll("select")).toHaveLength(0);
+
+    const searchInput = screen.getByRole("searchbox", { name: /Add people or groups from/ });
+    fireEvent.focus(searchInput);
+    expect(await screen.findByRole("button", { name: /Release crew/ })).toBeTruthy();
+
+    // Typing a new query keeps the previous result visible while debouncing instead of remounting SearchResults.
+    fireEvent.change(searchInput, { target: { value: "Security" } });
+    expect(screen.getByRole("button", { name: /Release crew/ })).toBeTruthy();
+    await waitFor(() => expect(resolveSecond).toBeTypeOf("function"));
+    await act(async () => resolveSecond({ groups: [groupB], nextCursor: null }));
+    expect(await screen.findByRole("button", { name: /Security crew/ })).toBeTruthy();
+
+    // Escape closes only the search dropdown, keeping the share dialog open.
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "People and groups matching the search" })).toBeNull();
+    expect(screen.getByTestId("cloud-share-dialog")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Reopen and click outside to close.
+    fireEvent.focus(searchInput);
+    expect(screen.getByRole("region", { name: "People and groups matching the search" })).toBeTruthy();
+    fireEvent.pointerDown(screen.getByTestId("cloud-share-you"));
+    expect(screen.queryByRole("region", { name: "People and groups matching the search" })).toBeNull();
   });
 });

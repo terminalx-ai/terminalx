@@ -8,7 +8,6 @@ import { FLOW_LABELS, FLOW_STEPS, flowOf, moveFlow, type CloudSetupTarget, type 
 import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
 import { loadSetups, newSetup, saveSetup, setupFor, type OrganizationSetupRecord } from "@/lib/organizationSetup";
 import { cn } from "@/lib/cn";
-import { isMac } from "@/lib/platform";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { LeaveGuardContext, type LeaveGuard } from "./FlowLayout";
 import { OrganizationStep } from "./OrganizationStep";
@@ -140,13 +139,12 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
   return (
     <LeaveGuardContext.Provider value={registerGuard}>
       <main ref={root} className="relative flex h-full min-w-0 flex-1 bg-background" aria-label="Cloud setup" data-testid="cloud-setup-flow" data-step={step}>
-        <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 flex h-(--titlebar-h)">
+        <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 z-10 flex h-(--titlebar-h) items-center gap-1 pr-3">
+          <Button variant="ghost" size="sm" className="ml-auto text-xs" onClick={finishLater}>
+            Finish later
+          </Button>
           <WindowControls />
         </div>
-        {/* Left of the window’s own buttons where the app draws them (Windows, Linux). */}
-        <Button variant="ghost" size="sm" className={cn("absolute top-1.5 z-10 text-xs", isMac ? "right-3" : "right-[144px]")} onClick={finishLater}>
-          Finish later
-        </Button>
         <nav aria-label="Setup steps" className="mt-14 ml-4 w-[180px] shrink-0 lg:mt-[72px] lg:ml-7 lg:w-[220px]">
           <div className="mb-4 flex items-center gap-2 px-3">
             <span className="grid size-6 shrink-0 place-items-center rounded-[6px] bg-foreground font-mono text-3xs font-bold text-background" aria-hidden>
@@ -184,7 +182,16 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
           <p className="mt-6 px-3 text-xs leading-[17px] text-faint">Progress is saved as you go. Esc returns to Settings.</p>
         </nav>
         <div className="min-h-0 min-w-0 flex-1 overflow-auto px-6 pt-14 pb-16 md:pt-[72px] md:pr-10 md:pl-12 xl:pl-[132px]">
-          {gone ? (
+          {status.state !== "signed-in" ? (
+            <div role="status" className="max-w-[660px] text-sm text-muted-foreground" data-testid="cloud-setup-signed-out">
+              Sign in to your TerminalX account to set up a cloud organization and compute provider.
+              <div className="mt-4">
+                <Button size="sm" variant="outline" onClick={onExit}>
+                  Back to Settings
+                </Button>
+              </div>
+            </div>
+          ) : gone ? (
             <div role="status" className="max-w-[660px] text-sm text-muted-foreground">
               You are no longer a member of this organization, so its setup cannot go on here.
               <div className="mt-4">

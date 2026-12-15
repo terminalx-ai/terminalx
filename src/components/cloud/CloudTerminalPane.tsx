@@ -8,6 +8,7 @@ import { TERMINAL_APPROVER_REASON, canDrive } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
 import { cloudTerminalFactory, errorCode, takeControl, type CloudTerminal } from "@/lib/cloudTerminals";
 import { getInstance } from "@/lib/terminal";
+import { terminalSize } from "@/lib/terminalFit";
 import { useMachinePlace } from "./workspacePlace";
 
 /**
@@ -25,6 +26,8 @@ export function CloudTerminalPane({
   manage,
   mayControl = manage,
   you = null,
+  visible = true,
+  focused,
   base,
 }: {
   workspace: string;
@@ -38,6 +41,10 @@ export function CloudTerminalPane({
   mayControl?: boolean;
   /** Set on a runtime with `collab/1`. */
   you?: WorkspaceYou | null;
+  /** Whether the terminal pane is currently visible on screen. */
+  visible?: boolean;
+  /** Whether the terminal should receive focus when shown. */
+  focused?: boolean;
   base: () => ReturnType<typeof createTerminal>;
 }) {
   const rpcClient = useMemo(
@@ -51,21 +58,23 @@ export function CloudTerminalPane({
   const create = useCallback(() => cloudTerminalFactory(workspace, terminal, base)(), [workspace, terminal.id]);
   const controlling = terminal.control === "you";
 
+  const machine = useMachinePlace();
+
   const control = async () => {
     setBusy(true);
     setError(null);
     try {
       const instance = getInstance(terminal.id, create);
-      const size = instance.fit.proposeDimensions();
+      const box = instance.el.parentElement;
+      const size = (box && terminalSize(instance.term, box)) ?? instance.fit.proposeDimensions();
       await takeControl(workspace, rpcClient, terminal.id, size && size.cols > 0 && size.rows > 0 ? { cols: size.cols, rows: size.rows } : null);
     } catch (e) {
-      setError(errorCode(e));
+      setError(inputErrorText(errorCode(e), Boolean(terminal.tabId), machine?.name));
     } finally {
       setBusy(false);
     }
   };
 
-  const machine = useMachinePlace();
   let notice: string | null = null;
   if (terminal.gone === "runtime-restarted")
     notice = machine ? `This terminal ended when TerminalX restarted on ${machine.name}. Input is not sent anywhere.` : "This terminal ended when the workspace runtime restarted. Input is not sent anywhere.";
@@ -92,7 +101,16 @@ export function CloudTerminalPane({
       )}
       {error && <p className="px-3 py-1 text-xs text-destructive">{error}</p>}
       <div className="min-h-0 flex-1">
-        <TerminalView id={terminal.id} visible create={create} fit={controlling && !terminal.gone} dropRefusal={dropRefusal(terminal, mayControl)} />
+        <TerminalView
+          id={terminal.id}
+          visible={visible}
+          focused={focused}
+          create={create}
+          fit={controlling && !terminal.gone}
+          shell={!terminal.tabId}
+          title={terminal.title}
+          dropRefusal={dropRefusal(terminal, mayControl)}
+        />
       </div>
     </div>
   );

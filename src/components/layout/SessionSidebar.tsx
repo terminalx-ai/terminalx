@@ -527,7 +527,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
     return;
   }
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-row-trigger]:not(:disabled), button[aria-expanded]:not(:disabled)")].filter((button) => {
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button[data-row-trigger]:not(:disabled), button[aria-expanded]:not(:disabled), [role=\"treeitem\"][tabindex=\"0\"]")].filter((button) => {
     if (button.tabIndex < 0) return false;
     if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading'], [data-testid='machines-heading']")) return false;
     if (button.getAttribute("data-testid") === "lead-fold" || button.getAttribute("data-testid") === "bot-fold") return false;
@@ -536,7 +536,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
     return true;
   });
   if (!items.length) return;
-  const index = items.indexOf(target as HTMLButtonElement);
+  const index = items.indexOf(target);
   if (index < 0) return;
   event.preventDefault();
   const nextIndex =
@@ -1380,7 +1380,10 @@ export function ListSection({
               type="button"
               id={`list-${id}`}
               data-row-trigger
-              onClick={toggle}
+              onClick={(event) => {
+                if (event.detail > 0) event.currentTarget.blur();
+                toggle();
+              }}
               aria-expanded={open}
               aria-label={label}
               aria-describedby={description ? descriptionId : undefined}
@@ -1392,7 +1395,7 @@ export function ListSection({
             >
               {mark}
               <span data-list-name className={cn("min-w-0 truncate", mark && "text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground")}>{label}</span>
-              {note && <span className="min-w-0 max-w-[48%] shrink-0 truncate text-xs font-normal text-faint">{note}</span>}
+              {note && <span className={cn("min-w-0 max-w-[48%] shrink-0 truncate text-xs font-normal text-faint", yieldsToRowActions)}>{note}</span>}
             </button>
           </WithTooltip>
           {description && <span id={descriptionId} className="sr-only">{description}</span>}

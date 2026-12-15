@@ -3,7 +3,8 @@ import { Lock, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { InlineError, NoAccessNote, SkeletonRows } from "@/components/ui/SurfaceState";
 import { Switch } from "@/components/ui/controls";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { OnyxSelect } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { MemberProfile } from "@/components/people/MemberProfile";
 import { getAccount, useAccount } from "@/lib/account";
 import { api, type CloudShareRole, type CloudWorkspaceGeneralAccess, type CloudWorkspaceShares } from "@/lib/api";
@@ -384,7 +385,7 @@ export function CloudShareEditor({
     });
   };
 
-  const select = "max-w-full rounded-md border border-hairline bg-transparent px-2 py-1 text-xs";
+  const selectClass = "h-7 max-w-full rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
   if (showingLegacy) return fallback;
   const title = paused ? "Workspace access" : (listed ? manage : canManage) ? `Share ${name}` : "Who has access";
   const pendingLabel = `${pending.length} unsaved ${pending.length === 1 ? "change" : "changes"}`;
@@ -407,117 +408,138 @@ export function CloudShareEditor({
   </>;
 
   return <Dialog open onOpenChange={(open) => { if (!open && !activeConfirmation) close(); }}>
-    <DialogContent width="max-w-[36rem]" data-testid="cloud-share-dialog">
+    <DialogContent
+      layout="pinned"
+      width="max-w-[36rem]"
+      data-testid="cloud-share-dialog"
+      onEscapeKeyDown={(event) => {
+        if (event.defaultPrevented || document.querySelector("[data-cloud-share-search-open]")) {
+          event.preventDefault();
+        }
+      }}
+    >
       <DialogHeader>
         <div className="flex items-start justify-between gap-2 pr-6">
-          <DialogTitle className="min-w-0 break-words">{title}</DialogTitle>
+          <DialogTitle className="min-w-0 break-words text-base font-semibold">{title}</DialogTitle>
           <div className="flex shrink-0 items-center gap-2">
             {webUrl && <CopyShareLinkButton url={webUrl} />}
             {!paused && (manage || attempt) && <Button size="sm" className="shrink-0" disabled={cannotSave} onClick={generalPending ? saveGeneralAccess : save}>{attempt ? "Retry save" : "Save"}</Button>}
           </div>
         </div>
-        <DialogDescription>{privacy ? "Sharing is paused while data privacy mode is on."
+        <DialogDescription className="text-xs text-muted-foreground">{privacy ? "Sharing is paused while data privacy mode is on."
           : paused ? "Workspace group sharing is paused until it is available again."
           : "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."}
           {!paused && offerAdmin && " Admins also manage who has access."}</DialogDescription>
       </DialogHeader>
 
-      {paused ? <div className="flex flex-col gap-2 text-xs">
+      {paused ? <DialogScrollArea aria-label="Workspace access status" className="flex min-w-0 flex-col gap-2 text-xs">
         {working && <p role="status">Waiting for the current request to finish.</p>}
         {dirty && <p className="text-warning" aria-live="polite">{attempt ? "Save outcome unknown" : pendingLabel}</p>}
         {feedback}
-      </div> : <div className="flex min-w-0 flex-col gap-3 text-xs" data-testid="cloud-share-editor">
-        {!listed && !error && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
-        {listed && <>
-          {mayEdit && <CloudShareSearch {...{ orgId, organization, contextRevision, people, shared }}
-            disabled={locked} canRequest={canRequest} onSelect={(row) => stage(row, "put")} />}
-          {manage && rosterFailed && <InlineError retry={{ label: "Retry members", disabled: working, onAction: () => void loadMembers(true).catch(() => {}) }}>
-            Could not load organization members.
-          </InlineError>}
-          <p className="text-muted-foreground" data-testid="cloud-share-you" title={yourAccessText(listed.you, orgRole ?? self?.role ?? null, creator)}>
-            {yourAccessShort(listed.you, orgRole ?? self?.role ?? null, creator)}
-          </p>
-          {rows.length > 0 ? <>
-            <h3 className="font-medium">People with access</h3>
-            <ul className="divide-y divide-hairline rounded-md border border-hairline" aria-label="People with access">
-              {rows.map((row) => {
-                const key = shareRowKey(row);
-                const edit = byKey.get(key);
-                const saved = savedByKey.get(key);
-                const removed = edit?.op === "remove";
-                return <li key={key} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2" data-testid="cloud-share-row">
-                  {profiles && row.subject.type === "user" && <MemberProfile className="size-7" member={members.find((member) => member.userId === row.subject.id)
-                    ?? { userId: row.subject.id, email: row.detail ?? row.name, displayName: row.detail ? row.name : undefined, role: "" }} />}
-                  <div className="min-w-0 flex-[1_1_8rem]" title={row.name}>
-                    <span className={`block truncate text-sm ${removed ? "line-through" : ""}`}>{row.name}</span>
-                    {row.detail && <span className="block truncate text-muted-foreground">{row.detail}</span>}
-                  </div>
-                  <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                    {mayEdit && edit?.needsChoice && saved ? <>
-                      <p className="w-full text-warning">Access changed while you were editing.</p>
-                      <Button size="sm" variant="outline" disabled={locked} onClick={() => stage(row)}>
-                        Keep current: {shareRoleLabel(saved.role)}{saved.canApprove ? ", can approve" : ", approval off"}
-                      </Button>
-                      <Button size="sm" variant="outline" disabled={locked} onClick={() => stage(row, "put")}>
-                        Use my change: {shareRoleLabel(row.role)}{row.canApprove ? ", can approve" : ", approval off"}
-                      </Button>
-                    </> : mayEdit && removed ? <>
-                      <span className="text-muted-foreground">Removing access</span>
-                      <Button size="sm" variant="ghost" disabled={locked} aria-label={`Undo removal of ${row.name}`} onClick={() => stage(row)}>Undo</Button>
-                    </> : mayEdit ? <>
-                      <select className={select} aria-label={`Role for ${row.name}`} value={row.role} disabled={locked}
-                        onChange={(e) => {
-                          const role = e.target.value as CloudShareRole;
-                          stage({ ...row, role, canApprove: role === "manager" || row.canApprove }, "put");
-                        }}>
-                        <option value="viewer">Viewer</option>
-                        <option value="driver">Driver</option>
-                        {offerAdmin && row.subject.type === "user" ? <option value="manager">{ADMIN_SHARE_LABEL}</option>
-                          : row.role === "manager" && <option value="manager" disabled>Admin</option>}
-                      </select>
-                      <label className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
-                        <Switch size="sm" aria-label={`Can approve permissions: ${row.name}`} checked={row.canApprove}
-                          disabled={locked || row.role === "manager"} title={row.role === "manager" ? MANAGER_APPROVAL_REASON : undefined}
-                          onCheckedChange={(canApprove) => stage({ ...row, canApprove }, "put")} />
-                        Can approve
-                      </label>
-                      <Button size="icon-xs" variant="ghost" aria-label={`Revoke ${row.name}`} disabled={locked}
-                        onClick={() => stage(row, "remove")}><X /></Button>
-                    </> : <span className="text-muted-foreground">{shareRoleLabel(row.role)}{row.canApprove ? " · can approve" : ""}</span>}
-                  </div>
-                </li>;
-              })}
-            </ul>
-          </> : <p className="text-muted-foreground">
-            {access === "private" ? "Only the creator can see this private workspace." : "No people or groups have been added. Organization admins and the creator already have access."}
-          </p>}
-          {!manage && <NoAccessNote>Only admins and the creator can change who has access.</NoAccessNote>}
-          {generalAccess && (
-            <CloudGeneralAccessControls mode={generalAccess.mode} pending={generalChoice}
-              everyone={`Everyone at ${organization}`} editable={!!generalRevision} disabled={locked || dirty}
-              onChoose={(mode) => setGeneralDraft(generalRevision ? { mode, revision: generalRevision } : undefined)} />
-          )}
-          {access === "organization" && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-muted-foreground">
-            <span>{becameVisible ? "Workspace is now visible in the organization’s sidebar." : "Visible in the organization’s sidebar."}</span>
-            {canChangeVisibility && <Button size="sm" variant="outline" disabled={locked || dirty} onClick={() => setConfirm("private")}>
-              <Lock className="size-3.5" /> Make private again
-            </Button>}
-          </div>}
-          {access === "private" && !canChangeVisibility && <p className="text-muted-foreground">{VISIBILITY_ADMIN_REASON}.</p>}
-        </>}
-        {feedback}
-        {access === "unknown" && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(checkVisibility)}>Check visibility</Button>}
-        {access !== "unknown" && !attempt && (refreshRequired || (!listed && error)) && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(refresh)}>Refresh access</Button>}
-        {manage && dirty && <p className="border-t border-hairline pt-3 text-warning" aria-live="polite">
+      </DialogScrollArea> : <>
+        <DialogScrollArea aria-label="Workspace access" className="flex min-w-0 flex-col gap-3 text-xs" data-testid="cloud-share-editor">
+          {!listed && !error && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
+          {listed && <>
+            {mayEdit && <CloudShareSearch {...{ orgId, organization, contextRevision, people, shared }}
+              disabled={locked} canRequest={canRequest} onSelect={(row) => stage(row, "put")} />}
+            {manage && rosterFailed && <InlineError retry={{ label: "Retry members", disabled: working, onAction: () => void loadMembers(true).catch(() => {}) }}>
+              Could not load organization members.
+            </InlineError>}
+            <p className="text-muted-foreground" data-testid="cloud-share-you" title={yourAccessText(listed.you, orgRole ?? self?.role ?? null, creator)}>
+              {yourAccessShort(listed.you, orgRole ?? self?.role ?? null, creator)}
+            </p>
+            {rows.length > 0 ? <>
+              <h3 className="font-medium">People with access</h3>
+              <ul className="divide-y divide-hairline rounded-md border border-hairline" aria-label="People with access">
+                {rows.map((row) => {
+                  const key = shareRowKey(row);
+                  const edit = byKey.get(key);
+                  const saved = savedByKey.get(key);
+                  const removed = edit?.op === "remove";
+                  return <li key={key} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2" data-testid="cloud-share-row">
+                    {profiles && row.subject.type === "user" && <MemberProfile className="size-7" member={members.find((member) => member.userId === row.subject.id)
+                      ?? { userId: row.subject.id, email: row.detail ?? row.name, displayName: row.detail ? row.name : undefined, role: "" }} />}
+                    <div className="min-w-0 flex-[1_1_8rem]" title={row.name}>
+                      <span className={`block truncate text-sm ${removed ? "line-through" : ""}`}>{row.name}</span>
+                      {row.detail && <span className="block truncate text-muted-foreground">{row.detail}</span>}
+                    </div>
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                      {mayEdit && edit?.needsChoice && saved ? <>
+                        <p className="w-full text-warning">Access changed while you were editing.</p>
+                        <Button size="sm" variant="outline" disabled={locked} onClick={() => stage(row)}>
+                          Keep current: {shareRoleLabel(saved.role)}{saved.canApprove ? ", can approve" : ", approval off"}
+                        </Button>
+                        <Button size="sm" variant="outline" disabled={locked} onClick={() => stage(row, "put")}>
+                          Use my change: {shareRoleLabel(row.role)}{row.canApprove ? ", can approve" : ", approval off"}
+                        </Button>
+                      </> : mayEdit && removed ? <>
+                        <span className="text-muted-foreground">Removing access</span>
+                        <Button size="sm" variant="ghost" disabled={locked} aria-label={`Undo removal of ${row.name}`} onClick={() => stage(row)}>Undo</Button>
+                      </> : mayEdit ? <>
+                        <OnyxSelect
+                          variant="pill"
+                          className={selectClass}
+                          aria-label={`Role for ${row.name}`}
+                          value={row.role}
+                          disabled={locked}
+                          onValueChange={(next) => {
+                            const role = next as CloudShareRole;
+                            stage({ ...row, role, canApprove: role === "manager" || row.canApprove }, "put");
+                          }}
+                          options={[
+                            { value: "viewer", label: "Viewer" },
+                            { value: "driver", label: "Driver" },
+                            ...(offerAdmin && row.subject.type === "user"
+                              ? [{ value: "manager", label: ADMIN_SHARE_LABEL }]
+                              : row.role === "manager"
+                                ? [{ value: "manager", label: "Admin", disabled: true }]
+                                : []),
+                          ]}
+                        />
+                        <label className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
+                          <Switch size="sm" aria-label={`Can approve permissions: ${row.name}`} checked={row.canApprove}
+                            disabled={locked || row.role === "manager"} title={row.role === "manager" ? MANAGER_APPROVAL_REASON : undefined}
+                            onCheckedChange={(canApprove) => stage({ ...row, canApprove }, "put")} />
+                          Can approve
+                        </label>
+                        <Button size="icon-xs" variant="ghost" aria-label={`Revoke ${row.name}`} disabled={locked}
+                          onClick={() => stage(row, "remove")}><X /></Button>
+                      </> : <span className="text-muted-foreground">{shareRoleLabel(row.role)}{row.canApprove ? " · can approve" : ""}</span>}
+                    </div>
+                  </li>;
+                })}
+              </ul>
+            </> : <p className="text-muted-foreground">
+              {access === "private" ? "Only the creator can see this private workspace." : "No people or groups have been added. Organization admins and the creator already have access."}
+            </p>}
+            {!manage && <NoAccessNote>Only admins and the creator can change who has access.</NoAccessNote>}
+            {generalAccess && (
+              <CloudGeneralAccessControls mode={generalAccess.mode} pending={generalChoice}
+                everyone={`Everyone at ${organization}`} editable={!!generalRevision} disabled={locked || dirty}
+                onChoose={(mode) => setGeneralDraft(generalRevision ? { mode, revision: generalRevision } : undefined)} />
+            )}
+            {access === "organization" && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-muted-foreground">
+              <span>{becameVisible ? "Workspace is now visible in the organization’s sidebar." : "Visible in the organization’s sidebar."}</span>
+              {canChangeVisibility && <Button size="sm" variant="outline" disabled={locked || dirty} onClick={() => setConfirm("private")}>
+                <Lock className="size-3.5" /> Make private again
+              </Button>}
+            </div>}
+            {access === "private" && !canChangeVisibility && <p className="text-muted-foreground">{VISIBILITY_ADMIN_REASON}.</p>}
+          </>}
+          {feedback}
+          {access === "unknown" && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(checkVisibility)}>Check visibility</Button>}
+          {access !== "unknown" && !attempt && (refreshRequired || (!listed && error)) && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(refresh)}>Refresh access</Button>}
+        </DialogScrollArea>
+        {manage && dirty && <p className="mt-3 shrink-0 border-t border-hairline pt-3 text-xs text-warning" aria-live="polite">
           {attempt ? "Save outcome unknown" : pending.length > 128 ? "Save up to 128 changes at a time." : `${pendingLabel} · nothing changes until you press Save`}
         </p>}
-      </div>}
+      </>}
 
       {activeConfirmation && <Dialog open onOpenChange={(open) => { if (!open) setConfirm(null); }}>
         <DialogContent showClose={false} width="max-w-[28rem]">
           <DialogHeader>
-            <DialogTitle>{confirmationTitle}</DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="text-base font-semibold">{confirmationTitle}</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
               {activeConfirmation === "discard" ? attempt ? "The save may have reached the server. Closing ends this retry." : "Your unsaved changes will be lost."
                 : activeConfirmation === "visible" ? "The workspace will appear in every member’s sidebar. The people and groups you add, the creator and organization admins can open it."
                 : "Making the workspace private revokes all people and group grants and closes their connections. Only its creator will still see it."}

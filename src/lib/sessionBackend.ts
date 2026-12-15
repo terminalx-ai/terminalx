@@ -14,6 +14,7 @@ import {
   configureCloudAgentTab,
   decideCloudAgent,
   discardPendingConfig,
+  dismissCloudAgentCommand,
   isDeciding,
   isDevScope,
   markCloudAgentRead,
@@ -21,6 +22,7 @@ import {
   cancelCloudAgentCommand,
   sendAgain,
   sendToCloudAgent,
+  setCloudTabHistoryError,
   setViewing,
   steerCloudAgent,
   stopCloudAgent,
@@ -275,8 +277,14 @@ export interface SessionBackend {
   sendHeldReason?: string | null;
   /** The session id the agent event logs are keyed by (the runtime's own id for a cloud session). */
   logSessionId: string;
+  /** Cloud only: the remote workspace checkout path for relative paths and file links. */
+  checkoutPath?: string | null;
   /** Start showing a tab: load its log (local), or its checkpoint and live stream (cloud). Returns the cleanup. */
   openTab(tabId: string, onError: (error: unknown) => void): (() => void) | void;
+  /** Cloud only: the last history/checkpoint load error for a tab that has not loaded yet, or null. */
+  historyError?(tabId: string): string | null;
+  /** Cloud only: retry loading a tab's checkpoint and/or live stream after a load failure. */
+  retryLoad?(tabId: string): Promise<void> | void;
   /**
    * `wake: false` (cloud only; the CLI, against a server that takes it): the
    * message starts nothing. A workspace that is not running refuses it and
@@ -436,6 +444,8 @@ export interface SessionBackend {
     sendAgain(entry: OutboxEntry): Promise<void>;
     /** Cancel a command still on its way (#1582: one its workspace cannot take); never wakes anything. */
     remove(entry: OutboxEntry): Promise<void>;
+    /** Dismiss a settled failed/expired/cancelled outbox entry locally. */
+    dismiss?(entry: OutboxEntry): Promise<void>;
   };
 }
 
@@ -679,7 +689,7 @@ export interface CloudSessionContext {
   workspaceState: string | null;
   /** What the connection granted, else what the list says opening would grant. */
   authority: string | null;
-  outbox: OutboxEntry[];
+  outbox: OutboxEntry[] | (() => OutboxEntry[]);
   followUps: (tabId: string) => HeldFollowUpInfo[];
   /**
    * The agent command kinds the cloud API takes for this workspace, as its
@@ -714,6 +724,10 @@ export interface CloudSessionContext {
   signIn?: (tabId: string) => AgentTabInfo["signIn"];
   /** Which login a tab's agent started with, as the runtime last said (see `SessionBackend.agentLogin`). */
   agentLogin?: (tabId: string) => AgentTabInfo["login"] | null;
+  /** Last history/checkpoint load error for a tab that has not loaded yet. */
+  historyError?: (tabId: string) => string | null;
+  /** Remote workspace checkout path for relative paths and file links. */
+  checkoutPath?: string | null;
 }
 
 /** Why reviewing a turn is refused to a reader who may only read it. */
@@ -887,11 +901,29 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     });
     return entry;
   };
+  const openRetries = new Map<string, () => void>();
+  const readOutbox = () => (typeof ctx.outbox === "function" ? ctx.outbox() : ctx.outbox);
+  let lastOutboxRef: OutboxEntry[] | null = null;
+  let outboxByTab = new Map<string, OutboxEntry[]>();
+  const entriesForTab = (tabId: string): OutboxEntry[] => {
+    const current = readOutbox();
+    if (current !== lastOutboxRef) {
+      lastOutboxRef = current;
+      outboxByTab = new Map();
+    }
+    let list = outboxByTab.get(tabId);
+    if (!list) {
+      list = current.filter((entry) => entry.tabId === tabId);
+      outboxByTab.set(tabId, list);
+    }
+    return list;
+  };
+  const asleep = cloudAsleep(ctx.state, ctx.workspaceState);
   return {
     kind: "cloud",
     key: ctx.key,
     generation: live ? `${live.runtimeGeneration}:${live.runtimeEpoch ?? ""}:${ctx.connects ?? 0}` : `offline:${ctx.client ? "client" : "none"}`,
-    caps: { local: false, write, steer: true, images: !!client?.hasCapability("composer/3"), files: isDevScope(scope) ? !client || client.hasCapability("composer/4") : !!client?.hasCapability("composer/4"), recovery: false, interrupt: interrupts },
+    caps: { local: false, write, steer: !asleep && connected, images: !!client?.hasCapability("composer/3"), files: isDevScope(scope) ? !client || client.hasCapability("composer/4") : !!client?.hasCapability("composer/4"), recovery: false, interrupt: interrupts },
     readOnlyReason,
     approveBlockedReason,
     unavailable: remoteUnavailable(turnsOff, handoffOff),
@@ -900,21 +932,54 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     checkpoints: turns?.checkpoints ?? (readsCheckpoints && client ? remoteTurnCheckpoints(client, false) : undefined),
     collab: { key: ctx.workspaceKey, you, client: ctx.collabClient ?? null },
     logSessionId: ctx.sessionId,
-    modelClient: cloudAsleep(ctx.state, ctx.workspaceState) ? null : client,
+    checkoutPath: ctx.checkoutPath ?? null,
+    modelClient: asleep ? null : client,
+    historyError: (tabId) => ctx.historyError?.(tabId) ?? null,
+    retryLoad: async (tabId) => {
+      setCloudTabHistoryError(scope, tabId, null);
+      const retry = openRetries.get(tabId);
+      if (retry) {
+        retry();
+        return;
+      }
+      await refreshFromCheckpoint(scope, tabId).catch((error: unknown) => {
+        if (!client) setCloudTabHistoryError(scope, tabId, error);
+      });
+    },
     openTab: (tabId, onError) => {
       setViewing(scope, tabId, true);
       let cancelled = false;
       let stop: (() => void) | null = null;
-      // Cache first (already loaded), then the checkpoint when it is newer;
-      // live only while the runtime is already online.
-      void refreshFromCheckpoint(scope, tabId).catch(() => undefined);
-      if (client) {
-        void attachCloudAgentTab(scope, tabId, client)
-          .then((unsubscribe) => (cancelled ? unsubscribe() : (stop = unsubscribe)))
-          .catch((error: unknown) => !cancelled && onError(error));
-      }
+      const start = () => {
+        // Cache first (already loaded), then the checkpoint when it is newer;
+        // live only while the runtime is already online.
+        void refreshFromCheckpoint(scope, tabId).catch((error: unknown) => {
+          if (cancelled) return;
+          if (!client) setCloudTabHistoryError(scope, tabId, error);
+        });
+        if (client) {
+          void attachCloudAgentTab(scope, tabId, client, (error) => {
+            if (!cancelled) onError(error);
+          })
+            .then((unsubscribe) => (cancelled ? unsubscribe() : (stop = unsubscribe)))
+            .catch((error: unknown) => {
+              if (cancelled) return;
+              setCloudTabHistoryError(scope, tabId, error);
+              onError(error);
+            });
+        }
+      };
+      const retry = () => {
+        if (cancelled) return;
+        stop?.();
+        stop = null;
+        start();
+      };
+      openRetries.set(tabId, retry);
+      start();
       return () => {
         cancelled = true;
+        if (openRetries.get(tabId) === retry) openRetries.delete(tabId);
         stop?.();
         setViewing(scope, tabId, false);
       };
@@ -974,9 +1039,9 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       if (!client) throw new Error("A tab moves to its terminal once the workspace is connected.");
       return !(await client.moveAgentTabToTerminal(ctx.sessionId, tabId, { transitionId, deferUntilIdle: true })).waitingForTurn;
     },
-    respondPermission: (tabId, requestId, optionId) => {
+    respondPermission: (tabId, requestId, optionId, message) => {
       if (approveBlockedReason) return Promise.reject(new Error(approveBlockedReason));
-      return interactive(() => decideCloudAgent(scope, tabId, { requestId, optionId }, client));
+      return interactive(() => decideCloudAgent(scope, tabId, message ? { requestId, optionId, message } : { requestId, optionId }, client));
     },
     answerQuestions: (tabId, requestId, answers) => {
       if (approveBlockedReason) return Promise.reject(new Error(approveBlockedReason));
@@ -1034,12 +1099,13 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       },
     },
     outbox: {
-      entries: (tabId) => ctx.outbox.filter((entry) => entry.tabId === tabId),
+      entries: entriesForTab,
       followUps: ctx.followUps,
       workspaceStatus: ctx.workspaceStatus ?? null,
       deciding: (requestId) => isDeciding(scope, requestId),
       sendAgain: (entry) => interactive(() => sendAgain(scope, entry, client)),
       remove: (entry) => cancelCloudAgentCommand(scope, entry.clientCommandId),
+      dismiss: (entry) => dismissCloudAgentCommand(scope, entry.clientCommandId),
     },
   };
 }

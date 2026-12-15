@@ -1,6 +1,6 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { FolderOpen, RotateCcw, ZoomIn, ZoomOut } from "@/icons";
+import { Download, FolderOpen, RotateCcw, ZoomIn, ZoomOut } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 import { fs, type MediaFile } from "@/lib/api";
@@ -179,6 +179,15 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
   }, [media, source, entry.rel]);
 
   const reload = () => { setMedia(null); setRevision((n) => n + 1); };
+  const download = () => {
+    if (!media) return;
+    const link = document.createElement("a");
+    link.href = media.url;
+    link.download = entry.name || entry.rel.slice(entry.rel.lastIndexOf("/") + 1) || "file";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
   return (
     <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-card outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
@@ -186,6 +195,7 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
       <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.rel}</span>
         <span className="ml-auto shrink-0 text-faint">Read-only · cloud workspace</span>
+        <Button variant="ghost" size="icon-xs" aria-label="Download media" disabled={!media} onClick={download}><Download /></Button>
         <Button variant="ghost" size="icon-xs" aria-label="Reload media" onClick={reload}><RotateCcw /></Button>
       </div>
       {changed && !error && <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-xs">

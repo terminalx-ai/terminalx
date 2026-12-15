@@ -203,7 +203,7 @@ for (const [width, colorScheme] of sectionCases) {
     await acctwo.locator("div").first().hover();
     await acctwo.getByRole("button", { name: "Actions for acctwo", exact: true }).click();
     await page.getByRole("menuitem", { name: "Move to section", exact: true }).hover();
-    await page.getByRole("menuitem", { name: "Active", exact: true }).waitFor();
+    await page.getByRole("menuitemradio", { name: "Active", exact: true }).waitFor();
     const submenu = await settledBox(page.getByRole("menu").last());
     failed += report(`move to section (${name})`, { "the submenu is inside the window": inWindow(submenu, size) });
     await shot("move-to-section");

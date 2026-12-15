@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Circle, GitBranch, Loader2, Plus, RotateCcw, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
+import { DialogScrollArea } from "@/components/ui/dialog";
+import { OnyxSelect } from "@/components/ui/select";
 import {
   api,
   type CloudProviderSummary,
@@ -39,7 +41,7 @@ import { creatableProviders, noProviderRefusal, pausedProviders } from "@/lib/hi
 import { cloudProviderLabel } from "@/lib/cloudProviders";
 import { AllowNewMachines } from "./AllowNewMachines";
 import { errorCode } from "@/lib/cloudTerminals";
-import { getAccount } from "@/lib/account";
+import { getAccount, useAccount } from "@/lib/account";
 import { managesOrganization } from "@/lib/multiOrg";
 import { AgentLoginsLink } from "./AgentLoginsLink";
 import { COMPUTE_QUOTA_EXCEEDED_CODE, ComputeQuotaBanner } from "./ComputeQuotaBanner";
@@ -55,7 +57,8 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 type FormFields = Omit<CreateForm, "agent" | "model" | "effort" | "mode">;
 
 const POLL_MS = 500;
-const inputClass = "min-w-0 rounded-md border border-hairline bg-transparent px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+const inputBaseClass = "min-w-0 rounded-md border border-hairline bg-transparent px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+const inputClass = `${inputBaseClass} text-sm`;
 
 const STEP_TEXT: Record<CreateStep, string> = {
   checking: "Checking repositories and branches…",
@@ -109,7 +112,7 @@ export function CloudCreateWorkspace({
     if (!provider) return;
     let live = true;
     api
-      .cloudWorkspaceSetup(provider)
+      .cloudWorkspaceSetup(provider, cloudOrgArg(organizationId))
       .then((setup) => {
         if (live) setIdleSetup({ provider, choices: idleSuspendChoices(setup.allowedIdleSuspendMinutes), defaultMinutes: setup.defaults.idleSuspendMinutes, cap: setup.maxIdleSuspendMinutes ?? null });
       })
@@ -117,7 +120,7 @@ export function CloudCreateWorkspace({
     return () => {
       live = false;
     };
-  }, [form.provider]);
+  }, [form.provider, organizationId]);
   const idleOptions = idleSetup && idleSetup.provider === form.provider && idleSetup.choices.length > 0 ? idleSetup : null;
   const idleMinutes = idleOptions ? initialIdleSuspend(idleOptions.choices, idleOptions.defaultMinutes, form.idleSuspendMinutes ?? null) : null;
   // What is checked, priced and created: the settings as the pickers show them, never a model or effort they dropped.
@@ -143,10 +146,10 @@ export function CloudCreateWorkspace({
   const loadRepositories = useCallback(() => {
     setRepositoriesError(null);
     api
-      .cloudWorkspaceRepositories()
+      .cloudWorkspaceRepositories(cloudOrgArg(organizationId))
       .then((result) => setSelected(result.repositories.filter((repository) => repository.cloneUrl)))
       .catch((e: unknown) => setRepositoriesError(errorCode(e)));
-  }, []);
+  }, [organizationId]);
 
   const showProviders = useCallback((list: CloudProviderSummary[]) => {
     setProviders(list);
@@ -193,7 +196,7 @@ export function CloudCreateWorkspace({
   const showPrice = async () => {
     setError(null);
     try {
-      setQuoted(await quoteCreate(api, request, { onStep: setStep }));
+      setQuoted(await quoteCreate(api, request, { onStep: setStep, orgId: cloudOrgArg(organizationId) }));
     } catch (e) {
       fail(e);
     } finally {
@@ -211,6 +214,7 @@ export function CloudCreateWorkspace({
         onStep: setStep,
         onPending: keep,
         onCreated: (created, request) => rememberCreatedWorkspace(created, request.repositories),
+        orgId: cloudOrgArg(organizationId),
       });
       setTracked(snapshot);
       onChanged?.();
@@ -247,7 +251,7 @@ export function CloudCreateWorkspace({
 
   return (
     <form
-      className="flex flex-col gap-3"
+      className="flex min-h-0 flex-1 flex-col"
       data-testid="cloud-create-form"
       onSubmit={(event) => {
         event.preventDefault();
@@ -255,174 +259,174 @@ export function CloudCreateWorkspace({
         if (!quoted && !busy && Object.keys(errors).length === 0 && !pending) void showPrice();
       }}
     >
-      {loadError && <p role="alert" className="text-xs text-muted-foreground">Cloud workspaces are unavailable ({loadError}). <Button type="button" size="xs" variant="outline" onClick={loadProviders}>Try again</Button></p>}
-      {providers && usable.length === 0 && (
-        <NoProvider providers={providers} organizationId={organizationId} onAllowed={showProviders} />
-      )}
+      <DialogScrollArea aria-label="Workspace settings" className="flex flex-1 flex-col gap-3 py-0.5">
+        {loadError && <p role="alert" className="text-xs text-muted-foreground">Cloud workspaces are unavailable ({loadError}). <Button type="button" size="xs" variant="outline" onClick={loadProviders}>Try again</Button></p>}
+        {providers && usable.length === 0 && (
+          <NoProvider providers={providers} organizationId={organizationId} onAllowed={showProviders} />
+        )}
 
-      <label className="flex flex-col gap-1 text-xs">
-        <span className="font-medium">Name</span>
-        <input aria-label="Workspace name" className={inputClass} value={form.name} maxLength={80} onChange={(event) => update("name", event.target.value)} />
-        {form.name && errors.name && <span className="text-destructive">{errors.name}</span>}
-      </label>
-
-      {usable.length > 1 && (
         <label className="flex flex-col gap-1 text-xs">
-          <span className="font-medium">Compute</span>
-          <select
-            aria-label="Compute provider"
-            className={inputClass}
-            value={form.provider ?? ""}
-            onChange={(event) => update("provider", event.target.value as CloudWorkspaceProviderId)}
-          >
-            {usable.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {cloudProviderLabel(provider)}
-              </option>
-            ))}
-          </select>
+          <span className="font-medium">Name</span>
+          <input aria-label="Workspace name" className={inputClass} value={form.name} maxLength={80} onChange={(event) => update("name", event.target.value)} />
+          {form.name && errors.name && <span className="text-destructive">{errors.name}</span>}
         </label>
-      )}
 
-      <fieldset className="flex flex-col gap-2 text-xs">
-        <legend className="mb-1 font-medium">Repositories</legend>
-        {repositoriesError && (
-          <p className="flex items-center gap-2 text-destructive" role="alert">
-            The organization's repositories could not be loaded ({repositoriesError}).
-            <Button type="button" size="sm" variant="outline" onClick={loadRepositories}>
-              Try again
-            </Button>
-          </p>
+        {usable.length > 1 && (
+          <div className="flex flex-col gap-1 text-xs">
+            <span className="font-medium">Compute</span>
+            <OnyxSelect
+              aria-label="Compute provider"
+              className="h-8 rounded-md bg-transparent px-2 text-xs"
+              value={form.provider ?? ""}
+              onValueChange={(next) => update("provider", next as CloudWorkspaceProviderId)}
+              options={usable.map((provider) => ({
+                value: provider.id,
+                label: cloudProviderLabel(provider),
+              }))}
+            />
+          </div>
         )}
-        {selected?.length === 0 && (
-          <p className="text-muted-foreground">No repositories are selected for cloud workspaces. An admin chooses them on the organization's page in Settings → Organizations, under GitHub.</p>
-        )}
-        {form.repositories.map((repository, index) => (
-          <div key={repository.cloneUrl} className="flex flex-wrap items-center gap-2" data-testid="cloud-create-repository">
-            <span className="w-16 shrink-0 text-muted-foreground">{index === 0 ? "Primary" : "Also"}</span>
-            <span className="min-w-0 flex-1 truncate">{repository.fullName}</span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <GitBranch className="size-3.5 text-muted-foreground" />
-              <input
-                aria-label={`Base branch of ${repository.fullName}`}
-                className={`${inputClass} w-36 sm:w-40 font-mono text-xs`}
-                placeholder={selected?.find((item) => item.cloneUrl === repository.cloneUrl)?.defaultBranch ?? "default branch"}
-                value={repository.ref}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    repositories: current.repositories.map((item, at) => (at === index ? { ...item, ref: event.target.value } : item)),
-                  }))
-                }
-              />
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className="size-6"
-                aria-label={`Remove ${repository.fullName}`}
-                onClick={() => setForm((current) => ({ ...current, repositories: current.repositories.filter((_, at) => at !== index) }))}
-              >
-                <X className="size-3" />
+
+        <fieldset className="flex flex-col gap-2 text-xs">
+          <legend className="mb-1 font-medium">Repositories</legend>
+          {repositoriesError && (
+            <p className="flex items-center gap-2 text-destructive" role="alert">
+              The organization's repositories could not be loaded ({repositoriesError}).
+              <Button type="button" size="sm" variant="outline" onClick={loadRepositories}>
+                Try again
               </Button>
+            </p>
+          )}
+          {selected?.length === 0 && (
+            <p className="text-muted-foreground">No repositories are selected for cloud workspaces. An admin chooses them on the organization's page in Settings → Organizations, under GitHub.</p>
+          )}
+          {form.repositories.map((repository, index) => (
+            <div key={repository.cloneUrl} className="flex flex-wrap items-center gap-2" data-testid="cloud-create-repository">
+              <span className="w-16 shrink-0 text-muted-foreground">{index === 0 ? "Primary" : "Also"}</span>
+              <span className="min-w-0 flex-1 truncate">{repository.fullName}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <GitBranch className="size-3.5 text-muted-foreground" />
+                <input
+                  aria-label={`Base branch of ${repository.fullName}`}
+                  className={`${inputBaseClass} w-36 sm:w-40 font-mono text-xs`}
+                  placeholder={selected?.find((item) => item.cloneUrl === repository.cloneUrl)?.defaultBranch ?? "default branch"}
+                  value={repository.ref}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      repositories: current.repositories.map((item, at) => (at === index ? { ...item, ref: event.target.value } : item)),
+                    }))
+                  }
+                />
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="size-6"
+                  aria-label={`Remove ${repository.fullName}`}
+                  onClick={() => setForm((current) => ({ ...current, repositories: current.repositories.filter((_, at) => at !== index) }))}
+                >
+                  <X className="size-3" />
+                </Button>
+              </div>
+              {errors[`ref:${index}`] && <span className="basis-full text-destructive">{errors[`ref:${index}`]}</span>}
             </div>
-            {errors[`ref:${index}`] && <span className="basis-full text-destructive">{errors[`ref:${index}`]}</span>}
+          ))}
+          {available.length > 0 && form.repositories.length < 5 && (
+            <div className="flex items-center gap-2">
+              <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+              <OnyxSelect
+                aria-label={form.repositories.length === 0 ? "Repository" : "Additional repository"}
+                className="h-8 flex-1 rounded-md bg-transparent px-2 text-xs"
+                value=""
+                placeholder={form.repositories.length === 0 ? "Choose a repository…" : "Add another repository…"}
+                onValueChange={(next) => addRepository(next)}
+                options={available.map((repository) => ({
+                  value: repository.cloneUrl!,
+                  label: `${repository.fullName}${repository.state !== "accessible" ? ` (${repository.state})` : ""}`,
+                  disabled: repository.state !== "accessible",
+                }))}
+              />
+            </div>
+          )}
+          {errors.repositories && <span className="text-destructive">{errors.repositories}</span>}
+          <p className="text-muted-foreground">Each repository gets a new branch of its own for this workspace, made from its base branch.</p>
+        </fieldset>
+
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium">First task</span>
+          <textarea
+            aria-label="Initial prompt"
+            {...textProps}
+            className={`${inputClass} min-h-24 resize-y`}
+            placeholder="What should the agent work on? Sent once, when the agent is ready."
+            value={form.prompt}
+            onChange={(event) => update("prompt", event.target.value)}
+          />
+          {errors.prompt && <span className="text-destructive">{errors.prompt}</span>}
+        </label>
+
+        <fieldset className="flex flex-col gap-1 text-xs">
+          <legend className="mb-1 font-medium">Agent</legend>
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="cloud-create-launch">
+            <SessionAgentControls selection={agent} pipeline={pipelineLaunch} />
           </div>
-        ))}
-        {available.length > 0 && form.repositories.length < 5 && (
-          <div className="flex items-center gap-2">
-            <Plus className="size-3.5 text-muted-foreground" />
-            <select
-              aria-label={form.repositories.length === 0 ? "Repository" : "Additional repository"}
-              className={`${inputClass} flex-1`}
-              value=""
-              onChange={(event) => addRepository(event.target.value)}
-            >
-              <option value="">{form.repositories.length === 0 ? "Choose a repository…" : "Add another repository…"}</option>
-              {available.map((repository) => (
-                <option key={repository.cloneUrl} value={repository.cloneUrl!} disabled={repository.state !== "accessible"}>
-                  {repository.fullName}
-                  {repository.state !== "accessible" ? ` (${repository.state})` : ""}
-                </option>
-              ))}
-            </select>
+        </fieldset>
+
+        <div className="flex items-center gap-3 text-xs">
+          <span className="font-medium">Visible to</span>
+          <Segmented
+            aria-label="Visibility"
+            value={form.accessMode}
+            onChange={(value) => update("accessMode", value)}
+            options={[
+              { value: "private", label: "Only me" },
+              { value: "organization", label: "Organization" },
+            ]}
+          />
+        </div>
+
+        {idleOptions && idleMinutes !== null && (
+          <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={(minutes) => update("idleSuspendMinutes", minutes)} testId="cloud-create-idle" />
+        )}
+
+        {error && error.code === COMPUTE_QUOTA_EXCEEDED_CODE ? (
+          <ComputeQuotaBanner organizationId={organizationId} message={error.message} />
+        ) : error ? (
+          <div className="flex items-center gap-2 text-xs" role="alert" data-testid="cloud-create-error">
+            <span className="text-destructive">{error.message}</span>
+            <AgentLoginsLink message={error.message} organizationId={organizationId} />
+            {error.retry && pending && (
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(true)}>
+                <RotateCcw className="size-3" /> Retry
+              </Button>
+            )}
+          </div>
+        ) : null}
+        {!error && pending && !busy && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>A create of “{pending.request.name}” was not confirmed.</span>
+            <Button type="button" size="sm" variant="outline" onClick={() => void submit(true)}>
+              <RotateCcw className="size-3" /> Retry it
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => keep(null)}>
+              Discard
+            </Button>
           </div>
         )}
-        {errors.repositories && <span className="text-destructive">{errors.repositories}</span>}
-        <p className="text-muted-foreground">Each repository gets a new branch of its own for this workspace, made from its base branch.</p>
-      </fieldset>
-
-      <label className="flex flex-col gap-1 text-xs">
-        <span className="font-medium">First task</span>
-        <textarea
-          aria-label="Initial prompt"
-          {...textProps}
-          className={`${inputClass} min-h-24 resize-y`}
-          placeholder="What should the agent work on? Sent once, when the agent is ready."
-          value={form.prompt}
-          onChange={(event) => update("prompt", event.target.value)}
-        />
-        {errors.prompt && <span className="text-destructive">{errors.prompt}</span>}
-      </label>
-
-      <fieldset className="flex flex-col gap-1 text-xs">
-        <legend className="mb-1 font-medium">Agent</legend>
-        <div className="flex flex-wrap items-center gap-1.5" data-testid="cloud-create-launch">
-          <SessionAgentControls selection={agent} pipeline={pipelineLaunch} />
-        </div>
-      </fieldset>
-
-      <div className="flex items-center gap-3 text-xs">
-        <span className="font-medium">Visible to</span>
-        <Segmented
-          aria-label="Visibility"
-          value={form.accessMode}
-          onChange={(value) => update("accessMode", value)}
-          options={[
-            { value: "private", label: "Only me" },
-            { value: "organization", label: "Organization" },
-          ]}
-        />
-      </div>
-
-      {idleOptions && idleMinutes !== null && (
-        <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={(minutes) => update("idleSuspendMinutes", minutes)} testId="cloud-create-idle" />
-      )}
-
-      {error && error.code === COMPUTE_QUOTA_EXCEEDED_CODE ? (
-        <ComputeQuotaBanner organizationId={organizationId} message={error.message} />
-      ) : error ? (
-        <div className="flex items-center gap-2 text-xs" role="alert" data-testid="cloud-create-error">
-          <span className="text-destructive">{error.message}</span>
-          <AgentLoginsLink message={error.message} organizationId={organizationId} />
-          {error.retry && pending && (
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(true)}>
-              <RotateCcw className="size-3" /> Retry
+      </DialogScrollArea>
+      <div className="mt-3 shrink-0 border-t border-hairline pt-3" data-testid="cloud-create-footer">
+        {quoted ? (
+          <QuotedCreate quote={quoted.quote} providerLabel={form.provider ? cloudProviderLabel(providers?.find((item) => item.id === form.provider) ?? form.provider) : ""} busy={busy} onConfirm={() => void submit(false)} onBack={() => setQuoted(null)} />
+        ) : (
+          <div className="flex items-center gap-2">
+            <Button type="submit" size="sm" disabled={busy || Object.keys(errors).length > 0 || Boolean(pending)}>
+              {busy && <Loader2 className="size-3.5 motion-safe:animate-spin" />} Show price
             </Button>
-          )}
-        </div>
-      ) : null}
-      {!error && pending && !busy && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>A create of “{pending.request.name}” was not confirmed.</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => void submit(true)}>
-            <RotateCcw className="size-3" /> Retry it
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => keep(null)}>
-            Discard
-          </Button>
-        </div>
-      )}
-      {quoted ? (
-        <QuotedCreate quote={quoted.quote} providerLabel={form.provider ? cloudProviderLabel(providers?.find((item) => item.id === form.provider) ?? form.provider) : ""} busy={busy} onConfirm={() => void submit(false)} onBack={() => setQuoted(null)} />
-      ) : (
-        <div className="flex items-center gap-2">
-          <Button type="submit" size="sm" disabled={busy || Object.keys(errors).length > 0 || Boolean(pending)}>
-            {busy && <Loader2 className="size-3.5 animate-spin" />} Show price
-          </Button>
-          {step && <span className="text-xs text-muted-foreground">{STEP_TEXT[step]}</span>}
-        </div>
-      )}
+            {step && <span className="text-xs text-muted-foreground">{STEP_TEXT[step]}</span>}
+          </div>
+        )}
+      </div>
     </form>
   );
 }
@@ -491,7 +495,7 @@ export function CreationProgress({
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [operationId, phase]);
+  }, [operationId, orgId, phase]);
 
   const act = async (action: () => Promise<CloudWorkspaceSnapshot>) => {
     setBusy(true);
@@ -614,11 +618,12 @@ function lastReached(snapshot: CloudWorkspaceSnapshot): number {
  * for whoever may manage the provider.
  */
 function NoProvider({ providers, organizationId, onAllowed }: { providers: CloudProviderSummary[]; organizationId: string; onAllowed: (providers: CloudProviderSummary[]) => void }) {
+  const { status } = useAccount();
   const refusal = noProviderRefusal(providers);
   const paused = pausedProviders(providers);
-  const canAllow = paused.some((provider) => provider.canManage) && Boolean(getAccount().status.context?.revision);
+  const canAllow = paused.some((provider) => provider.canManage) && Boolean(status.context?.revision);
   // The provider's own `canManage` answers who may allow it; the role is the fallback for the rest.
-  const manages = canAllow || managesOrganization(getAccount().status, organizationId);
+  const manages = canAllow || managesOrganization(status, organizationId);
   return (
     <div className="flex flex-col gap-2 text-xs" data-testid="cloud-create-no-provider">
       <p className="text-muted-foreground">{canAllow ? creationPausedText(refusal.detail) : createErrorMessage(refusal.code, refusal.detail, manages)}</p>

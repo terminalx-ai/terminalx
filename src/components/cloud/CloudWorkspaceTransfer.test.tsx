@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CloudSessionModel } from "@/lib/cloudSession";
-import { CloudWorkspaceTransfer } from "./CloudWorkspaceTransfer";
+import { CloudWorkspaceTransfer, homeRelative, worktreePreviewPath } from "./CloudWorkspaceTransfer";
 import { clearEditorOpen } from "./CloudEditorOpen";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), archive: vi.fn(), operation: vi.fn(), role: "manager", sharedWith: 2, ssh: false, privateMode: false, openEditor: vi.fn() }));
@@ -232,4 +232,33 @@ it("puts the archive confirmation above the editors", async () => {
   const alert = await screen.findByRole("alert");
   const editors = screen.getByText("Or keep it in the cloud and open it in an editor");
   expect(alert.compareDocumentPosition(editors) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("unlocks Open local session and Close immediately while archiving is still in flight, and formats Windows paths", async () => {
+  expect(homeRelative("C:\\Users\\Alice\\code\\widgets\\")).toBe("~\\code\\widgets");
+  expect(worktreePreviewPath("C:\\Users\\Alice\\code\\widgets\\")).toBe("~\\code\\widgets\\.raccoon\\worktrees\\…");
+  expect(homeRelative("/home/alice/code/widgets/")).toBe("~/code/widgets");
+  expect(worktreePreviewPath("/Users/alice/code/widgets")).toBe("~/code/widgets/.raccoon/worktrees/…");
+
+  mocks.invoke.mockResolvedValue({ id: "local", cwd: "/Users/someone/code/widgets/.raccoon/worktrees/topic" });
+  let finishArchive!: (value: unknown) => void;
+  mocks.archive.mockImplementationOnce(() => new Promise((resolve) => { finishArchive = resolve; }));
+
+  render(<CloudWorkspaceTransfer cloud={model(runtime(), "workspace")} accountRevision="r" sessionId="session-archive-async" tabId="tab" />);
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
+  await screen.findByText("Bring topic");
+  fireEvent.click(screen.getByRole("radio", { name: /Archive widgets-desktop/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to this computer" }));
+
+  // Local import finished while archive is still pending: Open local session & Close must be enabled!
+  const openLocal = (await screen.findByRole("button", { name: "Open local session" })) as HTMLButtonElement;
+  const closeBtns = screen.getAllByRole("button", { name: "Close" }) as HTMLButtonElement[];
+  expect(openLocal.disabled).toBe(false);
+  expect(closeBtns.every((btn) => !btn.disabled)).toBe(true);
+
+  await act(async () => finishArchive({
+    workspace: { id: "workspace", orgId: "org" },
+    operation: { id: "op", workspaceId: "workspace", action: "archive", state: "succeeded" },
+  }));
+  expect(await screen.findByText("Moved to this computer. widgets-desktop is archived.")).toBeTruthy();
 });

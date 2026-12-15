@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Link, Loader2, Lock, UserPlus, X } from "@/icons";
+import { Check, Link, Lock, UserPlus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { OnyxSelect } from "@/components/ui/select";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { getAccount, useAccount } from "@/lib/account";
 import { api, type AccountStatus, type CloudShareRole, type CloudWorkspaceGeneralAccess, type CloudWorkspaceShare, type CloudWorkspaceShares } from "@/lib/api";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
@@ -429,24 +431,43 @@ function LegacyCloudShareDialog({
   // A private workspace cannot be shared by someone who may not make it visible.
   const addBlocked = isPrivate && !mayChangeVisibility;
 
-  const select = "rounded-md border border-hairline bg-transparent px-2 py-1 text-xs";
+  const selectClass = "h-7 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
+  const candidateOptions = useMemo(
+    () => [
+      { value: "", label: "Add person…" },
+      ...candidates.map((member) => ({
+        value: member.userId,
+        label: member.displayName ? `${member.displayName} (${member.email})` : member.email,
+      })),
+    ],
+    [candidates],
+  );
+  const newRoleOptions = useMemo(
+    () => [
+      { value: "viewer", label: "Viewer" },
+      { value: "driver", label: "Driver" },
+      ...(offerAdmin ? [{ value: "manager", label: ADMIN_SHARE_LABEL }] : []),
+    ],
+    [offerAdmin],
+  );
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent width="max-w-[36rem]" data-testid="cloud-share-dialog">
+      <DialogContent layout="pinned" width="max-w-[36rem]" data-testid="cloud-share-dialog">
         <DialogHeader>
           <div className="flex items-start justify-between gap-2 pr-6">
-            <DialogTitle className="min-w-0 break-words">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+            <DialogTitle className="min-w-0 break-words text-base font-semibold">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
             {webUrl && <CopyShareLinkButton url={webUrl} />}
           </div>
-          <DialogDescription>
+          <DialogDescription className="text-xs text-muted-foreground">
             {manages
               ? "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."
               : `People with access to ${name} see its agent tabs, terminals, files and Git. Drivers can also send to agents.`}
             {offerAdmin && " Admins also manage who has access."}
           </DialogDescription>
         </DialogHeader>
-        {!listed && !loadError && <Loader2 className="size-4 animate-spin" />}
+        <DialogScrollArea aria-label="Workspace access" className="flex min-w-0 flex-col gap-3 text-xs">
+        {!listed && !loadError && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
         {loadError && (
           <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
             <p className="flex-1">Could not load who this workspace is shared with ({loadError}).</p>
@@ -459,7 +480,7 @@ function LegacyCloudShareDialog({
               {yourAccessShort(listed.you, orgRole, creator)}
             </p>
             {manage && isPrivate && (
-              <p className="flex items-start gap-2 rounded-md border border-hairline bg-well/40 px-3 py-2 text-muted-foreground" data-testid="cloud-share-private">
+              <p className="flex items-start gap-2 rounded-md border border-hairline bg-well px-3 py-2 text-muted-foreground" data-testid="cloud-share-private">
                 <Lock className="mt-0.5 size-3.5 shrink-0" />
                 <span>
                   This workspace is private: only you can see it. Sharing it makes it visible in the organization's sidebar. The people you add here and
@@ -500,7 +521,7 @@ function LegacyCloudShareDialog({
             ) : (
               <ul className="flex flex-col divide-y divide-hairline rounded-md border border-hairline" aria-label="People with access">
                 {listed.shares.map((share) => (
-                  <li key={share.userId} className="flex items-center gap-2 px-3 py-2" data-testid="cloud-share-row">
+                  <li key={share.userId} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2" data-testid="cloud-share-row">
                     {profiles && <MemberProfile className="size-7" member={members.find((member) => member.userId === share.userId) ?? { userId: share.userId, email: share.email, displayName: share.name ?? undefined, role: "" }} />}
                     <div className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-sm">{share.name || share.email}</span>
@@ -508,21 +529,26 @@ function LegacyCloudShareDialog({
                     </div>
                     {manage ? (
                       <>
-                        <select
+                        <OnyxSelect
+                          variant="pill"
                           aria-label={`Role for ${share.name || share.email}`}
-                          className={select}
+                          className={selectClass}
                           value={share.role}
                           disabled={busy !== null}
-                          onChange={(e) => {
-                            const role = e.target.value as CloudShareRole;
+                          onValueChange={(next) => {
+                            const role = next as CloudShareRole;
                             void put({ ...share, role, canApprove: role === "manager" || share.canApprove });
                           }}
-                        >
-                          <option value="viewer">Viewer</option>
-                          <option value="driver">Driver</option>
-                          {offerAdmin ? <option value="manager">{ADMIN_SHARE_LABEL}</option>
-                            : share.role === "manager" && <option value="manager" disabled>Admin</option>}
-                        </select>
+                          options={[
+                            { value: "viewer", label: "Viewer" },
+                            { value: "driver", label: "Driver" },
+                            ...(offerAdmin
+                              ? [{ value: "manager", label: ADMIN_SHARE_LABEL }]
+                              : share.role === "manager"
+                                ? [{ value: "manager", label: "Admin", disabled: true }]
+                                : []),
+                          ]}
+                        />
                         <label className="flex items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
                           <Switch
                             size="sm"
@@ -569,32 +595,26 @@ function LegacyCloudShareDialog({
             )}
             {manage && !rosterError && access !== "unknown" && !unshared && (
               <div className="flex flex-wrap items-center gap-2" data-testid="cloud-share-add">
-                <select
+                <OnyxSelect
+                  variant="pill"
                   aria-label="Add person"
-                  className={`${select} min-w-0 flex-1`}
+                  placeholder="Add person…"
+                  className={`${selectClass} min-w-0 flex-1`}
                   value={adding.userId}
-                  onChange={(e) => setAdding((current) => ({ ...current, userId: e.target.value }))}
-                >
-                  <option value="">Add person…</option>
-                  {candidates.map((member) => (
-                    <option key={member.userId} value={member.userId}>
-                      {member.displayName ? `${member.displayName} (${member.email})` : member.email}
-                    </option>
-                  ))}
-                </select>
-                <select
+                  onValueChange={(userId) => setAdding((current) => ({ ...current, userId }))}
+                  options={candidateOptions}
+                />
+                <OnyxSelect
+                  variant="pill"
                   aria-label="New person's role"
-                  className={select}
+                  className={selectClass}
                   value={adding.role}
-                  onChange={(e) => {
-                    const role = e.target.value as CloudShareRole;
+                  onValueChange={(next) => {
+                    const role = next as CloudShareRole;
                     setAdding((current) => ({ ...current, role, canApprove: role === "manager" || current.canApprove }));
                   }}
-                >
-                  <option value="viewer">Viewer</option>
-                  <option value="driver">Driver</option>
-                  {offerAdmin && <option value="manager">{ADMIN_SHARE_LABEL}</option>}
-                </select>
+                  options={newRoleOptions}
+                />
                 <label className="flex items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
                   <Switch
                     size="sm"
@@ -688,6 +708,7 @@ function LegacyCloudShareDialog({
             )}
           </div>
         )}
+        </DialogScrollArea>
       </DialogContent>
     </Dialog>
   );

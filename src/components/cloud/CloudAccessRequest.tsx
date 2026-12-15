@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Lock } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { InlineError } from "@/components/ui/SurfaceState";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getAccount, useAccount } from "@/lib/account";
 import { api, type CloudWorkspaceShare } from "@/lib/api";
@@ -82,8 +83,8 @@ function RequestPane({ context, target, onBack, onRecheck }: {
   };
   const activeShares = shares?.scope === scope ? shares : null;
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center text-xs text-muted-foreground" data-testid="cloud-not-shared" data-kind="not-shared">
-      <Lock className="size-4 shrink-0" />
+    <div role="status" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center text-xs text-muted-foreground" data-testid="cloud-not-shared" data-kind="not-shared">
+      <Lock className="size-4 shrink-0" aria-hidden />
       <p className="text-sm text-foreground">This workspace has not been shared with you</p>
       <p className="max-w-md break-words">Ask {creator || "its creator"} or an admin of {organization} to share it with you.</p>
       <div className="flex flex-wrap justify-center gap-2">
@@ -97,8 +98,8 @@ function RequestPane({ context, target, onBack, onRecheck }: {
       {copyState !== "idle" && (
         <div className="w-full max-w-md space-y-2">
           <textarea readOnly aria-label="Prepared access request" value={message} rows={3}
-            className="w-full resize-y rounded-md border border-hairline bg-background p-2 text-left text-foreground" />
-          {copyState === "copied" && <p role="status">Request copied. Send it to {creator || "the creator"} or an admin of {organization}. They can share it from the workspace’s Share menu.</p>}
+            className="w-full resize-y rounded-md border border-hairline bg-well p-2 text-left text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" />
+          {copyState === "copied" && <p aria-live="polite">Request copied. Send it to {creator || "the creator"} or an admin of {organization}. They can share it from the workspace’s Share menu.</p>}
           {copyState === "failed" && <p role="alert">Couldn’t copy the request. Select and copy the message above.</p>}
         </div>
       )}
@@ -106,11 +107,15 @@ function RequestPane({ context, target, onBack, onRecheck }: {
         <Dialog open onOpenChange={(open) => { if (!open) { shareRead.current++; setShares(null); } }}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Who has access</DialogTitle>
-              <DialogDescription>People explicitly shared on this workspace.</DialogDescription>
+              <DialogTitle className="text-base font-semibold">Who has access</DialogTitle>
+              <DialogDescription className="text-xs text-muted-foreground">People explicitly shared on this workspace.</DialogDescription>
             </DialogHeader>
             {activeShares.state === "loading" && <p role="status">Checking access…</p>}
-            {activeShares.state === "failed" && <p role="alert">The access list is unavailable.</p>}
+            {activeShares.state === "failed" && (
+              <InlineError retry={{ label: "Retry", onAction: () => void readShares() }}>
+                The access list is unavailable.
+              </InlineError>
+            )}
             {activeShares.state === "ready" && (activeShares.rows.length ? (
               <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
                 {activeShares.rows.map((row) => <li key={row.userId} className="break-words">{row.name?.trim() || "Organization member"} · {roles[row.role]}</li>)}

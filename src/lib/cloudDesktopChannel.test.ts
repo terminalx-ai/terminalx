@@ -22,7 +22,8 @@ function fixture() {
   } as unknown as ConstructorParameters<typeof CloudDesktopChannel>[0];
   return {
     client, call, stop,
-    open: () => opened({ streamId: "desktop-1", window: 8, maxWriteBytes: 4 }),
+    open: (limits: { window?: number; maxWriteBytes?: number } = {}) =>
+      opened({ streamId: "desktop-1", window: limits.window ?? 8, maxWriteBytes: limits.maxWriteBytes ?? 4 }),
     notify: (event: string, params: Record<string, unknown>) => notify({ event, params }),
     reconnect: () => stateChange({ ...connected, link: 2 }),
   };
@@ -61,5 +62,59 @@ describe("CloudDesktopChannel", () => {
     channel.send(new Uint8Array([6]));
     await vi.waitFor(() => expect(channel.readyState).toBe("closed"));
     expect(f.call).toHaveBeenCalledTimes(3);
+  });
+
+  it("coalesces burst writes, pauses cleanly at stream window without failing, and resumes on desktop.drained", async () => {
+    const f = fixture();
+    const onFailure = vi.fn();
+    const channel = new CloudDesktopChannel(f.client, true, onFailure);
+    f.open({ window: 8, maxWriteBytes: 4 });
+    await vi.waitFor(() => expect(channel.readyState).toBe("open"));
+
+    // Send 10 bytes across 4 small writes (> window of 8): must coalesce and pause, NOT fail.
+    channel.send(new Uint8Array([1, 2]));
+    channel.send(new Uint8Array([3, 4]));
+    channel.send(new Uint8Array([5, 6, 7]));
+    channel.send(new Uint8Array([8, 9, 10]));
+
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(3));
+    expect(channel.readyState).toBe("open");
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(f.call).toHaveBeenNthCalledWith(2, "desktop.write", { streamId: "desktop-1", data: btoa("\x01\x02\x03\x04") });
+    expect(f.call).toHaveBeenNthCalledWith(3, "desktop.write", { streamId: "desktop-1", data: btoa("\x05\x06\x07\x08") });
+
+    // Drain 4 bytes -> remaining 2 bytes flush immediately.
+    f.notify("desktop.drained", { streamId: "desktop-1", bytes: 4 });
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(4));
+    expect(f.call).toHaveBeenNthCalledWith(4, "desktop.write", { streamId: "desktop-1", data: btoa("\x09\x0a") });
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it("accepts windows up to 4 MiB and batches desktop.ack every 64 KiB or microtask", async () => {
+    const f = fixture();
+    const onFailure = vi.fn();
+    const channel = new CloudDesktopChannel(f.client, false, onFailure);
+    const received: number[] = [];
+    channel.onmessage = ({ data }) => received.push(data.byteLength);
+
+    f.open({ window: 512 * 1024, maxWriteBytes: 64 * 1024 });
+    await vi.waitFor(() => expect(channel.readyState).toBe("open"));
+    expect(onFailure).not.toHaveBeenCalled();
+
+    const chunk32k = "A".repeat(32 * 1024);
+    const encoded32k = btoa(chunk32k);
+    f.notify("desktop.data", { streamId: "desktop-1", data: encoded32k });
+    // Below 64 KiB threshold: ack is batched until second frame or microtask.
+    expect(f.call).toHaveBeenCalledTimes(1);
+    f.notify("desktop.data", { streamId: "desktop-1", data: encoded32k });
+    // Hit 64 KiB: flushed in a single batched desktop.ack.
+    expect(f.call).toHaveBeenCalledTimes(2);
+    expect(f.call).toHaveBeenNthCalledWith(2, "desktop.ack", { streamId: "desktop-1", bytes: 64 * 1024 });
+    expect(received).toEqual([32 * 1024, 32 * 1024]);
+
+    // A single smaller frame still flushes via microtask so the window never stalls.
+    f.notify("desktop.data", { streamId: "desktop-1", data: btoa("hello") });
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(3));
+    expect(f.call).toHaveBeenNthCalledWith(3, "desktop.ack", { streamId: "desktop-1", bytes: 5 });
   });
 });

@@ -470,6 +470,35 @@ fn changed() {
     CHANGES.send_modify(|count| *count = count.wrapping_add(1));
 }
 
+/// Strip credentials, query strings and fragments before broadcasting a URL in `desktop.agent`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sanitize_url_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "a page".into();
+    }
+    let base = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let full = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    if let Ok(mut parsed) = url::Url::parse(&full) {
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        let rendered = parsed.to_string();
+        if !base.ends_with('/') && parsed.path() == "/" {
+            if let Some(stripped) = rendered.strip_suffix('/') {
+                return stripped.to_string();
+            }
+        }
+        return rendered;
+    }
+    if base.is_empty() { "a page".into() } else { base.to_string() }
+}
+
 /// What the Desktop tab says the agent is doing.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn describe(tool: &str, arguments: &Value) -> String {
@@ -478,7 +507,13 @@ fn describe(tool: &str, arguments: &Value) -> String {
         format!("“{text}”")
     };
     match tool {
-        "open" | "navigate" => format!("Opening {}", arguments["url"].as_str().unwrap_or("a page")),
+        "open" | "navigate" => format!(
+            "Opening {}",
+            arguments["url"]
+                .as_str()
+                .map(sanitize_url_for_display)
+                .unwrap_or_else(|| "a page".into())
+        ),
         "click" => match (arguments["text"].as_str(), arguments["selector"].as_str()) {
             (Some(text), _) => format!("Clicking {}", quoted(text)),
             (None, Some(selector)) => format!("Clicking {}", quoted(selector)),
@@ -604,5 +639,25 @@ mod tests {
         assert_eq!(describe("click", &json!({"text": "Sign in"})), "Clicking “Sign in”");
         assert_eq!(describe("open", &json!({"url": "http://localhost:3000"})), "Opening http://localhost:3000");
         assert_eq!(describe("press", &json!({"key": "Enter"})), "Pressing Enter");
+    }
+
+    #[test]
+    fn describe_strips_query_fragments_and_credentials_from_urls() {
+        assert_eq!(
+            describe("open", &json!({"url": "https://app.example.com/callback?token=secret123&code=abc#access_token=xyz"})),
+            "Opening https://app.example.com/callback"
+        );
+        assert_eq!(
+            describe("navigate", &json!({"url": "https://user:pass@app.example.com/dashboard?session=1#section"})),
+            "Opening https://app.example.com/dashboard"
+        );
+        assert_eq!(
+            describe("open", &json!({"url": "http://localhost:3000?api_key=leak"})),
+            "Opening http://localhost:3000"
+        );
+        assert_eq!(
+            describe("open", &json!({"url": "http://localhost:3000/?api_key=leak#frag"})),
+            "Opening http://localhost:3000/"
+        );
     }
 }

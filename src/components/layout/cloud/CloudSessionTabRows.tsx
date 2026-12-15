@@ -17,7 +17,7 @@ export function CloudSessionTabRows({ sessionTitle, tabs, sessionSelected, onOpe
       role="tree"
       aria-label={`Tabs of ${sessionTitle}`}
       data-testid="cloud-session-tabs"
-      className="flex flex-col pl-[calc(1.5rem+var(--indent,0px))] pr-1"
+      className="flex flex-col pl-[min(2.25rem,calc(1.5rem+var(--indent,0px)))] pr-1"
     >
       {tabs.map((tab) => (
         <AgentTabRow

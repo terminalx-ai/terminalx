@@ -1,6 +1,6 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useState } from "react";
-import { Bot, ChevronDown, ChevronRight, Folder, Loader2, Plus } from "@/icons";
+import { Bot, ChevronDown, ChevronRight, Folder, Loader2, Plus, X } from "@/icons";
 import type { AgentTabInfo, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { outboxStateText } from "./CloudPendingMessages";
 import { isMessageCommand } from "@/lib/cloudPendingMessages";
@@ -264,7 +264,12 @@ export function CloudAgentSessions({
         />
       )}
       {error && <p role="alert" className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Agent: {error}</p>}
-      {tabsError && <p role="alert" className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Couldn’t read this workspace’s agent tabs. {tabsError} <Button size="xs" variant="outline" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button></p>}
+      {tabsError && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">
+          <span className="min-w-0 flex-1 break-words">Couldn’t read this workspace’s agent tabs. {tabsError}</span>
+          <Button size="xs" variant="outline" className="shrink-0" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button>
+        </div>
+      )}
       {rows.length ? (
         <ul className="flex min-h-0 flex-1 flex-col divide-y divide-hairline overflow-y-auto scrollbar-thin" aria-label="Agent sessions">
           {rows.map((row) => (
@@ -470,7 +475,7 @@ function NewAgentForm({
   machine?: AgentProjects["machine"];
   project?: string | null;
   onProject?: (projectId: string) => void;
-  onCreate: (params: { agent: string; model?: string; effort?: string | null; mode?: string; projectId?: string }) => Promise<void>;
+  onCreate: (params: { agent: string; model?: string; effort?: string | null; mode?: string; projectId?: string; pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean } }) => Promise<void>;
   onCancel: () => void;
 }) {
   const { harnesses } = useSessionStore();
@@ -496,7 +501,14 @@ function NewAgentForm({
         event.preventDefault();
         if (!harness || missingProject) return;
         setBusy(true);
-        void onCreate({ agent: harness.id, model: modelId || undefined, effort, mode, ...(chosen ? { projectId: chosen.projectId } : {}) }).finally(() => setBusy(false));
+        void onCreate({
+          agent: harness.id,
+          model: modelId || undefined,
+          effort,
+          mode,
+          ...(chosen ? { projectId: chosen.projectId } : {}),
+          ...(pipelineLaunch.value.autoMerge || pipelineLaunch.value.resolveConflicts ? { pipelineOptions: pipelineLaunch.value } : {}),
+        }).finally(() => setBusy(false));
       }}
     >
       {projects && <ProjectPicker projects={projects} chosen={chosen} onProject={(id) => onProject?.(id)} />}
@@ -589,39 +601,57 @@ export function CloudOutbox({
   entries,
   nameOf,
   onSendAgain,
+  onDismiss,
 }: {
   entries: OutboxEntry[];
   nameOf: (userId: string | null | undefined) => string;
   onSendAgain: (entry: OutboxEntry) => void;
+  onDismiss?: (entry: OutboxEntry) => void;
 }) {
   // Settled commands the transcript already shows are not repeated here.
   // A change to a held message that went to the agent first has nothing left to say: the message is in the chat (#1328).
   const shown = entries.filter(
     (entry) => !isMessageCommand(entry) && !(entry.kind === "follow-up" && entry.category === "follow-up-gone")
-      && (!TERMINAL_OUTBOX_STATES.has(entry.state) || entry.state === "rejected" || entry.state === "outcome-unknown"),
+      && (!TERMINAL_OUTBOX_STATES.has(entry.state) || entry.state === "rejected" || entry.state === "outcome-unknown" || entry.state === "expired"),
   );
   if (!shown.length) return null;
   return (
     // A bar of its own above the transcript: its own background, a bounded height
     // that scrolls, and rows whose reasons wrap rather than run off the pane.
     <ul className="flex max-h-40 shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline bg-veil-raised px-3 py-1.5 text-xs" data-testid="cloud-agent-outbox">
-      {shown.map((entry) => (
-        <li
-          key={entry.clientCommandId}
-          className={cn("flex items-baseline gap-2", entry.state === "outcome-unknown" && "text-warning")}
-          data-testid="cloud-agent-command"
-          data-state={entry.state}
-          data-category={entry.category ?? undefined}
-        >
-          <span className="shrink-0 text-muted-foreground">{KIND_TEXT[entry.kind] ?? entry.kind}:</span>
-          <span className="min-w-0 flex-1 break-words">{outboxStateText(entry, nameOf)}</span>
-          {entry.state === "outcome-unknown" && entry.kind !== "permission-decision" && entry.kind !== "follow-up" && (
-            <Button size="xs" variant="outline" className="shrink-0 self-center" onClick={() => onSendAgain(entry)}>
-              Send again
-            </Button>
-          )}
-        </li>
-      ))}
+      {shown.map((entry) => {
+        const dismissable = entry.state === "rejected" || entry.state === "outcome-unknown" || entry.state === "expired";
+        return (
+          <li
+            key={entry.clientCommandId}
+            className={cn("flex flex-wrap items-baseline gap-2", (entry.state === "outcome-unknown" || entry.state === "expired") && "text-warning")}
+            data-testid="cloud-agent-command"
+            data-state={entry.state}
+            data-category={entry.category ?? undefined}
+          >
+            <span className="shrink-0 text-muted-foreground">{KIND_TEXT[entry.kind] ?? entry.kind}:</span>
+            <span className="min-w-0 flex-1 break-words">{outboxStateText(entry, nameOf)}</span>
+            {entry.state === "outcome-unknown" && entry.kind !== "permission-decision" && entry.kind !== "follow-up" && (
+              <Button size="xs" variant="outline" className="shrink-0 self-center" onClick={() => onSendAgain(entry)}>
+                Send again
+              </Button>
+            )}
+            {onDismiss && dismissable && (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Dismiss"
+                title="Dismiss"
+                className="shrink-0 self-center"
+                onClick={() => onDismiss(entry)}
+                data-testid="cloud-outbox-dismiss"
+              >
+                <X aria-hidden />
+              </Button>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

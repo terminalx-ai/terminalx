@@ -638,8 +638,8 @@ describe("a local session's row of tabs under the title bar", () => {
       await open();
       const review = await within(strips()[0]).findByRole("tab", { name: "Review the fix" });
       const menu = await contextMenu(review);
-      // What the runtime cannot do for a tab yet is left out.
-      expect(within(menu).queryByRole("menuitem", { name: /Rename|Fork|Mute/ })).toBeNull();
+      // What the runtime cannot do for a tab yet is left out (Mute is local to this computer).
+      expect(within(menu).queryByRole("menuitem", { name: /Rename|Fork/ })).toBeNull();
       fireEvent.click(within(menu).getByRole("menuitem", { name: "Move to the right pane" }));
       await waitFor(() => expect(strips()).toHaveLength(2));
       expect(strips().map((strip) => within(strip).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label")))).toEqual([["Fix login"], ["Review the fix"]]);

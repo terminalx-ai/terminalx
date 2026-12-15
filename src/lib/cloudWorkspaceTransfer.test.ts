@@ -78,3 +78,26 @@ it("drops bytes returned after the account fence changes", async () => {
   };
   await expect(readCloudTransfer(client, scope, () => current)).rejects.toThrow("account or workspace connection changed");
 });
+
+it("reports transfer byte progress across transcript and bundle parts", async () => {
+  const manifest = {
+    transferId: "export", branch: "topic", commit: "a".repeat(40),
+    bundleBytes: 6, transcriptBytes: 4, harness: "claude", title: "Conversation",
+  };
+  const scope = { sessionId: "cloud-session", tabId: "cloud-tab" };
+  const client = {
+    async call<T>(method: string, params: Record<string, unknown>): Promise<T> {
+      if (method === "transfer.open") return manifest as T;
+      if (method === "transfer.close") return {} as T;
+      const data = params.part === "transcript" ? btoa("1234") : btoa("abcdef");
+      return { offset: params.offset, data } as T;
+    },
+  };
+  const progress: { bytes: number; totalBytes: number; part: string }[] = [];
+  await readCloudTransfer(client, scope, () => true, (next) => progress.push(next));
+  expect(progress).toEqual([
+    { bytes: 0, totalBytes: 10, part: "transcript" },
+    { bytes: 4, totalBytes: 10, part: "transcript" },
+    { bytes: 10, totalBytes: 10, part: "bundle" },
+  ]);
+});

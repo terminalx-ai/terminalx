@@ -8,7 +8,7 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -26,7 +26,8 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
+import { pinwheelForStatus, StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { sessionStatus as detailedStatus, statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { archiveLine, deletionLine } from "@/components/cloud/CloudWorkspaceLifecycle";
 import { archivingText, describeWorkspace } from "@/lib/cloudWorkspaceDescribe";
@@ -72,6 +73,7 @@ import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { CloudSessionTabRows } from "./CloudSessionTabRows";
 import { RowTime } from "../SidebarRows";
 import { useFold } from "../useFold";
+import { useSidebarVisibility } from "../ProjectRail";
 
 /**
  * A cloud project's rows in the chat-first sidebar, drawn as the local
@@ -128,12 +130,27 @@ export function extraRepositories(item: CloudWorkspaceListItem): { label: string
 }
 
 /** A small label at a row's end. */
-function Chip({ children, ...rest }: { children: ReactNode } & Record<`data-${string}`, string>) {
+function Chip({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<`data-${string}`, string>) {
   return (
-    <span className={cn("shrink-0 rounded-sm bg-veil-raised px-1 text-3xs text-faint", yieldsToRowActions)} {...rest}>
+    <span className={cn("max-w-24 shrink-0 truncate rounded-sm bg-veil-raised px-1 text-3xs text-faint", yieldsToRowActions, className)} {...rest}>
       {children}
     </span>
   );
+}
+
+function cloudRowStatusPill(status: StatusDescription): { tone: "working" | "waiting" | "error"; label: string; className: string } | null {
+  switch (status.icon) {
+    case "working":
+      return { tone: "working", label: "Working", className: "tx-pill-working" };
+    case "approval":
+      return { tone: "waiting", label: "Approval", className: "tx-pill-waiting" };
+    case "attention":
+      return { tone: "waiting", label: "Waiting", className: "tx-pill-waiting" };
+    case "failing":
+      return { tone: "error", label: "Error", className: "tx-pill-error" };
+    default:
+      return null;
+  }
 }
 
 /** The state a workspace shows: its lifecycle, then its connection, then the most urgent of its sessions. */
@@ -257,7 +274,10 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         <button
           type="button"
           data-row-trigger
-          onClick={toggle}
+          onClick={(event) => {
+            if (event.detail > 0) event.currentTarget.blur();
+            toggle();
+          }}
           aria-expanded={open}
           aria-label={open ? `Collapse ${project.fullName}` : `Expand ${project.fullName}`}
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
@@ -282,7 +302,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           )}
         </button>
         {only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
-        {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet />}
+        {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />}
         <RowActions persistent open={menu.open} trailingInset="chevron">
           {onlyRunning && only && (
             <Button
@@ -307,7 +327,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Project menu for ${project.fullName}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[17rem]" onCloseAutoFocus={keepFocusForNameField}>
@@ -540,7 +560,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           ) : !openable ? (
             activity.label
           ) : (
-            <button type="button" className="max-w-full truncate text-left underline-offset-2 hover:text-muted-foreground hover:underline" onClick={() => selectCloudWorkspace(node.key)}>
+            <button type="button" className="max-w-full truncate rounded-sm text-left underline-offset-2 outline-none hover:text-muted-foreground hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" onClick={() => selectCloudWorkspace(node.key)}>
               Open to load sessions
             </button>
           )}
@@ -578,20 +598,23 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
         <button
           type="button"
           data-row-trigger
-          onClick={() => selectCloudWorkspace(node.key)}
+          onClick={(event) => {
+            if (event.detail > 0) event.currentTarget.blur();
+            selectCloudWorkspace(node.key);
+          }}
           aria-current={selected ? "true" : undefined}
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           <GitBranch className="size-3.5 shrink-0 text-faint" />
           <span className={cn("min-w-0 flex-1 truncate text-sm font-normal transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{workspaceLabel(workspace)}</span>
-          {workspaceOwner(workspace) && <span className="max-w-20 shrink-0 truncate text-xs text-faint">{workspaceOwner(workspace)}</span>}
+          {workspaceOwner(workspace) && <span className={cn("max-w-16 shrink truncate text-xs text-faint", yieldsToRowActions)}>{workspaceOwner(workspace)}</span>}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
           <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
             <span aria-hidden className={cn("size-1.5 rounded-full", DOT[activity.tone])} />
             {NAMED_TONES.has(activity.tone) ? activity.label : every.length > 0 && <span className="tabular-nums">{every.length}</span>}
           </span>
         </button>
-        <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact quiet />
+        <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
         <RowActions persistent open={menu.open}>
           {running && (
@@ -609,7 +632,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${workspace.name}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[17rem]">
@@ -644,7 +667,7 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
   }, [enabled, workspace.orgId]);
   const owner = enabled && !error ? roster?.members.find((member) => member.userId === workspace.createdBy) : null;
   if (!owner) return null;
-  return <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className="size-5" />;
+  return <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className={cn("size-5", yieldsToRowActions)} />;
 }
 
 // ---- sessions --------------------------------------------------------------
@@ -657,11 +680,16 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
  */
 function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; selected: boolean }) {
   const statusDescriptionId = useId();
+  const visibility = useSidebarVisibility();
   // Every agent tab of the session, listed under its row when it holds two or more (#1172).
   const shown = useVisibleSessionTab(row.key);
   const asked = useTerminals().selected[row.key];
   const tabRows = useMemo(() => cloudTabRows(row, { projected: projectedTabs, shown, asked }), [row, projectedTabs, shown, asked]);
   const rowStatus = detailedStatus(row.rowStatus ?? { tabs: [{ status }] });
+  const pinwheelState = !row.archived ? pinwheelForStatus(rowStatus) : null;
+  const statusPill = visibility.showStatusPills && !row.archived ? cloudRowStatusPill(rowStatus) : null;
+  const calmPinwheel = !visibility.showStatusPills && !visibility.showStatusMarks ? pinwheelState : null;
+  const unread = status === "completed";
   const mentioned = useMentionMarked(row.key);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
@@ -713,7 +741,11 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
     <li>
       <div
         data-row-selected={selected ? "true" : undefined}
-        className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "text-foreground/90 hover:bg-surface-hover")}
+        className={cn(
+          actionRow,
+          "relative flex min-h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] py-1 pr-2 transition-colors duration-150",
+          selected ? "bg-selected text-foreground" : activity.tone === "stopped" ? "text-muted-foreground hover:bg-surface-hover" : "text-foreground/90 hover:bg-surface-hover",
+        )}
         title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
         data-testid="cloud-session-row"
         data-session={row.key}
@@ -734,27 +766,55 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
               }
               event.stopPropagation();
             }}
-            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-sm outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-sm outline-none focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           />
         ) : (
           <button
             type="button"
             data-row-trigger
-            onClick={() => selectCloudSession(row.key)}
+            onClick={(event) => {
+              if (event.detail > 0) event.currentTarget.blur();
+              selectCloudSession(row.key);
+            }}
             aria-describedby={statusDescriptionId}
             aria-current={selected ? "true" : undefined}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
           >
-            {/* As local rows (02.04): the status mark leads; the PR number or the time follows the title. */}
-            <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}</span>
+            {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; active rows show one trailing pinwheel. */}
+            {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
+            <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
-            <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", mentioned && "font-semibold text-foreground")}>{row.title}</span>
+            <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", mentioned && "font-semibold text-foreground")}>{row.title}</span>
             {mentioned && (
               // 13.16: a teammate mentioned you here and it is not read yet.
               <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
                 <AtSign aria-hidden className="size-2.5" />
               </span>
             )}
+            {statusPill && (
+              <span
+                aria-hidden
+                data-testid={statusPill.tone === "working" ? "status-working" : "row-status-pill"}
+                data-status-tone={statusPill.tone}
+                className={cn("tx-status-pill shrink-0 text-xs", statusPill.className, yieldsToRowActions)}
+              >
+                {statusPill.label}
+              </span>
+            )}
+            {calmPinwheel && (
+              <span
+                aria-hidden
+                title={calmPinwheel === "needs-you" ? "Needs you" : calmPinwheel === "failed" ? "Error" : "Working"}
+                data-testid="row-status-dot"
+                data-status-tone={calmPinwheel === "needs-you" ? "waiting" : calmPinwheel === "failed" ? "error" : "working"}
+                className={cn("inline-flex shrink-0", yieldsToRowActions)}
+              >
+                {calmPinwheel === "working"
+                  ? <WorkingIndicator decorative data-testid="status-working" />
+                  : <StatusPinwheel state={calmPinwheel} decorative />}
+              </span>
+            )}
+            {unread && <span role="img" aria-label="Unread" className={cn("size-1.5 shrink-0 rounded-full bg-info", yieldsToRowActions)} />}
             {rowStatus.pr ? (
               <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
             ) : (
@@ -762,14 +822,14 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             )}
           </button>
         )}
-        <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet />
+        <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
         <CloudSessionOwner node={node} />
         {manage && !renaming && (
           <RowActions persistent open={menu.open}>
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>
-                  <Ellipsis />
+                  <EllipsisVertical />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
@@ -833,10 +893,13 @@ export function ArchivedWorkspaces({ orgId, nodes, onLifecycle }: { orgId: strin
     <div role="group" aria-label={label} className="mb-1" data-testid="cloud-node-archived">
       <button
         type="button"
-        onClick={toggle}
+        onClick={(event) => {
+          if (event.detail > 0) event.currentTarget.blur();
+          toggle();
+        }}
         aria-expanded={open}
         title="Stopped, and deleted after their deadline"
-        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-muted-foreground outline-none hover:bg-selected/50 focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-muted-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
         <Archive className="size-4 shrink-0 text-faint" />
         <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
@@ -872,20 +935,25 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
   return (
     <li data-testid="cloud-workspace-node" data-workspace={workspace.id}>
       <div
-        className={cn(actionRow, "relative flex min-w-0 items-start gap-1 rounded-md pl-2 pr-1", selected ? "bg-selected text-foreground" : "hover:bg-selected/50")}
+        data-row-selected={selected ? "true" : undefined}
+        className={cn(actionRow, "relative flex min-w-0 items-start gap-1 rounded-lg pl-2 pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}
         title={[describeWorkspace(item), text.line, text.saved].filter(Boolean).join("\n")}
         {...menu.surface}
       >
         <button
           type="button"
-          onClick={() => selectCloudWorkspace(key)}
+          data-row-trigger
+          onClick={(event) => {
+            if (event.detail > 0) event.currentTarget.blur();
+            selectCloudWorkspace(key);
+          }}
           aria-current={selected ? "true" : undefined}
-          className="flex min-w-0 flex-1 flex-col items-stretch rounded-sm py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex min-w-0 flex-1 flex-col items-stretch rounded-sm py-1.5 text-left outline-none"
         >
           <span className="flex min-w-0 items-center gap-2">
             <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[state.tone])} />
             <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
-            {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
+            {workspaceOwner(workspace) && <span className={cn("max-w-20 shrink truncate text-2xs text-faint", yieldsToRowActions)}>{workspaceOwner(workspace)}</span>}
             <span className={cn("shrink-0 text-2xs text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               {state.label}
             </span>
@@ -899,11 +967,11 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
             </span>
           )}
         </button>
-        <RowActions persistent className={cn("mt-1", menu.open && "not-sr-only")}>
+        <RowActions persistent open={menu.open} className="top-1 bottom-auto h-6">
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${workspace.name}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[17rem]">
