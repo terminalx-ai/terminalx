@@ -50,11 +50,10 @@ pub const PARAM: &str = "consent";
 /// the runtime refuses those that need a person (`control::bots_without_a_window`).
 pub const BOTS_COMMAND: &str = "runtime.session.bots";
 
-/// The window's registration (PRO-489). It is witnessed and signed with the
-/// window's key as on a Mac: the runtime knows as the window only a
-/// registrant that proves it ([`verify_window_for`]), and a process it cannot
-/// place among its panes is a person's only when it is that window
-/// (`control::Sender`). Bots stays off here (`bots::SUPPORTED`).
+/// The window's registration (PRO-489). On a Mac a runtime whose window's key
+/// is pinned takes for the window only a registrant that proves it; no
+/// control service checks a proof on Windows (`control::current_window`), so
+/// it is not witnessed here, and Bots stays off (`bots::SUPPORTED`).
 pub const WINDOW_REGISTER: &str = "runtime.window.register";
 
 pub const GUARDED: [&str; 5] = [machine_wire::CREATE_CODE, machine_wire::APPROVE, machine_wire::LET_BACK, machine_wire::PHONE_CODE, machine_wire::PHONE_APPROVE];
@@ -66,11 +65,10 @@ pub fn guards(command: &str) -> bool {
     GUARDED.contains(&command)
 }
 
-/// Whether this request needs a person's consent or the window's proof: on
-/// Windows, a guarded command, or the window's registration. No window
-/// signs a Bots action here.
+/// Whether this request needs a person's consent: on Windows, a guarded
+/// command only. No window signs a Bots action here, nor its registration.
 pub fn guards_request(command: &str, _params: &Value) -> bool {
-    guards(command) || command == WINDOW_REGISTER
+    guards(command)
 }
 
 /// A process id.
@@ -145,7 +143,7 @@ impl Window {
         matches!(self, Self::Unrecognisable)
     }
 
-    pub fn current() -> Self {
+    fn current() -> Self {
         if headless() {
             return Self::Headless;
         }
@@ -321,7 +319,7 @@ async fn challenge(connection: tokio::net::windows::named_pipe::NamedPipeServer,
 }
 
 pub fn witness_for(command: &str, run: &Path, params: &mut Value) -> Result<Option<Witness>> {
-    if !guards_request(command, params) {
+    if !guards(command) {
         return Ok(None);
     }
     // Fail locally if this window cannot read its key. A caller without a
@@ -331,7 +329,7 @@ pub fn witness_for(command: &str, run: &Path, params: &mut Value) -> Result<Opti
 }
 
 pub fn witness_proving(command: &str, run: &Path, params: &mut Value, key: Option<&Ed25519KeyPair>) -> Result<Option<Witness>> {
-    if !guards_request(command, params) {
+    if !guards(command) {
         return Ok(None);
     }
     let witness = Witness::open(run)?;
@@ -380,30 +378,6 @@ pub fn verify_for(run: &Path, params: &mut Value, window: &Window) -> Result<(),
         return Err(refused(format!("Only a person may do this, and {}.", refusal.says())));
     }
     Ok(())
-}
-
-/// The window's registration ([`WINDOW_REGISTER`]): proved with the window's
-/// key whatever the registrant's console, by a process that is neither the
-/// runtime nor one it started, nor in one of its terminals. Answers the
-/// process that proved it, which the caller compares with the sender.
-pub fn verify_window_for(run: &Path, params: &mut Value, window: &Window) -> Result<Pid, ControlError> {
-    let consent = params
-        .as_object_mut()
-        .and_then(|object| object.remove(PARAM))
-        .ok_or_else(|| refused("This registration does not say who sent it, so it is not taken for the window."))?;
-    let socket = consent["socket"].as_str().map(PathBuf::from).ok_or_else(|| ControlError::invalid("consent.socket is required"))?;
-    let nonce = consent["nonce"].as_str().filter(|nonce| !nonce.is_empty()).ok_or_else(|| ControlError::invalid("consent.nonce is required"))?;
-    let peer = witness_pid(run, &socket, nonce).map_err(|error| refused(format!("Could not tell who sent this registration ({error:#}).")))?;
-    let runtime = std::process::id();
-    let refusal = judge(peer, runtime, &runtime_terminals(runtime)).or(match window {
-        Window::Keyed(_) => (!window.proven(consent[WINDOW_FIELD].as_str(), &socket, nonce)).then_some(Refusal::NotWindow),
-        Window::Unrecognisable => Some(Refusal::UnsupportedDesktop),
-        Window::Headless => Some(Refusal::NoTerminal),
-    });
-    match refusal {
-        Some(refusal) => Err(refused(format!("This registration did not prove it is the TerminalX window: {}.", refusal.says()))),
-        None => Ok(peer),
-    }
 }
 
 /// The pid of the process serving the witness pipe `socket`, a pipe of the
@@ -583,23 +557,6 @@ mod tests {
         let error = verify(&run, &mut json!({ "epoch": "e" })).unwrap_err();
         assert_eq!(error.code, "person_required");
         assert!(witness_for(machine_wire::DECLINE, &run, &mut json!({})).unwrap().is_none());
-    }
-
-    #[test]
-    fn the_window_registration_is_witnessed_and_proved_only_by_another_process_with_the_key() {
-        let (_dir, run) = private_run();
-        assert!(guards_request(WINDOW_REGISTER, &json!({})), "the window's client witnesses its registration");
-        let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-        let keyed = Window::desktop(Some(&STANDARD.encode(key.public_key())));
-        let mut params = json!({ "epoch": "e" });
-        let witness = witness_proving(WINDOW_REGISTER, &run, &mut params, Some(&key)).unwrap().expect("witnessed");
-        assert!(params[PARAM][WINDOW_FIELD].is_string(), "signed with the window's key");
-        // Proved by this process, which here is the runtime itself: not the window.
-        let error = verify_window_for(&run, &mut params, &keyed).unwrap_err();
-        assert_eq!(error.code, "person_required");
-        assert!(params.get(PARAM).is_none(), "taken out before the registration is read");
-        drop(witness);
-        assert!(verify_window_for(&run, &mut json!({ "epoch": "e" }), &keyed).is_err(), "no witness, no window");
     }
 
     #[test]

@@ -538,10 +538,7 @@ impl ControlService {
         let caller = Caller::of(&self.manager, &params);
         caller.gate_with_window(command, &params, window_proc)?;
         let agent = caller_agent_session(&caller);
-        // The window's own process, recognised by pid and start time, is a
-        // person's as a call inside the app is: never an unplaced process.
-        let the_window = caller.peer.is_some_and(|pid| is_the_window(window_proc, pid));
-        let sender = Sender::of(agent.as_deref(), caller.unplaceable() && !the_window);
+        let sender = Sender::of(agent.as_deref());
         let prompt_sent = if command == "send" {
             refuse_prompting_itself(&caller, &params)?;
             refuse_prompting_loops(agent.as_deref(), &params)?
@@ -586,17 +583,11 @@ impl ControlService {
     /// caller known only by its tab token, if it has one.
     fn execute_gated(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
         let agent = crate::hooks::caller_capability().map(|cap| cap.session_id);
-        // Off unix a process that sent no tab token cannot be placed ([`Sender::Unplaced`]).
-        #[cfg(unix)]
-        let unplaceable = false;
-        #[cfg(not(unix))]
-        let unplaceable = matches!(crate::hooks::caller(), crate::hooks::Peer::Pid(_));
-        self.execute_gated_by(command, params, request_id, Sender::of(agent.as_deref(), unplaceable))
+        self.execute_gated_by(command, params, request_id, Sender::of(agent.as_deref()))
     }
 
     /// [`Self::execute`] once who sent the command has been settled
-    /// ([`Sender`]): a person, the agent of a session, or a process that
-    /// cannot be placed.
+    /// ([`Sender`]): a person, or the agent of a session.
     fn execute_gated_by(&self, command: &str, params: Value, request_id: &str, sender: Sender<'_>) -> Result<Value, ControlError> {
         // Local-first Artifacts (PRO-245): `terminalx artifact publish <file> [--title]`
         // without team-specific flags (--org/--template/--new-version/--note) publishes
@@ -636,13 +627,6 @@ impl ControlService {
                 // Bots is on or off (PRO-489, S-37): an unproven caller never
                 // registers as the window service and cannot intercept window RPCs.
                 let mut params = params;
-                // On Windows the window proves itself with its key here; only
-                // a registrant that did is known as the window afterwards.
-                #[cfg(windows)]
-                let windows_proof = params.get(crate::serve_cli::consent::PARAM).is_some().then(|| {
-                    let run = crate::store::root().map_err(ControlError::internal)?.join("run");
-                    crate::serve_cli::consent::verify_window_for(&run, &mut params, &crate::serve_cli::consent::Window::current())
-                });
                 let window = current_window();
                 let proof = window.keyed().then(|| self.prove_window(&mut params, &window));
                 if let Some(object) = params.as_object_mut() { object.remove(crate::serve_cli::consent::PARAM); }
@@ -675,8 +659,6 @@ impl ControlService {
                     ));
                 }
                 let mut registered = lifetime.window.register(lifetime, params)?;
-                #[cfg(windows)]
-                self.recognise_windows_registrant(lifetime, windows_proof);
                 // A desktop launch that could not pin the window's key (Keychain
                 // could not be read then): bots are held by placement alone here,
                 // which the window says (PRO-489 review, low).
@@ -919,11 +901,11 @@ impl ControlService {
         // The Local VM (`container_vm.rs`): its runtime's CLI does the work, so any TerminalX process can.
         if let Some(action) = command.strip_prefix("vm.") {
             // Stopping the Local VM ends whatever runs in it, an agent's work included.
-            if action == "stop" && sender == Sender::Unplaced {
+            if action == "stop" && matches!(sender, Sender::Agent(_)) {
                 return Err(ControlError::new(
                     "person_required",
-                    "Only a person may stop the Local VM, and this command came without a tab's token from a process TerminalX cannot place, so it may be an agent's.",
-                    Some("Stop it in TerminalX itself.".into()),
+                    "Only a person may stop the Local VM: it ends whatever runs in it, and this command came from an agent.",
+                    Some("Ask the person to stop it in TerminalX.".into()),
                 ));
             }
             let vm_error = |error: anyhow::Error| ControlError::new("vm_failed", format!("{error:#}"), Some("See `terminalx skills get local-vm`.".to_string()));
@@ -1052,7 +1034,7 @@ impl ControlService {
                     .map(|session| session.id)
                     .collect();
                 // An agent removing a project archives as an agent, and never its own session.
-                let by = archive_by(&self.manager, sender, &open, true)?;
+                let by = archive_actor(sender.agent(), &open, true)?;
                 if !open.is_empty() {
                     crate::session_archive::set_archived(self.sink.as_ref(), &open, true, by)
                         .map_err(ControlError::internal)?;
@@ -1130,7 +1112,7 @@ impl ControlService {
                 // matches nothing, or more than one session, changes nothing.
                 let ids = selectors.iter().map(|selector| resolve_session(selector).map(|session| session.id)).collect::<Result<Vec<_>, _>>()?;
                 let archived = command == "sessions.archive";
-                let by = archive_by(&self.manager, sender, &ids, archived)?;
+                let by = archive_actor(sender.agent(), &ids, archived)?;
                 let sessions = crate::session_archive::set_archived(self.sink.as_ref(), &ids, archived, by)
                     .map_err(ControlError::internal)?;
                 Ok(json!({"sessions": sessions}))
@@ -1696,9 +1678,9 @@ impl ControlService {
         if matches!(command, "runs.start" | "runs.note" | "runs.sendBack" | "runs.widen" | "runs.takeOver" | "runs.merge" | "runs.checkFailed" | "runs.stop" | "runs.finish" | "runs.skip" | "runs.cleanup") {
             placement.may_steer(&run)?;
         }
-        // Stopping, skipping, merging or cleaning up stops workers or removes their worktrees.
-        if matches!(command, "runs.stop" | "runs.skip" | "runs.merge" | "runs.cleanup") {
-            refuse_sender_on(&self.manager, sender, &run_workers(&run), &format!("{} run {}", command.trim_start_matches("runs."), run.id))?;
+        // Stopping, skipping, merging, finishing, taking over or cleaning up stops workers or removes their worktrees.
+        if matches!(command, "runs.stop" | "runs.skip" | "runs.merge" | "runs.finish" | "runs.takeOver" | "runs.cleanup") {
+            refuse_sender_on(sender, &run_workers(&run), &format!("{} run {}", command.trim_start_matches("runs."), run.id))?;
         }
         // PRO-476: a run a bot asked its owner about starts only on their answer, and with "Start, but ask before
         // merging" merges only once they said Merge. Judged by the run, whoever calls: a process a bot starts outside
@@ -2052,7 +2034,7 @@ impl ControlService {
             .filter(|session| session.tabs.iter().any(|tab| !tab.is_terminal() && !tab.by_hand() && self.manager.is_running(&session.id, &tab.id)))
             .map(|session| session.id.clone())
             .collect();
-        refuse_sender_on(&self.manager, sender, &stopping, "stop these sessions' agents")?;
+        refuse_sender_on(sender, &stopping, "stop these sessions' agents")?;
         let (mut stopped, mut failed, mut workers) = (Vec::new(), Vec::new(), 0);
         for session in sessions.iter().filter(|session| session.started_by(&lead.session_id)) {
             workers += 1;
@@ -2711,8 +2693,7 @@ impl ControlService {
     /// unless they are exactly the ones there (#719).
     ///
     /// An agent never deletes the worktree its own session works in, which
-    /// would stop and delete the session working on the call; a process that
-    /// cannot be placed deletes none where an agent is running ([`Sender`]).
+    /// would stop and delete the session working on the call ([`Sender`]).
     fn worktree_delete(&self, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
         let confirmed = params.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
         let dry_run = params.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -2738,10 +2719,6 @@ impl ControlService {
                 Some("Leave it to the person, or delete another worktree.".into()),
             )),
             Sender::Agent(_) => Ok(()),
-            Sender::Unplaced => {
-                let ids: Vec<String> = held.iter().map(|session| session.id.clone()).collect();
-                refuse_unplaced_on_running(&self.manager, &ids, "delete this worktree and its sessions")
-            }
         };
         // A preview removes nothing; anything else is refused before it is even described.
         if !dry_run {
@@ -3382,35 +3359,13 @@ pub(crate) fn resolve_account(agent: &str, selector: &str) -> Result<String, Con
 impl ControlService {
     /// The window's process as this runtime recognises it (pid, start time).
     fn window_process(&self, lifetime: &crate::local_runtime::Lifetime) -> Option<(i32, u64)> {
+        #[cfg(unix)]
         let window = lifetime.window.window_process();
+        #[cfg(not(unix))]
+        let window = { let _ = lifetime; None };
         #[cfg(test)]
         let window = TEST_WINDOW_PROCESS.with(std::cell::Cell::get).or(window);
         window
-    }
-
-    /// After a registration as the window on Windows: the registrant is known
-    /// as the window only when it proved it with the window's key, from its
-    /// own process (`consent::verify_window_for`). One that did not is not,
-    /// and a window known before from that process is no longer.
-    #[cfg(windows)]
-    fn recognise_windows_registrant(&self, lifetime: &crate::local_runtime::Lifetime, proof: Option<Result<u32, ControlError>>) {
-        let caller = crate::hooks::caller_pid();
-        let proved = match (proof, caller) {
-            (Some(Ok(witness)), Some(pid)) if i32::try_from(witness).ok() == Some(pid) => crate::win::process::started(witness).map(|started| (pid, started)),
-            (Some(Ok(witness)), _) => {
-                log::warn!("a registration as the window was proved by process {witness}, not the one that sent it: not taken for the window");
-                None
-            }
-            (Some(Err(error)), _) => {
-                log::warn!("a registration as the window did not prove it is the window ({}): not taken for the window", error.message);
-                None
-            }
-            (None, _) => None,
-        };
-        match proved {
-            Some(process) => lifetime.window.recognise(process, true),
-            None => lifetime.window.unproven_from(caller),
-        }
     }
 
     /// The process that proved, with the window's key, that it is the window
@@ -3587,22 +3542,9 @@ fn current_window() -> crate::serve_cli::consent::Window {
 }
 
 /// Whether the kernel's sender `pid` is the window's process (pid and start time).
+#[cfg(unix)]
 fn is_the_window(window: Option<(i32, u64)>, pid: i32) -> bool {
-    window.is_some_and(|(window, started)| window == pid && process_started(pid) == Some(started))
-}
-
-/// When process `pid` started, as the platform records it: with the pid,
-/// what tells a process from a later one given the same pid.
-fn process_started(pid: i32) -> Option<u64> {
-    #[cfg(unix)]
-    return crate::serve_cli::consent::started_at(pid);
-    #[cfg(windows)]
-    return u32::try_from(pid).ok().and_then(crate::win::process::started);
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        None
-    }
+    window.is_some_and(|(window, started)| window == pid && crate::serve_cli::consent::started_at(pid) == Some(started))
 }
 
 /// The refusal of a call only the window makes, from any other process.
@@ -4312,16 +4254,6 @@ impl Caller {
         }
     }
 
-    /// Sent over the control channel without a tab token, from a process
-    /// this platform cannot place among the runtime's panes: off unix nothing
-    /// tells an agent's process from a person's ([`Sender::Unplaced`]).
-    fn unplaceable(&self) -> bool {
-        #[cfg(unix)]
-        return false;
-        #[cfg(not(unix))]
-        return self.cap.is_none() && self.placed.is_none() && self.peer.is_some();
-    }
-
     /// A caller the kernel names, that no tab holds, with no terminal of its
     /// own (not one of the runtime's): asked only when it matters.
     fn unplaced_without_terminal(&self) -> bool {
@@ -4373,13 +4305,6 @@ impl Caller {
                 "forbidden",
                 format!("An agent tab cannot {what}. Only a person may do this in TerminalX or their own terminal."),
                 Some("Tell your owner what you need and why.".into()),
-            ));
-        }
-        if self.unplaceable() {
-            return Err(ControlError::new(
-                "person_required",
-                format!("Only a person may {what}, and this command came without a tab's token from a process TerminalX cannot place, so it may be an agent's."),
-                Some("Do this in TerminalX itself.".into()),
             ));
         }
         if self.unplaced_without_terminal() {
@@ -4684,7 +4609,13 @@ impl Caller {
         // S-16: Default-deny for unplaced processes without a terminal (excluding
         // the recognised desktop window and runtime.* commands which have their
         // own owner/window gates).
+        #[cfg(unix)]
         let recognised_window = self.peer.is_some_and(|pid| is_the_window(window, pid));
+        #[cfg(not(unix))]
+        let recognised_window = {
+            let _ = window;
+            false
+        };
         if !recognised_window && !command.starts_with("runtime.") {
             return self.gate_unplaced(command, params);
         }
@@ -4991,71 +4922,37 @@ fn caller_agent_session(caller: &Caller) -> Option<String> {
 /// Who sent a command, as far as the runtime can tell: never what the request says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sender<'a> {
-    /// A person: a call inside the app, or a process placed outside every agent tab.
+    /// A person: a call inside the app, or a process with no tab's token
+    /// that is not placed in an agent tab, a person's own terminal included.
     Person,
     /// The agent of this session: its tab token says so, or the kernel placed it in the tab.
     Agent(&'a str),
-    /// A process that sent the command without its tab's token, which this
-    /// platform cannot place among the panes (off unix): it may be an agent,
-    /// in a session nobody can name, so it is never taken for a person.
-    Unplaced,
 }
 
 impl<'a> Sender<'a> {
-    fn of(agent: Option<&'a str>, unplaceable: bool) -> Self {
-        match agent {
-            Some(own) => Self::Agent(own),
-            None if unplaceable => Self::Unplaced,
-            None => Self::Person,
+    fn of(agent: Option<&'a str>) -> Self {
+        agent.map_or(Self::Person, Self::Agent)
+    }
+
+    /// The session whose agent sent it, if an agent did.
+    fn agent(self) -> Option<&'a str> {
+        match self {
+            Self::Person => None,
+            Self::Agent(own) => Some(own),
         }
     }
-}
-
-/// [`archive_actor`] for any [`Sender`]. One that cannot be placed is not a
-/// person: what it archives is recorded as an agent's, and it archives no
-/// session with an agent running, which may be the one asking.
-fn archive_by(manager: &SessionManager, sender: Sender<'_>, ids: &[String], archived: bool) -> Result<crate::session_archive::By, ControlError> {
-    match sender {
-        Sender::Person => archive_actor(None, ids, archived),
-        Sender::Agent(own) => archive_actor(Some(own), ids, archived),
-        Sender::Unplaced => {
-            if archived {
-                refuse_unplaced_on_running(manager, ids, "archive these sessions")?;
-            }
-            Ok(crate::session_archive::By::Agent)
-        }
-    }
-}
-
-/// Refuse a [`Sender::Unplaced`] caller `what` when any of `ids` has an
-/// agent running: its own session is not known, and may be one of them. A
-/// session that cannot be read counts as running.
-fn refuse_unplaced_on_running(manager: &SessionManager, ids: &[String], what: &str) -> Result<(), ControlError> {
-    let running = ids.iter().find(|id| match index::get(id.as_str()) {
-        Ok(session) => session.tabs.iter().any(|tab| manager.is_running(id.as_str(), &tab.id)),
-        Err(_) => true,
-    });
-    let Some(id) = running else { return Ok(()) };
-    Err(ControlError::new(
-        "person_required",
-        format!("This call would {what}, and session {id} has an agent running. It came without a tab's token from a process TerminalX cannot place, so it may be that agent's own: nothing was changed."),
-        Some("Stop that session's agent first, or do this in the TerminalX window.".into()),
-    ))
 }
 
 /// The [`Sender`] check for a call that would stop, close, remove or delete
-/// `ids`: a person may; an agent, never its own session; a caller that
-/// cannot be placed, no session with an agent running.
-fn refuse_sender_on(manager: &SessionManager, sender: Sender<'_>, ids: &[String], what: &str) -> Result<(), ControlError> {
+/// `ids`: a person may; an agent, never its own session.
+fn refuse_sender_on(sender: Sender<'_>, ids: &[String], what: &str) -> Result<(), ControlError> {
     match sender {
-        Sender::Person => Ok(()),
         Sender::Agent(own) if ids.iter().any(|id| id == own) => Err(ControlError::new(
             "forbidden",
             format!("An agent cannot {what}: one of them is its own session, which it is working in."),
             Some("Leave it to the person, or name other sessions only.".into()),
         )),
-        Sender::Agent(_) => Ok(()),
-        Sender::Unplaced => refuse_unplaced_on_running(manager, ids, what),
+        Sender::Person | Sender::Agent(_) => Ok(()),
     }
 }
 
@@ -5144,7 +5041,7 @@ fn swarm_worker_reach(manager: &SessionManager, params: &Value) -> Reach {
 
 /// A `runtime.session.*` or `runtime.pty.*` call that stops, closes, removes
 /// or deletes a session, held to who sent it ([`refuse_sender_on`]). One
-/// whose sessions cannot be told is a person's alone.
+/// whose sessions cannot be told is a person's alone: an agent may not.
 fn refuse_runtime_sender(manager: &SessionManager, command: &str, params: &Value, sender: Sender<'_>) -> Result<(), ControlError> {
     if sender == Sender::Person {
         return Ok(());
@@ -5152,11 +5049,11 @@ fn refuse_runtime_sender(manager: &SessionManager, command: &str, params: &Value
     let what = format!("run `{command}` on these sessions");
     match runtime_reach(manager, command, params) {
         Reach::Nothing => Ok(()),
-        Reach::Sessions(ids) => refuse_sender_on(manager, sender, &ids, &what),
+        Reach::Sessions(ids) => refuse_sender_on(sender, &ids, &what),
         Reach::Unknown => Err(ControlError::new(
             "person_required",
-            format!("Only a person may run `{command}` here: which sessions it would stop or remove cannot be told before it runs, and this call did not come from TerminalX itself."),
-            Some("Do this in the TerminalX window.".into()),
+            format!("Only a person may run `{command}` here: which sessions it would stop or remove cannot be told before it runs, and this call came from an agent."),
+            Some("Leave it to the person.".into()),
         )),
     }
 }
@@ -7780,12 +7677,11 @@ mod tests {
         assert!(by_person.archived && !by_person.archive.auto_archived);
     }
 
-    /// Off unix a process is not placed among the panes: one that sends a
-    /// command without its tab's token may be an agent, so it never archives
-    /// as a person.
+    /// A process that sends a command without a tab's token is a person's on
+    /// every platform: what it archives is set aside on purpose.
     #[cfg(windows)]
     #[test]
-    fn a_process_that_cannot_be_placed_never_archives_as_a_person() {
+    fn a_tokenless_caller_archives_as_a_person() {
         let _home = crate::store::temp_home();
         let (_own, other, _dir) = two_sessions();
         let (service, _sink) = headless_service();
@@ -7794,12 +7690,14 @@ mod tests {
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
         archived.unwrap();
         let entry = index::get(&other.id).unwrap();
-        assert!(entry.archived && entry.archive.auto_archived, "recorded as an agent's: {:?}", entry.archive);
+        assert!(entry.archived && !entry.archive.auto_archived, "recorded as a person's: {:?}", entry.archive);
     }
 
+    /// A process with no tab's token is not refused what only a person does
+    /// because the platform cannot place it among the panes.
     #[cfg(windows)]
     #[test]
-    fn a_process_that_cannot_be_placed_does_nothing_only_a_person_does() {
+    fn a_tokenless_caller_is_a_person_for_person_only_commands() {
         let caller = Caller {
             bot: None,
             name: String::new(),
@@ -7814,95 +7712,46 @@ mod tests {
             gone: false,
             incomplete: false,
         };
-        assert_eq!(caller.person_only("hire bots").unwrap_err().code, "person_required");
-        let in_process = Caller { peer: None, ..caller };
-        assert!(in_process.person_only("hire bots").is_ok(), "a call inside the app is a person's");
+        assert!(caller.person_only("hire bots").is_ok(), "a person's own process");
+        assert_eq!(Sender::of(caller_agent_session(&caller).as_deref()), Sender::Person);
     }
 
-    /// Off unix a process that sent no tab token is not placed among the
-    /// panes: through the runtime it stops, closes and deletes no session
-    /// whose agent runs, which may be its own.
+    /// The app is never locked out: a process with no tab's token, as the
+    /// window and a person's own CLI are on Windows, stops, closes and
+    /// deletes sessions whose agent runs through the runtime.
     #[cfg(windows)]
     #[test]
-    fn an_unplaced_caller_stops_closes_or_deletes_no_running_session_through_the_runtime() {
+    fn a_tokenless_caller_stops_and_deletes_a_running_session_through_the_runtime() {
         let _home = crate::store::temp_home();
         let (_own, other, _dir) = two_sessions();
         let (service, _sink) = headless_service();
         let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
         let tab = other.tabs[0].id.clone();
         service.manager.pretend_running_for_tests(&other.id, &tab);
-        let calls = [
+        // Every destructive runtime call passes the sender check for this caller.
+        for (command, params) in [
             ("runtime.session.stop", json!({"sessionId": other.id, "tabId": tab})),
             ("runtime.session.interrupt", json!({"sessionId": other.id, "tabId": tab})),
             ("runtime.session.closeTab", json!({"sessionId": other.id, "tabId": tab})),
-            ("runtime.session.removeDirectory", json!({"sessionId": other.id, "tabId": tab, "path": "elsewhere"})),
             ("runtime.session.deleteSession", json!({"sessionId": other.id})),
-        ];
-        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
-        let answers: Vec<_> = calls.iter().map(|(command, params)| (*command, service.execute(command, params.clone(), "r"))).collect();
-        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
-        for (command, answer) in answers {
-            assert_eq!(answer.map_err(|error| error.code).unwrap_err(), "person_required", "{command}");
+            ("runtime.session.automationDelete", json!({"id": "a"})),
+        ] {
+            assert!(refuse_runtime_sender(&service.manager, command, &params, Sender::Person).is_ok(), "{command}");
         }
-        assert!(index::get(&other.id).unwrap().tab(&tab).is_some(), "the session and its tab are kept");
-    }
-
-    /// The window, known by its process, still deletes a session whose agent runs.
-    #[cfg(windows)]
-    #[test]
-    fn the_window_still_deletes_a_running_session_through_the_runtime() {
-        let _home = crate::store::temp_home();
-        let (_own, other, _dir) = two_sessions();
-        let (service, _sink) = headless_service();
-        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
-        service.manager.pretend_running_for_tests(&other.id, &other.tabs[0].id);
-        let me = std::process::id();
-        TEST_WINDOW_PROCESS.with(|window| window.set(Some((me as i32, crate::win::process::started(me).unwrap()))));
-        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(me as i32)));
-        let deleted = service.execute("runtime.session.deleteSession", json!({"sessionId": other.id}), "r");
-        TEST_WINDOW_PROCESS.with(|window| window.set(None));
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let stopped = service.execute("runtime.session.stop", json!({"sessionId": other.id, "tabId": tab}), "r1");
+        let deleted = service.execute("runtime.session.deleteSession", json!({"sessionId": other.id}), "r2");
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        assert!(stopped.as_ref().err().is_none_or(|error| error.code != "person_required" && error.code != "forbidden"), "{stopped:?}");
         deleted.unwrap();
         assert!(index::get(&other.id).is_err(), "deleted");
     }
 
-    /// What stops, closes, removes or deletes sessions: an agent never its own, a caller that
-    /// cannot be placed none whose agent runs, a person any.
-    #[test]
-    fn the_sender_check_holds_agents_to_other_sessions_and_unplaced_callers_to_idle_ones() {
-        let _home = crate::store::temp_home();
-        let (own, other, _dir) = two_sessions();
-        let (service, _sink) = headless_service();
-        let ids = [own.id.clone(), other.id.clone()];
-        assert_eq!(refuse_sender_on(&service.manager, Sender::Agent(&own.id), &ids, "x").unwrap_err().code, "forbidden");
-        assert!(refuse_sender_on(&service.manager, Sender::Agent(&own.id), &ids[1..], "x").is_ok());
-        assert!(refuse_sender_on(&service.manager, Sender::Unplaced, &ids, "x").is_ok(), "nothing runs");
-        service.manager.pretend_running_for_tests(&other.id, &other.tabs[0].id);
-        assert_eq!(refuse_sender_on(&service.manager, Sender::Unplaced, &ids, "x").unwrap_err().code, "person_required");
-        assert!(refuse_sender_on(&service.manager, Sender::Person, &ids, "x").is_ok());
-        // One whose sessions cannot be told is a person's alone.
-        assert_eq!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Unplaced).unwrap_err().code, "person_required");
-        assert!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Person).is_ok());
-        assert!(refuse_runtime_sender(&service.manager, "runtime.session.list", &json!({}), Sender::Unplaced).is_ok(), "a read");
-    }
-
-    /// The Local VM is stopped by a person only, off unix never by a process that cannot be placed.
+    /// `sessions stop --children-of` from a process with no tab's token stops
+    /// children whose agent runs: it is a person's.
     #[cfg(windows)]
     #[test]
-    fn an_unplaced_caller_does_not_stop_the_local_vm() {
-        let _home = crate::store::temp_home();
-        let (service, _sink) = headless_service();
-        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
-        let stopped = service.execute("vm.stop", json!({}), "r");
-        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
-        assert_eq!(stopped.map_err(|error| error.code).unwrap_err(), "person_required");
-    }
-
-    /// `sessions stop --children-of` from a process that cannot be placed
-    /// stops no child whose agent runs: it may be that agent's own.
-    #[cfg(windows)]
-    #[test]
-    fn an_unplaced_caller_stops_no_running_child_session() {
+    fn a_tokenless_caller_stops_running_child_sessions() {
         let _home = crate::store::temp_home();
         let (lead, child, _dir) = two_sessions();
         index::update_session(&child.id, |entry| {
@@ -7915,7 +7764,87 @@ mod tests {
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
         let stopped = service.execute("sessions.stop", json!({"childrenOf": lead.id}), "r");
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
-        assert_eq!(stopped.map_err(|error| error.code).unwrap_err(), "person_required");
+        let stopped = stopped.unwrap();
+        assert_eq!(stopped["workers"], json!(1), "{stopped}");
+        let tried = stopped["stopped"].as_array().unwrap().len() + stopped["failed"].as_array().unwrap().len();
+        assert_eq!(tried, 1, "its running agent is stopped: {stopped}");
+    }
+
+    /// What stops, closes, removes or deletes sessions: an agent never its
+    /// own session, a person any.
+    #[test]
+    fn the_sender_check_holds_agents_to_other_sessions() {
+        let _home = crate::store::temp_home();
+        let (own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let ids = [own.id.clone(), other.id.clone()];
+        assert_eq!(refuse_sender_on(Sender::Agent(&own.id), &ids, "x").unwrap_err().code, "forbidden");
+        assert!(refuse_sender_on(Sender::Agent(&own.id), &ids[1..], "x").is_ok());
+        service.manager.pretend_running_for_tests(&other.id, &other.tabs[0].id);
+        assert!(refuse_sender_on(Sender::Person, &ids, "x").is_ok(), "a person, whatever runs");
+        // One whose sessions cannot be told is a person's alone.
+        assert_eq!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Agent(&own.id)).unwrap_err().code, "person_required");
+        assert!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Person).is_ok());
+        assert!(refuse_runtime_sender(&service.manager, "runtime.session.list", &json!({}), Sender::Agent(&own.id)).is_ok(), "a read");
+        // Writing to a terminal stops nothing.
+        assert!(refuse_runtime_sender(&service.manager, "runtime.pty.write", &json!({"id": "p", "data": "x"}), Sender::Agent(&own.id)).is_ok());
+    }
+
+    /// An agent known by its tab's token deletes, stops, closes or interrupts
+    /// no runtime session of its own, and stops not its own through `sessions stop`.
+    #[test]
+    fn a_tab_token_agent_cannot_stop_close_or_delete_its_own_session() {
+        let _home = crate::store::temp_home();
+        let (lead, own, _dir) = two_sessions();
+        index::update_session(&own.id, |entry| {
+            entry.parent = Some(index::ParentRef { session_id: lead.id.clone(), tab_id: None });
+            Ok(())
+        })
+        .unwrap();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        let tab = own.tabs[0].id.clone();
+        service.manager.pretend_running_for_tests(&own.id, &tab);
+        let calls = [
+            ("runtime.session.stop", json!({"sessionId": own.id, "tabId": tab})),
+            ("runtime.session.interrupt", json!({"sessionId": own.id, "tabId": tab})),
+            ("runtime.session.closeTab", json!({"sessionId": own.id, "tabId": tab})),
+            ("runtime.session.deleteSession", json!({"sessionId": own.id})),
+            ("runtime.pty.kill", json!({"id": own.tabs[0].pane_id()})),
+        ];
+        // The sender check itself, whoever routes the call here.
+        for (command, params) in &calls {
+            assert_eq!(refuse_runtime_sender(&service.manager, command, params, Sender::Agent(&own.id)).unwrap_err().code, "forbidden", "{command}");
+        }
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            for (command, params) in &calls {
+                assert!(service.execute(command, params.clone(), "r").is_err(), "{command}");
+            }
+            let stopped = service.execute("sessions.stop", json!({"childrenOf": lead.id}), "r").unwrap_err();
+            assert_eq!(stopped.code, "forbidden", "{stopped:?}");
+        });
+        assert!(index::get(&own.id).unwrap().tab(&tab).is_some(), "the session and its tab are kept");
+        assert!(service.manager.is_running(&own.id, &tab));
+    }
+
+    /// An agent known by its tab's token runs no command only a person may.
+    #[test]
+    fn a_tab_token_agent_cannot_run_person_only_commands() {
+        let _home = crate::store::temp_home();
+        let (own, _other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        assert_eq!(
+            service.execute_gated_by("vm.stop", json!({}), "r", Sender::Agent(&own.id)).unwrap_err().code,
+            "person_required"
+        );
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            for (command, params) in [("vm.stop", json!({})), ("runtime.session.automationDelete", json!({"id": "a"}))] {
+                assert!(service.execute(command, params, "r").is_err(), "{command}");
+            }
+            let caller = Caller::of(&service.manager, &json!({}));
+            assert_eq!(caller.person_only("hire bots").unwrap_err().code, "forbidden");
+        });
     }
 
     #[test]
