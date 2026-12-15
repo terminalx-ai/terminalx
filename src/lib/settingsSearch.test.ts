@@ -26,8 +26,6 @@ describe("settings row search", () => {
     ["zoom", "general.textSize"],
     ["transcript layout", "general.transcriptLayout"],
     ["reorder", "general.customOrder"],
-    ["tab bar", "general.tabBar"],
-    ["sessions on a branch", "general.branchSessions"],
     ["status bar", "general.statusBar"],
     ["usage", "general.usage"],
     ["resources", "general.resources"],

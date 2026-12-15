@@ -251,7 +251,6 @@ const SESSION_ACTIONS_FIRST = [
   "command:shortcut:session.copyLink",
   "command:local-section:move",
   "command:shortcut:session.archive",
-  "command:shortcut:session.newTab",
   "command:shortcut:files.quickOpen",
   "command:shortcut:files.search",
 ];

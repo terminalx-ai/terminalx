@@ -69,12 +69,19 @@ const flush = () => act(async () => void (await new Promise((resolve) => setTime
 const store = () => getSessionStore();
 const sessionOf = (id: string) => store().sessions.find((candidate) => candidate.id === id);
 const closedAt = (second: number) => new Date(Date.UTC(2026, 10, 1, 19, 8, second)).toISOString();
-const strip = () => screen.getByRole("tablist", { name: "Workspace tabs" });
-const stripNames = () => within(strip()).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"));
-
 const sidebar = () => screen.getByRole("navigation", { name: "Sidebar" });
 /** A session's own row in the sidebar, by its title (one alone on its branch is named "<branch>, <title>"; others end with when or where). */
 const sessionRow = (title: string) => within(sidebar()).getByRole("button", { name: (name, element) => name.includes(title) && element?.parentElement?.hasAttribute("data-row-sessions") === true });
+const querySessionRow = (title: string) => within(sidebar()).queryByRole("button", { name: (name, element) => name.includes(title) && element?.parentElement?.hasAttribute("data-row-sessions") === true });
+
+/** Open a session row from the left sidebar, expanding its branch group first when multiple sessions share that branch. */
+async function openSessionRow(title: string, branch = "No branch") {
+  if (!querySessionRow(title)) {
+    const branchButton = within(sidebar()).queryByRole("button", { name: new RegExp(`^${branch}`), expanded: false });
+    if (branchButton) await click(branchButton);
+  }
+  await click(sessionRow(title));
+}
 
 /** The main window: the sidebar, and the slot for the open session as the app shell mounts it, one view per session. */
 function Main() {
@@ -132,8 +139,8 @@ beforeEach(async () => {
   await refreshBrowserPages();
   resetTabLayouts();
   resetCloseUndos();
-  // The defaults: the row of tabs on, a branch's sessions as its tabs.
-  setPrefs({ tabStrip: true, branchSessions: "tabs", panelOpen: false, sidebarLayout: "simple", sidebarSections: {}, shortcuts: { "session.reopenTab": ["mod+shift+y"] } });
+  // Unified 3-pane defaults: sessions always live in the left sidebar with no center tab strip.
+  setPrefs({ tabStrip: false, branchSessions: "sidebar", panelOpen: false, sidebarLayout: "simple", sidebarSections: {}, shortcuts: { "session.reopenTab": ["mod+shift+y"] } });
   backend.calls = [];
 });
 
@@ -146,10 +153,11 @@ describe("clicking a session with no tabs (#721)", () => {
   it("keeps it selected and shows its own page, beside a session in the same checkout that has tabs", async () => {
     await load([sessionEntry("other", MAIN, [tabEntry("o1", 4, { title: "Release GPU test" })]), emptySession()]);
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     expect(store().selectedSessionId).toBe("empty");
     expect(screen.getByTestId("main").dataset.session).toBe("empty");
     expect(screen.getByRole("heading", { name: "No tabs open" })).toBeTruthy();
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     // Nothing was opened in it that nobody asked for.
     expect(backend.callsOf("pty_spawn")).toHaveLength(0);
     expect(backend.callsOf("set_session_archived")).toHaveLength(0);
@@ -191,24 +199,19 @@ describe("clicking a session with no tabs (#721)", () => {
     expect(screen.getByRole("heading", { name: "No tabs open" })).toBeTruthy();
   });
 
-  it("keeps its own page when another session opened a browser page in the same folder, until that page is picked", async () => {
+  it("keeps its own page when another session opened a browser page in the same folder without showing a center tab strip", async () => {
     const quick = sessionEntry("quick-1", MAIN, [tabEntry("q1", 4, { title: "Quick question" })], { kind: "quick", projectPath: QUICK });
     await load([quick, emptySession()]);
-    // A page belongs to its folder: the quick chat's is listed with every session there.
+    // Browser pages live in the Right Sidebar, never as center tabs over an empty session.
     backend.pages = [browserPage("quick-page", MAIN, 9, { title: "The quick chat's page" })];
     await refreshBrowserPages();
     render(<Main />);
-    await click(sessionRow("Github preparation"));
-    expect(screen.getByRole("heading", { name: "No tabs open" })).toBeTruthy();
-    const pageTab = within(strip()).getByRole("tab", { name: "The quick chat's page" });
-    expect(pageTab.getAttribute("aria-selected")).toBe("false");
-    expect(document.getElementById(pageTab.getAttribute("aria-controls")!)!.getAttribute("aria-hidden")).toBe("true");
-    expect(screen.queryByTestId("browser-view")).toBeNull();
-    // Picked, it is shown in this session.
-    await click(pageTab);
+    await openSessionRow("Github preparation");
     expect(store().selectedSessionId).toBe("empty");
-    expect(screen.queryByRole("heading", { name: "No tabs open" })).toBeNull();
-    expect(screen.getByTestId("browser-view").closest('[role="tabpanel"]')!.getAttribute("aria-hidden")).toBe("false");
+    expect(screen.getByRole("heading", { name: "No tabs open" })).toBeTruthy();
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "The quick chat's page" })).toBeNull();
+    expect(screen.queryByTestId("browser-view")).toBeNull();
   });
 });
 
@@ -233,7 +236,7 @@ describe("the page of a session with no tabs", () => {
 
   it("lists its closed tabs, newest first, and none of another session's", async () => {
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     const list = screen.getByRole("region", { name: "Closed tabs" });
     const reopen = within(list).getAllByRole("button", { name: /^Reopen / }).map((button) => button.getAttribute("aria-label"));
     expect(reopen).toEqual(["Reopen Continue work from the prior TerminalX", "Reopen Review the hook", "Reopen Draft the release notes"]);
@@ -246,7 +249,7 @@ describe("the page of a session with no tabs", () => {
 
   it("opens a new tab in this session from its New tab", async () => {
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     const page = screen.getByTestId("empty-session");
     fireEvent.pointerDown(within(page).getByRole("button", { name: "New tab" }), { button: 0, pointerType: "mouse" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
@@ -257,9 +260,8 @@ describe("the page of a session with no tabs", () => {
 
   it("reopens this session's last closed tab from Reopen closed tab, never a sibling's closed since", async () => {
     render(<Main />);
-    await click(sessionRow("Github preparation"));
-    // `other` shares this row of tabs, and its tab was closed last.
-    expect(stripNames()).toContain("Claude Code");
+    await openSessionRow("Github preparation");
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     fireEvent.click(within(screen.getByTestId("empty-session")).getByRole("button", { name: /Reopen closed tab/ }));
     await waitFor(() => expect(backend.callsOf("reopen_tab")).toEqual([{ sessionId: "empty", tabId: "latest" }]));
     await flush();
@@ -268,7 +270,7 @@ describe("the page of a session with no tabs", () => {
 
   it("reopens this session's last closed tab on ⌥⇧⌘T while the page is shown", async () => {
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     act(pressReopen);
     await waitFor(() => expect(backend.callsOf("reopen_tab")).toEqual([{ sessionId: "empty", tabId: "latest" }]));
     await flush();
@@ -279,22 +281,22 @@ describe("the page of a session with no tabs", () => {
     backend.closed = backend.closed.filter((closed) => closed.sessionId !== "empty");
     backend.emit("tab_state_changed", { workspaces: {}, closed: structuredClone(backend.closed) });
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     expect((within(screen.getByTestId("empty-session")).getByRole("button", { name: /Reopen closed tab/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("region", { name: "Closed tabs" })).toBeNull();
   });
 
   it("reopens a closed tab on its conversation, in this session, and shows it", async () => {
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     fireEvent.click(screen.getByRole("button", { name: "Reopen Review the hook" }));
     await waitFor(() => expect(backend.callsOf("reopen_tab")).toEqual([{ sessionId: "empty", tabId: "middle" }]));
     await flush();
-    // In this session, not another: the same tab, with the same conversation, on screen.
+    // In this session, not another: the same tab, with the same conversation, on screen without a center tab strip.
     expect(store().selectedSessionId).toBe("empty");
     expect(sessionOf("empty")!.tabs.map((tab) => [tab.id, tab.providerSessionId])).toEqual([["middle", "conversation-middle"]]);
     expect(sessionOf("other")!.tabs.map((tab) => tab.id)).toEqual(["o1"]);
-    expect(screen.getByRole("tab", { name: "Review the hook" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     expect(screen.queryByRole("heading", { name: "No tabs open" })).toBeNull();
     // Shown, its agent is asked for on that conversation.
     await waitFor(() => expect(backend.callsOf("ensure_tab_started")).toContainEqual({ sessionId: "empty", tabId: "middle", opened: true }));
@@ -304,7 +306,7 @@ describe("the page of a session with no tabs", () => {
 
   it("says why when a closed tab cannot be reopened, and lists what the backend still has", async () => {
     render(<Main />);
-    await click(sessionRow("Github preparation"));
+    await openSessionRow("Github preparation");
     // Gone from the backend behind this window's back.
     backend.closed = backend.closed.filter((closed) => closed.tab.id !== "old");
     fireEvent.click(screen.getByRole("button", { name: "Reopen Draft the release notes" }));
@@ -315,32 +317,30 @@ describe("the page of a session with no tabs", () => {
   });
 });
 
-describe("a branch's sessions as tabs", () => {
-  it("still share one row, and clicking either keeps that session selected, the one with no tabs included", async () => {
+describe("a branch's sessions in the sidebar", () => {
+  it("lists every session on the branch in the sidebar with no center tab strip, including an empty sibling", async () => {
     // `a` and `b` are on the same worktree and branch, with tabs; `c`, there too, had its last tab closed.
     const c = sessionEntry("c", FEATURE, [], { worktreeName: "feature", branch: "feature", title: "Session c" });
     await load([...backend.sessions.filter((entry) => entry.id !== "other"), c]);
     render(<Main />);
-    // In the sidebar the branch is one row for `a` and `b` (named by the latest, `a`), whose tabs share the row of tabs; `c` has a row of its own.
-    await click(within(sidebar()).getByRole("button", { name: "feature, Session a" }));
-    const opened = store().selectedSessionId;
-    expect(["a", "b"]).toContain(opened);
-    expect(stripNames()).toEqual(expect.arrayContaining(["Docs", "Review"]));
-
-    // Clicking a tab of either in the row opens that tab's own session, on that tab.
-    await click(within(strip()).getByRole("tab", { name: "Docs" }));
-    expect(store().selectedSessionId).toBe("b");
-    expect(within(strip()).getByRole("tab", { name: "Docs" }).getAttribute("aria-selected")).toBe("true");
-    await click(within(strip()).getByRole("tab", { name: "Review" }));
+    // In the unified layout, sessions on `feature` are always listed in the Left Sidebar — never folded into a center tab strip.
+    await openSessionRow("Session a", "feature");
     expect(store().selectedSessionId).toBe("a");
-    expect(within(strip()).getByRole("tab", { name: "Review" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
 
-    // The empty sibling is opened as itself from its own row: its page under the branch's row of tabs, no tab of another session picked.
+    // Switching sessions happens cleanly through the Left Sidebar.
+    await click(sessionRow("Docs"));
+    expect(store().selectedSessionId).toBe("b");
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+
+    await click(sessionRow("Session a"));
+    expect(store().selectedSessionId).toBe("a");
+
+    // The empty sibling opens as itself from its own sidebar row with no center tab strip.
     await click(sessionRow("Session c"));
     expect(store().selectedSessionId).toBe("c");
     expect(screen.getByRole("heading", { name: "No tabs open" })).toBeTruthy();
-    expect(stripNames()).toEqual(expect.arrayContaining(["Docs", "Review"]));
-    expect(within(strip()).queryAllByRole("tab").filter((tab) => tab.getAttribute("aria-selected") === "true")).toHaveLength(0);
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
   });
 
   it("does not join sessions of the project's own checkout that work on different branches", async () => {
@@ -434,11 +434,11 @@ describe("closing a session's last running tab", () => {
 
   it("offers nothing when the session keeps an agent tab open", async () => {
     render(<Main />);
-    await click(within(sidebar()).getByRole("button", { name: "feature, Session a" }));
-    // `a` has three agent tabs: closing one leaves two running.
-    await click(within(strip()).getByRole("tab", { name: "Review" }));
+    await openSessionRow("Session a", "feature");
     expect(store().selectedSessionId).toBe("a");
-    fireEvent.click(within(strip()).getByRole("button", { name: "Close Review" }));
+    // `a` has multiple agent tabs listed in the Left Sidebar: closing Review leaves the others running.
+    const subTabs = within(sidebar()).getByTestId("local-session-tabs");
+    fireEvent.click(within(subTabs).getByRole("button", { name: "Close Review" }));
     await waitFor(() => expect(backend.callsOf("remove_tab")).toEqual([{ sessionId: "a", tabId: "a3" }]));
     await flush();
     expect(screen.queryByTestId("close-undo")).toBeNull();

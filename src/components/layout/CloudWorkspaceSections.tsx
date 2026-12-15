@@ -67,7 +67,10 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
     // Counts describe real ownership, even for a workspace arranged in a personal section.
     return { section: { ...(sections.find((section) => section.id === id) ?? { id, projects: [] }), name: id === MY_WORKSPACES ? "My workspaces" : "Shared with me" }, rows: rows.filter((node) => !assigned.has(node.key)), count: viewer ? rows.length : null };
   });
-  const classified = new Set([...assigned, ...builtins.flatMap((group) => group.rows.map((node) => node.key))]);
+  const sharedGroup = builtins.find((group) => group.section.id === SHARED_WORKSPACES);
+  // Match Local PC's clean Project -> Sessions hierarchy when there are no custom sections or shared workspaces.
+  const useFlatProjects = personal.length === 0 && (sharedGroup?.rows.length ?? 0) === 0 && !draggingName;
+  const classified = new Set(useFlatProjects ? [] : [...assigned, ...builtins.flatMap((group) => group.rows.map((node) => node.key))]);
   const fallback = projects.map((project) => ({ ...project, workspaces: project.workspaces.filter((node) => !classified.has(node.key) && node.item.workspace.you?.role !== "none") })).filter((project) => project.workspaces.length || !projects.find((original) => original.key === project.key)?.workspaces.length);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sectionCoordinates }));
   const move = (workspaceId: string, target: string) => {
@@ -142,9 +145,9 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
     const workspaceId = active.data.current?.workspaceId;
     if (typeof target === "string" && typeof workspaceId === "string") move(workspaceId, target);
   }}>
-    {builtins.map(renderGroup)}
+    {!useFlatProjects && builtins.map(renderGroup)}
     <WorkspaceFollowingSection orgId={orgId} />
-    {groups.map(renderGroup)}
+    {!useFlatProjects && groups.map(renderGroup)}
     {fallback.filter((project) => !filtered || filter.showsProject(project.key)).map((project) => <CloudProjectGroup key={project.key} project={project} onLifecycle={onLifecycle} />)}
     {typeof document !== "undefined" && createPortal(<DragOverlay dropAnimation={!reduced ? undefined : null}>{dragOverlay}</DragOverlay>, document.body)}
   </DndContext>;

@@ -1,7 +1,8 @@
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { fs, type LocalPathInfo } from "@/lib/api";
+import { isLocalKey } from "@/types/target";
 import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
-import { fileKind, hasFileTabs, openFile, openPanelFile } from "@/lib/editors";
+import { fileKind, openFile, openPanelFile } from "@/lib/editors";
 import { validateExternalWebUrl } from "@/lib/externalUrl";
 import { showPanelFile, showPanelTab } from "@/lib/panelTab";
 import { fileManager } from "@/lib/platform";
@@ -296,10 +297,14 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
   }
 }
 
+function isLocalSessionId(sessionId: string): boolean {
+  return !sessionId.startsWith("checkout:") && isLocalKey(sessionId);
+}
+
 export async function openChatLinkInBrowser(destination: ChatLinkDestination, context: ChatLinkContext, browser: "terminalx" | "system"): Promise<void> {
   if (destination.kind !== "web") throw new Error("This destination is not a website link.");
   if (browser !== "terminalx") return openUrl(destination.href);
-  if (!hasFileTabs(context.sessionId)) {
+  if (!isLocalSessionId(context.sessionId)) {
     await openBrowserTab(context.sessionId, context.cwd, destination.href);
     return;
   }
@@ -315,11 +320,11 @@ export async function openChatLinkInBrowser(destination: ChatLinkDestination, co
 }
 
 /**
- * Opens a file from the chat: in a local session, as a tab of the side panel
- * beside the chat; a checkout's or cloud session's in its editor pane.
+ * Opens a file from the chat in the Right Sidebar beside the chat across both
+ * Local PC and Cloud VM sessions.
  */
 export function openChatFile(context: ChatLinkContext, root: string, rel: string, at?: { line: number; col?: number }) {
-  if (hasFileTabs(context.sessionId)) {
+  if (isLocalSessionId(context.sessionId)) {
     showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.cwd));
     return;
   }

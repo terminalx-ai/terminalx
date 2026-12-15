@@ -589,9 +589,9 @@ export async function closeEditor(id: string) {
   return true;
 }
 
-/** Close every center editor of a session, asking once if any is unsaved. */
+/** Close every editor of a session (or only file editors when `filesOnly` is true), asking once if any is unsaved. */
 export async function closeAllEditors(sessionId: string, filesOnly = false) {
-  const mine = state.editors.filter((x) => x.sessionId === sessionId && !isPanelEditor(x) && (!filesOnly || !isReviewEditor(x)));
+  const mine = state.editors.filter((x) => x.sessionId === sessionId && (!filesOnly || !isReviewEditor(x)));
   if (!mine.length) return;
   if (!(await confirmDiscard(mine.filter((x) => x.dirty).map((x) => x.name)))) return;
   discardStashedBuffers(mine.map((x) => x.id));

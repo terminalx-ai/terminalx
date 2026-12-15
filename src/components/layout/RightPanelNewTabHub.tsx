@@ -437,15 +437,17 @@ export function RightPanelNewTabHub({
           disabled: !hasBrowser && !isCloudDesktop,
           onSelect: () => onOpenCoreTab(isCloudDesktop ? "computer" : "browser"),
         },
-        {
-          id: "simulator",
-          testId: "hub-open-simulator",
-          label: "Simulator",
-          keywords: "simulator emulator ios iphone ipad android mobile device phone",
-          icon: Smartphone,
-          disabled: !hasBrowser || isCloudDesktop,
-          onSelect: () => onOpenCoreTab("simulator"),
-        },
+        ...(!isCloudDesktop
+          ? [{
+              id: "simulator",
+              testId: "hub-open-simulator",
+              label: "Simulator",
+              keywords: "simulator emulator ios iphone ipad android mobile device phone",
+              icon: Smartphone,
+              disabled: !hasBrowser,
+              onSelect: () => onOpenCoreTab("simulator"),
+            }]
+          : []),
         {
           id: "side-question",
           testId: "hub-open-side-question",
