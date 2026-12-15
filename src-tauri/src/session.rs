@@ -3682,6 +3682,15 @@ impl SessionManager {
                 && !active_work_in_flight
                 && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
             {
+                // Codex can reason silently for several minutes between tools.
+                // Give a confirmed turn one extra interval, measured from the
+                // same last output so a hung server still reaches the deadline.
+                if quiet < patience.stall * 2
+                    && matches!(rt.engine, Engine::StructuredStdio(_))
+                    && self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
+                {
+                    continue;
+                }
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
                     RecoveryKind::DeliveryUnconfirmed
                 } else {
@@ -5573,8 +5582,8 @@ impl SessionManager {
                 Engine::StructuredStdio(_) => self.structured_chat.last_activity(&runtime.session_id, &runtime.tab_id).map_or(runtime.last_activity, |at| at.max(runtime.last_activity)),
                 _ => runtime.last_activity,
             };
-            // The watcher changes the display status to Waiting after five
-            // quiet minutes, without closing the turn. That guess is not a
+            // The watcher changes the display status to Waiting after a
+            // period of silence, without closing the turn. That guess is not a
             // reason to suspend live work (#419). Real errors and prompts
             // whose delivery is unconfirmed do not get this extension.
             let silence_warning = runtime.status == TabStatus::Waiting

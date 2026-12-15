@@ -739,6 +739,12 @@ pub trait StructuredProvider: Send + Sync {
 
     /// Whether the underlying process/transport is still alive.
     fn is_alive(&self) -> bool;
+
+    /// The provider acknowledged a prompt for this tab and still owes a result.
+    /// An open connection or a locally queued prompt alone cannot confirm this.
+    fn has_confirmed_turn(&self) -> bool {
+        false
+    }
 }
 
 /// Return `true` when `mode` requests full bypass / auto-approve permissions

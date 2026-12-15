@@ -5156,6 +5156,72 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+
+    let rig = Rig::of(CliKind::Codex, "");
+    let engine = &rig.manager.structured_chat;
+    // The server opens a thread first, then confirms the turn and runs a tool.
+    let script = r#"
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+                *'"method":"thread/start"'*) echo '{"id":2,"result":{"thread":{"id":"thread"}}}' ;;
+                *'"method":"turn/start"'*)
+                    echo '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn"}}}'
+                    echo '{"method":"item/started","params":{"threadId":"thread","item":{"type":"commandExecution","id":"tool"}}}'
+                    echo '{"method":"item/completed","params":{"threadId":"thread","item":{"type":"commandExecution","id":"tool","status":"completed"}}}'
+                    ;;
+            esac
+        done
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION, "tabId": TAB, "provider": "codex", "cwd": rig._dir.path(),
+        "binary": "/bin/sh", "extraArgs": ["-c", script]
+    })).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let info = engine.start_session(config, Some(Arc::new(move |ev| {
+        let _ = tx.send(ev.event.clone());
+    }))).unwrap();
+    let receive = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(receive(), StructuredEvent::TurnStarted { turn_id: None, .. }));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key, provider: ProviderKind::Codex, provider_session_id: Some("thread".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    rig.now.set(Instant::now());
+    rig.advance(PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout), "a warm server alone gets no extra time");
+
+    engine.send_prompt(SESSION, TAB, "check").unwrap();
+    let streamed = Mutex::new(String::new());
+    loop {
+        let event = receive();
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+        if matches!(event, StructuredEvent::ToolResult { .. }) { break; }
+    }
+    assert!(!rig.rt.lock().unwrap().has_open_tool_call());
+    assert_eq!(rig.banner(), None, "new work clears the prior warning");
+    // The reported turn was silent for 343 seconds after a tool result.
+    let last_output = rig.rt.lock().unwrap().last_activity;
+    rig.now.set(last_output + Duration::from_secs(343));
+    rig.tick();
+    assert_eq!(rig.banner(), None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+    rig.now.set(last_output + PATIENCE.stall * 2);
+    rig.tick();
+    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
+    assert_eq!(rig.status(), TabStatus::Waiting);
+    engine.shutdown_all();
+}
+
 #[test]
 fn structured_stdio_progress_refreshes_activity_and_clears_timeout_banner() {
     use crate::structured_chat::provider::{ProviderKind, StructuredEvent, ToolCallStatus};
