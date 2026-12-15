@@ -149,9 +149,9 @@ pub(crate) fn validate_session_target(req: &NewSession) -> Result<()> {
 
 /// Settings → Experimental → Native Codex (#644): a Codex conversation a
 /// person starts goes through Codex's app server instead of its terminal,
-/// where the app server can serve it. Not an issue's or an automation's,
-/// which run on the terminal engine, nor one in Ask every time, which the app
-/// server cannot represent. A Codex older than its minimum is caught at the
+/// where the app server can serve it. Issues and automations select their own
+/// transport. This experimental transport cannot represent Ask every time.
+/// A Codex older than its minimum is caught at the
 /// tab's first launch (`SessionManager::codex_stdio_falls_back`).
 pub(crate) fn prefer_native_codex(tab: &mut NewTab, background: bool) {
     if crate::store::settings::load_arc().experimental.native_codex { native_codex(tab, background) }
@@ -1997,7 +1997,7 @@ mod tests {
             assert_eq!(chosen(tab("codex", mode), false), index::AgentTransport::ExperimentalCodexStdio, "{mode:?}");
         }
         assert_eq!(chosen(tab("codex", Some("manual")), false), index::AgentTransport::Pty, "Ask every time stays on the terminal");
-        assert_eq!(chosen(tab("codex", None), true), index::AgentTransport::Pty, "issues and automations stay on the terminal");
+        assert_eq!(chosen(tab("codex", None), true), index::AgentTransport::Pty, "the Native Codex setting leaves background transport selection alone");
         assert_eq!(chosen(tab("claude", None), false), index::AgentTransport::Pty);
 
         let _home = store::temp_home();

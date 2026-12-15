@@ -63,7 +63,7 @@ export function SidebarBulkBar({ sessions, listRef, showLocal = true }: { sessio
 
   if (!picking) return (
     <div className="shrink-0 px-2 py-1">
-      <Button variant="ghost" size="xs" disabled={!showLocal || !sessions.some((session) => !session.bot?.home)} onClick={startPicking}>Select sessions</Button>
+      <Button variant="ghost" size="xs" className="text-xs" disabled={!showLocal || !sessions.some((session) => !session.bot?.home)} onClick={startPicking}>Select sessions</Button>
     </div>
   );
   const pickedSet = new Set(picked);

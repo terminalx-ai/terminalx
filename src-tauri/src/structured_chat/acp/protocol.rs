@@ -78,6 +78,7 @@ pub struct AcpProtocol {
     text_block_seq: u64,
     active_text_block_id: Option<String>,
     committed_assistant_text_in_turn: bool,
+    had_tool_call_in_turn: bool,
     turn_usage: Option<StructuredUsage>,
 }
 
@@ -115,6 +116,7 @@ impl AcpProtocol {
             text_block_seq: 0,
             active_text_block_id: None,
             committed_assistant_text_in_turn: false,
+            had_tool_call_in_turn: false,
             turn_usage: None,
         }
     }
@@ -133,6 +135,28 @@ impl AcpProtocol {
         self.last_assistant_text.clear();
         self.active_text_block_id = None;
         self.committed_assistant_text_in_turn = false;
+        self.had_tool_call_in_turn = false;
+    }
+
+    /// Clear a lost/expired provider session and open a fresh `session/new` once to
+    /// automatically retry `prompt`. Returns `true` when the rebuild was initiated.
+    fn try_rebuild_session_for_prompt(
+        &mut self,
+        prompt: QueuedPrompt,
+        out: &mut AcpParseOutput,
+    ) -> bool {
+        if self.session_rebuild_attempted || !self.initialized || self.pending_open_id.is_some() {
+            return false;
+        }
+        self.session_id = None;
+        self.session_opened = false;
+        self.pending_config_ids.clear();
+        self.session_rebuild_attempted = true;
+        self.reset_turn_text_state();
+        self.queued_prompts.push_front(prompt);
+        out.outbound_frames
+            .push(self.build_open_attempt(OpenAttempt::New, None));
+        true
     }
 
     /// Commit any accumulated mid-turn assistant narration as a persisted
@@ -565,22 +589,15 @@ impl AcpProtocol {
             if self.dialect.classify_session_loss(code, &msg, data)
                 == SessionLossDisposition::RebuildSession
             {
-                self.session_id = None;
-                self.session_opened = false;
-                self.pending_config_ids.clear();
                 if let Some(prompt_text) = failed_prompt.take() {
-                    if !self.session_rebuild_attempted
-                        && self.initialized
-                        && self.pending_open_id.is_none()
-                    {
-                        self.session_rebuild_attempted = true;
-                        self.queued_prompts.push_front(prompt_text);
-                        out.outbound_frames
-                            .push(self.build_open_attempt(OpenAttempt::New, None));
+                    if self.try_rebuild_session_for_prompt(prompt_text, &mut out) {
                         log::info!("ACP session expired on provider; starting a fresh session and retrying");
                         return out;
                     }
                 }
+                self.session_id = None;
+                self.session_opened = false;
+                self.pending_config_ids.clear();
             }
 
             if self.in_flight_prompts.is_empty() {
@@ -801,7 +818,8 @@ impl AcpProtocol {
                         return out;
                     }
 
-                    let completed_prompt = self.take_in_flight_prompt(id).is_some()
+                    let completed_prompt_payload = self.take_in_flight_prompt(id);
+                    let completed_prompt = completed_prompt_payload.is_some()
                         || Some(id) == self.pending_prompt_id;
                     if completed_prompt {
                         if Some(id) == self.pending_prompt_id {
@@ -821,17 +839,39 @@ impl AcpProtocol {
                             return out;
                         }
                         self.cancel_retry_attempted = false;
-                        self.session_rebuild_attempted = false;
                         let stop_reason = result["stopReason"].as_str().unwrap_or("end_turn");
                         if let Some(failure_msg) = self
                             .dialect
                             .detect_turn_failure_notice(&self.last_assistant_text, stop_reason)
                         {
+                            let prefix_before_warning = strip_trailing_warning_line(&self.last_assistant_text);
+                            let no_work_committed = !self.had_tool_call_in_turn
+                                && !self.committed_assistant_text_in_turn
+                                && prefix_before_warning.is_empty();
+                            if no_work_committed
+                                && self.dialect.classify_session_loss(0, &failure_msg, None)
+                                    == SessionLossDisposition::RebuildSession
+                            {
+                                if let Some(prompt_text) = completed_prompt_payload {
+                                    if self.try_rebuild_session_for_prompt(prompt_text, &mut out) {
+                                        log::info!("ACP turn returned session-loss warning before work began; starting a fresh session and retrying");
+                                        return out;
+                                    }
+                                }
+                            }
+                            if !prefix_before_warning.is_empty() {
+                                let block_id = self.active_text_block_id.take();
+                                out.events.push(StructuredEvent::AssistantMessage {
+                                    text: prefix_before_warning,
+                                    block_id,
+                                });
+                            }
                             if failure_msg.contains("Corrupted thought signature")
                                 || failure_msg.contains("Failed to rebuild agent:")
                             {
                                 self.session_id = None;
                             }
+                            self.session_rebuild_attempted = false;
                             self.reset_turn_text_state();
                             out.events.push(StructuredEvent::TurnFailed {
                                 turn_id: None,
@@ -839,6 +879,7 @@ impl AcpProtocol {
                                 recoverable: true,
                             });
                         } else {
+                            self.session_rebuild_attempted = false;
                             let status = if matches!(
                                 stop_reason,
                                 "cancelled" | "canceled" | "interrupted"
@@ -854,6 +895,7 @@ impl AcpProtocol {
                             let final_block_id = self.active_text_block_id.take();
                             let had_committed_text =
                                 std::mem::take(&mut self.committed_assistant_text_in_turn);
+                            self.had_tool_call_in_turn = false;
                             if had_committed_text {
                                 if let Some(ref text) = final_text {
                                     out.events.push(StructuredEvent::AssistantMessage {
@@ -904,6 +946,17 @@ impl AcpProtocol {
                         {
                             if let Some(cause) = self.dialect.detect_retry_notice(text) {
                                 out.events.push(StructuredEvent::RetryNotice { cause });
+                            } else if self.dialect.is_standalone_failure_warning(text) {
+                                // Buffer for `detect_turn_failure_notice` at `end_turn` without
+                                // streaming raw `⚠ ...` warning text into the chat bubble.
+                                if !self.in_flight_prompts.is_empty() {
+                                    if !self.last_assistant_text.is_empty()
+                                        && !self.last_assistant_text.ends_with('\n')
+                                    {
+                                        self.last_assistant_text.push('\n');
+                                    }
+                                    self.last_assistant_text.push_str(text);
+                                }
                             } else {
                                 let block_id = if !self.in_flight_prompts.is_empty() {
                                     self.last_assistant_text.push_str(text);
@@ -938,6 +991,7 @@ impl AcpProtocol {
                             return out;
                         }
                         self.flush_pending_assistant_text(&mut out);
+                        self.had_tool_call_in_turn = true;
                         let name = if update["kind"].as_str() == Some("execute") {
                             "execute".to_string()
                         } else {
@@ -1008,6 +1062,7 @@ impl AcpProtocol {
                                 .collect();
                             if !steps.is_empty() {
                                 self.flush_pending_assistant_text(&mut out);
+                                self.had_tool_call_in_turn = true;
                                 let call_id = format!("acp-plan-{}", self.alloc_id());
                                 out.events.push(StructuredEvent::ToolUse {
                                     call_id: call_id.clone(),
@@ -1290,4 +1345,22 @@ fn build_acp_prompt_blocks(
         format!("{prompt}\n\n{block}")
     };
     vec![json!({ "type": "text", "text": combined })]
+}
+
+/// When an ACP provider appends a trailing `⚠ ...` API error line to buffered
+/// assistant text, return any legitimate narration that preceded it.
+fn strip_trailing_warning_line(text: &str) -> String {
+    let trimmed = text.trim_end();
+    if let Some(last_nl) = trimmed.rfind('\n') {
+        let last_line = trimmed[last_nl + 1..].trim();
+        if last_line.starts_with('⚠') {
+            return trimmed[..last_nl].trim_end().to_string();
+        }
+    }
+    if let Some(pos) = trimmed.rfind('⚠') {
+        if pos > 0 {
+            return trimmed[..pos].trim_end().to_string();
+        }
+    }
+    String::new()
 }

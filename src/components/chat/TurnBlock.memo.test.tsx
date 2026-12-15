@@ -46,6 +46,7 @@ it("keeps completed shell rows memoized across live deltas and updates only a re
   };
   const view = render(draw(turn, 0));
   fireEvent.click(screen.getByTestId("turn-fold"));
+  fireEvent.click(screen.getByTestId("activity-group-toggle"));
   expect(screen.getAllByTestId("settled-call")).toHaveLength(100);
   expect(renderCall).toHaveBeenCalledTimes(100);
   renderCall.mockClear();

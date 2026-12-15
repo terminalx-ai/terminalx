@@ -22,3 +22,13 @@ cat "$mirrors"
 printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' https://azure.archive.ubuntu.com/ubuntu/ https://archive.ubuntu.com/ubuntu/ https://security.ubuntu.com/ubuntu/ > "$mirrors"
 echo "$mirrors is now:"
 cat "$mirrors"
+# Remove third-party Microsoft apt sources from hosted Ubuntu runners: CI only
+# installs from the Ubuntu archive, and packages.microsoft.com intermittently
+# returns 403 Forbidden during apt-get update on newer runner images.
+for src in /etc/apt/sources.list.d/*; do
+  [ -f "$src" ] || continue
+  if grep -q 'packages\.microsoft\.com' "$src" 2>/dev/null; then
+    echo "removing unused third-party apt source: $src"
+    rm -f "$src"
+  fi
+done
