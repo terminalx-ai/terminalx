@@ -54,6 +54,7 @@ import { openTarget, setActiveTab } from "@/lib/sessions";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getSwarmSnapshot, listSwarms, type SwarmSnapshot } from "@/lib/swarmClient";
 import { useActiveSwarmId } from "@/lib/swarmCommand";
+import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
 import type { AgentEvent, Goal } from "@/types/events";
 import type { Run } from "@/types/orchestration";
@@ -864,7 +865,7 @@ export function SessionOverviewMenu({
       return;
     }
     if (local && !cloud) {
-      void activateLatestTerminal(session.id, session.cwd).catch(() => {});
+      void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
     } else {
       setPrefs({ panelOpen: true, panelTerminalOpen: true });
     }
@@ -926,7 +927,7 @@ export function SessionOverviewMenu({
       if (task.paneId && local && !cloud) {
         selectSessionTab(session.id, { kind: "terminal", id: task.paneId });
       } else if (local && !cloud) {
-        void activateLatestTerminal(session.id, session.cwd).catch(() => {});
+        void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
       } else {
         openPanel("branch");
         return;

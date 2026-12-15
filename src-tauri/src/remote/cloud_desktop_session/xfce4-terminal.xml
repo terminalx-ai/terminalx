@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- A font that fits the desktop's terminal beside Chrome at 1280x800. -->
+<!-- Modern dark terminal palette and crisp monospace typography. -->
 <channel name="xfce4-terminal" version="1.0">
   <property name="font-use-system" type="bool" value="false"/>
-  <property name="font-name" type="string" value="DejaVu Sans Mono 9"/>
+  <property name="font-name" type="string" value="{MONO_FONT}"/>
   <property name="misc-menubar-default" type="bool" value="false"/>
+  <property name="scrolling-bar" type="string" value="TERMINAL_SCROLLBAR_NONE"/>
+  <property name="color-use-theme" type="bool" value="false"/>
+  <property name="color-background" type="string" value="#111318"/>
+  <property name="color-foreground" type="string" value="#e6e9f2"/>
+  <property name="color-cursor" type="string" value="#60a5fa"/>
+  <property name="color-cursor-use-default" type="bool" value="false"/>
+  <property name="color-bold" type="string" value="#ffffff"/>
+  <property name="color-bold-use-default" type="bool" value="false"/>
+  <property name="color-palette" type="string" value="#1e222d;#f87171;#4ade80;#facc15;#60a5fa;#c084fc;#22d3ee;#d4d8e3;#525a70;#fca5a5;#86efac;#fde047;#93c5fd;#d8b4fe;#67e8f9;#f8fafc"/>
 </channel>

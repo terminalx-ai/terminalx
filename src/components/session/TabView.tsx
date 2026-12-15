@@ -21,7 +21,7 @@ import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
 import { cancelComposerSend, clearComposerSendError, composerSendScope, hasArrived, useComposerSend } from "@/lib/composerSends";
 import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
-import { showError } from "@/lib/errorToasts";
+import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
 import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { changeRange, useChanges } from "@/lib/changes";
@@ -831,7 +831,7 @@ export function TabView({
     () => (local ? {
       shells: sessionShells,
       onDumpTerminal: (shellPaneId: string) => filesApi.dumpTerminalOutput(session.id, tab.id, shellPaneId, 400),
-      onNewTerminal: () => { void openTerminal(session.id, session.cwd); },
+      onNewTerminal: () => { void runTerminalOpen(session.id, () => openTerminal(session.id, session.cwd)); },
       onOpenLinkDirectory: () => setLinkDirOpen(true),
       onRemoveDirectory: (dir: string) => {
         void filesApi.removeTabDirectory(session.id, tab.id, dir).catch((e) => setError(errorMessage(e)));
