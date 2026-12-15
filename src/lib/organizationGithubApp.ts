@@ -50,6 +50,7 @@ export interface ConnectAttempt {
   attemptId: string;
   state: AttemptState | string;
   installUrl?: string;
+  resumeUrl?: string;
   expiresAt?: number;
   errorCode?: string;
   installation?: GithubInstallation;
@@ -94,7 +95,7 @@ export const MAX_SELECTED_REPOSITORIES = 100;
 
 export const organizationGithubApp = {
   summary: () => invoke<GithubAppSummary>("organization_github_app"),
-  connect: (contextRevision: string) => invoke<ConnectAttempt>("organization_github_app_connect", { contextRevision }),
+  connect: (contextRevision: string, existing = false) => invoke<ConnectAttempt>("organization_github_app_connect", { contextRevision, existing }),
   attempt: (attemptId: string) => invoke<ConnectAttempt>("organization_github_app_attempt", { attemptId }),
   cancelAttempt: (attemptId: string, contextRevision: string) =>
     invoke<ConnectAttempt>("organization_github_app_attempt_cancel", { attemptId, contextRevision }),
@@ -114,7 +115,7 @@ export function githubAppErrorCode(error: unknown): string {
 
 /** Why a connect attempt did not connect, or why a call was refused. */
 const ALREADY_CONNECTED =
-  "This GitHub installation is already connected to another TerminalX organization. An admin of that organization must disconnect it first.";
+  "This server does not support sharing a GitHub installation across organizations. Contact your TerminalX administrator.";
 
 /** Why a connect attempt failed (its `errorCode`). */
 export function attemptErrorMessage(code: string | undefined): string {
@@ -184,6 +185,12 @@ export function githubAppErrorMessage(error: unknown): string {
       return "The GitHub App is not configured on this server.";
     case "github_installation_unverified":
       return "GitHub did not confirm that the account signed in to GitHub in your browser can manage this installation. Sign in to GitHub as an owner of the organization (or as the user) you are installing on, then connect again.";
+    case "github_resume_identity_mismatch":
+      return "Use the GitHub account linked to your TerminalX sign-in to connect an existing installation.";
+    case "github_installation_ambiguous":
+      return "Several GitHub installations are available. Install or update the app on the intended account and confirm it in TerminalX.";
+    case "github_installation_list_too_long":
+      return "Too many installations are visible to this GitHub account. Install or update the app on the intended account.";
     case "github_installation_already_connected":
       return ALREADY_CONNECTED;
     case "github_installation_pending_approval":

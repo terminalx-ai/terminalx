@@ -342,6 +342,10 @@ function WaitingCard({ connect, state, head }: { connect: Connect; state: Extrac
     <Card testID="github-waiting"><View style={styles.pad}>
       {head(<Spinner size={20} color={palette.accent} />, "Waiting for GitHub")}
       <Text style={[styles.text, { color: palette.muted }]}>{state.existing ? WORDS.waitingExisting : WORDS.waiting}</Text>
+      {!state.existing && state.canResume && !state.browser && <>
+        <Button testID="connect-installed" label={WORDS.existing} kind="secondary" disabled={busy} onPress={connect.connectExisting} />
+        <Help>{WORDS.existingHelp}</Help>
+      </>}
       <Text testID="github-ends" style={[styles.detail, styles.number, { color: palette.faint }]}>{`This attempt ends in ${clockText(left)}.`}</Text>
       <View style={styles.pair}>
         <Button testID="open-github-again" label="Open GitHub again" kind="secondary" style={styles.grow} disabled={busy} onPress={connect.reopen} />

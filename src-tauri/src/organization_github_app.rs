@@ -95,6 +95,8 @@ pub struct ConnectAttempt {
     #[serde(default = "waiting")]
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
@@ -359,21 +361,21 @@ impl OrganizationGithubAppService {
         Ok(summary)
     }
 
-    /// Start a connect attempt and open its install page. The attempt is
+    /// Start a connect attempt and open its install or authorization page. The attempt is
     /// returned even when the browser could not be opened, so the webview can
     /// say so and keep polling.
-    pub fn connect(&self, context_revision: &str, open: impl FnOnce(&str) -> bool) -> Result<ConnectAttempt, GithubAppError> {
+    pub fn connect(&self, context_revision: &str, existing: bool, open: impl FnOnce(&str) -> bool) -> Result<ConnectAttempt, GithubAppError> {
         let (mut attempt, _) = self.run::<ConnectAttempt>(Some(context_revision), Method::Post, &["connect-attempts"], &[], Some(json!({})))?;
         if !opaque_id(&attempt.attempt_id) {
             return Err(GithubAppError::local("github_app_outcome_unknown"));
         }
-        attempt.browser_opened = match attempt.install_url.as_deref() {
-            Some(url) if allowed_github_url(url) => open(url),
-            _ => {
-                attempt.install_url = None;
-                false
-            }
-        };
+        attempt.install_url = attempt.install_url.filter(|url| allowed_github_url(url));
+        attempt.resume_url = attempt.resume_url.filter(|url| {
+            allowed_github_url(url) && Url::parse(url).is_ok_and(|parsed| parsed.path() == "/login/oauth/authorize")
+        });
+        // Never send an existing installation back to GitHub settings as a fallback.
+        let target = if existing { &attempt.resume_url } else { &attempt.install_url };
+        attempt.browser_opened = target.as_deref().is_some_and(open);
         Ok(attempt)
     }
 
@@ -520,7 +522,7 @@ mod tests {
         let (base, server) = serve_once("200 OK", body);
         let mut opened = None;
         let attempt = service(&base)
-            .connect(&revision(), |url| {
+            .connect(&revision(), false, |url| {
                 opened = Some(url.to_string());
                 true
             })
@@ -533,10 +535,30 @@ mod tests {
 
         let body = r#"{"attemptId":"att_2","installUrl":"https://evil.example/apps/x","expiresAt":9}"#;
         let (base, server) = serve_once("200 OK", body);
-        let attempt = service(&base).connect(&revision(), |_| panic!("must not open")).unwrap();
+        let attempt = service(&base).connect(&revision(), false, |_| panic!("must not open")).unwrap();
         server.join().unwrap();
         assert!(!attempt.browser_opened);
         assert_eq!(attempt.install_url, None);
+    }
+
+    #[test]
+    fn existing_installation_opens_only_the_attempts_github_authorization_url() {
+        let body = r#"{"attemptId":"att_1","installUrl":"https://github.com/apps/x/installations/new?state=s","resumeUrl":"https://github.com/login/oauth/authorize?client_id=x&state=s"}"#;
+        let (base, server) = serve_once("200 OK", body);
+        let attempt = service(&base)
+            .connect(&revision(), true, |url| url == "https://github.com/login/oauth/authorize?client_id=x&state=s")
+            .unwrap();
+        server.join().unwrap();
+        assert!(attempt.browser_opened);
+        assert!(attempt.install_url.is_some());
+        for invalid in ["https://evil.example/login/oauth/authorize", "https://github.com/settings"] {
+            let body = body.replace("https://github.com/login/oauth/authorize", invalid);
+            let (base, server) = serve_once("200 OK", &body);
+            let attempt = service(&base).connect(&revision(), true, |_| panic!("must not open")).unwrap();
+            server.join().unwrap();
+            assert!(attempt.resume_url.is_none());
+            assert!(!attempt.browser_opened);
+        }
     }
 
     #[test]

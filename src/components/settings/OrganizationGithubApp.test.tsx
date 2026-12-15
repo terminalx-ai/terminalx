@@ -117,8 +117,8 @@ it("connects: opens the install page, polls until connected, then reloads", asyn
   await renderPanel();
   expect(screen.getByText("No GitHub installation is connected yet.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Connect GitHub" }));
-  await screen.findByText(/install the app on GitHub, then confirm the organization on the TerminalX page/);
-  expect(api.connect).toHaveBeenCalledWith("rev-1");
+  await screen.findByText(/confirming the GitHub account and organization on the TerminalX page/);
+  expect(api.connect).toHaveBeenCalledWith("rev-1", false);
   await screen.findByText(/Connected acme\. Choose which repositories/);
   expect(api.attempt).toHaveBeenCalledTimes(2);
   expect(api.attempt).toHaveBeenCalledWith("att_1");
@@ -139,7 +139,7 @@ it("explains a failed connect attempt and stops polling", async () => {
 });
 
 it.each([
-  ["github_installation_already_connected", /already connected to another TerminalX organization\. An admin of that organization must disconnect it first/],
+  ["github_installation_already_connected", /does not support sharing a GitHub installation/],
   ["organization_admin_required", /You are no longer an admin of this organization/],
   ["some_future_code", /could not reach the account service/],
 ])("explains a connect attempt that failed with %s", async (errorCode, message) => {
@@ -182,6 +182,18 @@ it("cancels a waiting attempt", async () => {
   expect(await screen.findByRole("button", { name: "Connect another installation" })).toBeTruthy();
 });
 
+it("opens existing installation authorization directly and retains it while polling", async () => {
+  const resumeUrl = "https://github.com/login/oauth/authorize?client_id=Iv1&state=s";
+  api.connect.mockResolvedValue({ attemptId: "att_1", state: "waiting", browserOpened: true, resumeUrl });
+  api.attempt.mockResolvedValue({ attemptId: "att_1", state: "waiting", browserOpened: false });
+  await renderPanel();
+  fireEvent.click(screen.getByRole("button", { name: "Connect existing installation" }));
+  await waitFor(() => expect(api.attempt.mock.calls.length).toBeGreaterThanOrEqual(2));
+  expect(api.connect).toHaveBeenCalledWith("rev-1", true);
+  fireEvent.click(screen.getByRole("button", { name: "Connect existing installation" }));
+  expect(api.open).toHaveBeenCalledWith(resumeUrl);
+});
+
 it("keeps the install page and the browser state across polls", async () => {
   api.connect.mockResolvedValue({ attemptId: "att_1", state: "waiting", browserOpened: true, installUrl: "https://github.com/apps/terminalx/installations/new?state=s" });
   // A poll answer carries neither field.
@@ -195,7 +207,7 @@ it("keeps the install page and the browser state across polls", async () => {
 });
 
 it.each([
-  ["failed", { errorCode: "github_installation_already_connected" }, /already connected to another TerminalX organization/],
+  ["failed", { errorCode: "github_installation_already_connected" }, /does not support sharing a GitHub installation/],
   ["expired", {}, /expired before it was confirmed/],
   ["connected", { installation: installation() }, /Connected acme\./],
 ])("says what happened when the desktop's cancel finds the attempt %s", async (state, extra, message) => {
@@ -336,7 +348,7 @@ it("disconnects only after confirmation", async () => {
   await renderPanel();
   fireEvent.click(screen.getByRole("button", { name: "Disconnect acme" }));
   expect(api.disconnect).not.toHaveBeenCalled();
-  expect(screen.getByText(/The app stays installed on GitHub/)).toBeTruthy();
+  expect(screen.getByText(/The app stays installed on GitHub/).textContent).toContain("Other TerminalX organizations keep their access");
   api.summary.mockResolvedValue(summary({ installations: [], repositories: [] }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm disconnect" }));
   await screen.findByText("No GitHub installation is connected yet.");

@@ -42,7 +42,7 @@ describe("how a connect attempt ended", () => {
     expect(said("github_installation_unverified")).toMatchObject({ tone: "danger", again: "Connect again", text: expect.stringContaining("GitHub did not confirm that the account signed in to GitHub in your browser can manage this installation.") });
     // Waiting for a GitHub owner is not an error on GitHub's side.
     expect(said("github_installation_pending_approval")).toMatchObject({ tone: "warning", again: "Connect again", text: expect.stringContaining("for approval") });
-    expect(said("github_installation_already_connected").text).toBe("This GitHub installation is already connected to another TerminalX organization. An admin of that organization must disconnect it first.");
+    expect(said("github_installation_already_connected").text).toBe("This server does not support sharing a GitHub installation across organizations. Contact your TerminalX administrator.");
     expect(said("github_installation_suspended").text).toBe("This installation is suspended on GitHub. Unsuspend it in the installation's settings on GitHub.");
     expect(said("github_app_unavailable")).toMatchObject({ again: "Try again", text: "GitHub could not be reached. Try again in a moment." });
   });
