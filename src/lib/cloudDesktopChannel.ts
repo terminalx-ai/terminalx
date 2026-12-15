@@ -2,6 +2,27 @@ import type { WorkspaceNotification, WorkspaceRpcClient } from "@terminalx/porta
 
 const WINDOW = 256 * 1024;
 const MAX_CHUNK = 32 * 1024;
+const ACK_BATCH_MS = 16;
+const BASE64_SLICE = 8192;
+
+function decodeBase64(data: string): Uint8Array {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  if (bytes.length <= BASE64_SLICE) {
+    return btoa(String.fromCharCode(...bytes));
+  }
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += BASE64_SLICE) {
+    const end = Math.min(bytes.length, offset + BASE64_SLICE);
+    binary += String.fromCharCode(...bytes.subarray(offset, end));
+  }
+  return btoa(binary);
+}
 
 type Client = Pick<WorkspaceRpcClient, "call" | "connection" | "onNotification" | "onState">;
 type Opened = { streamId: string; window: number; maxWriteBytes: number };
@@ -21,10 +42,12 @@ export class CloudDesktopChannel {
   private readonly stop: (() => void)[] = [];
   private early: WorkspaceNotification[] = [];
   private earlySize = 0;
-  private queue: { data: string; bytes: number }[] = [];
+  private queue: Uint8Array[] = [];
   private queued = 0;
   private inFlight = 0;
-  private sending = false;
+  private flushScheduled = false;
+  private pendingAck = 0;
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private linkCurrent = true;
 
   constructor(private readonly client: Client, control: boolean, private readonly onFailure?: (error: unknown) => void) {
@@ -84,16 +107,22 @@ export class CloudDesktopChannel {
     if (event.event === "desktop.drained") {
       if (typeof bytes !== "number" || !Number.isInteger(bytes) || bytes <= 0 || bytes > this.inFlight) return this.fail(new Error("Invalid desktop write receipt"));
       this.inFlight -= bytes;
-      void this.flush();
+      this.flush();
       return;
     }
     try {
       if (typeof data !== "string" || data.length > Math.ceil(MAX_CHUNK / 3) * 4) throw new Error("Invalid desktop frame");
-      const frame = Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0));
+      const frame = decodeBase64(data);
       if (!frame.length || frame.length > MAX_CHUNK) throw new Error("Invalid desktop frame");
-      this.onmessage?.({ data: frame.buffer });
+      this.onmessage?.({ data: frame.buffer as ArrayBuffer });
       if (this.readyState === "open") {
-        void this.client.call("desktop.ack", { streamId, bytes: frame.length }).catch((error) => this.fail(error));
+        this.pendingAck += frame.length;
+        const threshold = Math.max(1, Math.floor(this.stream.window / 4));
+        if (this.pendingAck >= threshold) {
+          this.flushAck();
+        } else if (this.ackTimer === null) {
+          this.ackTimer = setTimeout(() => this.flushAck(), ACK_BATCH_MS);
+        }
       }
     } catch (error) {
       this.fail(error);
@@ -101,40 +130,96 @@ export class CloudDesktopChannel {
   }
 
   send(data: Uint8Array) {
-    if (this.readyState !== "open" || !this.stream || !this.linkCurrent) return;
+    if (this.readyState !== "open" || !this.stream || !this.linkCurrent || data.length === 0) return;
     if (this.queued + this.inFlight + data.length > this.stream.window) {
       return this.fail(new Error("Desktop send limit exceeded"));
     }
-    for (let offset = 0; offset < data.length; offset += this.stream.maxWriteBytes) {
-      const chunk = data.subarray(offset, offset + this.stream.maxWriteBytes);
-      this.queue.push({ data: btoa(Array.from(chunk, (byte) => String.fromCharCode(byte)).join("")), bytes: chunk.length });
-      this.queued += chunk.length;
+    this.queue.push(data.slice());
+    this.queued += data.length;
+    if (!this.flushScheduled) {
+      this.flushScheduled = true;
+      queueMicrotask(() => this.flush());
     }
-    void this.flush();
   }
 
-  private async flush() {
-    if (this.sending || this.readyState !== "open" || !this.stream) return;
-    this.sending = true;
-    try {
-      let item: typeof this.queue[number] | undefined;
-      while (this.readyState === "open" && this.linkCurrent && (item = this.queue.shift())) {
-        this.queued -= item.bytes;
-        this.inFlight += item.bytes;
-        await this.client.call("desktop.write", { streamId: this.stream.streamId, data: item.data });
-      }
-    } catch (error) {
-      this.fail(error);
-    } finally {
-      this.sending = false;
+  private takeChunk(limit: number): Uint8Array {
+    const first = this.queue[0]!;
+    if (first.length > limit) {
+      this.queue[0] = first.subarray(limit);
+      return first.subarray(0, limit);
     }
+    if (first.length === limit || this.queue.length === 1) {
+      return this.queue.shift()!;
+    }
+    let total = 0;
+    let count = 0;
+    while (count < this.queue.length && total + this.queue[count]!.length <= limit) {
+      total += this.queue[count]!.length;
+      count++;
+    }
+    const remaining = limit - total;
+    const partial = count < this.queue.length && remaining > 0 ? remaining : 0;
+    const merged = new Uint8Array(total + partial);
+    let offset = 0;
+    for (let i = 0; i < count; i++) {
+      const part = this.queue.shift()!;
+      merged.set(part, offset);
+      offset += part.length;
+    }
+    if (partial > 0) {
+      const next = this.queue[0]!;
+      merged.set(next.subarray(0, partial), offset);
+      this.queue[0] = next.subarray(partial);
+    }
+    return merged;
+  }
+
+  private flush() {
+    this.flushScheduled = false;
+    if (this.readyState !== "open" || !this.stream || !this.linkCurrent) return;
+    // Pipeline writes up to the server's advertised window without awaiting
+    // each RPC round-trip: the WebSocket and runtime preserve FIFO order, and
+    // awaiting per-write causes multi-second head-of-line lag during mouse moves.
+    while (this.readyState === "open" && this.linkCurrent && this.queue.length > 0) {
+      const room = this.stream.window - this.inFlight;
+      if (room <= 0) break;
+      const chunk = this.takeChunk(Math.min(this.stream.maxWriteBytes, room));
+      this.queued -= chunk.length;
+      this.inFlight += chunk.length;
+      void this.client
+        .call("desktop.write", { streamId: this.stream.streamId, data: encodeBase64(chunk) })
+        .catch((error) => this.fail(error));
+    }
+  }
+
+  private flushAck() {
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
+    if (this.readyState !== "open" || !this.stream || !this.linkCurrent || this.pendingAck <= 0) {
+      this.pendingAck = 0;
+      return;
+    }
+    const bytes = this.pendingAck;
+    this.pendingAck = 0;
+    void this.client
+      .call("desktop.ack", { streamId: this.stream.streamId, bytes })
+      .catch((error) => this.fail(error));
   }
 
   close(clean = true, tellRuntime = true) {
     if (this.readyState === "closed") return;
     this.readyState = "closed";
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
+    this.pendingAck = 0;
+    this.flushScheduled = false;
     for (const stop of this.stop.splice(0)) stop();
     this.queue = [];
+    this.queued = 0;
     this.early = [];
     if (tellRuntime && this.stream && this.linkCurrent) {
       void this.client.call("desktop.close", { streamId: this.stream.streamId }).catch(() => {});

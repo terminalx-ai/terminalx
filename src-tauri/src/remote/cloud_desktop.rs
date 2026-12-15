@@ -11,9 +11,16 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
+
+#[path = "cloud_desktop_rfb.rs"]
+mod rfb;
+#[path = "cloud_desktop_theme.rs"]
+mod theme;
+
+pub(crate) use rfb::RfbStream;
 
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const STARTUP_GRACE: Duration = Duration::from_secs(1);
@@ -53,13 +60,22 @@ pub(crate) enum DesktopAccess {
 }
 
 struct Tools {
-    xvfb: PathBuf,
+    display: DisplayTools,
     xauth: PathBuf,
     manager: Manager,
-    vnc: PathBuf,
     chrome: PathBuf,
     /// Optional: a desktop without one still serves Chrome.
     terminal: Option<PathBuf>,
+}
+
+/// How the X11 display and RFB stream are provided.
+enum DisplayTools {
+    /// Native TigerVNC X server (`Xtigervnc`): serves X11 + RFB in one process
+    /// over a private Unix socket (zero screen-scraping, libjpeg-turbo Tight
+    /// encoding, ContinuousUpdates and ExtendedDesktopSize dynamic resize).
+    TigerVnc { xtigervnc: PathBuf },
+    /// Fallback for images without TigerVNC: Xvfb + per-connection x11vnc.
+    Xvfb { xvfb: PathBuf, vnc: PathBuf },
 }
 
 /// What draws the desktop around Chrome and the terminal.
@@ -106,11 +122,18 @@ impl Tools {
             Manager::Session { .. } => &["xfce4-terminal", "x-terminal-emulator", "xterm"],
             Manager::Plain(_) => &["x-terminal-emulator", "xterm"],
         };
+        let display = if let Ok(xtigervnc) = executable(dirs, &["Xtigervnc"]) {
+            DisplayTools::TigerVnc { xtigervnc }
+        } else {
+            DisplayTools::Xvfb {
+                xvfb: executable(dirs, &["Xvfb"])?,
+                vnc: executable(dirs, &["x11vnc"])?,
+            }
+        };
         Ok(Self {
-            xvfb: executable(dirs, &["Xvfb"])?,
+            display,
             xauth: executable(dirs, &["xauth"])?,
             manager,
-            vnc: executable(dirs, &["x11vnc"])?,
             chrome: executable(dirs, &["google-chrome", "chromium", "chromium-browser"])?,
             terminal: executable(dirs, terminals).ok(),
         })
@@ -118,11 +141,11 @@ impl Tools {
 }
 
 /// Where Chrome and the terminal open on a session's 1280x800 screen: side
-/// by side under the panel, the desktop's icons and wallpaper to their left,
-/// so neither covers the other or the panel.
-const CHROME_WINDOW: [&str; 2] = ["--window-position=568,29", "--window-size=712,742"];
-const XFCE_TERMINAL_WINDOW: &str = "--geometry=62x30+104+40";
-const XTERM_WINDOW: [&str; 2] = ["-geometry", "64x34+104+40"];
+/// by side under the 34px panel with clean margins so neither covers the other
+/// or the panel. On TigerVNC, expanding the pane resizes the desktop dynamically.
+const CHROME_WINDOW: [&str; 2] = ["--window-position=520,42", "--window-size=744,744"];
+const XFCE_TERMINAL_WINDOW: &str = "--geometry=56x28+16+44";
+const XTERM_WINDOW: [&str; 2] = ["-geometry", "60x32+16+44"];
 
 /// The session's settings, written to the desktop's private home at each
 /// start: one panel, one workspace without a compositor, the wallpaper,
@@ -155,15 +178,22 @@ fn desktop_exec_arg(value: &str) -> Option<String> {
     Some(quoted)
 }
 
-/// Writes the session's settings and its panel's launchers into `home`: the
-/// terminal and the file manager open in `workdir`, and the desktop shows it
-/// as an icon.
+/// Writes the session's modern dark theme, settings and panel launchers into
+/// `home`: the terminal and the file manager open in `workdir`, and the desktop
+/// shows it as an icon.
 fn write_session_home(home: &Path, chrome: &Path, terminal: Option<&Path>, workdir: Option<&Path>) -> io::Result<()> {
     let config = home.join(".config/xfce4");
     let channels = config.join("xfconf/xfce-perchannel-xml");
     std::fs::create_dir_all(&channels)?;
+    let wallpaper = config.join("wallpaper.svg");
+    std::fs::write(&wallpaper, theme::WALLPAPER_SVG)?;
+    let wallpaper_str = wallpaper.to_string_lossy();
+    let choices = theme::ThemeChoices::detect();
+    theme::write_xfwm4_theme(home)?;
+    theme::write_gtk3_config(home, &choices)?;
     for (name, text) in SESSION_SETTINGS {
-        std::fs::write(channels.join(name), text)?;
+        let rendered = theme::render_template(text, &choices, &wallpaper_str);
+        std::fs::write(channels.join(name), rendered)?;
     }
     let workdir = workdir.filter(|dir| dir.is_dir());
     let folder = workdir.and_then(|dir| dir.to_str()).and_then(desktop_exec_arg);
@@ -480,6 +510,14 @@ fn parse_display(bytes: &[u8]) -> io::Result<u16> {
         .ok_or_else(|| io::Error::other("invalid Xvfb display"))
 }
 
+/// Where viewer connections attach to this desktop's RFB server.
+enum RfbEndpoint {
+    /// TigerVNC Unix domain socket inside the desktop's private folder.
+    Unix(PathBuf),
+    /// Per-connection `x11vnc` process on an ephemeral loopback socket pair.
+    X11Vnc(PathBuf),
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Desktop {
     // Drop graphics clients before the server, and all processes before their private files.
@@ -492,17 +530,17 @@ pub(crate) struct Desktop {
     /// The session's D-Bus daemon, and its address: a session desktop only.
     bus: Option<Process>,
     bus_address: Option<String>,
-    xvfb: Process,
+    display_server: Process,
     files: Arc<tempfile::TempDir>,
     display: String,
     authority: PathBuf,
     chrome_path: PathBuf,
-    vnc: PathBuf,
+    rfb: RfbEndpoint,
 }
 
 pub(crate) struct DesktopConnection {
-    pub(crate) rfb: Option<TcpStream>,
-    _server: Process,
+    pub(crate) rfb: Option<RfbStream>,
+    _server: Option<Process>,
 }
 
 impl Desktop {
@@ -526,7 +564,7 @@ impl Desktop {
             .await
             .map_err(|_| DesktopError::StartupFailed)??;
         tokio::time::sleep(STARTUP_GRACE).await;
-        if !desktop.xvfb.is_running() || !desktop.manager.is_running() {
+        if !desktop.display_server.is_running() || !desktop.manager.is_running() {
             return Err(DesktopError::StartupFailed);
         }
         if !desktop.chrome.is_running() && debugging {
@@ -545,7 +583,7 @@ impl Desktop {
     }
 
     fn is_running(&mut self) -> bool {
-        self.xvfb.is_running()
+        self.display_server.is_running()
             && self.manager.is_running()
             && self.bus.as_mut().is_none_or(Process::is_running)
             && self.chrome.is_running()
@@ -559,31 +597,71 @@ impl Desktop {
         );
         let authority = files.path().join("Xauthority");
         let cookie = uuid::Uuid::new_v4().simple().to_string();
-        // Xvfb loads the authorization protocol and cookie before assigning its
-        // display number. Write the selected number for clients after startup.
+        // Xvfb / Xtigervnc loads the authorization protocol and cookie before
+        // assigning its display number. Write the selected number for clients after startup.
         write_cookie(&tools.xauth, &authority, &files, ":0", &cookie).await?;
-        let mut xvfb = Process::spawn(
-            command(&tools.xvfb)
-                .args([
-                    "-displayfd",
-                    "1",
-                    "-screen",
-                    "0",
-                    "1280x800x24",
-                    "-nolisten",
-                    "tcp",
-                    "-auth",
-                ])
-                .arg(&authority)
-                .stdout(Stdio::piped()),
-            Some(files.clone()),
-        )?;
+        let (mut display_server, rfb) = match tools.display {
+            DisplayTools::TigerVnc { xtigervnc } => {
+                let rfb_socket = files.path().join("rfb.sock");
+                let process = Process::spawn(
+                    command(&xtigervnc)
+                        .args([
+                            "-displayfd",
+                            "1",
+                            "-geometry",
+                            "1280x800",
+                            "-depth",
+                            "24",
+                            "-nolisten",
+                            "tcp",
+                            "-rfbport",
+                            "-1",
+                            "-rfbunixpath",
+                        ])
+                        .arg(&rfb_socket)
+                        .args([
+                            "-rfbunixmode",
+                            "0600",
+                            "-SecurityTypes",
+                            "None",
+                            "-AlwaysShared",
+                            "-AcceptSetDesktopSize=1",
+                            "-FrameRate=60",
+                            "-auth",
+                        ])
+                        .arg(&authority)
+                        .env("HOME", files.path())
+                        .stdout(Stdio::piped()),
+                    Some(files.clone()),
+                )?;
+                (process, RfbEndpoint::Unix(rfb_socket))
+            }
+            DisplayTools::Xvfb { xvfb, vnc } => {
+                let process = Process::spawn(
+                    command(&xvfb)
+                        .args([
+                            "-displayfd",
+                            "1",
+                            "-screen",
+                            "0",
+                            "1280x800x24",
+                            "-nolisten",
+                            "tcp",
+                            "-auth",
+                        ])
+                        .arg(&authority)
+                        .stdout(Stdio::piped()),
+                    Some(files.clone()),
+                )?;
+                (process, RfbEndpoint::X11Vnc(vnc))
+            }
+        };
         let mut number = Vec::new();
-        let mut output = xvfb
+        let mut output = display_server
             .child()
             .stdout
             .take()
-            .expect("piped Xvfb display number");
+            .expect("piped display number");
         for _ in 0..6 {
             let byte = output.read_u8().await?;
             number.push(byte);
@@ -656,12 +734,12 @@ impl Desktop {
             manager,
             bus,
             bus_address,
-            xvfb,
+            display_server,
             files,
             display,
             authority,
             chrome_path: tools.chrome,
-            vnc: tools.vnc,
+            rfb,
         })
     }
 
@@ -716,48 +794,89 @@ impl Desktop {
     }
 
     async fn connect_inner(&self, access: DesktopAccess) -> io::Result<DesktopConnection> {
-        // x11vnc expects TCP in inetd mode. Bind an ephemeral loopback
-        // listener only long enough to form one socket pair. Reject a raced
-        // connection before launching VNC, then close the listener.
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-        let rfb = TcpStream::connect(listener.local_addr()?).await?;
-        let (server, address) = listener.accept().await?;
-        if address != rfb.local_addr()? {
-            return Err(io::Error::other("unexpected desktop loopback peer"));
+        match &self.rfb {
+            RfbEndpoint::Unix(socket_path) => {
+                // TigerVNC serves RFB directly over its private 0600 Unix socket.
+                // Retry briefly in case the socket appears moments after startup.
+                let mut last_err = None;
+                for attempt in 0..20 {
+                    match UnixStream::connect(socket_path).await {
+                        Ok(stream) => {
+                            return Ok(DesktopConnection {
+                                rfb: Some(RfbStream::unix(stream, access == DesktopAccess::Watch)),
+                                _server: None,
+                            });
+                        }
+                        Err(error)
+                            if attempt + 1 < 20
+                                && matches!(
+                                    error.kind(),
+                                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                                ) =>
+                        {
+                            last_err = Some(error);
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(last_err.unwrap_or_else(|| io::Error::other("could not connect to Xtigervnc socket")))
+            }
+            RfbEndpoint::X11Vnc(vnc) => {
+                // x11vnc expects TCP in inetd mode. Bind an ephemeral loopback
+                // listener only long enough to form one socket pair. Reject a raced
+                // connection before launching VNC, then close the listener.
+                let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+                let rfb = TcpStream::connect(listener.local_addr()?).await?;
+                let _ = rfb.set_nodelay(true);
+                let (server, address) = listener.accept().await?;
+                if address != rfb.local_addr()? {
+                    return Err(io::Error::other("unexpected desktop loopback peer"));
+                }
+                let _ = server.set_nodelay(true);
+                drop(listener);
+                let server = server.into_std()?;
+                server.set_nonblocking(false)?;
+                let input: OwnedFd = server.try_clone()?.into();
+                let output: OwnedFd = server.into();
+                let mut process = command(vnc);
+                process
+                    .args(["-inetd", "-display", &self.display, "-auth"])
+                    .arg(self.files.path().join("Xauthority"))
+                    .args([
+                        "-rfbport",
+                        "0",
+                        "-no6",
+                        "-localhost",
+                        "-norc",
+                        "-nopw",
+                        "-nosel",
+                        "-novncconnect",
+                        "-noremote",
+                        "-nocmds",
+                        "-noultraext",
+                        "-wait",
+                        "5",
+                        "-defer",
+                        "5",
+                        "-sb",
+                        "0",
+                        "-ncache",
+                        "0",
+                    ])
+                    .env("HOME", self.files.path())
+                    .stdin(Stdio::from(input))
+                    .stdout(Stdio::from(output));
+                if access == DesktopAccess::Watch {
+                    process.arg("-viewonly");
+                }
+                let server = Process::spawn(&mut process, Some(self.files.clone()))?;
+                Ok(DesktopConnection {
+                    rfb: Some(RfbStream::Tcp(rfb)),
+                    _server: Some(server),
+                })
+            }
         }
-        drop(listener);
-        let server = server.into_std()?;
-        server.set_nonblocking(false)?;
-        let input: OwnedFd = server.try_clone()?.into();
-        let output: OwnedFd = server.into();
-        let mut process = command(&self.vnc);
-        process
-            .args(["-inetd", "-display", &self.display, "-auth"])
-            .arg(self.files.path().join("Xauthority"))
-            .args([
-                "-rfbport",
-                "0",
-                "-no6",
-                "-localhost",
-                "-norc",
-                "-nopw",
-                "-nosel",
-                "-novncconnect",
-                "-noremote",
-                "-nocmds",
-                "-noultraext",
-            ])
-            .env("HOME", self.files.path())
-            .stdin(Stdio::from(input))
-            .stdout(Stdio::from(output));
-        if access == DesktopAccess::Watch {
-            process.arg("-viewonly");
-        }
-        let server = Process::spawn(&mut process, Some(self.files.clone()))?;
-        Ok(DesktopConnection {
-            rfb: Some(rfb),
-            _server: server,
-        })
     }
 }
 
@@ -1248,9 +1367,19 @@ mod tests {
             assert!(session.lines().any(|line| line == env), "{env} in {session}");
         }
         let channels = home.join(".config/xfce4/xfconf/xfce-perchannel-xml");
-        for (name, text) in SESSION_SETTINGS {
-            assert_eq!(std::fs::read_to_string(channels.join(name)).unwrap(), text);
+        let wallpaper = home.join(".config/xfce4/wallpaper.svg");
+        assert_eq!(std::fs::read_to_string(&wallpaper).unwrap(), theme::WALLPAPER_SVG);
+        assert!(home.join(".themes/TerminalX/xfwm4/themerc").is_file());
+        assert!(home.join(".config/gtk-3.0/gtk.css").is_file());
+        assert!(home.join(".config/gtk-3.0/settings.ini").is_file());
+        for (name, _) in SESSION_SETTINGS {
+            let rendered = std::fs::read_to_string(channels.join(name)).unwrap();
+            assert!(!rendered.contains('{') && !rendered.contains('}'), "unreplaced template placeholder in {name}: {rendered}");
         }
+        let xfwm4 = std::fs::read_to_string(channels.join("xfwm4.xml")).unwrap();
+        assert!(xfwm4.contains("value=\"TerminalX\""), "{xfwm4}");
+        let desktop_xml = std::fs::read_to_string(channels.join("xfce4-desktop.xml")).unwrap();
+        assert!(desktop_xml.contains("monitorVNC-0") && desktop_xml.contains(&wallpaper.to_string_lossy().into_owned()), "{desktop_xml}");
         let panel = std::fs::read_to_string(channels.join("xfce4-panel.xml")).unwrap();
         for plugin in ["applicationsmenu", "tasklist", "launcher", "clock"] {
             assert!(panel.contains(&format!("value=\"{plugin}\"")), "{plugin}");
@@ -1320,7 +1449,7 @@ mod tests {
         session_fixtures(tools.path());
         let desktop = Desktop::start(&dirs).await.unwrap();
         let files = desktop.files.path().to_owned();
-        let pids: Vec<u32> = [&desktop.manager, desktop.bus.as_ref().unwrap(), &desktop.chrome, &desktop.xvfb]
+        let pids: Vec<u32> = [&desktop.manager, desktop.bus.as_ref().unwrap(), &desktop.chrome, &desktop.display_server]
             .into_iter()
             .map(|process| process.id().unwrap())
             .collect();
@@ -1388,8 +1517,8 @@ mod tests {
         let (watch, control) = (watch.unwrap(), control.unwrap());
         assert_eq!(std::fs::read_to_string(counter).unwrap(), "start\n");
         assert_ne!(
-            watch.connection._server.id(),
-            control.connection._server.id()
+            watch.connection._server.as_ref().and_then(Process::id),
+            control.connection._server.as_ref().and_then(Process::id)
         );
         assert_eq!(pool.state.lock().await.connected, 2);
     }
@@ -1522,7 +1651,7 @@ mod tests {
         let old_files = {
             let mut state = pool.state.lock().await;
             let desktop = state.desktop.as_mut().unwrap();
-            desktop.xvfb.child().kill().await.unwrap();
+            desktop.display_server.child().kill().await.unwrap();
             desktop.files.path().to_owned()
         };
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -1619,8 +1748,10 @@ mod tests {
             let socket = connection.rfb.as_mut().unwrap();
             tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut version)).await??;
             assert!(version.starts_with(b"RFB ") && version.ends_with(b"\n"));
-            assert_no_listeners(&desktop.xvfb)?;
-            assert_no_listeners(&connection._server)?;
+            assert_no_listeners(&desktop.display_server)?;
+            if let Some(server) = connection._server.as_ref() {
+                assert_no_listeners(server)?;
+            }
         }
         Ok(())
     }
@@ -1629,7 +1760,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the real desktop tools and xdotool on Linux"]
     async fn real_viewer_pointer_input_is_discarded() -> io::Result<()> {
-        async fn handshake(socket: &mut TcpStream) -> io::Result<()> {
+        async fn handshake(socket: &mut RfbStream) -> io::Result<()> {
             let mut version = [0; 12];
             socket.read_exact(&mut version).await?;
             assert_eq!(&version, b"RFB 003.008\n");
@@ -1649,7 +1780,7 @@ mod tests {
             Ok(())
         }
 
-        async fn move_pointer(socket: &mut TcpStream, x: u8, y: u8) -> io::Result<()> {
+        async fn move_pointer(socket: &mut RfbStream, x: u8, y: u8) -> io::Result<()> {
             socket.write_all(&[5, 0, 0, x, 0, y]).await
         }
 
@@ -1830,10 +1961,10 @@ mod tests {
             manager: idle(),
             bus: None,
             bus_address: None,
-            xvfb: idle(),
+            display_server: idle(),
             authority: files.path().join("Xauthority"),
             chrome_path: chrome,
-            vnc: files.path().join("rfb"),
+            rfb: RfbEndpoint::X11Vnc(files.path().join("rfb")),
             files: Arc::new(files),
             display: ":42".into(),
         };
@@ -1858,12 +1989,12 @@ mod tests {
             manager: idle(),
             bus: None,
             bus_address: None,
-            xvfb: idle(),
+            display_server: idle(),
             authority: files.path().join("Xauthority"),
             chrome_path: PathBuf::from("/bin/sleep"),
             files: Arc::new(files),
             display: ":42".into(),
-            vnc,
+            rfb: RfbEndpoint::X11Vnc(vnc),
         };
         let mut watch = desktop.connect(DesktopAccess::Watch).await.unwrap();
         let mut control = desktop.connect(DesktopAccess::Control).await.unwrap();
@@ -1880,7 +2011,91 @@ mod tests {
             assert!(flags.lines().any(|arg| arg == "-no6"));
             assert!(flags.lines().any(|arg| arg == "-localhost"));
             assert!(flags.contains("-rfbport\n0\n"));
+            assert!(flags.contains("-wait\n5\n"));
+            assert!(flags.contains("-defer\n5\n"));
+            assert!(flags.contains("-sb\n0\n"));
+            assert!(flags.contains("-ncache\n0\n"));
             assert_eq!(flags.lines().any(|arg| arg == "-viewonly"), view_only);
         }
+    }
+
+    #[tokio::test]
+    async fn prefers_xtigervnc_over_xvfb_and_enforces_watch_only_on_unix_socket() {
+        let tools = tempfile::tempdir().unwrap();
+        let dirs = [tools.path().to_str().unwrap()];
+        fixture(tools.path(), "xauth", "umask 077; cat > \"$3\"");
+        fixture(tools.path(), "openbox", "exec /bin/sleep 15");
+        fixture(tools.path(), "chromium", "exec /bin/sleep 15");
+        // Even if Xvfb and x11vnc exist, Xtigervnc wins.
+        recording_fixture(tools.path(), "Xvfb");
+        fixture(tools.path(), "x11vnc", "exit 1");
+        let tiger_args = tools.path().join("xtigervnc.args");
+        fixture(
+            tools.path(),
+            "Xtigervnc",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'; printf '42\\n'; exec /bin/sleep 15",
+                tiger_args.display()
+            ),
+        );
+
+        let desktop = Desktop::start(&dirs).await.unwrap();
+        assert!(!tools.path().join("Xvfb.seen").exists(), "Xtigervnc replaces Xvfb");
+        let args = std::fs::read_to_string(&tiger_args).unwrap();
+        assert!(args.contains("-rfbport\n-1\n"), "{args}");
+        assert!(args.contains("-nolisten\ntcp\n"), "{args}");
+        assert!(args.contains("-rfbunixpath\n"), "{args}");
+        assert!(args.contains("-rfbunixmode\n0600\n"), "{args}");
+        assert!(args.contains("-SecurityTypes\nNone\n"), "{args}");
+        assert!(args.contains("-AlwaysShared\n"), "{args}");
+        assert!(args.contains("-AcceptSetDesktopSize=1\n"), "{args}");
+        assert!(args.contains("-FrameRate=60\n"), "{args}");
+
+        // Bind a fake RFB Unix server at the expected socket path and verify
+        // Watch connections strip PointerEvent while Control forwards it.
+        let RfbEndpoint::Unix(socket_path) = &desktop.rfb else {
+            panic!("expected Unix RFB endpoint for Xtigervnc");
+        };
+        let listener = tokio::net::UnixListener::bind(socket_path).unwrap();
+
+        let (watch_conn, server_watch) = tokio::time::timeout(
+            Duration::from_secs(5),
+            async { tokio::join!(desktop.connect(DesktopAccess::Watch), listener.accept()) },
+        )
+        .await
+        .expect("watch connect within timeout");
+        let mut watch_rfb = watch_conn.unwrap().rfb.unwrap();
+        let (mut server_watch, _) = server_watch.unwrap();
+        // Handshake + PointerEvent (dropped) + FramebufferUpdateRequest (forwarded)
+        watch_rfb.write_all(b"RFB 003.008\n\x01\x01").await.unwrap();
+        watch_rfb.write_all(&[5, 1, 0, 50, 0, 60]).await.unwrap();
+        watch_rfb.write_all(&[3, 1, 0, 0, 0, 0, 5, 0, 3, 32]).await.unwrap();
+        watch_rfb.flush().await.unwrap();
+        let mut received = [0u8; 24];
+        tokio::time::timeout(Duration::from_secs(5), server_watch.read_exact(&mut received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&received[..14], b"RFB 003.008\n\x01\x01");
+        assert_eq!(&received[14..], &[3, 1, 0, 0, 0, 0, 5, 0, 3, 32]);
+
+        let (control_conn, server_control) = tokio::time::timeout(
+            Duration::from_secs(5),
+            async { tokio::join!(desktop.connect(DesktopAccess::Control), listener.accept()) },
+        )
+        .await
+        .expect("control connect within timeout");
+        let mut control_rfb = control_conn.unwrap().rfb.unwrap();
+        let (mut server_control, _) = server_control.unwrap();
+        control_rfb.write_all(b"RFB 003.008\n\x01\x01").await.unwrap();
+        control_rfb.write_all(&[5, 1, 0, 50, 0, 60]).await.unwrap();
+        control_rfb.flush().await.unwrap();
+        let mut ctrl_received = [0u8; 20];
+        tokio::time::timeout(Duration::from_secs(5), server_control.read_exact(&mut ctrl_received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ctrl_received[..14], b"RFB 003.008\n\x01\x01");
+        assert_eq!(&ctrl_received[14..], &[5, 1, 0, 50, 0, 60]);
     }
 }
