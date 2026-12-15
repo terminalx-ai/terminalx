@@ -172,3 +172,18 @@ export function useGithubConnectAttempt({
 
   return { attempt, waiting: attempt?.state === "waiting", start, cancel, reset };
 }
+
+/** The settings panel and setup wizard each run commands under their own
+ * organization revision and discard results after a context change. */
+export function githubConnectActions(
+  attempt: ReturnType<typeof useGithubConnectAttempt>,
+  act: (key: "connect" | "cancel", run: (revision: string) => Promise<ConnectAttempt>) => Promise<{ value: ConnectAttempt } | null>,
+) {
+  return {
+    async connect(existing = false) {
+      const started = await act("connect", (revision) => organizationGithubApp.connect(revision, existing));
+      if (started) attempt.start(started.value);
+    },
+    cancelAttempt: () => attempt.cancel((id) => act("cancel", (revision) => organizationGithubApp.cancelAttempt(id, revision))),
+  };
+}

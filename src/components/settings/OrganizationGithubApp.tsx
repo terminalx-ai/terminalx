@@ -20,7 +20,7 @@ import {
   type RepositoryChoice,
   type SelectedRepository,
 } from "@/lib/organizationGithubApp";
-import { CONNECT_POLL_INTERVAL_MS, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
+import { CONNECT_POLL_INTERVAL_MS, githubConnectActions, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
 
 interface Chooser {
   installationId: string;
@@ -144,13 +144,7 @@ export function OrganizationGithubApp({
     }
   };
 
-  const connect = async (existing = false) => {
-    const started = await act("connect", (revision) => organizationGithubApp.connect(revision, existing));
-    if (started) connectAttempt.start(started.value);
-  };
-
-  const cancelAttempt = () =>
-    connectAttempt.cancel((attemptId) => act("cancel", (revision) => organizationGithubApp.cancelAttempt(attemptId, revision)));
+  const { connect, cancelAttempt } = githubConnectActions(connectAttempt, act);
 
   const loadChooser = useCallback(async (installationId: string, query: string, refresh: boolean) => {
     const current = ++chooserSeq.current;

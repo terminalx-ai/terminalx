@@ -21,7 +21,7 @@ import {
 import { cn } from "@/lib/cn";
 import { PrimaryButton, StepActions, StepError, StepPage } from "./FlowLayout";
 import type { StepProps } from "./stepProps";
-import { CONNECT_POLL_INTERVAL_MS, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
+import { CONNECT_POLL_INTERVAL_MS, githubConnectActions, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
 
 const SEARCH_DELAY_MS = 300;
 
@@ -262,13 +262,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
     }
   };
 
-  const connect = async (existing = false) => {
-    const started = await act("connect", (revision) => organizationGithubApp.connect(revision, existing));
-    if (started) connectAttempt.start(started.value);
-  };
-
-  const cancelAttempt = () =>
-    connectAttempt.cancel((attemptId) => act("cancel", (revision) => organizationGithubApp.cancelAttempt(attemptId, revision)));
+  const { connect, cancelAttempt } = githubConnectActions(connectAttempt, act);
 
   const openOnGithub = (url: string) => {
     void organizationGithubApp.open(url).catch((failure) => {
