@@ -3162,7 +3162,7 @@ pub fn copy_text(text: String) -> CmdResult<()> {
     let spawned = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     if spawned.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
-        return Err(clipboard_tool_missing(wayland).into());
+        return Err(clipboard_tool_missing(wayland));
     }
     let mut child = spawned.map_err(err)?;
     child.stdin.take().ok_or("The clipboard could not be written.")?.write_all(&clipboard_input(&text)).map_err(err)?;
