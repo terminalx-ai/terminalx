@@ -97,4 +97,19 @@ describe("browser pages in the tab model", () => {
     expect(after.focusedPanelSeq).toBe(before.focusedPanelSeq);
     expect(isPanelBrowserPage("bp-split")).toBe(true);
   });
+
+  it("keeps popup tabs opened from a Right-Panel page inside the panel instead of duplicating them into the center tab strip", async () => {
+    const parent = page("bp-gnews", "/repo-popup", "2026-01-01T00:00:00Z", "Google News", "https://news.google.com");
+    const popup = page("bp-gnews-popup", "/repo-popup", "2026-01-01T00:01:00Z", "Article", "https://news.google.com/read/1");
+    markPanelBrowserPage(parent.id);
+    apiMock.browser.pages.mockResolvedValueOnce([parent]);
+    const { refreshBrowserPages } = await import("@/lib/browser");
+    await refreshBrowserPages();
+    expect(isPanelBrowserPage(parent.id)).toBe(true);
+
+    // Popup tab arrives via reconcile (`browser_pages_changed` / refresh) in the same workspace.
+    apiMock.browser.pages.mockResolvedValueOnce([parent, popup]);
+    await refreshBrowserPages();
+    expect(isPanelBrowserPage(popup.id)).toBe(true);
+  });
 });

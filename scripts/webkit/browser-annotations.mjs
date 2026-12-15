@@ -196,10 +196,13 @@ try {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/browser-annotations-test`);
 
   // Wait for live preview frame to render.
-  const liveImg = page.locator('[data-testid="browser-surface"] > img');
+  const liveImgs = page.locator('[data-testid="browser-frame-box"] > img');
   await page.waitForFunction(() => {
-    const img = document.querySelector('[data-testid="browser-surface"] > img');
-    return img && img.getAttribute("src")?.startsWith("data:image/jpeg;base64,") && img.naturalWidth === 640;
+    const imgs = Array.from(document.querySelectorAll('[data-testid="browser-frame-box"] > img'));
+    return imgs.some((img) => {
+      const src = img.getAttribute("src") ?? "";
+      return (src.startsWith("data:image/jpeg;base64,") || src.startsWith("blob:")) && img.naturalWidth === 640;
+    });
   });
 
   // A workspace split can be narrow even when the window is wide.
@@ -223,12 +226,12 @@ try {
   await page.getByTestId("browser-notes-button").click();
   await page.getByTestId("browser-annotation-overlay").waitFor();
   const frozenBefore = await page.getByTestId("annotation-frozen-image").getAttribute("src");
-  const liveBefore = await liveImg.getAttribute("src");
+  const liveBefore = await liveImgs.evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src") ?? "").join("|"));
   const ticksBefore = await page.evaluate(() => window.__TEST_STATE__.tickCount);
 
   await page.waitForFunction((prev) => window.__TEST_STATE__.tickCount >= prev + 3, ticksBefore);
   const frozenAfter = await page.getByTestId("annotation-frozen-image").getAttribute("src");
-  const liveAfter = await liveImg.getAttribute("src");
+  const liveAfter = await liveImgs.evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src") ?? "").join("|"));
   assert.equal(frozenAfter, frozenBefore, "frozen screenshot must stay frozen while annotating");
   assert.notEqual(liveAfter, liveBefore, "live browser preview must keep updating underneath");
   console.log("ok frozen screenshot stays static while live page stream continues");

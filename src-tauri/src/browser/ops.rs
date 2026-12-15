@@ -572,10 +572,16 @@ pub fn tab_show(rt: &BrowserRuntime, target: &Target) -> BrowserResult<Value> {
 }
 
 pub fn tab_switch(rt: &BrowserRuntime, target: &Target, focus: bool) -> BrowserResult<Value> {
-    on_page(rt, target, |ctx| {
+    if let Err(err) = on_page(rt, target, |ctx| {
         ctx.forget_active_tab();
         ctx.ensure_tab(&target.page.tab_id)
-    })?;
+    }) {
+        if err.code == "browser_tab_not_found" {
+            rt.screencasts.stop(&target.page.id);
+            let _ = rt.reconcile_session(&target.session, target.page.workspace_path.as_deref());
+        }
+        return Err(err);
+    }
     rt.pages.set_active(&target.page.id)?;
     rt.announce_pages();
     if focus {

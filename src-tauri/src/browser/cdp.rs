@@ -8,15 +8,17 @@
 //! without trusting any page-writable main-world global).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::bridge::ExecOptions;
+use super::bridge::{Bridge, ExecOptions, Session};
 use super::{BrowserError, BrowserResult, BrowserRuntime, Target};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -156,11 +158,27 @@ pub fn format_devtools_url(port: u16, frontend_url: &str) -> String {
     }
 }
 
-/// The DevTools port of the browser behind a page, from agent-browser.
+/// The DevTools port of the browser behind a session.
+/// Fast-path returns the cached `AtomicU16` port without acquiring the session
+/// lane or spawning `agent-browser get cdp-url`.
+pub(crate) fn cdp_port_for_session(bridge: &Bridge, session: &Session) -> BrowserResult<u16> {
+    if let Some(port) = session.cached_cdp_port() {
+        return Ok(port);
+    }
+    let value = bridge.with_session(session, |ctx| ctx.run(&["get", "cdp-url"], ExecOptions::default()))?;
+    let url = value
+        .get("cdpUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BrowserError::new("browser_error", "agent-browser did not report a DevTools URL."))?;
+    let port = parse_port(url).ok_or_else(|| BrowserError::new("browser_error", format!("Unreadable DevTools URL {url}.")))?;
+    session.set_cdp_port(port);
+    Ok(port)
+}
+
+/// The DevTools port of the browser behind a page, from agent-browser (cached
+/// lock-free on `Session::cdp_port`).
 pub fn cdp_port(rt: &BrowserRuntime, target: &Target) -> BrowserResult<u16> {
-    let value = rt.bridge.with_session(&target.session, |ctx| ctx.run(&["get", "cdp-url"], ExecOptions::default()))?;
-    let url = value.get("cdpUrl").and_then(Value::as_str).ok_or_else(|| BrowserError::new("browser_error", "agent-browser did not report a DevTools URL."))?;
-    parse_port(url).ok_or_else(|| BrowserError::new("browser_error", format!("Unreadable DevTools URL {url}.")))
+    cdp_port_for_session(&rt.bridge, &target.session)
 }
 
 pub fn parse_port(ws_url: &str) -> Option<u16> {
@@ -179,8 +197,17 @@ pub fn parse_port(ws_url: &str) -> Option<u16> {
 ///    on read and fails closed if more than one target matches, then permanently
 ///    caches the immutable `targetId`.
 pub fn resolve_target_id(rt: &BrowserRuntime, target: &Target) -> BrowserResult<(u16, String)> {
-    let port = cdp_port(rt, target)?;
-    let targets = list_page_targets(port)?;
+    let from_cache = target.session.cached_cdp_port().is_some();
+    let mut port = cdp_port(rt, target)?;
+    let targets = match list_page_targets(port) {
+        Ok(list) => list,
+        Err(_) if from_cache => {
+            target.session.clear_cdp_port();
+            port = cdp_port(rt, target)?;
+            list_page_targets(port)?
+        }
+        Err(err) => return Err(err),
+    };
     if let Some(existing) = target
         .page
         .cdp_target_id
@@ -286,10 +313,151 @@ pub fn list_page_targets(port: u16) -> BrowserResult<Vec<PageTarget>> {
     Ok(targets.into_iter().filter(|t| t.kind == "page" && !t.ws_url.is_empty()).collect())
 }
 
-/// One DevTools connection to a page target.
+struct CdpInner {
+    next_id: AtomicU64,
+    writer_tx: mpsc::UnboundedSender<Message>,
+    pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    closed: AtomicBool,
+    close_reason: Mutex<Option<String>>,
+}
+
+impl CdpInner {
+    fn fail_all(&self, reason: String) {
+        self.closed.store(true, Ordering::Release);
+        {
+            let mut slot = self.close_reason.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(reason.clone());
+            }
+        }
+        let waiters: Vec<_> = {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.drain().map(|(_, tx)| tx).collect()
+        };
+        for tx in waiters {
+            let _ = tx.send(Err(reason.clone()));
+        }
+    }
+
+    fn close_error(&self) -> String {
+        self.close_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| "DevTools connection closed".to_string())
+    }
+}
+
+/// Removes an in-flight `pending` entry if the caller is dropped (e.g. timeout
+/// or `tokio::select!` cancellation) before the reply arrives.
+struct PendingGuard {
+    inner: Arc<CdpInner>,
+    id: u64,
+    armed: bool,
+}
+
+impl PendingGuard {
+    fn new(inner: Arc<CdpInner>, id: u64) -> Self {
+        Self { inner, id, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.inner.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        }
+    }
+}
+
+/// Clonable full-duplex handle to an open CDP `PageConnection`.
+/// Allows spawning concurrent CDP commands without head-of-line blocking.
+#[derive(Clone)]
+pub struct PageHandle {
+    inner: Arc<CdpInner>,
+}
+
+impl PageHandle {
+    /// Send a CDP command and await its matching response by `id`, multiplexed
+    /// concurrently with other in-flight commands and incoming events.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(self.inner.close_error());
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Err(self.inner.close_error());
+            }
+            pending.insert(id, tx);
+        }
+        let mut guard = PendingGuard::new(self.inner.clone(), id);
+        let text = json!({"id": id, "method": method, "params": params}).to_string();
+        if self.inner.writer_tx.send(Message::Text(text.into())).is_err() {
+            return Err(self.inner.close_error());
+        }
+        let result = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => {
+                guard.disarm();
+                reply
+            }
+            Ok(Err(_)) => {
+                guard.disarm();
+                Err(self.inner.close_error())
+            }
+            Err(_) => Err(format!("DevTools {method} timed out")),
+        };
+        result.map_err(|e| {
+            if let Some(msg) = e.strip_prefix("__cdp_err__:") {
+                format!("DevTools {method}: {msg}")
+            } else {
+                e
+            }
+        })
+    }
+
+    /// Queue a CDP command on the WebSocket writer without awaiting its reply.
+    /// Ideal for `Page.screencastFrameAck`, `mouseMoved`, `mouseWheel`, etc.
+    pub fn send_fire_and_forget(&self, method: &str, params: Value) -> Result<(), String> {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(self.inner.close_error());
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let text = json!({"id": id, "method": method, "params": params}).to_string();
+        self.inner
+            .writer_tx
+            .send(Message::Text(text.into()))
+            .map_err(|_| self.inner.close_error())
+    }
+
+    pub async fn evaluate(&self, expression: &str) -> Result<Value, String> {
+        let result = self
+            .call("Runtime.evaluate", json!({"expression": expression, "returnByValue": true}))
+            .await?;
+        Ok(result.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null))
+    }
+}
+
+/// One full-duplex multiplexed DevTools connection to a page target.
 pub struct PageConnection {
-    socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    next_id: u64,
+    handle: PageHandle,
+    events: mpsc::UnboundedReceiver<(String, Value)>,
+    reader_task: tokio::task::JoinHandle<()>,
+    writer_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for PageConnection {
+    fn drop(&mut self) {
+        self.reader_task.abort();
+        self.writer_task.abort();
+        self.handle.inner.fail_all("DevTools connection closed".into());
+    }
 }
 
 impl PageConnection {
@@ -298,48 +466,105 @@ impl PageConnection {
             .await
             .map_err(|_| "DevTools connect timed out".to_string())?
             .map_err(|e| format!("DevTools connect failed: {e}"))?;
-        Ok(Self { socket, next_id: 0 })
-    }
 
-    /// Send a command and wait for its reply, handing intervening events to
-    /// `on_event`.
-    pub async fn call(&mut self, method: &str, params: Value, mut on_event: impl FnMut(&str, &Value)) -> Result<Value, String> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let text = json!({"id": id, "method": method, "params": params}).to_string();
-        self.socket.send(Message::Text(text.into())).await.map_err(|e| format!("DevTools send failed: {e}"))?;
-        let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
-        loop {
-            let message = tokio::time::timeout_at(deadline, self.socket.next()).await.map_err(|_| format!("DevTools {method} timed out"))?;
-            let Some(message) = message else { return Err("DevTools connection closed".into()) };
-            let message = message.map_err(|e| format!("DevTools read failed: {e}"))?;
-            let Some(value) = parse_message(&message) else { continue };
-            if value.get("id").and_then(Value::as_u64) == Some(id) {
-                if let Some(error) = value.get("error") {
-                    return Err(format!("DevTools {method}: {}", error.get("message").and_then(Value::as_str).unwrap_or("error")));
+        let (mut ws_sink, mut ws_stream) = socket.split();
+        let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Message>();
+        let (events_tx, events_rx) = mpsc::unbounded_channel::<(String, Value)>();
+
+        let inner = Arc::new(CdpInner {
+            next_id: AtomicU64::new(0),
+            writer_tx,
+            pending: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+            close_reason: Mutex::new(None),
+        });
+
+        let writer_inner = inner.clone();
+        let writer_task = tokio::spawn(async move {
+            while let Some(msg) = writer_rx.recv().await {
+                if let Err(e) = ws_sink.send(msg).await {
+                    writer_inner.fail_all(format!("DevTools send failed: {e}"));
+                    return;
                 }
-                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
-            if let Some(event) = value.get("method").and_then(Value::as_str) {
-                on_event(event, value.get("params").unwrap_or(&Value::Null));
+            let _ = ws_sink.close().await;
+        });
+
+        let reader_inner = inner.clone();
+        let reader_task = tokio::spawn(async move {
+            loop {
+                let next = ws_stream.next().await;
+                let Some(message) = next else {
+                    reader_inner.fail_all("DevTools connection closed".into());
+                    break;
+                };
+                let message = match message {
+                    Ok(m) => m,
+                    Err(e) => {
+                        reader_inner.fail_all(format!("DevTools read failed: {e}"));
+                        break;
+                    }
+                };
+                match message {
+                    Message::Ping(payload) => {
+                        let _ = reader_inner.writer_tx.send(Message::Pong(payload));
+                        continue;
+                    }
+                    Message::Close(_) => {
+                        reader_inner.fail_all("DevTools connection closed".into());
+                        break;
+                    }
+                    _ => {}
+                }
+                let Some(value) = parse_message(&message) else { continue };
+                if let Some(id) = value.get("id").and_then(Value::as_u64) {
+                    let waiter = reader_inner.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    if let Some(tx) = waiter {
+                        if let Some(error) = value.get("error") {
+                            let msg = error.get("message").and_then(Value::as_str).unwrap_or("error");
+                            let _ = tx.send(Err(format!("__cdp_err__:{msg}")));
+                        } else {
+                            let _ = tx.send(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+                        }
+                    }
+                } else if let Some(method) = value.get("method").and_then(Value::as_str) {
+                    let _ = events_tx.send((method.to_string(), value.get("params").cloned().unwrap_or(Value::Null)));
+                }
             }
-        }
+        });
+
+        Ok(Self {
+            handle: PageHandle { inner },
+            events: events_rx,
+            reader_task,
+            writer_task,
+        })
     }
 
-    /// The next event, or `None` when the page is gone.
+    /// Returns a clonable full-duplex handle for issuing concurrent CDP calls
+    /// from background tasks while the main loop reads `next_event()`.
+    pub fn handle(&self) -> PageHandle {
+        self.handle.clone()
+    }
+
+    /// Send a command and wait for its matching reply without blocking
+    /// concurrent calls or incoming events.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.handle.call(method, params).await
+    }
+
+    /// Send a command immediately without waiting for its reply.
+    pub fn send_fire_and_forget(&self, method: &str, params: Value) -> Result<(), String> {
+        self.handle.send_fire_and_forget(method, params)
+    }
+
+    /// The next CDP event, or `None` when the connection closes.
     pub async fn next_event(&mut self) -> Option<(String, Value)> {
-        loop {
-            let message = self.socket.next().await?.ok()?;
-            let Some(value) = parse_message(&message) else { continue };
-            if let Some(method) = value.get("method").and_then(Value::as_str) {
-                return Some((method.to_string(), value.get("params").cloned().unwrap_or(Value::Null)));
-            }
-        }
+        self.events.recv().await
     }
 
-    pub async fn evaluate(&mut self, expression: &str) -> Result<Value, String> {
-        let result = self.call("Runtime.evaluate", json!({"expression": expression, "returnByValue": true}), |_, _| {}).await?;
-        Ok(result.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null))
+    pub async fn evaluate(&self, expression: &str) -> Result<Value, String> {
+        self.handle.evaluate(expression).await
     }
 }
 
@@ -380,7 +605,7 @@ async fn find_unique_ephemeral_probe(
         let expr = read_and_delete.clone();
         let expected = probe_nonce.clone();
         probes.spawn(async move {
-            let mut connection = PageConnection::connect(&target.ws_url).await.ok()?;
+            let connection = PageConnection::connect(&target.ws_url).await.ok()?;
             let found = tokio::time::timeout(Duration::from_secs(3), connection.evaluate(&expr))
                 .await
                 .ok()?
@@ -411,8 +636,8 @@ pub fn call_on_page(rt: &BrowserRuntime, target: &Target, method: &str, params: 
     let (port, target_id) = resolve_target_id(rt, target)?;
     let method = method.to_string();
     block_on_cdp(async move {
-        let (_found, mut connection) = connect_target_id(port, &target_id).await?;
-        connection.call(&method, params, |_, _| {}).await
+        let (_found, connection) = connect_target_id(port, &target_id).await?;
+        connection.call(&method, params).await
     })
     .map_err(|e| BrowserError::new("browser_error", e))
 }
@@ -431,6 +656,9 @@ pub fn session_ws_url(rt: &BrowserRuntime, session: &super::bridge::Session) -> 
             .map(str::to_string)
             .ok_or_else(|| BrowserError::new("browser_error", "agent-browser did not report a DevTools URL."))
     })?;
+    if let Some(port) = parse_port(&cdp_url) {
+        session.set_cdp_port(port);
+    }
     if cdp_url.starts_with("ws://") || cdp_url.starts_with("wss://") {
         return Ok(cdp_url);
     }
@@ -456,18 +684,18 @@ pub fn inject_cookies_for_session(
     }
     let ws_url = session_ws_url(rt, session)?;
     block_on_cdp(async move {
-        let mut conn = PageConnection::connect(&ws_url).await?;
+        let conn = PageConnection::connect(&ws_url).await?;
         let mut imported = 0usize;
         let mut skipped = 0usize;
         for chunk in cookies.chunks(100) {
             let batch = json!({ "cookies": chunk });
-            if conn.call("Storage.setCookies", batch, |_, _| {}).await.is_ok() {
+            if conn.call("Storage.setCookies", batch).await.is_ok() {
                 imported += chunk.len();
                 continue;
             }
             for cookie in chunk {
                 let single = json!({ "cookies": [cookie] });
-                if conn.call("Storage.setCookies", single, |_, _| {}).await.is_ok() {
+                if conn.call("Storage.setCookies", single).await.is_ok() {
                     imported += 1;
                 } else {
                     skipped += 1;
@@ -575,9 +803,9 @@ mod tests {
             stream.write_all(resp.as_bytes()).await.unwrap();
         });
 
-        let (target, mut conn) = connect_target_id(http_port, "real-target").await.unwrap();
+        let (target, conn) = connect_target_id(http_port, "real-target").await.unwrap();
         assert_eq!(target.id, "real-target");
-        let pong = conn.call("Page.ping", json!({}), |_, _| {}).await.unwrap();
+        let pong = conn.call("Page.ping", json!({})).await.unwrap();
         assert_eq!(pong["ok"], true);
         assert_eq!(spoof_hits.load(Ordering::SeqCst), 0, "spoof target must never be contacted");
         assert_eq!(real_evals.load(Ordering::SeqCst), 0, "must not evaluate main-world JS");
@@ -623,5 +851,163 @@ mod tests {
             bindings.get(&format!("bp-{}", TARGET_BINDINGS_CAP + 4)).as_deref(),
             Some(format!("target-{}", TARGET_BINDINGS_CAP + 4).as_str())
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn multiplexed_page_connection_runs_fast_input_while_slow_screenshot_is_in_flight() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let faf_received = Arc::new(AtomicUsize::new(0));
+        let faf_received_server = faf_received.clone();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut ws_sink, mut ws_stream) = ws.split();
+            let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<Message>();
+            let writer = tokio::spawn(async move {
+                while let Some(msg) = reply_rx.recv().await {
+                    if ws_sink.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            while let Some(Ok(Message::Text(text))) = ws_stream.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let id = req["id"].as_u64().unwrap();
+                let method = req["method"].as_str().unwrap_or("").to_string();
+                let tx = reply_tx.clone();
+                match method.as_str() {
+                    "Page.captureScreenshot" => {
+                        // Emit an event right away, then reply slowly after 120 ms.
+                        let ev = json!({"method": "Page.screencastFrame", "params": {"sessionId": 9, "data": "AA=="}});
+                        let _ = tx.send(Message::Text(ev.to_string().into()));
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            let reply = json!({"id": id, "result": {"data": "slow-png"}});
+                            let _ = tx.send(Message::Text(reply.to_string().into()));
+                        });
+                    }
+                    "Input.dispatchMouseEvent" => {
+                        let reply = json!({"id": id, "result": {"dispatched": true}});
+                        let _ = tx.send(Message::Text(reply.to_string().into()));
+                    }
+                    "Page.screencastFrameAck" => {
+                        faf_received_server.fetch_add(1, Ordering::SeqCst);
+                        let reply = json!({"id": id, "result": {}});
+                        let _ = tx.send(Message::Text(reply.to_string().into()));
+                    }
+                    _ => {
+                        let reply = json!({"id": id, "result": {}});
+                        let _ = tx.send(Message::Text(reply.to_string().into()));
+                    }
+                }
+            }
+            drop(reply_tx);
+            let _ = writer.await;
+        });
+
+        let mut conn = PageConnection::connect(&format!("ws://{addr}/devtools/page/mux")).await.unwrap();
+        let slow_handle = conn.handle();
+        let fast_handle = conn.handle();
+
+        let completion_order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let order_slow = completion_order.clone();
+        let order_fast = completion_order.clone();
+
+        let slow_task = tokio::spawn(async move {
+            let res = slow_handle
+                .call("Page.captureScreenshot", json!({"format": "png", "fromSurface": true}))
+                .await
+                .unwrap();
+            order_slow.lock().unwrap().push("screenshot");
+            res
+        });
+
+        // Wait for the server-pushed event that arrives while screenshot is in flight.
+        let (ev_method, ev_params) = tokio::time::timeout(Duration::from_secs(2), conn.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev_method, "Page.screencastFrame");
+        assert_eq!(ev_params["sessionId"], 9);
+
+        // Fire-and-forget ACK + fast mouse event must complete BEFORE slow screenshot!
+        conn.send_fire_and_forget("Page.screencastFrameAck", json!({"sessionId": 9})).unwrap();
+        let fast_res = fast_handle
+            .call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": 10, "y": 20}))
+            .await
+            .unwrap();
+        order_fast.lock().unwrap().push("mouse");
+        assert_eq!(fast_res["dispatched"], true);
+
+        let slow_res = slow_task.await.unwrap();
+        assert_eq!(slow_res["data"], "slow-png");
+
+        assert_eq!(
+            *completion_order.lock().unwrap(),
+            vec!["mouse", "screenshot"],
+            "fast Input.dispatchMouseEvent must overtake slow in-flight Page.captureScreenshot"
+        );
+        assert_eq!(faf_received.load(Ordering::SeqCst), 1);
+
+        drop(conn);
+        let _ = server.await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cdp_port_cache_hits_lock_free_and_invalidates_on_close() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("calls.log");
+        let fake = tmp.path().join("agent-browser");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> \"{}\"\ncase \"$*\" in\n  *close*) echo '{{\"success\":true,\"data\":{{\"closed\":true}}}}' ;;\n  *) echo '{{\"success\":true,\"data\":{{\"cdpUrl\":\"ws://127.0.0.1:45123/devtools/browser/abc\"}}}}' ;;\nesac\n",
+                log_path.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = super::super::environment::ProcessEnvironment {
+            vars: Vec::new(),
+            socket_dir: None,
+            owns_socket_directory: false,
+        };
+        let bridge = Bridge::with_binary(env, fake);
+        let session = bridge.session("default", tmp.path().join("profile"), tmp.path().join("downloads"));
+        assert_eq!(session.cached_cdp_port(), None);
+
+        // First call populates the AtomicU16 cache.
+        let p1 = cdp_port_for_session(&bridge, &session).unwrap();
+        assert_eq!(p1, 45123);
+        assert_eq!(session.cached_cdp_port(), Some(45123));
+        assert_eq!(std::fs::read_to_string(&log_path).unwrap().lines().count(), 1);
+
+        // Second call returns cached port lock-free even while the session lane is held!
+        let p2 = bridge.with_session(&session, |_ctx| cdp_port_for_session(&bridge, &session).unwrap());
+        assert_eq!(p2, 45123);
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap().lines().count(),
+            1,
+            "cached cdp_port must not respawn agent-browser"
+        );
+
+        // Ctx::close clears cached cdp_port.
+        bridge.close_session(&session).unwrap();
+        assert_eq!(session.cached_cdp_port(), None);
+
+        // Re-fetch and verify Bridge::close_all also invalidates cached cdp_port.
+        assert_eq!(cdp_port_for_session(&bridge, &session).unwrap(), 45123);
+        assert_eq!(session.cached_cdp_port(), Some(45123));
+        bridge.close_all();
+        assert_eq!(session.cached_cdp_port(), None);
     }
 }

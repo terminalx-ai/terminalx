@@ -846,7 +846,7 @@ fn deserialize_disabled_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) 
 #[serde(rename_all = "camelCase", default)]
 pub struct ExperimentalSettings {
     /// New Codex conversations a person starts go through Codex's app server
-    /// (#644) where it can serve them (`session_ops::prefer_native_codex`).
+    /// (#644) where it can serve them (`session_ops::select_non_pty_structured_or_native_codex`).
     pub native_codex: bool,
     /// The session header shows the session's estimated cost, with its
     /// tokens by model in a popover (PRO-273). The totals are recorded and

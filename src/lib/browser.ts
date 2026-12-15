@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { PageElement } from "@/lib/browserAnnotations";
-import { invoke } from "@tauri-apps/api/core";
+import * as tauriCore from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { decodeBinaryBrowserFrame } from "@/lib/browserFrameProtocol";
 import type { ColorSchemeEmulation, NetworkThrottlePreset, PageInputEvent } from "@/lib/browserInput";
 import { browser as browserApi, type BrowserPage } from "@/lib/api";
 import { clearSelectedBrowser, setSelectedBrowser } from "@/lib/terminal";
@@ -81,7 +82,12 @@ export interface BrowserState {
 }
 
 export interface Frame {
+  /** Base64 image data for legacy `browser_frame` events; empty string `""` for binary `Channel` frames. */
   data: string;
+  /** Zero-copy raw JPEG/PNG bytes from the binary `Channel` transport. */
+  bytes?: Uint8Array;
+  seq?: number;
+  isHiDpiStill?: boolean;
   format?: ScreencastFormat;
   width: number;
   height: number;
@@ -138,6 +144,19 @@ export function useBrowser(): BrowserState {
     __subscribe_listeners,
     () => state,
     () => state,
+  );
+}
+
+/**
+ * Subscribe to a fine-grained slice of the browser store. Uses `Object.is`
+ * snapshot comparison via `useSyncExternalStore` so updates to unrelated pages
+ * or slices cause zero re-renders.
+ */
+export function useBrowserSelector<T>(selector: (state: BrowserState) => T): T {
+  return useSyncExternalStore(
+    __subscribe_listeners,
+    () => selector(state),
+    () => selector(state),
   );
 }
 
@@ -212,6 +231,93 @@ export function sameWorkspace(a: string, b: string): boolean {
 
 const frameListeners = new Map<string, Set<(frame: Frame) => void>>();
 const lastFrames = new Map<string, Frame>();
+const channelTokens = new Map<string, string>();
+let channelSeq = 0;
+
+function deliverFrame(pageId: string, frame: Frame) {
+  const subs = frameListeners.get(pageId);
+  const prev = lastFrames.get(pageId);
+  lastFrames.set(pageId, frame);
+  if (subs && subs.size > 0) {
+    for (const cb of subs) cb(frame);
+  } else if (prev?.seq != null) {
+    ackBrowserFrame(pageId, prev.seq);
+  }
+}
+
+function attachBinaryChannel(pageId: string) {
+  const TauriChannel = "Channel" in tauriCore ? tauriCore.Channel : undefined;
+  if (typeof TauriChannel !== "function") return;
+  let channel: InstanceType<typeof tauriCore.Channel<ArrayBuffer>>;
+  try {
+    channel = new TauriChannel<ArrayBuffer>();
+  } catch {
+    return;
+  }
+  const token = `bf-${++channelSeq}`;
+  channelTokens.set(pageId, token);
+  channel.onmessage = (buffer: ArrayBuffer) => {
+    if (channelTokens.get(pageId) !== token) return;
+    const decoded = decodeBinaryBrowserFrame(buffer);
+    if (!decoded) return;
+    const frame: Frame = {
+      data: "",
+      bytes: decoded.bytes,
+      seq: decoded.seq,
+      isHiDpiStill: decoded.isHiDpiStill,
+      format: decoded.format,
+      width: decoded.width,
+      height: decoded.height,
+      ...(decoded.pageScaleFactor != null ? { pageScaleFactor: decoded.pageScaleFactor } : {}),
+      ...(decoded.offsetTop != null ? { offsetTop: decoded.offsetTop } : {}),
+      ...(decoded.scrollOffsetX != null ? { scrollOffsetX: decoded.scrollOffsetX } : {}),
+      ...(decoded.scrollOffsetY != null ? { scrollOffsetY: decoded.scrollOffsetY } : {}),
+    };
+    deliverFrame(pageId, frame);
+  };
+  try {
+    const call = tauriCore.invoke("browser_screencast_attach", { pageId, token, channel });
+    if (call && typeof (call as Promise<unknown>).catch === "function") {
+      void (call as Promise<unknown>).catch(() => {
+        if (channelTokens.get(pageId) === token) {
+          channelTokens.delete(pageId);
+        }
+      });
+    }
+  } catch {
+    if (channelTokens.get(pageId) === token) {
+      channelTokens.delete(pageId);
+    }
+  }
+}
+
+/** Acknowledge a painted or superseded binary screencast frame for flow control. */
+export function ackBrowserFrame(pageId: string, seq: number): void {
+  const token = channelTokens.get(pageId);
+  if (!token) return;
+  try {
+    const call = tauriCore.invoke("browser_screencast_ack", { pageId, token, seq });
+    if (call && typeof (call as Promise<unknown>).catch === "function") {
+      void (call as Promise<unknown>).catch(() => undefined);
+    }
+  } catch {
+    // ignore outside webview
+  }
+}
+
+function detachBinaryChannel(pageId: string) {
+  const token = channelTokens.get(pageId);
+  if (!token) return;
+  channelTokens.delete(pageId);
+  try {
+    const call = tauriCore.invoke("browser_screencast_detach", { pageId, token });
+    if (call && typeof (call as Promise<unknown>).catch === "function") {
+      void (call as Promise<unknown>).catch(() => undefined);
+    }
+  } catch {
+    // ignore outside webview
+  }
+}
 
 export function subscribeFrames(pageId: string, cb: (frame: Frame) => void): () => void {
   let set = frameListeners.get(pageId);
@@ -272,17 +378,31 @@ function receivePages(pages: BrowserPage[]) {
   const consoleEntries = { ...state.consoleEntries };
   for (const id of Object.keys(consoleEntries)) if (!ids.has(id)) delete consoleEntries[id];
   for (const id of [...lastFrames.keys()]) if (!ids.has(id)) lastFrames.delete(id);
+  for (const id of [...channelTokens.keys()]) if (!ids.has(id)) detachBinaryChannel(id);
   let panelPageIds = state.panelPageIds;
   if (panelPageIds.size > 0) {
     let changed = false;
-    const pruned = new Set<string>();
+    const nextPanel = new Set<string>();
     for (const id of panelPageIds) {
       // Keep any page still open, or newly marked before its first `browser_pages_changed` arrives.
-      if (ids.has(id) || !prevIds.has(id)) pruned.add(id);
+      if (ids.has(id) || !prevIds.has(id)) nextPanel.add(id);
       else changed = true;
     }
+    // Keep `target="_blank"` / popup pages opened from a Right-Panel browser inside the
+    // Right Panel so they do not duplicate into the main composer tab strip.
+    for (const page of pages) {
+      if (prevIds.has(page.id) || nextPanel.has(page.id) || !page.workspacePath) continue;
+      const ws = page.workspacePath;
+      const prevInWorkspace = state.pages.filter((p) => p.workspacePath != null && sameWorkspace(p.workspacePath, ws));
+      const hasPanelSibling = prevInWorkspace.some((p) => panelPageIds.has(p.id));
+      const hasCenterSibling = prevInWorkspace.some((p) => !panelPageIds.has(p.id));
+      if (hasPanelSibling && !hasCenterSibling) {
+        nextPanel.add(page.id);
+        changed = true;
+      }
+    }
     if (changed) {
-      panelPageIds = pruned;
+      panelPageIds = nextPanel;
       savePanelPageIds(panelPageIds);
     }
   }
@@ -324,9 +444,7 @@ async function boot() {
         ...(scrollOffsetX != null ? { scrollOffsetX } : {}),
         ...(scrollOffsetY != null ? { scrollOffsetY } : {}),
       };
-      lastFrames.set(pageId, frame);
-      const subs = frameListeners.get(pageId);
-      if (subs) for (const cb of subs) cb(frame);
+      deliverFrame(pageId, frame);
     });
     await listen<{ pageId: string; state: ScreencastState; message?: string }>("browser_screencast_state", (e) => {
       const { pageId, state: next, message } = e.payload;
@@ -419,7 +537,7 @@ export async function navigateBrowserPage(
   url?: string | null,
 ) {
   if (action === "hardReload" || action === "stop") {
-    return invoke("browser_navigate", { pageId, action, url: null });
+    return tauriCore.invoke("browser_navigate", { pageId, action, url: null });
   }
   return browserApi.navigate(pageId, action, url ?? null);
 }
@@ -433,7 +551,7 @@ export async function setScreencast(pageId: string, live: boolean, options?: Scr
   }
   try {
     if (options && (options.viewport || options.format || options.quality != null)) {
-      await invoke("browser_screencast", {
+      await tauriCore.invoke("browser_screencast", {
         pageId,
         live,
         viewport: options.viewport ?? null,
@@ -484,6 +602,7 @@ export function watchScreencast(pageId: string, options?: ScreencastOptions): ()
   const prevKey = lastWatchOptionsKey.get(pageId) ?? "";
   if (count === 0 && (!pending || (optionsKey !== "" && optionsKey !== prevKey))) {
     lastWatchOptionsKey.set(pageId, optionsKey);
+    if (!pending) attachBinaryChannel(pageId);
     void setScreencast(pageId, true, options);
   }
   let done = false;
@@ -502,6 +621,8 @@ export function watchScreencast(pageId: string, options?: ScreencastOptions): ()
         pendingStops.delete(pageId);
         if (!watchers.has(pageId)) {
           lastWatchOptionsKey.delete(pageId);
+          detachBinaryChannel(pageId);
+          lastFrames.delete(pageId);
           void setScreencast(pageId, false);
         }
       }, STOP_GRACE_MS),
@@ -517,14 +638,14 @@ export function isWatched(pageId: string): boolean {
 /** Replay the reader's input in a page whose preview is live, in order. */
 export async function sendPageInput(pageId: string, events: PageInputEvent[]) {
   if (!events.length) return;
-  await invoke("browser_input", { pageId, events });
+  await tauriCore.invoke("browser_input", { pageId, events });
 }
 
 /** Resolve a concise CSS selector at `(x, y)` CSS pixels on the live page (PRO-250). */
 export async function elementAtPagePoint(pageId: string, x: number, y: number): Promise<string | null> {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   try {
-    const result = await invoke<string | null>("browser_element_at", { pageId, x, y });
+    const result = await tauriCore.invoke<string | null>("browser_element_at", { pageId, x, y });
     return typeof result === "string" && result.trim() ? result.trim() : null;
   } catch {
     return null;
@@ -536,7 +657,7 @@ export async function elementInfoAtPagePoint(pageId: string, x: number, y: numbe
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   try {
     // While hovering only where it is and its selector are needed: its HTML is not read.
-    const result = await invoke<PageElement | null>("browser_element_info", { pageId, x, y, full });
+    const result = await tauriCore.invoke<PageElement | null>("browser_element_info", { pageId, x, y, full });
     return result && typeof result.tag === "string" && result.rect ? result : null;
   } catch {
     return null;
@@ -545,29 +666,29 @@ export async function elementInfoAtPagePoint(pageId: string, x: number, y: numbe
 
 /** Capture a full scrolling PNG screenshot of the live page (base64 PNG). */
 export async function captureFullPageScreenshot(pageId: string): Promise<string> {
-  return invoke<string>("browser_full_screenshot", { pageId });
+  return tauriCore.invoke<string>("browser_full_screenshot", { pageId });
 }
 
 /** Clear cookies, storage, and cache for the live page's origin. */
 export async function clearBrowserSiteData(pageId: string): Promise<void> {
-  await invoke("browser_clear_site_data", { pageId });
+  await tauriCore.invoke("browser_clear_site_data", { pageId });
 }
 
 /** Resolve the live DevTools inspector URL for the page. */
 export async function getBrowserDevtoolsUrl(pageId: string): Promise<string> {
-  return invoke<string>("browser_devtools_url", { pageId });
+  return tauriCore.invoke<string>("browser_devtools_url", { pageId });
 }
 
 /** Read the live page's selected text (and optionally delete it when `cut` is true). */
 export async function copyBrowserSelection(pageId: string, cut = false): Promise<string> {
-  const result = await invoke<string | null>("browser_copy_selection", { pageId, cut });
+  const result = await tauriCore.invoke<string | null>("browser_copy_selection", { pageId, cut });
   return typeof result === "string" ? result : "";
 }
 
 /** Insert text into the live page's focused element via CDP `Input.insertText`. */
 export async function pasteBrowserText(pageId: string, text: string): Promise<void> {
   if (!text) return;
-  await invoke("browser_paste_text", { pageId, text });
+  await tauriCore.invoke("browser_paste_text", { pageId, text });
 }
 
 /** Search for text in a live browser page and return match counts. */
@@ -576,7 +697,7 @@ export async function findInBrowserPage(
   query: string,
   options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean },
 ): Promise<{ total: number; current: number }> {
-  const result = await invoke<{ total: number; current: number }>("browser_find_in_page", {
+  const result = await tauriCore.invoke<{ total: number; current: number }>("browser_find_in_page", {
     pageId,
     query,
     forward: options?.forward,
@@ -591,13 +712,13 @@ export async function findInBrowserPage(
 
 /** Clear active in-page find highlights on a live browser page. */
 export async function clearBrowserFind(pageId: string): Promise<void> {
-  await invoke("browser_clear_find", { pageId });
+  await tauriCore.invoke("browser_clear_find", { pageId });
 }
 
 /** List available browser profile IDs, falling back to `["default"]` outside Tauri. */
 export async function listBrowserProfiles(): Promise<string[]> {
   try {
-    const profiles = await invoke<string[]>("browser_list_profiles");
+    const profiles = await tauriCore.invoke<string[]>("browser_list_profiles");
     if (Array.isArray(profiles) && profiles.length > 0) return profiles;
   } catch {
     // Fallback in non-Tauri / mock environments

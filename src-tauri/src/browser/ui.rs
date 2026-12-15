@@ -186,6 +186,51 @@ pub async fn browser_screencast(
     .map_err(err)?
 }
 
+/// Attach a binary Tauri Channel receiver for `page_id` keyed by `token`.
+/// Sends 16-byte-header binary packets via `InvokeResponseBody::Raw` and
+/// immediately replays the cached latest frame if one exists.
+#[tauri::command]
+pub async fn browser_screencast_attach(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    token: String,
+    channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> CmdResult<()> {
+    let rt = runtime(&state);
+    rt.screencasts.attach_channel(
+        &page_id,
+        &token,
+        Arc::new(move |packet| channel.send(tauri::ipc::InvokeResponseBody::Raw(packet)).is_ok()),
+    );
+    Ok(())
+}
+
+/// Record client receipt/decode of binary frame `seq` for end-to-end
+/// backpressure credit release.
+#[tauri::command]
+pub async fn browser_screencast_ack(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    token: String,
+    seq: u32,
+) -> CmdResult<()> {
+    let rt = runtime(&state);
+    rt.screencasts.ack_channel(&page_id, &token, seq);
+    Ok(())
+}
+
+/// Remove the binary channel subscription for `(page_id, token)`.
+#[tauri::command]
+pub async fn browser_screencast_detach(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    token: String,
+) -> CmdResult<()> {
+    let rt = runtime(&state);
+    rt.screencasts.detach_channel(&page_id, &token);
+    Ok(())
+}
+
 /// The reader's input on a page's live preview: mouse, wheel, keys and
 /// pasted text, as DevTools `Input.*` commands sent in order.
 #[derive(serde::Deserialize)]

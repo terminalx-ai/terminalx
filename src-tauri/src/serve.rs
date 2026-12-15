@@ -236,6 +236,7 @@ pub fn main() -> i32 {
         }
     }
     logger.init();
+    crate::local_runtime::fd_limit::raise_nofile_limit();
     #[cfg(all(target_os = "macos", feature = "local-ui"))]
     let outcome = if options.runtime_kind == RuntimeKind::Local && !options.self_test
         && std::env::var("TERMINALX_LOCAL_DESKTOP").as_deref() == Ok("1")

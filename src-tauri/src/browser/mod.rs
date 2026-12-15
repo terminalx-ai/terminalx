@@ -38,7 +38,7 @@ pub mod ui;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -54,6 +54,20 @@ pub const FRAME_EVENT: &str = "browser_frame";
 pub const SCREENCAST_STATE_EVENT: &str = "browser_screencast_state";
 pub const PAGE_STATE_EVENT: &str = "browser_page_state";
 pub const CONSOLE_ENTRY_EVENT: &str = "browser_console_entry";
+
+/// Optional in-Rust hook notified with live/settled browser frames
+/// `(page_id, format, data_b64, width, height)` so consumers like the phone
+/// visual snapshot cache stay updated without JSON `browser_frame` IPC events.
+pub type VisualFrameHook = Arc<dyn Fn(&str, &str, &str, u32, u32) + Send + Sync>;
+
+fn visual_frame_hook_slot() -> &'static Mutex<Option<VisualFrameHook>> {
+    static HOOK: OnceLock<Mutex<Option<VisualFrameHook>>> = OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_visual_frame_hook(hook: VisualFrameHook) {
+    *visual_frame_hook_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+}
 
 /// A browser failure with the typed code agents branch on.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -216,6 +230,25 @@ impl BrowserRuntime {
     pub fn emit(&self, event: &str, payload: impl Serialize + Clone) {
         if let Some(app) = self.app() {
             let _ = app.emit(event, payload);
+        }
+    }
+
+    pub fn has_visual_frame_hook(&self) -> bool {
+        visual_frame_hook_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub fn notify_visual_frame(&self, page_id: &str, format: &str, data_b64: &str, width: f64, height: f64) {
+        let hook = visual_frame_hook_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            let w = if width.is_finite() && width > 0.0 { width.round() as u32 } else { 0 };
+            let h = if height.is_finite() && height > 0.0 { height.round() as u32 } else { 0 };
+            hook(page_id, format, data_b64, w, h);
         }
     }
 

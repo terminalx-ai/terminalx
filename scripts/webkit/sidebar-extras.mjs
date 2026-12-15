@@ -27,6 +27,7 @@ const fixture = (layout) => `(() => {
   answers.start_tab = null;
   const save = (session) => { localStorage.setItem('pro179.sessions', JSON.stringify(sessions)); emit('session_updated', structuredClone(session)); };
   answers.set_tab_unread = ({ sessionId, tabId, unread }) => { const s = sessions.find(s => s.id === sessionId); s.tabs.find(t => t.id === tabId).markedUnread = unread; save(s); return null; };
+  answers.set_tabs_unread = ({ tabs, unread }) => { const touched = new Set(); for (const { sessionId, tabId } of tabs) { const s = sessions.find(s => s.id === sessionId); const t = s?.tabs.find(t => t.id === tabId); if (t) { t.markedUnread = unread; touched.add(s); } } for (const s of touched) save(s); return [...touched].map(s => structuredClone(s)); };
   answers.mark_tab_read = ({ sessionId, tabId }) => { const s = sessions.find(s => s.id === sessionId); s.tabs.find(t => t.id === tabId).markedUnread = false; save(s); return null; };
 })();`;
 

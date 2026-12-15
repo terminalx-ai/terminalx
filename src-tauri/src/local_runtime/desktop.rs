@@ -216,6 +216,11 @@ pub struct Desktop {
     offering: Mutex<()>,
     /// Gates window-authenticated runtime calls until `register_window` settles.
     registration: RegistrationGate,
+    /// Tracks FD headroom reported by the attached runtime in `runtime.liveness`
+    /// so desktop.log also records elevated/critical FD pressure without spam.
+    fd_guard: Mutex<super::fd_limit::FdHeadroomGuard>,
+    /// Tracks the desktop process's own open FD headroom during periodic probes.
+    own_fd_guard: Mutex<super::fd_limit::FdHeadroomGuard>,
 }
 
 impl Desktop {
@@ -242,6 +247,8 @@ impl Desktop {
             unproven: Mutex::default(),
             offering: Mutex::default(),
             registration: RegistrationGate::default(),
+            fd_guard: Mutex::default(),
+            own_fd_guard: Mutex::default(),
         })
     }
 
@@ -373,7 +380,19 @@ impl Desktop {
     /// question waits on nothing of the owner's, so a probe of a wedged owner
     /// never takes one of its request places for good.
     pub fn probe(&self) -> Result<()> {
-        if let Some(age) = loop_stalled(&self.client.liveness(QUICK_TIMEOUT)?) {
+        let now = std::time::Instant::now();
+        if let Some(usage) = super::fd_limit::snapshot() {
+            if let Some(event) = self.own_fd_guard.lock().unwrap().observe(usage, now) {
+                super::fd_limit::log_pressure("desktop", event);
+            }
+        }
+        let liveness = self.client.liveness(QUICK_TIMEOUT)?;
+        if let Ok(usage) = serde_json::from_value::<super::fd_limit::FdUsage>(liveness["localRuntime"]["fdUsage"].clone()) {
+            if let Some(event) = self.fd_guard.lock().unwrap().observe(usage, now) {
+                super::fd_limit::log_pressure("background runtime (observed by desktop)", event);
+            }
+        }
+        if let Some(age) = loop_stalled(&liveness) {
             anyhow::bail!("The TerminalX runtime answers, but its work loop has been stuck for {} seconds.", age.as_secs());
         }
         Ok(())

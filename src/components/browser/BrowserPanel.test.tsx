@@ -27,6 +27,7 @@ vi.mock("@/lib/remoteDevProxy", async (importOriginal) => {
 });
 vi.mock("@/lib/browser", () => ({
   useBrowser: () => state,
+  useBrowserSelector: <T,>(selector: (s: typeof state) => T) => selector(state),
   bootBrowser: vi.fn(async () => undefined),
   pagesFor: (pages: BrowserPage[], cwd: string) => pages.filter((p) => p.workspacePath === cwd),
   openBrowserPage: (...args: unknown[]) => openBrowserPage(...(args as [])),

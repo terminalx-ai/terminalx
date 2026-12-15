@@ -5,7 +5,7 @@
 // copies are git-ignored. `cargo test` and `clippy` do not need it: build.rs
 // writes a stand-in when nothing is there.
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -50,8 +50,15 @@ export function syncAgentBrowser({ wanted, binDir, outDir = out, version = "unkn
     if (!existsSync(source)) throw new Error(`${source} is missing; run pnpm install`);
     const fresh = isTargetFresh(source, target);
     if (!fresh) {
-      copyFileSync(source, target);
-      if (!ext) chmodSync(target, 0o755);
+      const tmp = `${target}.tmp.${process.pid}`;
+      try {
+        copyFileSync(source, tmp);
+        if (!ext) chmodSync(tmp, 0o755);
+        renameSync(tmp, target);
+      } catch (err) {
+        try { unlinkSync(tmp); } catch {}
+        throw err;
+      }
     }
     console.log(`agent-browser ${version} → ${target}${fresh ? " (up to date)" : ""}`);
     results.push({ key, source, target, fresh });

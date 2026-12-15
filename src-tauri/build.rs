@@ -33,6 +33,7 @@ fn main() {
     // bundle resources or sidecars to check.
     #[cfg(feature = "desktop")]
     {
+        prepare_tauri_sidecar_targets();
         tauri_build::build();
         place_tauri_outputs();
         // The library's unit tests link the resource tauri-build compiled for
@@ -46,6 +47,46 @@ fn main() {
 #[cfg(feature = "desktop")]
 #[path = "build_paths.rs"]
 mod build_paths;
+
+/// Unlink pre-existing sidecar binaries in `tauri-build`'s direct copy target
+/// before `tauri_build::build()` runs on Unix. `tauri-build` uses
+/// `std::fs::copy`, which overwrites the existing inode in place and can
+/// invalidate macOS Apple Silicon AMFI code-signature caches when a sidecar
+/// daemon (such as `agent-browser`) is already running from that path.
+#[cfg(feature = "desktop")]
+fn prepare_tauri_sidecar_targets() {
+    #[cfg(unix)]
+    {
+        use std::path::{Path, PathBuf};
+        let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+        let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
+        let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo CARGO_MANIFEST_DIR"));
+        let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+        let target_triple = std::env::var("TARGET").ok();
+        let Some(plan) = build_paths::resolve_tauri_output_plan(
+            &out,
+            &package,
+            &manifest_dir,
+            cargo_target_dir.as_deref(),
+            target_triple.as_deref(),
+        ) else {
+            return;
+        };
+        let config = merged_tauri_config();
+        let Some(bins) = config["bundle"]["externalBin"].as_array() else {
+            return;
+        };
+        for bin in bins {
+            let Some(name) = bin.as_str().and_then(|s| Path::new(s).file_name()) else {
+                continue;
+            };
+            let target = plan.source.join(name);
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
+            }
+        }
+    }
+}
 
 /// Put the resources and sidecars tauri-build copied where the app looks for
 /// them: beside its executable. tauri-build finds that directory three levels
@@ -92,7 +133,7 @@ fn place_tauri_outputs() {
         let from = plan.source.join(&name);
         if from.exists() {
             for destination in &plan.destinations {
-                if let Err(error) = mirror(&from, &destination.join(&name)) {
+                if let Err(error) = build_paths::mirror(&from, &destination.join(&name)) {
                     println!(
                         "cargo:warning=could not place {} in {}: {error}",
                         name.display(),
@@ -124,32 +165,6 @@ fn merged_tauri_config() -> serde_json::Value {
     if let Some(overlay) = read(&format!("tauri.{platform}.conf.json")) { patch(&mut config, overlay); }
     if let Some(cli) = std::env::var("TAURI_CONFIG").ok().and_then(|text| serde_json::from_str(&text).ok()) { patch(&mut config, cli); }
     config
-}
-
-/// Copy `from` (a file or a directory tree) to `to`, replacing what is there.
-#[cfg(feature = "desktop")]
-fn mirror(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    let kind = std::fs::symlink_metadata(from)?.file_type();
-    // A link is copied as a link (an app bundle has them), never followed.
-    if kind.is_symlink() {
-        let _ = std::fs::remove_file(to);
-        if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
-        #[cfg(unix)]
-        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
-        #[cfg(not(unix))]
-        return Ok(());
-    }
-    if kind.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            mirror(&entry.path(), &to.join(entry.file_name()))?;
-        }
-        Ok(())
-    } else {
-        if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
-        std::fs::copy(from, to).map(drop)
-    }
 }
 
 /// `bundle.resources` names the computer-use helper app, and tauri-build

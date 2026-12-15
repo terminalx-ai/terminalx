@@ -2627,6 +2627,19 @@ impl SessionManager {
                 extra_args = route_args;
             }
         }
+        if provider == ProviderKind::Codex
+            && entry.automation.is_some()
+            && entry.tabs.first().is_some_and(|first| first.id == tab.id)
+            && !store::configuration::is_agent_trusted(Path::new(tab_cwd))
+        {
+            // With no explicit trust level, Codex can persist trust on thread/start.
+            // Scope the restriction to this launch. A dotted -c key would split
+            // worktree paths such as .raccoon/worktrees into multiple TOML keys.
+            let cwd = crate::paths::canonicalize(tab_cwd).unwrap_or_else(|_| PathBuf::from(tab_cwd));
+            let key = toml::Value::String(cwd.to_string_lossy().into_owned());
+            extra_args.push("-c".into());
+            extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
+        }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
             match crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
             {
@@ -3274,12 +3287,32 @@ impl SessionManager {
 
         // When the provider natively supports mid-turn steering (Antigravity,
         // Codex `turn/steer`, Claude `stream-json`, Pi) and no permission ask is
-        // blocking, deliver the follow-up directly to the agent immediately
-        // instead of holding it in our local `rt.queued` buffer.
+        // blocking — or when the only pending item is a synthetic `tool-ask:`
+        // question surfaced from an un-elicited `ask_question` pause that the
+        // user is answering directly in chat — deliver the follow-up directly
+        // to the provider instead of holding it in `rt.queued`.
         let steering_mid_turn = !needs_start
             && rt.turn_open
-            && rt.pending.is_empty()
-            && self.structured_chat.supports_steering(&session_id, &tab_id);
+            && self.can_steer_structured_tab(&session_id, &tab_id, &rt);
+
+        // If the driver restarted while a synthetic `tool-ask:` card was open
+        // and the user replies directly in chat, clear the stale card now.
+        if needs_start && Self::only_synthetic_tool_ask_pending(&rt) {
+            let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+            for request_id in stale_ids {
+                self.publish(
+                    &mut rt,
+                    Payload::PermissionDecided {
+                        request_id,
+                        tool_use_id: None,
+                        allowed: true,
+                        label: "Answered in chat".into(),
+                        automatic: true,
+                    },
+                    None,
+                );
+            }
+        }
 
         if !needs_start && rt.turn_open && !steering_mid_turn {
             let user_ev = self.publish_prompt(
@@ -3389,6 +3422,44 @@ impl SessionManager {
             events: vec![user_ev],
             in_input: false,
         })
+    }
+
+    /// Returns true when the only pending runtime request(s) on a tab are
+    /// synthetic `tool-ask:` questions surfaced from an un-elicited ACP
+    /// `ask_question` pause. Typing a direct reply in chat resolves these by
+    /// cancelling the paused tool and delivering the user's message.
+    fn only_synthetic_tool_ask_pending(rt: &TabRuntime) -> bool {
+        !rt.pending.is_empty()
+            && rt
+                .pending
+                .keys()
+                .all(|k| k.starts_with(crate::structured_chat::acp::TOOL_ASK_REQUEST_PREFIX))
+    }
+
+    fn can_steer_structured_tab(&self, session_id: &str, tab_id: &str, rt: &TabRuntime) -> bool {
+        (rt.pending.is_empty() && self.structured_chat.supports_steering(session_id, tab_id))
+            || Self::only_synthetic_tool_ask_pending(rt)
+    }
+
+    /// Upgrade an idle persisted legacy `antigravity` tab (`transport == Pty`)
+    /// to `StructuredStdio` so it uses the dialect-aware structured ACP driver.
+    fn maybe_upgrade_legacy_antigravity_tab(
+        session_id: &str,
+        tab_id: &str,
+        tab: &mut index::TabEntry,
+        rt: &TabRuntime,
+    ) {
+        if tab.transport == index::AgentTransport::Pty
+            && matches!(rt.engine, Engine::None)
+            && rt.child.is_none()
+            && crate::session_ops::should_upgrade_legacy_antigravity_tab(&tab.harness)
+        {
+            tab.transport = index::AgentTransport::StructuredStdio;
+            let _ = index::update_tab(session_id, tab_id, |t| {
+                t.transport = index::AgentTransport::StructuredStdio;
+                Ok(())
+            });
+        }
     }
 
     pub fn new(
@@ -6262,8 +6333,7 @@ impl SessionManager {
             return Err(follow::Refusal(left).into());
         }
         let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
-            && rt.pending.is_empty()
-            && self.structured_chat.supports_steering(session_id, tab_id);
+            && self.can_steer_structured_tab(session_id, tab_id, &rt);
         // PTY-backed Codex and Claude Code CLIs (such as automations and legacy
         // PTY tabs) accept mid-turn keystrokes directly in `send_to_cli`, which
         // enforces the mobile permit at the writer lock and lets the CLI absorb
@@ -6299,6 +6369,8 @@ impl SessionManager {
         if codex_stdio::selected(&tab) {
             return self.send_codex_stdio(&mut rt, &rt_arc, &entry, prompt, refs, wire_images, receipt);
         }
+
+        Self::maybe_upgrade_legacy_antigravity_tab(session_id, tab_id, &mut tab, &rt);
 
         if tab.transport == index::AgentTransport::StructuredStdio {
             return self.send_structured_stdio(
@@ -9095,6 +9167,10 @@ impl SessionManager {
         if self.codex_stdio_falls_back_unlocked(&rt_arc, &tab)? {
             entry = index::get(session_id)?;
             tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
+        }
+        {
+            let rt = rt_arc.lock().unwrap();
+            Self::maybe_upgrade_legacy_antigravity_tab(session_id, tab_id, &mut tab, &rt);
         }
         if tab.transport == index::AgentTransport::StructuredStdio {
             #[cfg(not(test))]
