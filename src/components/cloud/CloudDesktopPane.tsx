@@ -103,6 +103,7 @@ export function CloudDesktopPane({
   const [watchFallback, setWatchFallback] = useState<typeof client>(null);
   const effectiveControl = control && watchFallback !== client;
   const [failure, setFailure] = useState<FailureKind>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
   const [handing, setHanding] = useState(false);
   const [handError, setHandError] = useState<string | null>(null);
   const [localAgent, setLocalAgent] = useState<{ base: CloudDesktopAgent | null; override: CloudDesktopAgent | null } | null>(null);
@@ -204,6 +205,7 @@ export function CloudDesktopPane({
       clearBackpressureTimer();
       clearAutoReconnectTimer();
       setAutoRetryIndex(0);
+      setLastError(null);
     } else {
       setFocused(false);
       if (next === "disconnected") {
@@ -243,12 +245,16 @@ export function CloudDesktopPane({
           }
           setFailure("access");
         }
+        const detail = errorMessage(error);
+        const reason = code ? `[${String(code)}] ${detail}` : detail;
+        if (reason) setLastError(reason);
         setState("disconnected");
       },
       {
         onMetrics: (next) => setMetrics(next),
         onCloseReason: (reason) => {
           closeReasonRef.current = reason;
+          if (reason && reason !== "superseded") setLastError(`Stream closed (${reason})`);
         },
       },
     );
@@ -264,6 +270,7 @@ export function CloudDesktopPane({
     setAutoRetryIndex(0);
     setWatchFallback(null);
     setFailure(null);
+    setLastError(null);
     setMetrics(null);
     setState("connecting");
     setReconnectCount((n) => n + 1);
@@ -507,7 +514,8 @@ export function CloudDesktopPane({
     : failure === "start" ? "The desktop session failed to start. Reconnect to try again, or restart the workspace if this continues."
     : failure === "access" ? "Ask a workspace manager for access to view or control the cloud desktop."
     : online && !available ? "Enable Cloud Desktop for this workspace or update the workspace runtime to use the live desktop."
-    : canAutoReconnect ? `Reconnecting automatically (attempt ${autoRetryIndex + 1} of ${AUTO_RECONNECT_DELAYS_MS.length})…`
+    : canAutoReconnect ? (lastError ? `${lastError} · Reconnecting automatically (attempt ${autoRetryIndex + 1} of ${AUTO_RECONNECT_DELAYS_MS.length})…` : `Reconnecting automatically (attempt ${autoRetryIndex + 1} of ${AUTO_RECONNECT_DELAYS_MS.length})…`)
+    : lastError ? lastError
     : null;
   const connecting = message === "Connecting…" || failure === "setup";
   const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? Loader2 : Monitor;
@@ -561,6 +569,7 @@ export function CloudDesktopPane({
           fitMode={fitMode}
           quality={effectiveQuality}
           onState={handleVncState}
+          onError={(err) => setLastError((prev) => prev ?? (errorMessage(err) || null))}
           onFocusChange={setFocused}
           onDesktopSize={setDesktopSize}
           onClipboardFallback={handleClipboardFallback}
@@ -666,7 +675,7 @@ export function CloudDesktopPane({
           <span className="shrink-0 font-medium text-foreground">{barLabel}</span>
           <span className="min-w-0 truncate text-muted-foreground" title={barHint}>· {barHint}</span>
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
           {clipboardFallback && (
             <Button
               size="xs"

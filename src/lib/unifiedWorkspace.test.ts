@@ -1,3 +1,4 @@
+import { createElement, StrictMode, type ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -507,5 +508,43 @@ describe("unifiedWorkspace transports, cloud bridge, and React hooks", () => {
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCancel;
     }
+  });
+
+  it("keeps WorkspaceRpcClient open across React StrictMode effect replay and closes cleanly after real unmount", async () => {
+    const legacyCall = vi.fn(async (method: string) => ({ ok: true, method }));
+    const legacyClient: LegacyCloudClientLike = {
+      call: legacyCall as LegacyCloudClientLike["call"],
+      onNotification: () => () => {},
+      onState: (listener) => {
+        listener({
+          state: "connected",
+          runtimeGeneration: 1,
+          runtimeVersion: "1",
+          capabilities: ["pty/1", "fs/1", "cloud-desktop/1"],
+          authority: "manage",
+          link: 1,
+        } as LegacyState);
+        return () => {};
+      },
+    };
+    const target: WorkspaceRpcTarget = {
+      kind: "cloud",
+      organizationId: "org-1",
+      workspaceId: "ws-strict",
+    };
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(StrictMode, null, children);
+
+    const { result, unmount } = renderHook(
+      () => useUnifiedWorkspaceClient(target, { legacyClient, replicaCache: null }),
+      { wrapper },
+    );
+
+    const activeClient = result.current.client!;
+    expect(activeClient).not.toBeNull();
+    expect(activeClient.isClosed).toBe(false);
+    await expect(activeClient.request("pty.create", {})).resolves.toEqual({ ok: true, method: "pty.create" });
+
+    unmount();
+    await waitFor(() => expect(activeClient.isClosed).toBe(true));
   });
 });

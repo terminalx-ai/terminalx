@@ -99,6 +99,7 @@ export function VncView({
   fitMode = "fit",
   quality = "sharp",
   onState,
+  onError,
   onFocusChange,
   onDesktopSize,
   onClipboardFallback,
@@ -114,6 +115,7 @@ export function VncView({
   fitMode?: VncFitMode;
   quality?: VncQuality;
   onState?: (state: VncState) => void;
+  onError?: (error: unknown) => void;
   onFocusChange?: (focused: boolean) => void;
   onDesktopSize?: (size: VncDesktopSize | null) => void;
   /** Fired when the VM sends clipboard text that the host browser refused to copy without a gesture. */
@@ -126,6 +128,8 @@ export function VncView({
   const [state, setState] = useState<VncState>("connecting");
   const report = useRef(onState);
   report.current = onState;
+  const reportError = useRef(onError);
+  reportError.current = onError;
   const reportFocus = useRef(onFocusChange);
   reportFocus.current = onFocusChange;
   const reportSize = useRef(onDesktopSize);
@@ -327,7 +331,13 @@ export function VncView({
         client.background = "transparent";
         client.viewOnly = true;
         client.addEventListener("connect", () => set("connected"));
-        client.addEventListener("disconnect", () => set("disconnected"));
+        client.addEventListener("disconnect", (event: Event) => {
+          const detail = (event as CustomEvent<{ clean?: boolean }>).detail;
+          if (detail && detail.clean === false) {
+            reportError.current?.(new Error("RFB stream disconnected uncleanly"));
+          }
+          set("disconnected");
+        });
         client.addEventListener("desktopname", () => measureCanvas());
         client.addEventListener("credentialsrequired", () => client.sendCredentials({ password }));
         client.addEventListener("clipboard", (event: Event) => {
@@ -342,7 +352,7 @@ export function VncView({
         });
         rfb.current = client;
       })
-      .catch(() => { channel?.close(); set("disconnected"); });
+      .catch((error) => { reportError.current?.(error); channel?.close(); set("disconnected"); });
     return () => {
       gone = true;
       sizeObserver?.disconnect();

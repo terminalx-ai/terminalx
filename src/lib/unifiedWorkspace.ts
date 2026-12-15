@@ -588,6 +588,9 @@ export interface UseUnifiedWorkspaceClientResult {
   reconnect: () => Promise<void>;
 }
 
+const closedUnifiedClients = new WeakSet<WorkspaceRpcClient>();
+const pendingClientCloses = new WeakMap<WorkspaceRpcClient, ReturnType<typeof setTimeout>>();
+
 /**
  * Unified React hook returning a single `WorkspaceRpcClient` for `local`, `ssh`,
  * or `cloud` targets, with optional instant `ReplicaCache` hydration.
@@ -613,8 +616,10 @@ export function useUnifiedWorkspaceClient(
   const [cachedSnapshot, setCachedSnapshot] = useState<WorkspaceReplicaSnapshot | null>(null);
   const [isStale, setIsStale] = useState<boolean>(false);
   const [error, setError] = useState<Error | null>(null);
+  const [reviveTick, setReviveTick] = useState(0);
 
   const client = useMemo(() => {
+    void reviveTick;
     const activeTarget = targetRef.current;
     if (!activeTarget || !targetKey) return null;
 
@@ -637,12 +642,21 @@ export function useUnifiedWorkspaceClient(
     }
 
     return new WorkspaceRpcClient(transport, clientOptionsRef.current);
-  }, [targetKey, legacyClient]);
+  }, [targetKey, legacyClient, reviveTick]);
 
   // Subscribe to transport connection state and clean up client on unmount/target change.
   useEffect(() => {
     if (!client) {
       setState({ status: "idle" });
+      return;
+    }
+    const pendingClose = pendingClientCloses.get(client);
+    if (pendingClose !== undefined) {
+      clearTimeout(pendingClose);
+      pendingClientCloses.delete(client);
+    }
+    if (closedUnifiedClients.has(client)) {
+      setReviveTick((tick) => tick + 1);
       return;
     }
 
@@ -658,7 +672,16 @@ export function useUnifiedWorkspaceClient(
 
     return () => {
       detach();
-      void client.close();
+      // Defer close by one macrotask so React StrictMode's synchronous dev
+      // cleanup -> replay cycle keeps the live client open without aborting
+      // in-flight RPCs with `client_closed`, while real unmounts and target
+      // changes still close cleanly on the next turn.
+      const timer = setTimeout(() => {
+        pendingClientCloses.delete(client);
+        closedUnifiedClients.add(client);
+        void client.close();
+      }, 0);
+      pendingClientCloses.set(client, timer);
     };
   }, [client]);
 
