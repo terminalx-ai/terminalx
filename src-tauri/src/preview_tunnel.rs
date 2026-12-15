@@ -39,6 +39,7 @@ pub const FRAME_KIND_WS_BINARY: u8 = 4;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const HTTP_HEAD_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 const READ_CHUNK_SIZE: usize = 32 * 1024;
@@ -250,7 +251,7 @@ fn sanitize_header_value(value: &str) -> String {
     value.replace(['\r', '\n'], "")
 }
 
-async fn read_http_head<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>)> {
+async fn read_http_head_inner<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     loop {
@@ -268,6 +269,19 @@ async fn read_http_head<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>
             bail!("HTTP response headers exceeded limit");
         }
     }
+}
+
+async fn read_http_head_with_timeout<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    tokio::time::timeout(timeout, read_http_head_inner(reader))
+        .await
+        .map_err(|_| anyhow!("timed out waiting for local HTTP response headers after {}s", timeout.as_secs()))?
+}
+
+async fn read_http_head<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>)> {
+    read_http_head_with_timeout(reader, HTTP_HEAD_READ_TIMEOUT).await
 }
 
 fn parse_http_response_head(head: &[u8]) -> Result<(u16, Vec<(String, String)>)> {
@@ -1076,5 +1090,18 @@ mod tests {
 
         ingress_task.await.unwrap();
         tunnel_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_http_head_times_out_when_local_server_hangs() {
+        assert_eq!(HTTP_HEAD_READ_TIMEOUT, Duration::from_secs(30));
+        let (mut client, _server) = tokio::io::duplex(64);
+        let err = read_http_head_with_timeout(&mut client, Duration::from_millis(50))
+            .await
+            .expect_err("hung server should trigger read_http_head timeout");
+        assert!(
+            err.to_string().contains("timed out waiting for local HTTP response headers"),
+            "unexpected error: {err}"
+        );
     }
 }

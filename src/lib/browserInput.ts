@@ -35,6 +35,21 @@ export const VIEWPORT_PRESETS: readonly ViewportPreset[] = [
 
 export const ZOOM_LEVELS = [0.5, 0.75, 1, 1.25, 1.5] as const;
 export type ZoomMode = "fit" | (typeof ZOOM_LEVELS)[number];
+export type ZoomLevel = ZoomMode;
+
+/**
+ * Step cleanly through `ZOOM_LEVELS` on wheel/pinch zoom (treating `"fit"` as `1`).
+ * Negative `deltaY` zooms in; positive `deltaY` zooms out; `0` leaves zoom unchanged.
+ */
+export function stepBrowserZoom(currentZoom: ZoomLevel, deltaY: number): ZoomLevel {
+  if (deltaY === 0) return currentZoom;
+  const dir = deltaY < 0 ? 1 : -1;
+  const current = currentZoom === "fit" ? 1 : currentZoom;
+  const idx = ZOOM_LEVELS.findIndex((z) => z >= current - 0.001);
+  const baseIdx = idx === -1 ? ZOOM_LEVELS.length - 1 : idx;
+  const nextIdx = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, baseIdx + dir));
+  return ZOOM_LEVELS[nextIdx];
+}
 
 /**
  * Normalize a user-typed browser address:

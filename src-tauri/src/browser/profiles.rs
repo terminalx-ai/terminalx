@@ -105,6 +105,29 @@ impl ProfileStore {
         out
     }
 
+    /// Return sorted unique profile IDs, always including `"default"` plus any
+    /// registered profiles and valid profile directories under `root/profiles`.
+    pub fn list_ids(&self) -> Vec<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        ids.insert(DEFAULT_PROFILE_ID.to_string());
+        for profile in self.profiles.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            ids.insert(profile.id.clone());
+        }
+        if let Ok(entries) = std::fs::read_dir(self.root.join("profiles")) {
+            for entry in entries.flatten() {
+                if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    if validate_id(name).is_ok() {
+                        ids.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        ids.into_iter().collect()
+    }
+
     pub fn get(&self, id: &str) -> BrowserResult<BrowserProfile> {
         self.list()
             .into_iter()
@@ -190,5 +213,19 @@ mod tests {
         reopened.delete("work-account").unwrap();
         assert!(!reopened.data_dir("work-account").exists());
         assert!(reopened.get("work-account").is_err());
+    }
+
+    #[test]
+    fn list_ids_returns_sorted_unique_ids_with_default_and_discovered_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(store.list_ids(), vec!["default"]);
+
+        store.create("Work", None).unwrap();
+        std::fs::create_dir_all(tmp.path().join("profiles").join("alpha")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("profiles").join("InvalidName")).unwrap();
+        std::fs::write(tmp.path().join("profiles").join("not-a-dir"), b"x").unwrap();
+
+        assert_eq!(store.list_ids(), vec!["alpha", "default", "work"]);
     }
 }

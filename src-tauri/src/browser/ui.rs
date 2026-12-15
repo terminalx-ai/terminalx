@@ -314,6 +314,218 @@ pub async fn browser_paste_text(
     .map_err(err)?
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindInPageResult {
+    pub total: usize,
+    pub current: usize,
+}
+
+const FIND_IN_PAGE_SCRIPT: &str = r##"(() => {
+  const query = __QUERY__;
+  const forward = __FORWARD__;
+  const findNext = __FIND_NEXT__;
+  const matchCase = __MATCH_CASE__;
+
+  const clearHighlights = () => {
+    if (typeof CSS !== "undefined" && CSS.highlights) {
+      CSS.highlights.delete("tx-find");
+      CSS.highlights.delete("tx-find-active");
+    }
+    const styleEl = document.getElementById("__tx-find-style");
+    if (styleEl) styleEl.remove();
+    window.__txFindState = null;
+  };
+
+  if (!query || !document.body) {
+    clearHighlights();
+    return JSON.stringify({ total: 0, current: 0 });
+  }
+
+  const visCache = new WeakMap();
+  const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    if (visCache.has(el)) return visCache.get(el);
+    let cur = el;
+    const chain = [];
+    let visible = true;
+    while (cur && cur.nodeType === Node.ELEMENT_NODE) {
+      if (visCache.has(cur)) {
+        visible = visCache.get(cur);
+        break;
+      }
+      chain.push(cur);
+      if (SKIP_TAGS.has(cur.tagName) || cur.hidden) {
+        visible = false;
+        break;
+      }
+      const style = window.getComputedStyle(cur);
+      if (style.display === "none" || style.visibility === "hidden") {
+        visible = false;
+        break;
+      }
+      if (cur === document.body) break;
+      cur = cur.parentElement;
+    }
+    for (const node of chain) visCache.set(node, visible);
+    return visible;
+  };
+
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+      return isVisible(node.parentElement) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+
+  const needle = matchCase ? query : query.toLowerCase();
+  const ranges = [];
+  let textNode;
+  while ((textNode = walker.nextNode())) {
+    const raw = textNode.nodeValue;
+    const hay = matchCase ? raw : raw.toLowerCase();
+    let pos = 0;
+    while (pos <= hay.length - needle.length) {
+      const idx = hay.indexOf(needle, pos);
+      if (idx === -1) break;
+      const end = Math.min(idx + needle.length, raw.length);
+      if (end > idx) {
+        const range = document.createRange();
+        range.setStart(textNode, idx);
+        range.setEnd(textNode, end);
+        ranges.push(range);
+      }
+      pos = idx + Math.max(needle.length, 1);
+    }
+  }
+
+  const prev = window.__txFindState;
+  const sameQuery = Boolean(prev && prev.query === query && prev.matchCase === matchCase);
+  let index = -1;
+  if (ranges.length > 0) {
+    if (sameQuery && findNext) {
+      const prevIdx = typeof prev.index === "number" && prev.index >= 0 ? prev.index : 0;
+      index = forward
+        ? (prevIdx + 1) % ranges.length
+        : (prevIdx - 1 + ranges.length) % ranges.length;
+    } else if (sameQuery && typeof prev.index === "number" && prev.index >= 0) {
+      index = Math.min(prev.index, ranges.length - 1);
+    } else {
+      index = 0;
+    }
+  }
+  window.__txFindState = { query, matchCase, ranges, index };
+
+  if (typeof CSS !== "undefined" && CSS.highlights && typeof Highlight !== "undefined") {
+    let styleEl = document.getElementById("__tx-find-style");
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "__tx-find-style";
+      styleEl.textContent = "::highlight(tx-find){background-color:rgba(250,204,21,0.42);color:inherit;}::highlight(tx-find-active){background-color:rgba(249,115,22,0.78);color:#ffffff;}";
+      (document.head || document.documentElement).appendChild(styleEl);
+    }
+    CSS.highlights.set("tx-find", new Highlight(...ranges));
+    if (index >= 0 && ranges[index]) {
+      CSS.highlights.set("tx-find-active", new Highlight(ranges[index]));
+    } else {
+      CSS.highlights.delete("tx-find-active");
+    }
+  }
+
+  if (index >= 0 && ranges[index]) {
+    const r = ranges[index];
+    const targetEl = r.startContainer.nodeType === Node.TEXT_NODE ? r.startContainer.parentElement : r.startContainer;
+    if (targetEl && typeof targetEl.scrollIntoView === "function") {
+      targetEl.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  }
+
+  return JSON.stringify({ total: ranges.length, current: index >= 0 ? index + 1 : 0 });
+})()"##;
+
+const CLEAR_FIND_SCRIPT: &str = r##"(() => {
+  if (typeof CSS !== "undefined" && CSS.highlights) {
+    CSS.highlights.delete("tx-find");
+    CSS.highlights.delete("tx-find-active");
+  }
+  const styleEl = document.getElementById("__tx-find-style");
+  if (styleEl) styleEl.remove();
+  window.__txFindState = null;
+})()"##;
+
+pub(crate) fn find_in_page_script(query: &str, forward: bool, find_next: bool, match_case: bool) -> String {
+    let escaped_query = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    FIND_IN_PAGE_SCRIPT
+        .replace("__QUERY__", &escaped_query)
+        .replace("__FORWARD__", if forward { "true" } else { "false" })
+        .replace("__FIND_NEXT__", if find_next { "true" } else { "false" })
+        .replace("__MATCH_CASE__", if match_case { "true" } else { "false" })
+}
+
+pub(crate) fn parse_find_in_page_result(val: &Value) -> FindInPageResult {
+    let raw = extract_eval_string(val);
+    if raw.is_empty() {
+        return FindInPageResult { total: 0, current: 0 };
+    }
+    serde_json::from_str::<FindInPageResult>(&raw).unwrap_or(FindInPageResult { total: 0, current: 0 })
+}
+
+async fn eval_page_script(rt: &Arc<BrowserRuntime>, page_id: &str, expression: String) -> CmdResult<Value> {
+    if rt.screencasts.is_live(page_id) {
+        match rt.screencasts.eval_live(page_id, &expression).await {
+            Ok(val) => return Ok(val),
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let rt = rt.clone();
+    let page_id = page_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let target = rt.target(page).map_err(err)?;
+        super::cdp::call_on_page(
+            &rt,
+            &target,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Find text in a browser page over CDP using the CSS Custom Highlight API
+/// (`window.__txFindState`), returning 1-based match counts (`0/0` when empty).
+#[tauri::command]
+pub async fn browser_find_in_page(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    query: String,
+    forward: Option<bool>,
+    find_next: Option<bool>,
+    match_case: Option<bool>,
+) -> CmdResult<FindInPageResult> {
+    let rt = runtime(&state);
+    let expression = find_in_page_script(
+        &query,
+        forward.unwrap_or(true),
+        find_next.unwrap_or(false),
+        match_case.unwrap_or(false),
+    );
+    let val = eval_page_script(&rt, &page_id, expression).await?;
+    Ok(parse_find_in_page_result(&val))
+}
+
+/// Clear any active in-page find highlights and reset `window.__txFindState`.
+#[tauri::command]
+pub async fn browser_clear_find(state: State<'_, crate::AppState>, page_id: String) -> CmdResult<()> {
+    let rt = runtime(&state);
+    eval_page_script(&rt, &page_id, CLEAR_FIND_SCRIPT.to_string()).await?;
+    Ok(())
+}
+
 /// Extract an `http`/`https` origin (`scheme://host[:port]`) suitable for
 /// `Storage.clearDataForOrigin`. Returns `None` for non-HTTP(S) or opaque URLs.
 pub(crate) fn extract_origin(raw_url: &str) -> Option<String> {
@@ -468,6 +680,11 @@ pub async fn browser_install_browser(state: State<'_, crate::AppState>) -> CmdRe
 #[tauri::command]
 pub fn browser_profiles(state: State<'_, crate::AppState>) -> Vec<super::profiles::BrowserProfile> {
     runtime(&state).profiles.list()
+}
+
+#[tauri::command]
+pub fn browser_list_profiles(state: State<'_, crate::AppState>) -> CmdResult<Vec<String>> {
+    Ok(runtime(&state).profiles.list_ids())
 }
 
 #[tauri::command]
@@ -789,5 +1006,34 @@ mod tests {
         assert_eq!(extract_eval_string(&json!({ "result": "hello" })), "hello");
         assert_eq!(extract_eval_string(&json!({ "result": { "value": "nested" } })), "nested");
         assert_eq!(extract_eval_string(&json!({ "result": null })), "");
+    }
+
+    #[test]
+    fn find_in_page_result_serializes_camel_case_and_parses_eval_shapes() {
+        let res = FindInPageResult { total: 5, current: 2 };
+        assert_eq!(serde_json::to_value(res).unwrap(), json!({ "total": 5, "current": 2 }));
+        assert_eq!(
+            parse_find_in_page_result(&json!({ "result": r#"{"total":3,"current":1}"# })),
+            FindInPageResult { total: 3, current: 1 }
+        );
+        assert_eq!(
+            parse_find_in_page_result(&json!({ "result": { "value": r#"{"total":0,"current":0}"# } })),
+            FindInPageResult { total: 0, current: 0 }
+        );
+        assert_eq!(
+            parse_find_in_page_result(&json!({ "result": null })),
+            FindInPageResult { total: 0, current: 0 }
+        );
+    }
+
+    #[test]
+    fn find_in_page_script_escapes_queries_and_flags_safely() {
+        let script = find_in_page_script("a\"b\\c\n</script>", false, true, true);
+        assert!(script.contains(r#"const query = "a\"b\\c\n</script>";"#));
+        assert!(script.contains("const forward = false;"));
+        assert!(script.contains("const findNext = true;"));
+        assert!(script.contains("const matchCase = true;"));
+        assert!(script.contains("window.__txFindState"));
+        assert!(script.contains("tx-find-active"));
     }
 }

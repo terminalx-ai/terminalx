@@ -16,6 +16,8 @@ import {
   ArrowRight,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crosshair,
   Ellipsis,
@@ -27,6 +29,7 @@ import {
   Moon,
   Pause,
   Play,
+  Plus,
   RotateCw,
   Smartphone,
   Sparkles,
@@ -47,13 +50,19 @@ import type { BrowserPage } from "@/lib/api";
 import {
   captureFullPageScreenshot,
   clearBrowserConsole,
+  clearBrowserFind,
   clearBrowserSiteData,
   copyBrowserSelection,
   elementAtPagePoint,
   elementInfoAtPagePoint,
+  findInBrowserPage,
   getBrowserDevtoolsUrl,
+  isPanelBrowserPage,
   lastFrame,
+  listBrowserProfiles,
   navigateBrowserPage,
+  openBrowserPage,
+  openBrowserTab,
   pasteBrowserText,
   sendPageInput,
   setPreviewSettings,
@@ -89,6 +98,7 @@ import {
   normalizeBrowserUrl,
   normalizeClipboardTextForPaste,
   pageRectToViewportRect,
+  stepBrowserZoom,
   toPagePoint,
   touchEmulationEvent,
   viewportEvent,
@@ -219,6 +229,23 @@ export function BrowserView({
   const streamFormat = settings?.format ?? "png";
   const [viewportOpen, setViewportOpen] = useState(false);
   const [anchorViewportToOverflow, setAnchorViewportToOverflow] = useState(false);
+
+  // In-page Find bar state
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchCase, setFindMatchCase] = useState(false);
+  const [findResult, setFindResult] = useState<{ total: number; current: number }>({ total: 0, current: 0 });
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const findSeqRef = useRef(0);
+  const findOpenRef = useRef(false);
+  findOpenRef.current = findOpen;
+  const findActiveRef = useRef(false);
+
+  // Inline Profile Switcher state
+  const [profilePopoverOpen, setProfilePopoverOpen] = useState(false);
+  const [availableProfiles, setAvailableProfiles] = useState<string[]>([]);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [switchingProfile, setSwitchingProfile] = useState(false);
 
   const imgRef = useRef<HTMLImageElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -484,8 +511,16 @@ export function BrowserView({
   };
 
   // The wheel scrolls the page, not the panel: a listener that may prevent the default.
+  // Ctrl/Cmd + Wheel steps smooth zoom instead of forwarding to CDP scroll.
   const wheelHandlerRef = useRef<(e: WheelEvent) => void>(() => {});
   wheelHandlerRef.current = (e: WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (e.deltaY !== 0) {
+        setZoom((prev) => stepBrowserZoom(prev, e.deltaY));
+      }
+      return;
+    }
     const point = pointAt(e.clientX, e.clientY, false);
     if (!interactive || !point) return;
     e.preventDefault();
@@ -510,14 +545,120 @@ export function BrowserView({
       setZoom("fit");
       return;
     }
-    setZoom((prev) => {
-      const current = prev === "fit" ? 1 : prev;
-      const idx = ZOOM_LEVELS.findIndex((z) => z >= current - 0.001);
-      const baseIdx = idx === -1 ? ZOOM_LEVELS.length - 1 : idx;
-      const nextIdx = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, baseIdx + dir));
-      return ZOOM_LEVELS[nextIdx];
-    });
+    setZoom((prev) => stepBrowserZoom(prev, dir > 0 ? -1 : 1));
   }, []);
+
+  const runFind = useCallback(
+    async (
+      query: string,
+      options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean },
+    ) => {
+      const seq = ++findSeqRef.current;
+      const targetPageId = page.id;
+      if (!query) {
+        setFindResult({ total: 0, current: 0 });
+        if (findActiveRef.current) {
+          findActiveRef.current = false;
+          void clearBrowserFind(targetPageId).catch(() => undefined);
+        }
+        return;
+      }
+      findActiveRef.current = true;
+      try {
+        const res = await findInBrowserPage(targetPageId, query, {
+          forward: options?.forward ?? true,
+          findNext: options?.findNext ?? false,
+          matchCase: options?.matchCase ?? findMatchCase,
+        });
+        if (!mountedRef.current || pageIdRef.current !== targetPageId || !findOpenRef.current || findSeqRef.current !== seq) {
+          return;
+        }
+        setFindResult({ total: res?.total ?? 0, current: res?.current ?? 0 });
+      } catch {
+        if (mountedRef.current && pageIdRef.current === targetPageId && findOpenRef.current && findSeqRef.current === seq) {
+          setFindResult({ total: 0, current: 0 });
+        }
+      }
+    },
+    [page.id, findMatchCase],
+  );
+
+  const closeFind = useCallback(() => {
+    findSeqRef.current += 1;
+    setFindOpen(false);
+    setFindResult({ total: 0, current: 0 });
+    if (findActiveRef.current) {
+      findActiveRef.current = false;
+      void clearBrowserFind(page.id).catch(() => undefined);
+    }
+    surfaceRef.current?.focus({ preventScroll: true });
+  }, [page.id]);
+
+  // Clear find highlights and state when switching pages.
+  useEffect(() => {
+    const activePageId = page.id;
+    findSeqRef.current += 1;
+    setFindOpen(false);
+    setFindQuery("");
+    setFindResult({ total: 0, current: 0 });
+    return () => {
+      findSeqRef.current += 1;
+      if (findActiveRef.current) {
+        findActiveRef.current = false;
+        void clearBrowserFind(activePageId).catch(() => undefined);
+      }
+    };
+  }, [page.id]);
+
+  // Load available profiles when the profile switcher opens.
+  useEffect(() => {
+    if (!profilePopoverOpen) return;
+    let activeFetch = true;
+    void listBrowserProfiles()
+      .then((list) => {
+        if (activeFetch) setAvailableProfiles(list);
+      })
+      .catch(() => {
+        if (activeFetch) setAvailableProfiles(["default"]);
+      });
+    return () => {
+      activeFetch = false;
+    };
+  }, [profilePopoverOpen]);
+
+  const mergedProfiles = useMemo(() => {
+    const seen = new Set<string>();
+    const add = (id: string | null | undefined) => {
+      const trimmed = id?.trim();
+      if (trimmed && trimmed !== "artifact") seen.add(trimmed);
+    };
+    add("default");
+    for (const id of availableProfiles) add(id);
+    for (const p of browser.pages ?? []) add(p.profileId);
+    add(page.profileId);
+    return Array.from(seen);
+  }, [availableProfiles, browser.pages, page.profileId]);
+
+  const handleSwitchProfile = async (targetProfile: string) => {
+    const trimmed = targetProfile.trim();
+    if (!trimmed || switchingProfile) return;
+    setProfilePopoverOpen(false);
+    if (trimmed === page.profileId) return;
+    setSwitchingProfile(true);
+    try {
+      const workspace = page.workspacePath ?? "";
+      const urlToOpen = page.url || undefined;
+      if (compact || isPanelBrowserPage(page.id)) {
+        await openBrowserPage(workspace, urlToOpen, { showInPanel: true, profile: trimmed });
+      } else {
+        await openBrowserTab(session.id, workspace, urlToOpen, trimmed);
+      }
+    } catch (e) {
+      if (mountedRef.current) setError(errorMessage(e));
+    } finally {
+      if (mountedRef.current) setSwitchingProfile(false);
+    }
+  };
 
   const run = async (label: string, action: () => Promise<unknown>) => {
     const targetPageId = page.id;
@@ -541,6 +682,17 @@ export function BrowserView({
       activeEl instanceof HTMLInputElement ||
       activeEl instanceof HTMLTextAreaElement;
 
+    // Cmd/Ctrl+F opens and focuses the in-page Find bar.
+    if (primary && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f" && !isArtifact) {
+      e.preventDefault();
+      e.stopPropagation();
+      setFindOpen(true);
+      requestAnimationFrame(() => {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      });
+      return;
+    }
     // Cmd/Ctrl+L focuses and selects the URL bar from anywhere in BrowserView.
     if (primary && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
@@ -1673,6 +1825,105 @@ export function BrowserView({
           )}
         </div>
 
+        {findOpen && !isArtifact && (
+          <div
+            data-testid="browser-find-bar"
+            role="search"
+            aria-label="Find in page"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeFind();
+              }
+            }}
+            className="absolute top-2 right-2 z-20 flex items-center gap-1 rounded-lg border border-hairline bg-card/95 px-2 py-1 shadow-sheet backdrop-blur-sm"
+          >
+            <input
+              ref={findInputRef}
+              type="text"
+              value={findQuery}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFindQuery(next);
+                void runFind(next, { forward: true, findNext: false, matchCase: findMatchCase });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (findQuery) {
+                    void runFind(findQuery, { forward: !e.shiftKey, findNext: true, matchCase: findMatchCase });
+                  }
+                }
+              }}
+              placeholder="Find in page…"
+              aria-label="Find in page"
+              data-testid="browser-find-input"
+              className="h-6 w-36 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+            />
+            <span
+              data-testid="browser-find-count"
+              className="shrink-0 px-1 font-mono text-2xs text-muted-foreground tabular-nums"
+            >
+              {findResult.current} / {findResult.total}
+            </span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant={findMatchCase ? "secondary" : "ghost"}
+              aria-label="Match case"
+              aria-pressed={findMatchCase}
+              data-testid="browser-find-match-case"
+              onClick={() => {
+                const next = !findMatchCase;
+                setFindMatchCase(next);
+                if (findQuery) {
+                  void runFind(findQuery, { forward: true, findNext: false, matchCase: next });
+                }
+              }}
+              className="h-6 w-6 text-2xs font-medium"
+            >
+              Aa
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Previous match"
+              data-testid="browser-find-prev"
+              disabled={!findQuery}
+              onClick={() => void runFind(findQuery, { forward: false, findNext: true, matchCase: findMatchCase })}
+              className="h-6 w-6"
+            >
+              <ChevronUp className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Next match"
+              data-testid="browser-find-next"
+              disabled={!findQuery}
+              onClick={() => void runFind(findQuery, { forward: true, findNext: true, matchCase: findMatchCase })}
+              className="h-6 w-6"
+            >
+              <ChevronDown className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Close find bar"
+              data-testid="browser-find-close"
+              onClick={closeFind}
+              className="h-6 w-6"
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        )}
+
         {status && !annotating && !inspecting && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/75 text-sm text-muted-foreground backdrop-blur-xs" role="status">
             <Globe className="size-6 text-faint" aria-hidden />
@@ -1753,18 +2004,96 @@ export function BrowserView({
             {page.browserPageId}
           </span>
         )}
-        {onOpenImport && !isArtifact ? (
-          <WithTooltip label={`Active profile: ${page.profileId} — import browser logins`}>
-            <button
-              type="button"
-              data-testid="browser-profile-pill"
-              onClick={onOpenImport}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              <KeyRound className="size-2.5" aria-hidden />
-              <span>{page.profileId}</span>
-            </button>
-          </WithTooltip>
+        {!isArtifact ? (
+          <Popover open={profilePopoverOpen} onOpenChange={setProfilePopoverOpen}>
+            <WithTooltip label={`Active profile: ${page.profileId} — switch or manage profiles`}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="browser-profile-pill"
+                  aria-label={`Switch browser profile (current: ${page.profileId})`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <KeyRound className="size-2.5" aria-hidden />
+                  <span>{page.profileId}</span>
+                </button>
+              </PopoverTrigger>
+            </WithTooltip>
+            <PopoverContent align="end" label="Browser profile" className="w-60" data-testid="browser-profile-popover">
+              <div className="space-y-2 text-xs">
+                <div className="font-medium text-foreground">Profiles</div>
+                <div className="max-h-40 space-y-0.5 overflow-y-auto scrollbar-thin">
+                  {mergedProfiles.map((profile) => {
+                    const isCurrent = profile === page.profileId;
+                    return (
+                      <button
+                        key={profile}
+                        type="button"
+                        data-testid={`browser-profile-option-${profile}`}
+                        onClick={() => void handleSwitchProfile(profile)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                          isCurrent ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <span className="truncate">{profile}</span>
+                        {isCurrent && <Check className="size-3.5 shrink-0 text-accent" aria-hidden />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <form
+                  className="flex items-center gap-1 border-t border-hairline pt-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = newProfileName.trim();
+                    if (!trimmed) return;
+                    setNewProfileName("");
+                    void handleSwitchProfile(trimmed);
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={newProfileName}
+                    onChange={(e) => setNewProfileName(e.target.value)}
+                    placeholder="New profile…"
+                    aria-label="New profile name"
+                    data-testid="browser-new-profile-input"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
+                  />
+                  <Button
+                    type="submit"
+                    size="xs"
+                    variant="secondary"
+                    disabled={!newProfileName.trim() || switchingProfile}
+                    data-testid="browser-new-profile-submit"
+                    className="h-7 shrink-0 gap-1"
+                  >
+                    <Plus className="size-3" />
+                    Open
+                  </Button>
+                </form>
+                {onOpenImport && (
+                  <div className="border-t border-hairline pt-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      data-testid="browser-profile-import"
+                      onClick={() => {
+                        setProfilePopoverOpen(false);
+                        onOpenImport();
+                      }}
+                      className="w-full justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <KeyRound className="size-3.5" aria-hidden />
+                      <span>Import browser logins…</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
         ) : (
           <span
             data-testid="browser-profile-pill"

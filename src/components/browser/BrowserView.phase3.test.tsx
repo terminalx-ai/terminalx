@@ -18,6 +18,11 @@ const clearBrowserSiteData = vi.fn(async () => undefined);
 const getBrowserDevtoolsUrl = vi.fn(async () => "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/1");
 const copyBrowserSelection = vi.fn(async () => "Selected page text");
 const pasteBrowserText = vi.fn(async () => undefined);
+const findInBrowserPage = vi.fn(async () => ({ total: 5, current: 1 }));
+const clearBrowserFind = vi.fn(async () => undefined);
+const listBrowserProfiles = vi.fn(async () => ["default", "work"]);
+const openBrowserPage = vi.fn(async () => "page-new");
+const openBrowserTab = vi.fn(async () => "page-new");
 const openExternalWebUrl = vi.fn(async () => undefined);
 
 const mockLastFrame = vi.hoisted(() => ({ value: null as { data: string; format: "png"; width: number; height: number } | null }));
@@ -58,6 +63,12 @@ vi.mock("@/lib/browser", async (importOriginal) => {
     getBrowserDevtoolsUrl: (...args: unknown[]) => getBrowserDevtoolsUrl(...(args as [])),
     copyBrowserSelection: (...args: unknown[]) => copyBrowserSelection(...(args as [])),
     pasteBrowserText: (...args: unknown[]) => pasteBrowserText(...(args as [])),
+    findInBrowserPage: (...args: unknown[]) => findInBrowserPage(...(args as [])),
+    clearBrowserFind: (...args: unknown[]) => clearBrowserFind(...(args as [])),
+    listBrowserProfiles: (...args: unknown[]) => listBrowserProfiles(...(args as [])),
+    openBrowserPage: (...args: unknown[]) => openBrowserPage(...(args as [])),
+    openBrowserTab: (...args: unknown[]) => openBrowserTab(...(args as [])),
+    isPanelBrowserPage: () => true,
     lastFrame: () => mockLastFrame.value,
     elementAtPagePoint: vi.fn(async () => "button.primary"),
     elementInfoAtPagePoint: vi.fn(async () => ({
@@ -117,6 +128,11 @@ beforeEach(() => {
   captureFullPageScreenshot.mockClear();
   clearBrowserSiteData.mockClear();
   getBrowserDevtoolsUrl.mockClear();
+  findInBrowserPage.mockClear();
+  clearBrowserFind.mockClear();
+  listBrowserProfiles.mockClear();
+  openBrowserPage.mockClear();
+  openBrowserTab.mockClear();
   openExternalWebUrl.mockClear();
   browserStoreState.screencast = {};
   browserStoreState.pageState = {};
@@ -626,8 +642,10 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    // Compact mode still shows profile pill and triggers import callback
+    // Compact mode still shows profile pill, opens profile switcher popover, and triggers import callback
     fireEvent.click(screen.getByTestId("browser-profile-pill"));
+    expect(screen.getByTestId("browser-profile-popover")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("browser-profile-import"));
     expect(onOpenImport).toHaveBeenCalledTimes(1);
 
     // Opening Viewport & zoom from overflow menu anchors cleanly to overflow
@@ -710,6 +728,153 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       expect(writeText).toHaveBeenCalledWith(
         expect.stringContaining("Browser console & network issues from https://example.test/console:"),
       ),
+    );
+  });
+
+  it("supports in-page Find bar via Cmd/Ctrl+F, Enter/Shift+Enter, Aa, Escape, and page switch cleanup", async () => {
+    findInBrowserPage.mockResolvedValue({ total: 3, current: 1 });
+    const { rerender } = render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/find")}
+        active
+      />,
+    );
+
+    const surface = screen.getByTestId("browser-surface");
+    fireEvent.keyDown(surface, { key: "f", ctrlKey: true });
+
+    const findBar = await screen.findByTestId("browser-find-bar");
+    expect(surface.contains(findBar)).toBe(false);
+    expect(screen.getByTestId("browser-viewport-frame").contains(findBar)).toBe(true);
+
+    const input = screen.getByTestId("browser-find-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "hello" } });
+    await waitFor(() =>
+      expect(findInBrowserPage).toHaveBeenCalledWith("page-1", "hello", {
+        forward: true,
+        findNext: false,
+        matchCase: false,
+      }),
+    );
+    expect(await screen.findByTestId("browser-find-count").then((el) => el.textContent)).toBe("1 / 3");
+
+    // Enter -> next match
+    findInBrowserPage.mockResolvedValueOnce({ total: 3, current: 2 });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(findInBrowserPage).toHaveBeenCalledWith("page-1", "hello", {
+        forward: true,
+        findNext: true,
+        matchCase: false,
+      }),
+    );
+
+    // Shift+Enter -> previous match
+    findInBrowserPage.mockResolvedValueOnce({ total: 3, current: 1 });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    await waitFor(() =>
+      expect(findInBrowserPage).toHaveBeenCalledWith("page-1", "hello", {
+        forward: false,
+        findNext: true,
+        matchCase: false,
+      }),
+    );
+
+    // Toggle Aa (matchCase)
+    const matchCaseBtn = screen.getByTestId("browser-find-match-case");
+    expect(matchCaseBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(matchCaseBtn);
+    expect(matchCaseBtn.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() =>
+      expect(findInBrowserPage).toHaveBeenCalledWith("page-1", "hello", {
+        forward: true,
+        findNext: false,
+        matchCase: true,
+      }),
+    );
+
+    // Escape closes and clears highlights
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("browser-find-bar")).toBeNull();
+    expect(clearBrowserFind).toHaveBeenCalledWith("page-1");
+
+    // Re-open and switch page.id -> clears find highlights and closes bar
+    clearBrowserFind.mockClear();
+    fireEvent.keyDown(surface, { key: "f", ctrlKey: true });
+    const input2 = await screen.findByTestId("browser-find-input");
+    fireEvent.change(input2, { target: { value: "world" } });
+    rerender(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={{ ...makePage("https://example.test/other"), id: "page-2" }}
+        active
+      />,
+    );
+    expect(screen.queryByTestId("browser-find-bar")).toBeNull();
+    expect(clearBrowserFind).toHaveBeenCalledWith("page-1");
+  });
+
+  it("steps zoom on Ctrl+Wheel without forwarding wheel events to CDP", () => {
+    mockLastFrame.value = { data: "AAAA", format: "png", width: 1200, height: 800 };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/zoom")}
+        active
+      />,
+    );
+
+    const surface = screen.getByTestId("browser-surface");
+    const wheelEvent = new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true });
+    surface.dispatchEvent(wheelEvent);
+
+    expect(wheelEvent.defaultPrevented).toBe(true);
+    expect(sendPageInput).not.toHaveBeenCalled();
+
+    // Open viewport popover to verify zoom stepped from "fit" (1) to 125%
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    expect(screen.getByTestId("browser-zoom-125").getAttribute("aria-pressed")).toBe("true");
+    mockLastFrame.value = null;
+  });
+
+  it("switches to an existing profile or opens a new named profile from the Profile Switcher popover", async () => {
+    listBrowserProfiles.mockResolvedValueOnce(["default", "work"]);
+    browserStoreState.pages = [
+      { ...makePage("https://example.test/p"), id: "page-other", profileId: "staging" },
+    ];
+
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/profile")}
+        active
+        compact
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-profile-pill"));
+    expect(await screen.findByTestId("browser-profile-option-work")).toBeTruthy();
+    expect(screen.getByTestId("browser-profile-option-staging")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("browser-profile-option-work"));
+    await waitFor(() =>
+      expect(openBrowserPage).toHaveBeenCalledWith("/repo", "https://example.test/profile", {
+        showInPanel: true,
+        profile: "work",
+      }),
+    );
+
+    // Re-open and create/open a new named profile
+    fireEvent.click(screen.getByTestId("browser-profile-pill"));
+    const newInput = await screen.findByTestId("browser-new-profile-input");
+    fireEvent.change(newInput, { target: { value: "qa-profile" } });
+    fireEvent.click(screen.getByTestId("browser-new-profile-submit"));
+    await waitFor(() =>
+      expect(openBrowserPage).toHaveBeenCalledWith("/repo", "https://example.test/profile", {
+        showInPanel: true,
+        profile: "qa-profile",
+      }),
     );
   });
 });

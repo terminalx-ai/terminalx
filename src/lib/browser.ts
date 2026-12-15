@@ -360,9 +360,14 @@ export async function refreshBrowserPages() {
 }
 
 /** Open a page in the session's workspace and select it. */
-export async function openBrowserTab(sessionId: string, cwd: string, url?: string | null): Promise<string> {
+export async function openBrowserTab(
+  sessionId: string,
+  cwd: string,
+  url?: string | null,
+  profile?: string | null,
+): Promise<string> {
   await bootBrowser();
-  const opened = await browserApi.openTab(cwd, url ?? null);
+  const opened = await browserApi.openTab(cwd, url ?? null, profile ?? null);
   unmarkPanelBrowserPage(opened.browserPageId);
   setSelectedBrowser(sessionId, opened.browserPageId);
   return opened.browserPageId;
@@ -376,10 +381,10 @@ export async function openBrowserTab(sessionId: string, cwd: string, url?: strin
 export async function openBrowserPage(
   cwd: string,
   url?: string | null,
-  { showInPanel = false }: { showInPanel?: boolean } = {},
+  { showInPanel = false, profile = null }: { showInPanel?: boolean; profile?: string | null } = {},
 ): Promise<string> {
   await bootBrowser();
-  const opened = await browserApi.openTab(cwd, url ?? null);
+  const opened = await browserApi.openTab(cwd, url ?? null, profile ?? null);
   if (showInPanel) showPanelBrowserPage(opened.browserPageId);
   else markPanelBrowserPage(opened.browserPageId);
   await refreshBrowserPages().catch(() => undefined);
@@ -563,6 +568,41 @@ export async function copyBrowserSelection(pageId: string, cut = false): Promise
 export async function pasteBrowserText(pageId: string, text: string): Promise<void> {
   if (!text) return;
   await invoke("browser_paste_text", { pageId, text });
+}
+
+/** Search for text in a live browser page and return match counts. */
+export async function findInBrowserPage(
+  pageId: string,
+  query: string,
+  options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean },
+): Promise<{ total: number; current: number }> {
+  const result = await invoke<{ total: number; current: number }>("browser_find_in_page", {
+    pageId,
+    query,
+    forward: options?.forward,
+    findNext: options?.findNext,
+    matchCase: options?.matchCase,
+  });
+  return {
+    total: typeof result?.total === "number" ? result.total : 0,
+    current: typeof result?.current === "number" ? result.current : 0,
+  };
+}
+
+/** Clear active in-page find highlights on a live browser page. */
+export async function clearBrowserFind(pageId: string): Promise<void> {
+  await invoke("browser_clear_find", { pageId });
+}
+
+/** List available browser profile IDs, falling back to `["default"]` outside Tauri. */
+export async function listBrowserProfiles(): Promise<string[]> {
+  try {
+    const profiles = await invoke<string[]>("browser_list_profiles");
+    if (Array.isArray(profiles) && profiles.length > 0) return profiles;
+  } catch {
+    // Fallback in non-Tauri / mock environments
+  }
+  return ["default"];
 }
 
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

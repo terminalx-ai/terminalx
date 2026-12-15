@@ -17,6 +17,7 @@ import {
   normalizeBrowserUrl,
   normalizeClipboardTextForPaste,
   pageRectToViewportRect,
+  stepBrowserZoom,
   toPagePoint,
   touchEmulationEvent,
   viewportEvent,
@@ -237,5 +238,15 @@ describe("emulation helpers & console formatting", () => {
     expect(har.log.entries[0].request).toMatchObject({ method: "POST", url: "https://app.test/api/run" });
     expect(har.log.entries[0].response.status).toBe(502);
     expect(har.log.entries[0].time).toBe(124.6);
+  });
+
+  it("steps zoom cleanly through ZOOM_LEVELS on wheel/pinch deltas", () => {
+    expect(stepBrowserZoom("fit", 0)).toBe("fit");
+    expect(stepBrowserZoom("fit", -100)).toBe(1.25);
+    expect(stepBrowserZoom("fit", 100)).toBe(0.75);
+    expect(stepBrowserZoom(1.25, -50)).toBe(1.5);
+    expect(stepBrowserZoom(1.5, -50)).toBe(1.5);
+    expect(stepBrowserZoom(0.75, 50)).toBe(0.5);
+    expect(stepBrowserZoom(0.5, 50)).toBe(0.5);
   });
 });
