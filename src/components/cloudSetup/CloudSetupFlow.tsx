@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Loader2 } from "@/icons";
+import { Check } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage } from "@/lib/api";
 import { refreshAccount, useAccount } from "@/lib/account";
@@ -208,7 +209,7 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
                 </>
               ) : (
                 <>
-                  <Loader2 className="size-4 animate-spin" /> Selecting {props.organization.name}…
+                  <ProcessingMark tone="current" decorative className="size-4" /> Selecting {props.organization.name}…
                 </>
               )}
             </div>

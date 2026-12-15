@@ -23,7 +23,22 @@ pub enum ForgeKind {
 /// `None` for a project without a remote, a local path, another forge or a
 /// host that cannot be told by name.
 pub fn kind_for(project_path: &Path) -> Option<ForgeKind> {
+    if let Some(kind) = kind_set_for(project_path) {
+        return Some(kind);
+    }
     kind_of_remote(crate::git::remote_url(project_path).as_deref()?)
+}
+
+/// The forge set for one project where its host's name does not tell (a
+/// self-hosted GitLab on `code.example.com`): `git config terminalx.forge
+/// gitlab` (or `github`) in its checkout. Anything else is not a setting.
+pub(crate) fn kind_set_for(project_path: &Path) -> Option<ForgeKind> {
+    let value = crate::git::run(project_path, &["config", "--local", "--get", "terminalx.forge"]).ok()?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "gitlab" => Some(ForgeKind::Gitlab),
+        "github" => Some(ForgeKind::Github),
+        _ => None,
+    }
 }
 
 fn kind_of_remote(remote: &str) -> Option<ForgeKind> {
@@ -159,6 +174,22 @@ mod tests {
         assert_eq!(for_project(None).unwrap().kind(), ForgeKind::Github);
         let gitlab = repository(Some("https://gitlab.com/acme/app.git"));
         assert_eq!(for_project_with(Some(gitlab.path()), || true).unwrap().kind(), ForgeKind::Gitlab);
+    }
+
+    #[test]
+    fn a_self_hosted_gitlab_its_name_does_not_tell_is_set_per_project() {
+        let dir = repository(Some("https://code.example.com/acme/app"));
+        crate::git::run(dir.path(), &["config", "terminalx.forge", "gitlab"]).unwrap();
+        assert_eq!(kind_for(dir.path()), Some(ForgeKind::Gitlab));
+        assert_eq!(for_project_with(Some(dir.path()), || true).unwrap().kind(), ForgeKind::Gitlab);
+        // Off, it is GitHub's as before; the setting does not turn GitLab on.
+        assert_eq!(for_project_with(Some(dir.path()), || false).unwrap().kind(), ForgeKind::Github);
+        // It wins over the name both ways, and a value it does not know changes nothing.
+        let named = repository(Some("https://gitlab.com/acme/app.git"));
+        crate::git::run(named.path(), &["config", "terminalx.forge", "GitHub"]).unwrap();
+        assert_eq!(kind_for(named.path()), Some(ForgeKind::Github));
+        crate::git::run(named.path(), &["config", "terminalx.forge", "bitbucket"]).unwrap();
+        assert_eq!(kind_for(named.path()), Some(ForgeKind::Gitlab));
     }
 
     #[test]

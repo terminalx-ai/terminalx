@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { LoaderCircle, LogoLinear } from "@/icons";
+import { LogoLinear } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage, issues as issuesApi, LINEAR_STATUS_EVENT, type LinearStatus } from "@/lib/api";
 
@@ -94,7 +95,7 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
               Create a key in Linear
             </button>
             <Button size="sm" type="submit" disabled={!key.trim() || saving}>
-              {saving && <LoaderCircle className="animate-spin" />}
+              {saving && <ProcessingMark size="icon" tone="current" decorative />}
               Connect
             </Button>
           </div>
@@ -107,7 +108,7 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
       ) : (
         <div className="mt-1 flex flex-col items-center gap-2">
           <Button size="sm" className="gap-1.5" disabled={saving} onClick={() => void startOAuth()}>
-            {(saving || connectingOAuth) ? <LoaderCircle className="animate-spin" /> : <LogoLinear aria-hidden />}
+            {(saving || connectingOAuth) ? <ProcessingMark size="icon" tone="current" decorative /> : <LogoLinear aria-hidden />}
             {connectingOAuth ? "Waiting for Linear…" : "Connect Linear"}
           </Button>
           <button

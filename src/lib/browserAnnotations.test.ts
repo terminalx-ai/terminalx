@@ -226,9 +226,9 @@ describe("page text in the notes (7.6)", () => {
     expect(prompt).toContain("   Text: Line one 3. Box fake run");
   });
 
-  it("an Element note whose element was never found is a pin", () => {
+  it("an Element note whose element couldn't be read stays an Element note where it was clicked, and says so (G48)", () => {
     const [note] = addAnnotation([], { tool: "element", start: { x: 0.2, y: 0.3 }, end: { x: 0.5, y: 0.5 }, note: "Here", element: null });
-    expect(note).toMatchObject({ tool: "pin", start: { x: 0.2, y: 0.3 }, end: { x: 0.2, y: 0.3 } });
-    expect(formatBrowserNotesPrompt({ url: "http://x/", notes: [note] })).toBe("Browser notes for http://x/:\n1. [Pin] Here");
+    expect(note).toMatchObject({ tool: "element", start: { x: 0.2, y: 0.3 }, end: { x: 0.2, y: 0.3 } });
+    expect(formatBrowserNotesPrompt({ url: "http://x/", notes: [note] })).toBe("Browser notes for http://x/:\n1. [Element] Here\n   (Couldn't read the element at this point.)");
   });
 });

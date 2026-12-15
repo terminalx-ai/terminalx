@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { recordRecentFile } from "@/lib/recentFiles";
 import { confirmInApp } from "@/lib/confirm";
 import mediaTypes from "./mediaTypes.json";
-import { extOf, fileName } from "@/lib/paths";
+import { extOf, fileName, isAbsolute } from "@/lib/paths";
 import { isLocalKey } from "@/types/target";
 import type { ChangeRange } from "./changes";
 import type { PrAssociation } from "./api";
@@ -415,10 +415,11 @@ export function openPanelFile(sessionId: string, root: string, rel: string, at?:
  * Preview. Opening it again focuses the tab it already has.
  */
 export function openAttachment(sessionId: string, file: { path: string; name: string }, sentAt?: string, workspaceRoot?: string) {
-  const parts = file.path.split("/");
-  if (parts.length < 4 || !file.path.startsWith("/") || parts.includes("..")) throw new Error("This attachment's path is not a stored file.");
-  const root = parts.slice(0, -2).join("/");
-  const rel = parts.slice(-2).join("/");
+  const parts = file.path.split(/[\\/]/);
+  if (parts.length < 4 || !isAbsolute(file.path) || parts.includes("..")) throw new Error("This attachment's path is not a stored file.");
+  const folderName = parts.slice(-2).join("/");
+  const root = file.path.slice(0, file.path.length - folderName.length - 1);
+  const rel = folderName;
   const entry: AttachmentEditorEntry = {
     id: JSON.stringify([sessionId, "attachment", file.path]),
     sessionId,

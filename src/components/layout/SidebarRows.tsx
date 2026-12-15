@@ -8,6 +8,7 @@ import type { WorkspaceState } from "@/types/session";
 import { cn } from "@/lib/cn";
 import { recentTime } from "@/lib/time";
 import { TAB_STATUS_LABEL, type TabStatus } from "@/types/session";
+import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 
 /**
  * Row building blocks for the sidebar navigation tree.
@@ -83,19 +84,28 @@ export function TreeGroup({ expanded, className, children }: { expanded: boolean
   );
 }
 
-/** Coloured bar on a row's leading edge: warning when it needs the user, green when done, pulsing while working. */
-export function StatusStripe({ status, size }: { status: TabStatus; size: "row" | "tab" }) {
+/** The pinwheel a tab's status shows; a finished or idle tab shows none. */
+export const TAB_PINWHEEL: Partial<Record<TabStatus, PinwheelState>> = {
+  in_progress: "working",
+  waiting: "needs-you",
+};
+
+/**
+ * A tab's icon, or the status pinwheel in its place while the tab is working or waiting on the reader. Both are the
+ * same size, so a tab changing state never moves its title.
+ */
+export function TabStatusMark({ status, children }: { status: TabStatus | null | undefined; children: ReactNode }) {
+  const state = status ? TAB_PINWHEEL[status] : undefined;
+  return state ? <StatusPinwheel state={state} decorative /> : <>{children}</>;
+}
+
+/** A tree row's status slot: the pinwheel while working or waiting, empty otherwise, always the same size. */
+export function StatusStripe({ status }: { status: TabStatus }) {
+  const state = TAB_PINWHEEL[status];
   return (
-    <span
-      aria-hidden
-      data-working-stripe={status === "in_progress" ? "" : undefined}
-      className={cn(
-        size === "row" ? "absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full" : "absolute left-0 top-1/2 h-3 w-0.5 -translate-y-1/2 rounded-full",
-        status === "waiting" && "bg-warning",
-        status === "completed" && "bg-add",
-        status === "in_progress" && "bg-info animate-pulse-soft",
-      )}
-    />
+    <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">
+      {state ? <StatusPinwheel state={state} decorative /> : null}
+    </span>
   );
 }
 
@@ -349,9 +359,10 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
       title={`${label} · ${TAB_STATUS_LABEL[status]}`}
       closeLabel={`Close ${label}`}
     >
-      <StatusStripe status={status} size="tab" />
       <span role="img" aria-label={TAB_STATUS_LABEL[status]} className="sr-only" />
-      <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
+      <TabStatusMark status={status}>
+        <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
+      </TabStatusMark>
       <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
       {terminalView ? <Terminal className="size-3 shrink-0 text-faint" aria-label="In terminal view" /> : null}

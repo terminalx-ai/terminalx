@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { FolderGit2, FolderOpen, LoaderCircle } from "@/icons";
+import { FolderGit2, FolderOpen } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -194,7 +195,7 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={moving}>Cancel</Button>
           <Button onClick={() => void move()} disabled={!target || moving}>
-            {moving ? <><LoaderCircle className="size-4 animate-spin" />Moving…</> : "Move"}
+            {moving ? <><ProcessingMark tone="current" decorative className="size-4" />Moving…</> : "Move"}
           </Button>
         </DialogFooter>
       </DialogContent>

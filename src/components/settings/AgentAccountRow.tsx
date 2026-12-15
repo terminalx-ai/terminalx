@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { secretStoreShort, secretStoreWord } from "@/lib/platform";
-import { Loader2, Pencil, Trash2 } from "@/icons";
+import { Pencil, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { agentAccounts, SAVED_KEY_ACCOUNT, supportsHeadlessSignIn, type AgentAccount, type AgentAccountAgent, type AgentAccounts, type AgentAccountRunningTab } from "@/lib/agentAccounts";
 import { agentLogins, type AgentLoginStatus } from "@/lib/agentLogins";
@@ -148,7 +149,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
           {!account.local && !editing && <button type="button" aria-label={`Rename ${account.label}`} disabled={locked} onClick={() => { setDraft(account.label); setEditing(true); }}
             className="shrink-0 rounded-sm p-0.5 text-faint hover:text-foreground disabled:cursor-default"><Pencil className="size-3" /></button>}
           {editing && <>
-            <Button size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={busy === "label"} onClick={() => void saveLabel()}>{busy === "label" ? <Loader2 className="animate-spin" /> : null} Save</Button>
+            <Button size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={busy === "label"} onClick={() => void saveLabel()}>{busy === "label" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save</Button>
             <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap" disabled={busy === "label"} onClick={() => { setEditing(false); setDraft(account.label); }}>Cancel</Button>
           </>}
           {!editing && <Tag>{account.kind === "apiKey" ? "API key" : "Subscription"}</Tag>}
@@ -158,11 +159,11 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
       </div>
       {!editing && <div className="flex shrink-0 items-center gap-1">
         {!account.isDefault && <Button size="sm" variant="ghost" className="whitespace-nowrap" aria-label={`Make ${account.label} the default`} disabled={locked || account.missing} onClick={() => void makeDefault()}>
-          {busy === "default" ? <Loader2 className="animate-spin" /> : null} Make default
+          {busy === "default" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Make default
         </Button>}
         {canSignInAgain && <Button size="sm" variant="ghost" className="whitespace-nowrap" aria-label={`Sign in again to ${account.label}`} disabled={locked} onClick={() => void signInAgain()}>Sign in again</Button>}
         {!account.local && <Button size="sm" variant="ghost" className="whitespace-nowrap text-muted-foreground" aria-label={`Remove ${account.label}`} disabled={locked || !!confirming} onClick={() => void askRemove()}>
-          {busy === "tabs" ? <Loader2 className="animate-spin" /> : <Trash2 />} Remove
+          {busy === "tabs" ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Remove
         </Button>}
       </div>}
     </div>
@@ -177,7 +178,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
         : <p className="mt-1.5 text-muted-foreground">No running tab uses it.</p>}
       <div className="mt-2 flex gap-1.5">
         <Button size="sm" variant="destructive" className="whitespace-nowrap" disabled={busy === "remove"} onClick={() => void remove()}>
-          {busy === "remove" ? <Loader2 className="animate-spin" /> : null} Remove account
+          {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Remove account
         </Button>
         <Button size="sm" variant="ghost" className="whitespace-nowrap" disabled={busy === "remove"} onClick={() => setConfirming(null)}>Keep it</Button>
       </div>

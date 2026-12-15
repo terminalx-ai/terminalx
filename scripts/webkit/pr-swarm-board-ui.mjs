@@ -101,7 +101,7 @@ export const SWARM_STATE = {
 export const MountBoard = ({ initialTab, width }) => (
   <TooltipProvider>
     <div className="bg-background text-foreground" style={{ width, height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <SwarmBoardView state={SWARM_STATE} initialTab={initialTab} isLive hideExpandToggle />
+      <SwarmBoardView state={SWARM_STATE} initialTab={initialTab} isLive hideExpandToggle onAddWorker={() => {}} />
     </div>
   </TooltipProvider>
 );
@@ -208,7 +208,25 @@ try {
         const text = await page.locator('[data-testid="swarm-board-view"]').textContent();
         check(text?.includes("ui-fixer"), "members view should list ui-fixer");
         const badge = await page.locator('[data-testid="swarm-worker-workspace-ui-fixer"]').textContent();
-        check(badge?.trim() === "shared root", `expected 'shared root' workspace badge, got: ${badge}`);
+        check(badge?.trim() === "same checkout", `expected 'same checkout' workspace badge, got: ${badge}`);
+      },
+    },
+    {
+      nn: "04",
+      slug: "swarm-add-worker",
+      entry: "members",
+      viewport: { width: 540, height: 680 },
+      arrangeFn: async (page) => {
+        await page.locator('[data-testid="swarm-add-worker-toggle"]').click();
+        await page.locator('[data-testid="swarm-add-worker-workspace"]').selectOption("share");
+      },
+      assertFn: async (page) => {
+        const select = page.locator('[data-testid="swarm-add-worker-workspace"]');
+        const options = await select.locator("option").allTextContents();
+        check(
+          options.join("|") === "coordinator's checkout|same checkout|own branch worktree",
+          `expected updated workspace options, got: ${options.join("|")}`,
+        );
       },
     },
   ];

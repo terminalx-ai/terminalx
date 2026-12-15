@@ -7,7 +7,8 @@
 import { thisComputer } from "@/lib/platform";
 import { useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Check, Copy, Hash, Loader2, Send } from "@/icons";
+import { Check, Copy, Hash, Send } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -19,6 +20,7 @@ import { confirmInApp } from "@/lib/confirm";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
 import type { BotChatAppsView, ChatAppMadeCode, ChatAppService, ChatAppServiceView } from "@/types/botChatApps";
+import { copyText } from "@/lib/clipboard";
 
 export const CHAT_APP_ICON = { slack: Hash, telegram: Send } as const;
 
@@ -133,12 +135,12 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 />
               </label>
             ))}
-            <p className="text-xs leading-4 text-faint">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its chats.</p>
+            <p className="text-xs leading-4 text-faint">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its sessions.</p>
             {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" size="sm" onClick={onClose}>Cancel</Button>
               <Button type="submit" size="sm" disabled={!ready || !!busy} data-testid="bot-chat-app-connect">
-                {busy === "connect" && <Loader2 className="animate-spin" />}
+                {busy === "connect" && <ProcessingMark size="icon" tone="current" decorative />}
                 {busy === "connect" ? "Checking…" : "Connect"}
               </Button>
             </div>
@@ -170,7 +172,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 <div className="mt-1.5 flex items-center gap-2">
                   <span className="font-mono text-lg tracking-[0.2em] text-foreground">{made.code}</span>
                   <WithTooltip label={copied ? "Copied" : "Copy the code"}>
-                    <Button variant="ghost" size="icon-xs" aria-label="Copy the code" onClick={() => { void navigator.clipboard?.writeText(made.code); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}>
+                    <Button variant="ghost" size="icon-xs" aria-label="Copy the code" onClick={() => { void copyText(made.code); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}>
                       {copied ? <Check /> : <Copy />}
                     </Button>
                   </WithTooltip>
@@ -181,7 +183,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
             ) : (
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void act("link", () => linkChatApp(bot.id, service))} data-testid="bot-chat-app-link">
-                  {busy === "link" && <Loader2 className="animate-spin" />}{shown.code ? "Make a new code" : "Link a chat"}
+                  {busy === "link" && <ProcessingMark size="icon" tone="current" decorative />}{shown.code ? "Make a new code" : "Link a chat"}
                 </Button>
                 {shown.code && <span className="text-xs text-faint">A code made earlier still waits; a new one replaces it.</span>}
               </div>

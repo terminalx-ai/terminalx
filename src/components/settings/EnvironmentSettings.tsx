@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { isMac, thisComputer, secretStoreShort, secretStoreWord } from "@/lib/platform";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -186,7 +187,7 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
   const lines: { name: string; line: number; reason?: string }[] = [...parsed.inputs.map(({ name }, i) => ({ name, line: parsed.lines[i] })), ...parsed.skipped]
     .sort((a, b) => a.line - b.line);
   const scopes = environmentProjects(projects);
-  if (project && !scopes.some((p) => p.path === project)) scopes.unshift({ name: project.split("/").filter(Boolean).pop() ?? project, path: project });
+  if (project && !scopes.some((p) => p.path === project)) scopes.unshift({ name: basename(project), path: project });
   const skipped = parsed.skipped.length;
   const close = () => { if (!busy) setPaste(null); };
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}><DialogContent placement="right" layout="pinned" width="max-w-[460px]" className="gap-0 p-0">

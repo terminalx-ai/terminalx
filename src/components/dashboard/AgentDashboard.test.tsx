@@ -121,7 +121,7 @@ it("keeps Overview rail counts and working dot in sync with the board during loc
     expect(activeColumn.getByText("1")).toBeTruthy();
     expect(emptyColumn.queryByText(local.title)).toBeNull();
     const button = screen.getByRole("button", { name: `Overview, 0 needs you, ${working ? 1 : 0} working, ${working ? 0 : 1} done, 0 not started` });
-    expect(Boolean(button.querySelector(".bg-info.animate-pulse-soft"))).toBe(working);
+    expect(Boolean(button.querySelector('[data-status-pinwheel="working"]'))).toBe(working);
   };
   expectActivity(false);
   fetch.mockResolvedValue({ [local.id]: { tabs: [{ status: "completed", activity: "background" }] } });

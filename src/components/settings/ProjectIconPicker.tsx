@@ -1,7 +1,9 @@
 import { useEffect, useId, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, ImagePlus, Loader2, RotateCcw, Search } from "@/icons";
+import { FolderOpen, ImagePlus, RotateCcw, Search } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { IconPicker } from "@/components/ui/IconPicker";
 import { PrivacyImage } from "@/components/ui/privacy-image";
@@ -266,7 +268,7 @@ export function ProjectIconPicker({
         <div role="tabpanel" aria-label="Detected" className="space-y-2">
           {favicons === null && (
             <p role="status" className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" />
+              <ProcessingMark tone="current" decorative className="size-3.5" />
               Checking repository for favicons…
             </p>
           )}
@@ -403,7 +405,7 @@ export function ProjectIconRow({ project }: { project: Project }) {
               <Button type="button" size="sm" variant="outline" aria-haspopup="dialog">Change</Button>
             </PopoverPrimitive.Trigger>
             <PopoverPrimitive.Portal>
-              <PopoverPrimitive.Content
+              <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
                 side="bottom"
                 align="end"
                 sideOffset={6}

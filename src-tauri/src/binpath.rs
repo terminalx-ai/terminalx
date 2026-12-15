@@ -288,7 +288,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
 fn trusted_dirs() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut dirs = known_dirs();
-    dirs.push(var("SystemRoot").unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32"));
+    dirs.push(system32_dir());
     // The folders `posix_sh` looks for Git in: `<base>\Git` or `<base>\Programs\Git`.
     for base in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"].into_iter().filter_map(var) {
         for git in [base.join("Git"), base.join("Programs").join("Git")] {
@@ -317,6 +317,57 @@ fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .flat_map(|dir| files.iter().map(move |file| dir.join(file)))
         .find(|path| path.is_file())
+}
+
+/// One of Windows' own programs (`cmd`, `clip`, `taskkill`, `powershell`),
+/// from the system's System32 and its Windows PowerShell folder only. Never
+/// [`known_dirs`] or any folder a user or a package manager can write to,
+/// where a program of the same name would otherwise win.
+#[cfg(windows)]
+pub fn system_tool(name: &str) -> Option<PathBuf> {
+    system_tool_in(name, &windows_dir())
+}
+
+/// The Windows folder as the system reports it (`GetSystemWindowsDirectoryW`),
+/// never the `SystemRoot` variable, which whatever started the app can set.
+#[cfg(windows)]
+pub fn windows_dir() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let fallback = || PathBuf::from(r"C:\Windows");
+    let mut buffer = vec![0u16; 260];
+    loop {
+        let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buffer` is writable for `capacity` UTF-16 units.
+        let written = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), capacity) } as usize;
+        if written == 0 {
+            return fallback();
+        }
+        // Too small: `written` is the size needed, its terminating null included.
+        if written >= buffer.len() {
+            if written > 32_768 {
+                return fallback();
+            }
+            buffer.resize(written, 0);
+            continue;
+        }
+        buffer.truncate(written);
+        let dir = PathBuf::from(std::ffi::OsString::from_wide(&buffer));
+        return if dir.is_absolute() { dir } else { fallback() };
+    }
+}
+
+/// The system's System32 folder ([`windows_dir`]).
+#[cfg(windows)]
+pub fn system32_dir() -> PathBuf {
+    windows_dir().join("System32")
+}
+
+#[cfg(windows)]
+fn system_tool_in(name: &str, root: &std::path::Path) -> Option<PathBuf> {
+    let system32 = root.join("System32");
+    let powershell = system32.join("WindowsPowerShell").join("v1.0");
+    find_in(name, &[system32, powershell])
 }
 
 fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
@@ -428,7 +479,22 @@ pub fn login_path() -> String {
 
 #[cfg(windows)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
-    let mut found = which::which_in_all(name, Some(login_path()), std::env::current_dir().ok()?).ok()?;
+    resolve_in(name, std::ffi::OsStr::new(&login_path()))
+}
+
+/// [`resolve_uncached`] over `search`, a PATH. Never the current folder: a
+/// relative name with a folder in it (`bin\tool`) is not looked up, and an
+/// empty or relative PATH entry (`.`, `node_modules\.bin`) is dropped, since
+/// either is read against the app's current folder, which a workspace can
+/// put programs in.
+#[cfg(windows)]
+fn resolve_in(name: &str, search: &std::ffi::OsStr) -> Option<PathBuf> {
+    let named = std::path::Path::new(name);
+    if !named.is_absolute() && (name.contains(['/', '\\']) || named.has_root() || name.contains(':')) {
+        return None;
+    }
+    let dirs = std::env::join_paths(std::env::split_paths(search).filter(|dir| dir.is_absolute())).ok()?;
+    let mut found = which::which_in_all(name, Some(dirs), std::env::current_dir().ok()?).ok()?;
     if std::path::Path::new(name).extension().is_some() {
         return found.next();
     }
@@ -621,6 +687,84 @@ mod tests {
         let cmd = find("cmd").expect("cmd.exe is in System32");
         assert!(cmd.is_absolute());
         assert!(cmd.parent().is_some_and(|dir| dir.to_string_lossy().to_ascii_lowercase().ends_with("system32")), "{cmd:?}");
+    }
+
+    /// The PATH search never reads the current folder, through a
+    /// relative name or a relative PATH entry.
+    #[cfg(windows)]
+    #[test]
+    fn resolve_on_windows_never_searches_the_current_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("tool.exe"), b"").unwrap();
+        let search = |entries: &[&std::path::Path]| std::env::join_paths(entries).unwrap();
+        assert_eq!(resolve_in("tool", &search(&[&bin])), Some(bin.join("tool.exe")), "an absolute PATH entry is searched");
+        assert_eq!(resolve_in("tool", &search(&[std::path::Path::new("."), std::path::Path::new("bin")])), None, "relative entries are dropped");
+        assert_eq!(resolve_in(r"bin\tool.exe", &search(&[&bin])), None, "a relative name with a folder is not looked up");
+        assert_eq!(resolve_in(r".\tool.exe", &search(&[&bin])), None);
+        assert_eq!(resolve_in("C:tool.exe", &search(&[&bin])), None, "nor a drive-relative one");
+        // The same folder spelled relative to the current one: still never read.
+        let here = std::env::current_dir().unwrap();
+        let bin_real = crate::paths::canonicalize(&bin).unwrap();
+        if here.components().next() == bin_real.components().next() {
+            let mut relative = PathBuf::new();
+            for _ in here.components().skip(1) {
+                relative.push("..");
+            }
+            relative.extend(bin_real.components().skip(1));
+            assert!(relative.join("tool.exe").is_file(), "{relative:?} reaches the program from the current folder");
+            assert_eq!(resolve_in("tool", &search(&[&relative])), None, "a PATH entry relative to the current folder is dropped");
+            assert_eq!(resolve_in(relative.join("tool.exe").to_str().unwrap(), &search(&[&bin])), None, "a name relative to the current folder is not looked up");
+        }
+        let absolute = bin.join("tool.exe");
+        assert_eq!(resolve_in(absolute.to_str().unwrap(), &search(&[&bin])), Some(absolute.clone()), "an absolute program path still resolves");
+    }
+
+    /// Windows' own programs come from System32 only, never a folder a
+    /// user or a package manager can put a program of the same name in.
+    #[cfg(windows)]
+    #[test]
+    fn system_tools_come_only_from_system32() {
+        let root = tempfile::tempdir().unwrap();
+        let system32 = root.path().join("System32");
+        let powershell = system32.join("WindowsPowerShell").join("v1.0");
+        std::fs::create_dir_all(&powershell).unwrap();
+        std::fs::write(system32.join("cmd.exe"), b"").unwrap();
+        std::fs::write(powershell.join("powershell.exe"), b"").unwrap();
+        assert_eq!(system_tool_in("cmd", root.path()), Some(system32.join("cmd.exe")));
+        assert_eq!(system_tool_in("powershell", root.path()), Some(powershell.join("powershell.exe")));
+        assert_eq!(system_tool_in("taskkill", root.path()), None, "no other folder is searched");
+        assert_eq!(system_tool_in(r"..\cmd", root.path()), None);
+        let cmd = system_tool("cmd").expect("cmd.exe is in System32");
+        assert!(cmd.parent().is_some_and(|dir| dir.to_string_lossy().to_ascii_lowercase().ends_with("system32")), "{cmd:?}");
+    }
+
+    /// System32 is where the system says it is: a `SystemRoot` set by
+    /// whatever started the app does not move it. The check runs in a child
+    /// test process, so no other test sees the changed variable.
+    #[cfg(windows)]
+    #[test]
+    fn system_tools_ignore_a_system_root_set_in_the_environment() {
+        const PLANTED: &str = "TERMINALX_TEST_PLANTED_SYSTEM_ROOT";
+        if let Some(planted) = std::env::var_os(PLANTED).map(PathBuf::from) {
+            let cmd = system_tool("cmd").expect("cmd.exe is in System32");
+            assert!(!cmd.starts_with(&planted), "{cmd:?} came from the planted SystemRoot");
+            std::fs::write(planted.join("checked"), b"").unwrap();
+            return;
+        }
+        let planted = tempfile::tempdir().unwrap();
+        let system32 = planted.path().join("System32");
+        std::fs::create_dir_all(&system32).unwrap();
+        std::fs::write(system32.join("cmd.exe"), b"").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "binpath::tests::system_tools_ignore_a_system_root_set_in_the_environment", "--test-threads=1"])
+            .env(PLANTED, planted.path())
+            .env("SystemRoot", planted.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status:?}");
+        assert!(planted.path().join("checked").is_file(), "the child ran the check");
     }
 
     #[cfg(windows)]

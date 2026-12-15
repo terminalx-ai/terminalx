@@ -38,6 +38,7 @@ import { BypassDialog } from "@/components/session/BypassDialog";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { refreshHarnesses } from "@/lib/sessions";
 import type { HarnessInfo } from "@/types/session";
+import { openPickerSection } from "@/test/agentPicker";
 
 const scope = { organizationId: "org-1", workspaceId: "ws-1" };
 
@@ -229,6 +230,11 @@ const RUNTIME_AGENTS = [
 
 /** Open one of the shared launch pickers by its title and choose an item. */
 async function choose(picker: string, name: string | RegExp, role: "menuitem" | "menuitemradio" = "menuitemradio") {
+  // Agent, model, effort and account are sections of the one shared picker (P8); the permission mode and project keep their own menus.
+  if (picker === "Agent" || picker === "Model" || picker === "Effort") {
+    fireEvent.click(within(await openPickerSection(picker)).getByRole(role, { name }));
+    return;
+  }
   fireEvent.click(screen.getByTitle(picker));
   fireEvent.click(await screen.findByRole(role, { name }));
 }
@@ -292,6 +298,10 @@ describe("a workspace's agent sessions (#1289)", () => {
     expect(second!.textContent).toContain("Refactor");
     expect(second!.textContent).toContain("2 tabs");
     expect(second!.textContent).toContain("Working");
+    // Working is the one status glyph, beside its word: decorative, never a spinner.
+    expect(second!.querySelector('[data-status-pinwheel="working"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(second!.querySelector(".animate-spin")).toBeNull();
+    expect(first!.querySelector("[data-status-pinwheel]")).toBeNull();
     // The working tab is the one it opens on.
     fireEvent.click(second!);
     expect(openSession).toHaveBeenCalledWith("s-1", "t-2");
@@ -304,6 +314,21 @@ describe("a workspace's agent sessions (#1289)", () => {
     expect(row.textContent).toContain("Needs sign-in");
     expect(row.textContent).not.toContain("Working");
     expect(within(row).queryByLabelText("working")).toBeNull();
+    expect(row.querySelector("[data-status-pinwheel]")).toBeNull();
+  });
+
+  it("marks an unread session the way a local one is: a bold title read out as unread, with no dot", async () => {
+    liveTabs = [tabInfo({ status: "completed", title: "Finished work" })];
+    render(view(connected()));
+    const row = await screen.findByTestId("cloud-agent-session");
+    await waitFor(() => expect(row.querySelector("[data-unread]")).toBeTruthy());
+    const title = row.querySelector<HTMLElement>("[data-unread]")!;
+    expect(title.textContent).toBe("Finished work");
+    expect(title.className).toContain("font-semibold");
+    expect(row.querySelector(".rounded-full.bg-accent")).toBeNull();
+    const unread = within(row).getByTestId("cloud-agent-unread");
+    expect(unread.className).toContain("sr-only");
+    expect(unread.textContent).toBe("Unread");
   });
 
   it("leaves out a tab with no session yet, and names an untitled session by its agent", () => {
@@ -448,9 +473,9 @@ describe("a new agent tab's launch settings (#554)", () => {
 
   it("offers the agents New Session offers for a cloud project, installed on this computer or not", async () => {
     await openForm();
-    fireEvent.click(screen.getByTitle("Agent"));
-    const agents = await screen.findAllByRole("menuitem");
-    expect(agents.map((item) => item.textContent)).toEqual(HARNESSES.map((h) => h.name));
+    const agents = within(await openPickerSection("Agent")).getAllByRole("menuitem");
+    // Each agent's row names it beside its logo; the one chosen now says so.
+    expect(agents.map((item) => item.querySelector("[data-agent-id] + span")?.textContent)).toEqual(HARNESSES.map((h) => h.name));
     expect(agents.map((item) => item.getAttribute("aria-disabled"))).toEqual([null, null]);
   });
 
@@ -460,8 +485,7 @@ describe("a new agent tab's launch settings (#554)", () => {
     await waitFor(() => expect(pill("Model")).toBe("Opus 4.6"));
     await choose("Agent", "Codex", "menuitem");
     expect([pill("Model"), pill("Effort")]).toEqual(["GPT-5.6 Sol", "high"]);
-    fireEvent.click(screen.getByTitle("Model"));
-    expect((await screen.findAllByRole("menuitemradio")).map((item) => item.textContent)).toEqual(["GPT-6 Astra", "GPT-5.6 Sol"]);
+    expect(within(await openPickerSection("Model")).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["GPT-6 Astra", "GPT-5.6 Sol"]);
     fireEvent.click(screen.getByRole("menuitemradio", { name: "GPT-6 Astra" }));
     // GPT-6 Astra takes high too, so it stays.
     expect(pill("Effort")).toBe("high");
@@ -475,9 +499,8 @@ describe("a new agent tab's launch settings (#554)", () => {
     // Sonnet has no max: its own default goes, not the one picked for Opus.
     await choose("Model", /^Sonnet/);
     expect(pill("Effort")).toBe("high");
-    fireEvent.click(screen.getByTitle("Effort"));
-    expect((await screen.findAllByRole("menuitemradio")).map((item) => item.textContent)).toEqual(["low", "high"]);
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(within(await openPickerSection("Effort")).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["low", "high"]);
+    fireEvent.keyDown(screen.getAllByRole("menu").at(-1)!, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(await started()).toMatchObject({ agent: "claude", model: "sonnet", effort: "high" });
   });

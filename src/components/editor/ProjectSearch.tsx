@@ -517,10 +517,13 @@ function HitLine({ hit, preview }: { hit: TextHit; preview: boolean }) {
     parts.push(hit.text.slice(last, start));
     const m = hit.text.slice(start, end);
     if (preview && hit.replacements) {
+      // Not colour alone: struck through, and named for screen readers.
       parts.push(
-        <del key={`d${i}`} className="rounded-sm bg-destructive/15 text-destructive/80">
+        <span key={`dl${i}`} className="sr-only">removed: </span>,
+        <del key={`d${i}`} className="rounded-sm bg-destructive/15 text-destructive/80 line-through">
           {m}
         </del>,
+        <span key={`il${i}`} className="sr-only">added: </span>,
         <ins key={`i${i}`} className="rounded-sm bg-add/20 text-foreground no-underline">
           {hit.replacements[i]}
         </ins>,

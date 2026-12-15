@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowLeftRight, ArrowUp, Check, Circle, GitPullRequest, Hash, Link, Loader2, MessageSquare, RotateCcw, Square, SquareTerminal, Users } from "@/icons";
+import { ArrowLeft, ArrowLeftRight, ArrowUp, Check, Circle, GitPullRequest, Hash, Link, MessageSquare, RotateCcw, Square, SquareTerminal, Users } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { errorMessage } from "@/lib/api";
@@ -81,7 +82,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
             <Button size="xs" variant="outline" onClick={reload} data-testid="bot-item-retry">Retry</Button>
           </div>
         ) : loading ? (
-          <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading item #{number}…</p>
+          <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading item #{number}…</p>
         ) : (
           <div className="mt-6 flex flex-wrap items-center gap-3 text-sm text-muted-foreground" data-testid="bot-item-not-found">
             <span>Item #{number} was not found.</span>
@@ -107,7 +108,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
   const stop = async () => {
     const yes = await confirmInApp({
       title: `Stop item #${item.number}?`,
-      body: `Its sessions stop and the item is dropped. ${bot.name}'s chats go on.`,
+      body: `Its sessions stop and the item is dropped. ${bot.name}'s other sessions go on.`,
       action: "Stop this item",
       destructive: true,
     });
@@ -400,7 +401,7 @@ function NotDelivered({ bot, item }: { bot: Bot; item: BotItem }) {
         ) : (
           <>
             <p className="min-w-0 flex-1 font-medium">Not delivered yet: {bot.name} gets {waiting.length === 1 ? "this" : "these"} when its home chat next starts{why ? ` (${why})` : ""}.</p>
-            <Button size="xs" variant="outline" disabled={busy} onClick={again}>{busy ? <Loader2 className="animate-spin" /> : null} Send again</Button>
+            <Button size="xs" variant="outline" disabled={busy} onClick={again}>{busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Send again</Button>
           </>
         )}
       </div>
@@ -453,7 +454,7 @@ function CommentBox({ bot, item }: { bot: Bot; item: BotItem }) {
           className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
         />
         <Button size="icon-xs" variant="secondary" type="submit" disabled={busy || !text.trim()} aria-label="Send">
-          {busy ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUp />}
         </Button>
       </div>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}

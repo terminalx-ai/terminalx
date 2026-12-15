@@ -2,7 +2,8 @@ import { useReviewComments } from "./ReviewComments";
 import { bindingText } from "@/lib/shortcuts";
 import { DiscardDialog, DiscardButton, workingDiscardTarget, type DiscardTarget } from "./DiscardDialog";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronRight, CloudDownload, Loader2, TriangleAlert } from "@/icons";
+import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronRight, CloudDownload, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { commitRange } from "@/lib/changesScope";
 import { useGitWorkingChanges, type ChangeRange } from "@/lib/changes";
 import { localGitSource, type GitSource, type SourceStatus } from "@/lib/gitSource";
@@ -258,7 +259,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
               {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-2xs">
                 <Checkbox className="text-2xs text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
                 <span className="text-faint">Uses your own quota.</span>
-                {prefs.writeCommitMessagesWithAgent && <><select aria-label="Commit message agent" value={commitAgent} onChange={(event) => setCommitAgent(event.target.value as "claude" | "codex")} className="rounded bg-background px-1 py-0.5"><option value="claude">Claude</option><option value="codex">Codex</option></select><Button size="xs" variant="secondary" disabled={!staged.length || !!busy} onClick={generateMessage}>{busy === "generate message" ? <Loader2 className="animate-spin" /> : null}Generate message</Button></>}
+                {prefs.writeCommitMessagesWithAgent && <><select aria-label="Commit message agent" value={commitAgent} onChange={(event) => setCommitAgent(event.target.value as "claude" | "codex")} className="rounded bg-background px-1 py-0.5"><option value="claude">Claude</option><option value="codex">Codex</option></select><Button size="xs" variant="secondary" disabled={!staged.length || !!busy} onClick={generateMessage}>{busy === "generate message" ? <ProcessingMark size="icon" tone="current" decorative /> : null}Generate message</Button></>}
               </div>}
               <div className="flex items-center gap-1">
                 <Button
@@ -267,22 +268,22 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                   disabled={!message.trim() || !files.length || !!busy || !!status?.conflicted?.length}
                   onClick={commit}
                 >
-                  {busy === "commit" ? <Loader2 className="animate-spin" /> : <Check />} {commitLabel}
+                  {busy === "commit" ? <ProcessingMark size="icon" tone="current" decorative /> : <Check />} {commitLabel}
                 </Button>
                 <WithTooltip label="Push">
                   <Button size="sm" variant="secondary" disabled={!!busy} onClick={push}>
-                    {busy === "push" ? <Loader2 className="animate-spin" /> : <ArrowUpFromLine />} Push
+                    {busy === "push" ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUpFromLine />} Push
                   </Button>
                 </WithTooltip>
                 <WithTooltip label="Pull (fast-forward only)">
                   <Button size="sm" variant="ghost" aria-label="Pull" disabled={!!busy} onClick={() => void run("pull", () => source.pull())}>
-                    {busy === "pull" ? <Loader2 className="animate-spin" /> : <ArrowDownToLine />}
+                    {busy === "pull" ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowDownToLine />}
                   </Button>
                 </WithTooltip>
                 {source.fetch && (
                   <WithTooltip label="Fetch">
                     <Button size="sm" variant="ghost" aria-label="Fetch" disabled={!!busy} onClick={() => void run("fetch", () => source.fetch!())}>
-                      {busy === "fetch" ? <Loader2 className="animate-spin" /> : <CloudDownload />}
+                      {busy === "fetch" ? <ProcessingMark size="icon" tone="current" decorative /> : <CloudDownload />}
                     </Button>
                   </WithTooltip>
                 )}
@@ -335,7 +336,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
             <div role="alert" className="mx-1.5 my-2 text-xs text-destructive">Couldn’t read the history. {historyError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
           )}
           {commits === null ? (
-            <div role="status" className="flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><Loader2 className="size-3 animate-spin" /> Loading history…</div>
+            <div role="status" className="flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
           ) : commits.length === 0 && !historyError ? (
             <div className="px-2 py-4 text-xs text-muted-foreground">No commits yet.</div>
           ) : null}

@@ -1,6 +1,9 @@
+import { thisComputer } from "@/lib/platform";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { BarChart3, ChevronRight, Cpu, History, Loader2, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
+import { BarChart3, ChevronRight, Cpu, History, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -116,7 +119,7 @@ export function StatusBar({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {settings.visible && keepAwake.holding ? (
-              <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : "Keeping this Mac awake"}>
+              <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : `Keeping ${thisComputer} awake`}>
                 <span
                   data-testid="status-keeping-awake"
                   className="tx-status-pill tx-pill-success h-5 text-xs"
@@ -257,7 +260,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
           </button>
         </PopoverPrimitive.Trigger>
         <PopoverPrimitive.Portal>
-          <PopoverPrimitive.Content
+          <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
             side="top"
             align="end"
             sideOffset={5}
@@ -278,7 +281,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
                 onClick={() => void refreshResourceSample()}
                 className="ml-auto rounded-control p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
-                <RefreshCw className={cn("size-3.5", resourcesRefreshing && "animate-spin")} />
+                {resourcesRefreshing ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RefreshCw className="size-3.5" />}
               </button>
             </div>
 
@@ -902,7 +905,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
       </PopoverPrimitive.Trigger>
       )}
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
+        <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           side="top"
           align="start"
           sideOffset={5}
@@ -941,7 +944,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               onClick={() => void refreshUsage(true)}
               className="flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
-              <RefreshCw className={cn("size-3.5", usageRefreshing && "animate-spin")} />
+              {usageRefreshing ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RefreshCw className="size-3.5" />}
             </button>
           </div>
           {notices.length ? (
@@ -1098,7 +1101,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
         <DialogFooter>
           <Button variant="outline" onClick={() => setResetConfirmOpen(false)} disabled={resetting}>Cancel</Button>
           <Button onClick={() => void confirmReset()} disabled={resetting}>
-            {resetting ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+            {resetting ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCcw />}
             {resetting ? "Resetting…" : "Reset now"}
           </Button>
         </DialogFooter>

@@ -303,3 +303,50 @@ it("a remote session that cannot reset shows no Undo (#1326)", async () => {
   await screen.findByRole("textbox");
   expect(screen.queryByText("Reset to turn 2")).toBeNull();
 });
+
+it("never rewinds silently when the file preview fails or files can't be reverted: it asks first (G10)", async () => {
+  for (const failure of ["preview", "unrevertable"] as const) {
+    const id = `edit-g10-${failure}-${Math.random().toString(36).slice(2)}`;
+    const tabId = `${id}-tab`;
+    session = {
+      id, projectPath: "/workspace", cwd: "/workspace", title: "Edit G10", created: "", modified: "", archived: false, pinned: false, worktreeRemoved: false,
+      tabs: [{ id: tabId, harness: "claude", model: "default", permissionMode: "default", status: "idle", created: "", modified: "" } as TabEntry],
+    };
+    upsertSession(session);
+    mocks.invoke.mockReset();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "load_tab_events") {
+        return [
+          { id: "e1", sessionId: id, tabId, harness: "claude", seq: 1, ts: "2026-12-11T10:00:00Z", payload: { type: "user_message", text: "Change plan", queued: false } },
+          { id: "e2", sessionId: id, tabId, harness: "claude", seq: 2, ts: "2026-12-11T10:00:01Z", payload: { type: "turn_started" } },
+          { id: "e3", sessionId: id, tabId, harness: "claude", seq: 3, ts: "2026-12-11T10:00:02Z", payload: { type: "turn_completed", status: "ok", finalText: "Changed." } },
+        ];
+      }
+      if (command === "preview_reset_chat") {
+        if (failure === "preview") throw new Error("checkpoint store unreadable");
+        return {
+          canRevertFiles: false, unavailableReason: "This agent's file history can't be restored.",
+          files: [{ path: "plan.json", status: "modified", additions: 5, deletions: 2 }],
+          overlap: [], overlapToken: null, isRunning: false, rewindStrategy: "nativeJsonl",
+        };
+      }
+      if (command === "send_message") return { queued: false, events: [] };
+      return command.startsWith("list_") ? [] : null;
+    });
+
+    const view = render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+    fireEvent.click(await screen.findByTestId("prompt-edit-resend"));
+    fireEvent.change(screen.getByTestId("inline-edit-textarea"), { target: { value: "Revised plan" } });
+    fireEvent.click(screen.getByTestId("inline-edit-save"));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Confirm Edit & Rewind");
+    if (failure === "preview") {
+      await waitFor(() => expect(within(dialog).getByTestId("reset-preview-failed").textContent).toMatch(/couldn.t check/i));
+    } else {
+      expect(within(dialog).getByTestId("reset-revert-unavailable").textContent).toContain("can't be restored");
+    }
+    expect(mocks.invoke).not.toHaveBeenCalledWith("reset_chat", expect.anything());
+    view.unmount();
+  }
+});

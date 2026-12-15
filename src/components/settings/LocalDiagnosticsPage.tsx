@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, Check, CircleAlert, Copy, Download, FolderOpen, Info, Loader2, RefreshCw } from "@/icons";
+import { ArrowLeft, Check, CircleAlert, Copy, Download, FolderOpen, Info, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -147,19 +148,19 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" disabled={loading} onClick={() => void runChecks()}>
-            {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
             Run checks again
           </Button>
           <Button size="sm" variant="outline" disabled={busyAction !== null} onClick={() => void copyRedactedReport()}>
-            {busyAction === "copy" ? <Loader2 className="animate-spin" /> : <Copy />}
+            {busyAction === "copy" ? <ProcessingMark size="icon" tone="current" decorative /> : <Copy />}
             Copy redacted report
           </Button>
           <Button size="sm" variant="outline" disabled={busyAction !== null} onClick={() => void exportJson()}>
-            {busyAction === "export" ? <Loader2 className="animate-spin" /> : <Download />}
+            {busyAction === "export" ? <ProcessingMark size="icon" tone="current" decorative /> : <Download />}
             Export JSON
           </Button>
           <Button size="sm" variant="outline" disabled={busyAction !== null} onClick={() => void handleOpenLogs()}>
-            {busyAction === "logs" ? <Loader2 className="animate-spin" /> : <FolderOpen />}
+            {busyAction === "logs" ? <ProcessingMark size="icon" tone="current" decorative /> : <FolderOpen />}
             Open logs folder
           </Button>
         </div>
@@ -183,7 +184,7 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
 
       {loading && !report && (
         <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Collecting local diagnostics…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Collecting local diagnostics…
         </p>
       )}
 

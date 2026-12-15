@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { thisComputer } from "@/lib/platform";
-import { Hash, Loader2, PlugZap } from "@/icons";
+import { Hash, PlugZap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { ListedPort, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Switch } from "@/components/ui/controls";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { api, type CloudPortForward, type CloudPortSettings, type CloudWorkspacePreviewLink } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { openSettingRow } from "@/lib/settingsLinks";
 import {
@@ -667,11 +667,10 @@ export function PortRows({ model, rows, forwardingOff = false }: { model: PortsM
 
 /** While nothing is listed: looking, nothing listens, or the runtime cannot tell. */
 export function PortsEmpty({ model }: { model: PortsModel }) {
-  const reducedMotion = useReducedMotion();
   if (model.listening === null) {
     return (
       <p className="flex items-center gap-1.5 px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-looking">
-        <Loader2 className={cn("size-3 shrink-0", !reducedMotion && "animate-spin")} aria-hidden />
+        <ProcessingMark size={12} tone="current" decorative />
         Looking for ports that listen {model.where}…
       </p>
     );
@@ -693,7 +692,7 @@ function PortsUnavailable({ model, workspaceKey, state, mayOpen }: { model: Port
     return (
       <div className="px-3.5 py-2 text-xs text-muted-foreground" data-testid={restarting ? "cloud-ports-restarting" : "cloud-ports-stopped"}>
         <p className="flex items-center gap-1.5">
-          {restarting && <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />}
+          {restarting && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
           {text}
         </p>
         {model.awayWithForwards && <p className="mt-1">Forwarded ports open again on {thisComputer} when {machine!.name} is back.</p>}

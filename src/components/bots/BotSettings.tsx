@@ -1,6 +1,7 @@
 import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
-import { AppWindow, Building2, ChevronDown, Cloud, Eye, Github, Laptop, Loader2, Plus, Send, Server, ShieldAlert, ShieldOff, Hash, SquareKanban, UserRound } from "@/icons";
+import { AppWindow, Building2, ChevronDown, Cloud, Eye, Github, Laptop, Plus, Send, Server, ShieldAlert, ShieldOff, Hash, SquareKanban, UserRound } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
@@ -211,7 +212,7 @@ function RunsOn({ bot }: { bot: Bot }) {
       )}
       {busy && (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status" data-testid="bot-runs-on-moving">
-          <Loader2 className="size-3 animate-spin" /> {MOVE_STEPS[step]}
+          <ProcessingMark tone="current" decorative className="size-3" /> {MOVE_STEPS[step]}
         </p>
       )}
       {outcome?.error && <p className="text-xs text-destructive" role="alert" data-testid="bot-runs-on-error">{outcome.error}</p>}
@@ -228,7 +229,7 @@ function RunsOn({ bot }: { bot: Bot }) {
           <DialogContent width="max-w-[26rem]" className="rounded-[20px] p-5" data-testid="bot-bring-back">
             <DialogTitle className="mr-8 truncate text-sm font-semibold">Bring {bot.name} back to {thisComputer}?</DialogTitle>
             <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
-              {`Its role, memory, duties and items come back from ${here}, with what it learned there. Its duties then run only while ${thisComputer} is awake. Its chats there stay there.`}
+              {`Its role, memory, duties and items come back from ${here}, with what it learned there. Its duties then run only while ${thisComputer} is awake. Its sessions there stay there.`}
             </DialogDescription>
             <div className="mt-3 flex justify-end gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setChoosing(null)}>Cancel</Button>
@@ -663,7 +664,7 @@ function AddAsker({ bot, busy, onAdd }: { bot: Bot; busy: boolean; onAdd: (asker
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60" data-testid="bot-asker-add">
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />} Add a person or a bot
+            {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Plus className="size-3.5" />} Add a person or a bot
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-[min(360px,var(--radix-dropdown-menu-content-available-height))] w-[280px]">
@@ -711,7 +712,7 @@ function OrganizationPeople({ org, listed, onAdd }: { org: OrganizationSummary; 
       ) : error ? (
         <p className="px-2 py-1.5 text-xs text-destructive">Couldn't read the members: {error}</p>
       ) : !members ? (
-        <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-faint"><Loader2 className="size-3 animate-spin" /> Reading the members…</p>
+        <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Reading the members…</p>
       ) : people.length === 0 ? (
         <p className="px-2 py-1.5 text-xs text-faint">No one else to add.</p>
       ) : (

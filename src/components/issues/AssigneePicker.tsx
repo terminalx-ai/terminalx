@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
-import { ChevronDown, Loader2, UserPlus, X } from "@/icons";
+import { ChevronDown, UserPlus, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AvatarStack, PeoplePicker, PeoplePickerAction } from "@/components/issues/People";
 import { errorMessage, type Issue } from "@/lib/api";
 import { issueOps, type IssueCapabilities, type IssueDetails, type IssueOptions, type IssueUser } from "@/lib/issueOps";
@@ -154,11 +156,11 @@ export function AssigneePicker({
           >
             <AvatarStack people={assignees} avatarClassName="size-4" />
             <span className="min-w-0 truncate">{assignees.length ? names : "Unassigned"}</span>
-            {saving ? <Loader2 className="size-3 shrink-0 animate-spin" /> : <ChevronDown className="size-3 shrink-0 text-faint" />}
+            {saving ? <ProcessingMark tone="current" decorative className="size-3 shrink-0" /> : <ChevronDown className="size-3 shrink-0 text-faint" />}
           </button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content
+          <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
             aria-label="Assignees"
             sideOffset={4}
             align="start"
@@ -170,7 +172,7 @@ export function AssigneePicker({
               <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>
             ) : !options ? (
               <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
-                <Loader2 className="size-3.5 animate-spin" /> Loading people…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
               </div>
             ) : (
               <PeoplePicker

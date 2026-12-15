@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { useArchiveTerminal } from "@/lib/archiveScript";
 import { errorMessage } from "@/lib/api";
 import { retryArchiveFailures } from "@/lib/cleanupRun";
-import { Cloud, Loader2, Monitor } from "@/icons";
+import { Cloud, Monitor } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { DialogScrollArea } from "@/components/ui/dialog";
 import { summarize, type CleanupRun, type CleanupRunSummary } from "@/lib/cleanupRun";
 import { formatSize } from "@/lib/workspaceSizes";
@@ -104,7 +105,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
             </span>
           </div>
           <div aria-label="Being cleaned up now" className="mt-2 flex min-h-9 items-start gap-2 rounded-lg bg-well px-3 py-2 text-xs">
-            <Loader2 aria-hidden className="mt-0.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
             {run.stopping && !current ? (
               <span className="text-muted-foreground">Stopping…</span>
             ) : current ? (

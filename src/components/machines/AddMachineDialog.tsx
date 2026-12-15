@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { CheckCircle2, Check, LoaderCircle, Monitor, SquareTerminal, X } from "@/icons";
+import { CheckCircle2, Check, Monitor, SquareTerminal, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -205,7 +206,7 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
               </div>
             )}
             {step.kind === "inspecting" && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Reading the code…</div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the code…</div>
             )}
             {inspected && (
               <div className="flex items-center gap-3 rounded-lg border border-hairline px-3 py-2.5" data-testid="machine-card">
@@ -248,7 +249,7 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
                 )}
                 {waiting && (
                   <div className="flex items-center gap-2 text-xs text-info" role="status">
-                    <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden /> Waiting for approval on {name}…
+                    <ProcessingMark tone="current" decorative className="size-4 shrink-0" /> Waiting for approval on {name}…
                   </div>
                 )}
                 {failure && (

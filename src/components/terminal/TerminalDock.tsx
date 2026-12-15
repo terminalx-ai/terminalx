@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { onRovingTabKeyDown } from "@/lib/rovingTabs";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeys } from "@/lib/hotkeys";
 import { ChevronDown, ChevronUp, Columns2, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -27,13 +29,15 @@ const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
 export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1 text-2xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[340px]:px-1.5 @[340px]:text-xs @[440px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
 
-export function DockDot({ label, className }: { label: string; className: string }) {
+export function DockDot({ label, className, working = false }: { label: string; className: string; working?: boolean }) {
+  if (working) return <StatusPinwheel state="working" label={label} className="-my-[3px] -mr-[3px] ml-px size-3" />;
   return <span role="img" aria-label={label} title={label} className={cn("ml-1 inline-block size-1.5 shrink-0 rounded-full", className)} />;
 }
 
-export function setupDot(setup: Pick<WorkspaceSetup, "status" | "exitCode"> | undefined) {
+export function setupDot(setup: Pick<WorkspaceSetup, "status" | "exitCode"> | undefined): { label: string; className: string; working?: boolean } {
   if (!setup) return { label: "Setup not run", className: "ring-1 ring-muted-foreground/60 ring-inset" };
-  const className = setup.status === "failed" ? "bg-destructive" : setup.status === "succeeded" ? "bg-add" : setup.status === "stopped" ? "bg-muted-foreground" : "bg-warning animate-pulse";
+  if (setup.status !== "failed" && setup.status !== "succeeded" && setup.status !== "stopped") return { label: setupStatus(setup), className: "", working: true };
+  const className = setup.status === "failed" ? "bg-destructive" : setup.status === "succeeded" ? "bg-add" : "bg-muted-foreground";
   return { label: setupStatus(setup), className };
 }
 
@@ -93,6 +97,8 @@ export function TerminalDock({
   const view = picked === "setup" || picked === "run" || picked === "device" ? picked : current ? "terminal" : "setup";
   const showingSetup = view === "setup";
   const showingRun = view === "run";
+  // One Tab stop for the strip: the selected tab, or Setup when none is (the dock is closed).
+  const anyTabSelected = open && (showingSetup || showingRun || view === "device" || (view === "terminal" && !!current));
   useEffect(() => {
     if (panes.length < 2 && split) setSplit(false);
   }, [panes.length, split]);
@@ -215,15 +221,15 @@ export function TerminalDock({
             </span>
           )}
         </Button>
-        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
-          <button type="button" role="tab" aria-selected={open && showingSetup} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
+        <div role="tablist" aria-label="Terminals" onKeyDown={onRovingTabKeyDown} className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
+          <button type="button" role="tab" aria-selected={open && showingSetup} tabIndex={open && showingSetup || !anyTabSelected ? 0 : -1} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
             Setup<DockDot {...setupMark} />
           </button>
-          <button type="button" role="tab" aria-selected={open && showingRun} title={runMark.label} onClick={() => show("run")} className={dockTabClass(open && showingRun)}>
+          <button type="button" role="tab" aria-selected={open && showingRun} tabIndex={open && showingRun ? 0 : -1} title={runMark.label} onClick={() => show("run")} className={dockTabClass(open && showingRun)}>
             Run<DockDot {...runMark} />
           </button>
           {!panes.length && (
-            <button type="button" role="tab" aria-selected={false} onClick={() => void add()} className={dockTabClass(false)}>
+            <button type="button" role="tab" aria-selected={false} tabIndex={-1} onClick={() => void add()} className={dockTabClass(false)}>
               Terminal
             </button>
           )}
@@ -247,6 +253,7 @@ export function TerminalDock({
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => show(pane.id)}
                   className={cn(
                     dockTabClass(selected),
@@ -274,6 +281,7 @@ export function TerminalDock({
             type="button"
             role="tab"
             aria-selected={open && view === "device"}
+            tabIndex={open && view === "device" ? 0 : -1}
             aria-controls={open && view === "device" ? devicePanelId : undefined}
             onClick={() => show("device")}
             className={dockTabClass(open && view === "device")}

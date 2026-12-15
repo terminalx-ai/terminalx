@@ -343,15 +343,27 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
         answering={false}
         onEditPrompt={onEditPrompt}
         onReset={onReset}
+        turnLinkFor={async (key) => `terminalx://tab/s1/t1?turn=${key}`}
         footer={null}
       />,
     );
 
+    // The link opens this turn of this tab from anywhere the app's links reach (G29), not the window's own address.
     const copyLinkBtn = screen.getByTestId("prompt-copy-link");
     expect(copyLinkBtn.getAttribute("aria-label")).toBe("Copy link to turn");
     fireEvent.click(copyLinkBtn);
-    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(buildTurnLink(turnKey)));
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(`terminalx://tab/s1/t1?turn=${turnKey}`));
     expect(copyLinkBtn.getAttribute("title")).toBe("Link copied");
+
+    // A chat with no link to give (a remote tab, a preview) offers no link rather than one that opens nothing.
+    cleanup();
+    render(<Chat sessionId="s1" tabId="t1" transcript={transcript} stream={[]} live={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} answering={false} footer={null} />);
+    expect(screen.queryByTestId("prompt-copy-link")).toBeNull();
+    cleanup();
+    render(
+      <Chat sessionId="s1" tabId="t1" transcript={transcript} stream={[]} live={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} answering={false}
+        onEditPrompt={onEditPrompt} onReset={onReset} turnLinkFor={async (key) => `terminalx://tab/s1/t1?turn=${key}`} footer={null} />,
+    );
 
     const editBtn = screen.getByTestId("prompt-edit-resend");
     expect(editBtn.getAttribute("aria-label")).toBe("Edit & resend");

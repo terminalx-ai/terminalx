@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { FolderGit2, FolderOpen, FolderPlus, Loader2 } from "@/icons";
+import { FolderGit2, FolderOpen, FolderPlus } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -295,7 +296,7 @@ export function AddProjectDialog({
                 Cancel
               </Button>
               <Button type="submit" variant="default" size="default" disabled={!canSubmit}>
-                {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+                {busy && <ProcessingMark tone="current" decorative className="size-3.5" />}
                 {mode === "local"
                   ? "Add project"
                   : mode === "clone"

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { Check, Circle, CircleAlert, CircleCheck, Link, Loader2, LoaderCircle, PartyPopper, X } from "@/icons";
+import { Check, Circle, CircleAlert, CircleCheck, Link, PartyPopper, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, type CloudWorkspaceProviderId } from "@/lib/api";
 import { listedProviders } from "@/lib/hiddenProviders";
@@ -24,6 +25,7 @@ import { cn } from "@/lib/cn";
 import { FieldLabel, StepError, StepPage } from "./FlowLayout";
 import { FinishActions } from "./FinishActions";
 import type { StepProps } from "./stepProps";
+import { copyText } from "@/lib/clipboard";
 
 const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 const roleLabel = (role: string) => ROLE_LABEL[role] ?? role;
@@ -97,11 +99,11 @@ function AreaRow({ title, area }: { title: string; area: Area | null }) {
     <li className="flex items-start gap-2.5 py-2">
       <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
         {!area ? (
-          <Loader2 className="size-3.5 animate-spin text-faint" aria-label="checking" />
+          <ProcessingMark label="checking" className="size-3.5 text-faint" />
         ) : mark === "done" ? (
           <CircleCheck className="size-4 text-add" aria-label="done" />
         ) : mark === "working" ? (
-          <LoaderCircle className="size-4 animate-spin text-warning" aria-label="in progress" />
+          <ProcessingMark state="processing" tone="info" label="in progress" className="size-4" />
         ) : mark === "unknown" ? (
           <CircleAlert className="size-4 text-faint" aria-label="unknown" />
         ) : (
@@ -484,8 +486,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
     setCopied(null);
     setError(null);
     try {
-      if (!navigator.clipboard) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       if (alive.current) setCopied(email);
     } catch {
       if (alive.current) setError("Couldn't copy the invitation link. Try again.");
@@ -533,7 +534,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
       {!roster ? (
         rosterState.loading ? (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" /> Loading members…
+            <ProcessingMark tone="current" decorative className="size-4" /> Loading members…
           </p>
         ) : (
           <div className="flex items-center gap-2">
@@ -631,7 +632,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                   <option value="admin">Admin</option>
                 </select>
                 <Button className="h-9 px-3 text-xs" disabled={Boolean(busy) || (!sendable.length && !text.trim())} onClick={() => void send()}>
-                  {busy === "send" && <Loader2 className="animate-spin" />}
+                  {busy === "send" && <ProcessingMark size="icon" tone="current" decorative />}
                   Send invites
                 </Button>
               </div>
@@ -690,7 +691,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                     )}
                     {manage && (
                       <Button size="xs" variant="ghost" className="text-xs" disabled={Boolean(busy)} aria-label={`Revoke invite to ${invite.email}`} onClick={() => void revoke(invite.email)}>
-                        {busy === `revoke:${invite.email}` ? <Loader2 className="animate-spin" /> : "Revoke"}
+                        {busy === `revoke:${invite.email}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Revoke"}
                       </Button>
                     )}
                   </li>

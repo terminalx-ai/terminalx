@@ -2,10 +2,12 @@
 // Settings → Agents shows both on each agent's tab (screens 10.01, 10.02,
 // 10.14); Advanced shows the executables again (09.29). One stored value,
 // `agents.executables` in settings.json, backs every row.
+import { dirName } from "@/lib/paths";
 import { fileManager } from "@/lib/platform";
 import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, Code, Copy, ExternalLink, Folder, FolderOpen, Loader2, MousePointer2, RotateCcw, Zap } from "@/icons";
+import { ChevronDown, Code, Copy, ExternalLink, Folder, FolderOpen, MousePointer2, RotateCcw, Zap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { SETTING_ROW_CLASS } from "@/components/ui/controls";
 import {
@@ -25,8 +27,7 @@ export function shortPath(path: string | null | undefined): string | undefined {
 /** The folder a file is in, for the file chooser to open at. */
 function folderOf(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
-  const slash = path.lastIndexOf("/");
-  return slash > 0 ? path.slice(0, slash) : undefined;
+  return dirName(path) || undefined;
 }
 
 /** One agent's executable, read and changed through the Rust side. */
@@ -109,7 +110,7 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
           }}
           className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint disabled:opacity-60" />
         {busy
-          ? <Loader2 aria-label="Checking with --version" className="size-[13px] shrink-0 animate-spin text-faint" />
+          ? <ProcessingMark label="Checking with --version" className="size-[13px] shrink-0 text-faint" />
           : <button type="button" aria-label="Browse…" title="Browse…" disabled={!value} onClick={() => void browse()}
             className="shrink-0 text-faint outline-none hover:text-foreground focus-visible:text-foreground disabled:opacity-60">
             <FolderOpen aria-hidden className="size-[13px]" />

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Check, Download, Loader2, RotateCw, X } from "@/icons";
+import { Check, Download, RotateCw, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark, agentVendor } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { TerminalView } from "@/components/terminal/TerminalView";
@@ -138,7 +139,7 @@ export function AgentSetupCard({ harness, value, checking }: { harness: HarnessI
         <div className="min-w-0 flex-1 basis-40">
           <div className="text-xs font-medium leading-5">{harness.name}{vendor && <span className="text-xs font-normal text-muted-foreground"> by {vendor}</span>}</div>
           <div className={cn("flex items-center gap-1.5 text-xs leading-4", running ? "text-accent" : "text-muted-foreground")}>
-            {running && <Loader2 aria-hidden className="size-3 shrink-0 animate-spin" />}
+            {running && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
             <span role="status">{status}</span>
             {!active && value?.version && <span className="font-mono text-faint">{value.version}</span>}
           </div>
@@ -230,7 +231,7 @@ function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo; flow:
         <Button type="button" size={size} variant="ghost" onClick={() => dismissAgentSetup(harness.id)}>{pane ? "Hide output" : "Dismiss"}</Button>
       </div>
     </div> : card ? null : <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-      <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
+      <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">{flow.phase === "checking"
         ? "Checking installation and login…"
         : flow.step === "install"

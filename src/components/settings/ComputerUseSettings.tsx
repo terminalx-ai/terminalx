@@ -1,6 +1,7 @@
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
-import { Check, Loader2 } from "@/icons";
+import { Check } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
 
@@ -110,7 +111,7 @@ export function ComputerUseRows() {
         control={
           !unavailable && status ? (
             <Button size="xs" variant="ghost" className="rounded-full" disabled={busy !== null} onClick={() => void reset()}>
-              {busy === "reset" ? <Loader2 className="animate-spin" /> : null}
+              {busy === "reset" ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               Reset permissions
             </Button>
           ) : null
@@ -135,7 +136,7 @@ export function ComputerUseRows() {
                   onClick={() => void grant(permission.id)}
                   aria-label={granted ? `${permission.label} granted` : `Grant ${permission.label}`}
                 >
-                  {busy === permission.id ? <Loader2 className="animate-spin" /> : granted ? <Check /> : null}
+                  {busy === permission.id ? <ProcessingMark size="icon" tone="current" decorative /> : granted ? <Check /> : null}
                   {granted ? "Granted" : state === null ? "Checking…" : "Grant…"}
                 </Button>
               </div>

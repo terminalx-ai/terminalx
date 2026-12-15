@@ -1,3 +1,4 @@
+import { bindingText, bindingsOf } from "@/lib/shortcuts";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Bookmark, Pencil, Plus, Search, Trash2 } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -121,7 +122,7 @@ export function SnippetPickerDialog({
               <Bookmark aria-hidden className="size-5 text-faint" />
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">No snippets yet</p>
-                <p className="text-xs text-muted-foreground">Save prompts you reuse and trigger them with ;keyword or ⌘;.</p>
+                <p className="text-xs text-muted-foreground">Save prompts you reuse and trigger them with ;keyword or {bindingText(bindingsOf("composer.snippets")[0] ?? "mod+;")}.</p>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                 <Button type="button" size="sm" onClick={() => setEditor({ mode: "new" })}>
@@ -205,7 +206,7 @@ export function SnippetPickerDialog({
           <div className="flex items-center justify-between gap-2 border-t border-hairline px-3 py-2 text-2xs text-faint">
             <div className="flex items-center gap-3">
               <span>↵ insert</span>
-              <span>⌘E edit</span>
+              <span>{bindingText("mod+e")} edit</span>
             </div>
             <Button type="button" variant="ghost" size="xs" onClick={() => setEditor({ mode: "new", initialKeyword: cleanQuery || undefined })}>
               <Plus aria-hidden />

@@ -15,12 +15,12 @@ export type ActionPromptKey = PersonalPromptKey | "fixChecks";
 
 /** The six actions, in the order Settings › Prompts lists them. */
 export const ACTION_PROMPTS: { key: ActionPromptKey; title: string; personal: string; shared: string }[] = [
-  { key: "general", title: "General instructions", personal: "Sent at the start of every new chat.", shared: "Sent at the start of every new chat." },
+  { key: "general", title: "General instructions", personal: "Sent at the start of every new session.", shared: "Sent at the start of every new session." },
   { key: "review", title: "Review", personal: "Sent when you ask for a review.", shared: "Sent when someone asks for a review." },
   { key: "createPr", title: "Create pull request", personal: "Sent when you ask the agent to open a pull request.", shared: "Sent when someone asks the agent to open a pull request." },
   { key: "fixChecks", title: "Fix failing checks", personal: "Sent with Fix from the Checks tab.", shared: "Sent with Fix from the Checks tab." },
   { key: "resolveConflicts", title: "Resolve conflicts", personal: "Sent when a merge or rebase stops on conflicts.", shared: "Sent when a merge or rebase stops on conflicts." },
-  { key: "branchNames", title: "Branch names", personal: "Sent with a new chat, for the branches the agent names.", shared: "Sent with a new chat, for the branches the agent names." },
+  { key: "branchNames", title: "Branch names", personal: "Sent with a new session, for the branches the agent names.", shared: "Sent with a new session, for the branches the agent names." },
 ];
 
 export interface SharedSlotSet {

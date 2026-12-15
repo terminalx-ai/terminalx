@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, CheckCircle2, Globe, KeyRound, Loader2, Plus, RefreshCw, Search, X } from "@/icons";
+import { Check, CheckCircle2, Globe, KeyRound, Plus, RefreshCw, Search, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/controls";
@@ -258,14 +259,14 @@ export function BrowserImportDialog({
               disabled={loadingSources || importing}
               onClick={() => void loadSourcesAndProfiles()}
             >
-              <RefreshCw className={cn("size-3", loadingSources && "animate-spin")} />
+              {loadingSources ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
               Refresh
             </Button>
           </div>
 
           {loadingSources ? (
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" />
+              <ProcessingMark tone="current" decorative className="size-3.5" />
               Scanning installed browsers…
             </div>
           ) : sources.length === 0 ? (
@@ -370,7 +371,7 @@ export function BrowserImportDialog({
 
                 {loadingDomains ? (
                   <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-                    <Loader2 className="size-3.5 animate-spin" />
+                    <ProcessingMark tone="current" decorative className="size-3.5" />
                     Reading available sites…
                   </div>
                 ) : filteredDomains.length === 0 ? (
@@ -485,7 +486,7 @@ export function BrowserImportDialog({
                 disabled={!newProfileLabel.trim() || creatingBusy}
                 onClick={() => void handleCreateProfile()}
               >
-                {creatingBusy ? <Loader2 className="size-3 animate-spin" /> : "Create"}
+                {creatingBusy ? <ProcessingMark tone="current" decorative className="size-3" /> : "Create"}
               </Button>
               <Button
                 type="button"
@@ -547,7 +548,7 @@ export function BrowserImportDialog({
           >
             {importing ? (
               <>
-                <Loader2 className="animate-spin" />
+                <ProcessingMark size="icon" tone="current" decorative />
                 Importing…
               </>
             ) : scope === "selected" ? (

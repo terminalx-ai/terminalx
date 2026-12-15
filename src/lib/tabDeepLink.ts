@@ -15,11 +15,13 @@ import { getSessionStore, selectSession, subscribeSessionStore } from "@/lib/ses
 export interface TabDeepLink {
   sessionId: string;
   tabId: string;
+  /** One turn of that tab's chat (G29), as its transcript keys it. */
+  turn?: string;
 }
 
 /** The link that opens `tabId` of `sessionId`, in this build's scheme. */
-export function tabLinkFor(sessionId: string, tabId: string): Promise<string> {
-  return invoke<string>("tab_link_for", { sessionId, tabId });
+export function tabLinkFor(sessionId: string, tabId: string, turn?: string): Promise<string> {
+  return invoke<string>("tab_link_for", turn ? { sessionId, tabId, turn } : { sessionId, tabId });
 }
 
 /** Once the sessions are read: a link that launched the app arrives before them. */
@@ -45,5 +47,7 @@ export async function followTabDeepLink(link: TabDeepLink): Promise<boolean> {
   }
   if (getSessionStore().selectedSessionId !== session.id) selectSession(session.id);
   activatePeer(session.id, { kind: "agent", id: tab.id });
+  // The chat jumps to `#turn=<key>` once that turn is on screen (Chat's turn anchors).
+  if (link.turn && typeof window !== "undefined") window.location.hash = `turn=${encodeURIComponent(link.turn)}`;
   return true;
 }

@@ -1135,6 +1135,8 @@ fn reap_child_process(
             libc::kill(pid as libc::pid_t, libc::SIGKILL);
         }
     }
+    #[cfg(not(unix))]
+    let _ = (pid, term_grace);
 
     if let Ok(mut guard) = child.try_lock() {
         let _ = guard.kill();

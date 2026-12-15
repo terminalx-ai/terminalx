@@ -25,7 +25,7 @@ export function promptTextProps(autocorrect: boolean): PromptTextProps {
 const autocorrectOn = () => getPrefs().autocorrect;
 
 /**
- * Follows Settings → Autocorrect in every open field at once. Subscribes to that
+ * Follows Settings → Spell check while typing in every open field at once. Subscribes to that
  * one preference, so a composer does not render again for unrelated ones (the
  * sidebar's width while it is dragged).
  */

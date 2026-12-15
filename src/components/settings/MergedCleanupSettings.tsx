@@ -2,7 +2,8 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { CONVERSATION_DELETION } from "@/lib/conversationRetention";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Loader2, Undo2 } from "@/icons";
+import { Undo2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MergedRemovalView } from "@terminalx/portable/workspace";
 import { openWorkspaceRemove } from "@/lib/dialogs";
 import { Button } from "@/components/ui/button";
@@ -78,7 +79,7 @@ function HeadBranchOffer({ projectPath }: { projectPath: string }) {
         GitHub can delete the merged branches of {setting.repository} itself. That also covers pull requests merged while TerminalX is not running.
       </span>
       <Button size="xs" variant="outline" disabled={busy} onClick={enable}>
-        {busy ? <Loader2 aria-hidden className="animate-spin" /> : null} Turn on “Automatically delete head branches”
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Turn on “Automatically delete head branches”
       </Button>
       {error ? (
         <span role="alert" className="basis-full text-destructive">
@@ -219,7 +220,7 @@ function RemovedList({ changes }: { changes: number }) {
                 </div>
                 {!record.restoredAt && !record.blocked ? (
                   <Button size="xs" variant="outline" disabled={busy !== null} aria-label={`Restore ${record.name}`} onClick={() => restore(host.hostId, record)}>
-                    {busy === record.id ? <Loader2 aria-hidden className="animate-spin" /> : <Undo2 aria-hidden />} Restore
+                    {busy === record.id ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Restore
                   </Button>
                 ) : null}
               </li>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/chat/Markdown";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
@@ -92,7 +92,7 @@ function OutgoingItem({ post, author, onRetry, onDiscard }: { post: OutgoingComm
             <span className="shrink-0 text-destructive">{posted ? "posted · issue not closed" : "not posted"}</span>
           ) : (
             <span className="flex shrink-0 items-center gap-1">
-              <Loader2 className="size-3 animate-spin" /> {post.posted && post.close ? "Closing…" : "Sending…"}
+              <ProcessingMark tone="current" decorative className="size-3" /> {post.posted && post.close ? "Closing…" : "Sending…"}
             </span>
           )}
         </div>
@@ -307,7 +307,7 @@ export function IssueCommentComposer({
             </Button>
           )}
           <Button variant="accent" size="xs" disabled={empty || sending} onClick={() => void post(false)}>
-            {sending && <Loader2 className="animate-spin" />}
+            {sending && <ProcessingMark size="icon" tone="current" decorative />}
             Comment
           </Button>
         </MarkdownEditor>

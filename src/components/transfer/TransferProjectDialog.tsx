@@ -7,13 +7,13 @@ import {
   Cloud,
   FolderOpen,
   GitBranch,
-  LoaderCircle,
   Monitor,
   Server,
   Settings,
   SquareTerminal,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -684,7 +684,7 @@ export function TransferProjectDialog({
               aria-live="polite"
             >
               <div className="flex items-center gap-2 text-xs text-foreground">
-                <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+                <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">{progressStatusLine(viewState.progress)}</span>
                 {typeof viewState.progress.percent === "number" && (
                   <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">

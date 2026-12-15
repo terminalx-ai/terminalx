@@ -1,5 +1,5 @@
 import { AlertCircle, FolderOpen, RotateCw, X } from "@/icons";
-import { cn } from "@/lib/cn";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { fileManager, isMac } from "@/lib/platform";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { revealSettingsPath, shownPath } from "@/components/settings/SettingSources";
@@ -53,7 +53,7 @@ export function ShortcutSaveToasts() {
             onClick={() => void retryAllUnsavedShortcuts()}
             className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 disabled:opacity-60"
           >
-            <RotateCw className={cn("size-3.5", retrying && "animate-spin")} />
+            {retrying ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RotateCw className="size-3.5" />}
             Try again
           </button>
           {file && (

@@ -37,16 +37,19 @@ import { subscribeTabPty } from "@/lib/tabViews";
 import { subscribeTerminals } from "@/lib/terminal";
 import { getTerminalState } from "@/lib/terminal";
 import { sessionStatus, TAB_STATUS_LABEL, type SessionEntry, type TabStatus } from "@/types/session";
+import { TAB_PINWHEEL } from "@/components/layout/SidebarRows";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { WindowControls } from "@/components/layout/WindowControls";
 
 /** How many quick chats the switcher lists before it points at the main window for the rest. */
 const RECENT_LIMIT = 12;
 
-const STATUS_DOT: Partial<Record<TabStatus, string>> = {
-  waiting: "bg-warning",
-  completed: "bg-add",
-  in_progress: "bg-info animate-pulse-soft",
-};
+/** A chat's status in the switcher: the pinwheel while it works or waits on the reader, nothing to see otherwise. */
+function ChatStatusMark({ status }: { status: TabStatus }) {
+  const state = TAB_PINWHEEL[status];
+  if (state) return <StatusPinwheel state={state} label={TAB_STATUS_LABEL[status]} />;
+  return status === "completed" ? <span role="img" aria-label={TAB_STATUS_LABEL[status]} className="sr-only" /> : null;
+}
 
 /** Put the caret where the reader types: the composer of the tab on screen, or the start screen's prompt. */
 function focusPrompt() {
@@ -299,7 +302,7 @@ function QuickChatSwitcher({ current, onNew }: { current: SessionEntry | null; o
                 <DropdownMenuItem key={session.id} onSelect={() => selectSession(session.id)} aria-current={session.id === current?.id ? "true" : undefined} className={cn(session.id === current?.id && "bg-veil-raised")}>
                   {harness ? <AgentMark id={harness} decorative /> : <span className="size-4 shrink-0" />}
                   <span className="min-w-0 flex-1 truncate">{session.title}</span>
-                  {STATUS_DOT[status] && <span className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[status])} aria-label={TAB_STATUS_LABEL[status]} />}
+                  <ChatStatusMark status={status} />
                 </DropdownMenuItem>
               );
             })}

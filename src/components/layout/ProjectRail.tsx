@@ -25,6 +25,7 @@ import { ProjectIconPicker } from "@/components/settings/ProjectIconPicker";
 import { useAutomationStore } from "@/lib/automations";
 import { shownOnAutomations } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { visibleDashboardSessions } from "@/lib/organizationSessions";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
@@ -391,7 +392,11 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     {destination.count}
                   </span>
                 ) : destination.dot ? (
-                  <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : destination.dot.tone === "add" ? "bg-add" : "bg-info animate-pulse-soft")} />
+                  destination.dot.tone === "warning" || destination.dot.tone === "add" ? (
+                    <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : "bg-add")} />
+                  ) : (
+                    <StatusPinwheel decorative state="working" className="size-3" />
+                  )
                 ) : null}
                 {keys.length > 0 && <Kbd className="text-faint">{joinKeycaps(keys)}</Kbd>}
               </span>

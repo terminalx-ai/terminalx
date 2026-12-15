@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hasSecureDialog, SECURE_DIALOG_OFF, ThisComputer, thisComputer } from "@/lib/platform";
-import { ExternalLink, Loader2, RefreshCw } from "@/icons";
+import { ExternalLink, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getAccount, useAccount } from "@/lib/account";
@@ -11,6 +12,7 @@ import { BedrockLoginDialog, DisconnectBedrockDialog } from "./BedrockLoginDialo
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { onOpenOrganizationSettings, takeAgentLoginsRequest, takeAgentLoginsSignIn } from "@/lib/settingsLinks";
 import { api, type AgentLogin, type AgentLoginConsent, type AgentLoginProvider, type AgentLoginSource, type BedrockSettings, type BedrockTestFailure, type ClaudeLoginOutcome, type CodexLoginStatus } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 
 /**
  * Agent logins for an organization's cloud workspaces (PRO-79): which
@@ -320,7 +322,7 @@ export function CodexSignInDialog({
   const waiting = signIn.state === "waiting";
   const line = codexSignInLine(signIn);
   const copy = () =>
-    void navigator.clipboard?.writeText(signIn.userCode).then(
+    void copyText(signIn.userCode).then(
       () => setCopied(true),
       () => setCopied(false),
     );
@@ -387,7 +389,7 @@ export function CodexSignInDialog({
           </label>
         )}
         <p role="status" aria-live="polite" className={`mt-3 text-xs ${line.warn ? "text-warning" : "text-muted-foreground"}`} data-testid="codex-sign-in-status">
-          {waiting && !signIn.replaceAsked && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" />}
+          {waiting && !signIn.replaceAsked && <ProcessingMark tone="current" decorative className="mr-1.5 inline size-3.5" />}
           {line.text}
         </p>
         {signIn.detail && (
@@ -404,7 +406,7 @@ export function CodexSignInDialog({
             <>
               {signIn.state !== "complete" && (
                 <Button size="sm" disabled={busy} onClick={onRestart}>
-                  {busy && <Loader2 className="animate-spin" />}
+                  {busy && <ProcessingMark size="icon" tone="current" decorative />}
                   Get a new code
                 </Button>
               )}
@@ -777,7 +779,7 @@ export function OrganizationAgentLogins({
             void load();
           }}
         >
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
@@ -788,7 +790,7 @@ export function OrganizationAgentLogins({
 
       {loading && !logins && !adminOnly ? (
         <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Loading agent logins…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Loading agent logins…
         </p>
       ) : adminOnly ? (
         <div className="mt-2 text-xs text-muted-foreground" data-testid="agent-logins-member">
@@ -890,7 +892,7 @@ export function OrganizationAgentLogins({
                       )}
                       <div className="flex flex-wrap gap-1.5">
                         <Button size="xs" disabled={busy || (!!signIn.replaceAsked && !signIn.consent.replaceExisting)} onClick={() => void finishSignIn()}>
-                          {busy && <Loader2 className="animate-spin" />}
+                          {busy && <ProcessingMark size="icon" tone="current" decorative />}
                           Enter the code
                         </Button>
                         <Button size="xs" variant="outline" disabled={busy} onClick={() => void api.cloudAgentClaudeLoginOpen(signIn.authorizeUrl).catch((failure: unknown) => setError(agentLoginMessage(failure)))}>
@@ -970,7 +972,7 @@ export function OrganizationAgentLogins({
                             )
                           }
                         >
-                          {busy && <Loader2 className="animate-spin" />}
+                          {busy && <ProcessingMark size="icon" tone="current" decorative />}
                           {open.source === "sign-in" ? (agent.id === "codex" ? "Get a code to sign in with ChatGPT" : "Open Claude to sign in") : open.source === "local-login" ? `Read ${thisComputer}'s sign-in and confirm` : "Enter the key"}
                         </Button>
                         <Button size="xs" variant="ghost" disabled={busy} onClick={() => choose(null)}>
@@ -1036,7 +1038,7 @@ export function OrganizationAgentLogins({
                           disabled={busy}
                           onClick={() => void run(() => api.cloudAgentLoginRemove(agent.id, contextRevision, organizationId), `${agent.name} is disconnected from ${organization}.`)}
                         >
-                          {busy && <Loader2 className="animate-spin" />}
+                          {busy && <ProcessingMark size="icon" tone="current" decorative />}
                           Disconnect {agent.name}
                         </Button>
                         <Button size="xs" variant="ghost" disabled={busy} onClick={() => choose(null)}>

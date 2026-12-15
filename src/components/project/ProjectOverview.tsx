@@ -1,10 +1,12 @@
+import { basename } from "@/lib/paths";
 import { revealInFileManager } from "@/lib/platform";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionStatus } from "@/components/ui/SessionStatus";
 import { useEffect, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Loader2, Plus, RefreshCw, SquarePen } from "@/icons";
+import { FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Plus, RefreshCw, SquarePen } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ProjectGlyph } from "@/components/layout/ProjectRail";
@@ -45,7 +47,7 @@ export function ProjectOverview({ path }: { path: string }) {
     };
   }, [path, reloads]);
 
-  const name = project?.name ?? path.split("/").pop() ?? path;
+  const name = project?.name ?? basename(path);
   const checkouts = store.workspaces[path] ?? [];
   const startOn = (branch: string) => {
     const checkout = checkouts.find((workspace) => workspace.branch === branch);
@@ -88,16 +90,16 @@ export function ProjectOverview({ path }: { path: string }) {
             </WithTooltip>
             <WithTooltip label="Read again">
               <Button variant="ghost" size="icon-sm" aria-label="Refresh overview" disabled={loading} onClick={() => setReloads((n) => n + 1)}>
-                <RefreshCw className={cn(loading && "animate-spin")} />
+                {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
               </Button>
             </WithTooltip>
             {project?.kind !== "folder" ? (
-              <Button variant="secondary" size="sm" onClick={() => startSessionIn(path, null)} title="A new chat on a branch of its own, in a new worktree">
+              <Button variant="secondary" size="sm" onClick={() => startSessionIn(path, null)} title="A new session on a branch of its own, in a new worktree">
                 <GitBranch /> New branch
               </Button>
             ) : null}
-            <Button variant="accent" size="sm" onClick={() => startSessionIn(path, path)} title="A new chat in the project's own folder">
-              <SquarePen /> New chat
+            <Button variant="accent" size="sm" onClick={() => startSessionIn(path, path)} title="A new session in the project's own folder">
+              <SquarePen /> New session
             </Button>
           </div>
         </header>
@@ -190,8 +192,8 @@ export function ProjectOverview({ path }: { path: string }) {
                       ↑{branch.ahead} ↓{branch.behind}
                     </span>
                   ) : null}
-                  <WithTooltip label={`New chat on ${branch.name}`}>
-                    <Button variant="ghost" size="icon-xs" aria-label={`New chat on ${branch.name}`} className="opacity-0 group-hover/branch:opacity-100 focus-visible:opacity-100" onClick={() => startOn(branch.name)}>
+                  <WithTooltip label={`New session on ${branch.name}`}>
+                    <Button variant="ghost" size="icon-xs" aria-label={`New session on ${branch.name}`} className="opacity-0 group-hover/branch:opacity-100 focus-visible:opacity-100" onClick={() => startOn(branch.name)}>
                       <Plus />
                     </Button>
                   </WithTooltip>
@@ -229,7 +231,7 @@ function Stat({ value, label, hint, icon: Icon, loading }: { value: number | und
   return (
     <div className="flex flex-col gap-5 rounded-2xl bg-surface-subtle p-4 shadow-hairline" title={hint}>
       <span className="text-2xl font-semibold leading-none tabular-nums text-foreground">
-        {value ?? (loading ? <Loader2 className="size-4 animate-spin text-faint" /> : "—")}
+        {value ?? (loading ? <ProcessingMark decorative className="size-4 text-faint" /> : "—")}
       </span>
       <span className="flex flex-col gap-1.5 text-sm text-muted-foreground">
         <Icon className="size-3.5 text-faint" />

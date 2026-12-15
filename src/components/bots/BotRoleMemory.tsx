@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
-import { Building2, ExternalLink, FileText, History, Loader2, Lock, Plus, RotateCw, Undo2, UserRound, X } from "@/icons";
+import { Building2, ExternalLink, FileText, History, Lock, Plus, RotateCw, Undo2, UserRound, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -35,7 +36,7 @@ export function BotRoleMemory({ bot, bots, unreadable = 0 }: { bot: Bot; bots: B
     return (
       <div className="px-6 py-6" data-testid="bot-role-memory">
         {error ? <LoadError error={error} onRetry={() => void reload()} /> : (
-          <p role="status" className="flex items-center gap-2 text-xs text-faint"><Loader2 className="size-3.5 animate-spin" /> Reading {bot.name}'s role and memory…</p>
+          <p role="status" className="flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading {bot.name}'s role and memory…</p>
         )}
       </div>
     );
@@ -358,7 +359,7 @@ function RoleEditor({ bot, view }: { bot: Bot; view: RoleMemory }) {
         <div className="ml-auto flex items-center gap-2">
           <Button variant="ghost" size="sm" disabled={!dirty || saving} onClick={() => setDraft(base.text)} data-testid="bot-role-discard">Discard</Button>
           <Button variant="accent" size="sm" disabled={!dirty || saving || !role.editable || conflict} onClick={save} data-testid="bot-role-save">
-            {saving && <Loader2 className="animate-spin" />} Save
+            {saving && <ProcessingMark size="icon" tone="current" decorative />} Save
           </Button>
         </div>
       </div>
@@ -619,7 +620,7 @@ function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
       <form onSubmit={add} className="flex items-center gap-2 border-t border-hairline px-3 py-2">
         <input aria-label="Add a note" placeholder="Add a note, one line" value={text} maxLength={400} spellCheck={false} onChange={(event) => setText(event.target.value)} className={fieldClass} data-testid="bot-memory-add-text" />
         <Button type="submit" variant="outline" size="sm" disabled={busy || !text.trim()} data-testid="bot-memory-add">
-          {busy ? <Loader2 className="animate-spin" /> : <Plus />} Add
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Plus />} Add
         </Button>
       </form>
       {write.alert("px-3 pb-2 text-xs")}
@@ -658,7 +659,7 @@ function ChangesSection({ bot, bots, view }: { bot: Bot; bots: Bot[]; view: Role
                 change.undoes ? null : <WithTooltip label={change.notUndoable}><span className="shrink-0 text-xs text-faint">Can't undo</span></WithTooltip>
               ) : (
                 <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => undo(change)} data-testid="bot-change-undo">
-                  {busy === change.id ? <Loader2 className="animate-spin" /> : <Undo2 />} Undo
+                  {busy === change.id ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 />} Undo
                 </Button>
               )}
             </li>

@@ -32,8 +32,8 @@ export const TURN_TRACK_OPTIONS: readonly TurnTrackOption[] = [
   },
   {
     id: "interrupt",
-    label: "Interrupt",
-    description: "Interrupt the active turn and send immediately",
+    label: "Send now",
+    description: "Stop the current turn and send this now",
   },
 ] as const;
 
@@ -97,7 +97,7 @@ export interface TurnTrackPillProps {
 }
 
 /**
- * Segmented `Queue | Steer | Interrupt` track pill shown while a turn is running.
+ * Segmented `Queue | Steer | Send now` track pill shown while a turn is running.
  * Keyboard accessible via Left/Right arrow keys and radio semantics.
  */
 export function TurnTrackPill({

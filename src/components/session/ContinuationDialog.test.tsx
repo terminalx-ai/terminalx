@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelInfo } from "@/lib/api";
@@ -39,6 +39,7 @@ import { forgetAgentAccounts } from "@/lib/useSessionAgent";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { continuationPrompt, IN_INPUT } from "@/lib/continuation";
 import { ContinuationDialog } from "./ContinuationDialog";
+import { openPickerSection } from "@/test/agentPicker";
 
 /** The Autopilot fold, opened. */
 const inMore = () => {
@@ -65,8 +66,7 @@ function open(onClose = vi.fn(), into?: { project: Project; worktree: boolean })
 async function loaded(start = "Start New Session") { await waitFor(() => expect(screen.getByRole("button", { name: start }).hasAttribute("disabled")).toBe(false)); }
 const shown = () => ["Agent", "Model", "Effort", "Permissions"].map((title) => screen.getByTitle(title).textContent);
 async function pickAgent(name: string) {
-  fireEvent.click(screen.getByTitle("Agent"));
-  fireEvent.click(await screen.findByRole("menuitem", { name }));
+  fireEvent.click(within(await openPickerSection("Agent")).getByRole("menuitem", { name }));
 }
 it("preselects the requested counterpart and preserves the source permission mode", async () => {
   mocks.launch.mockResolvedValue({ stage: "delivered" });
@@ -92,7 +92,7 @@ it("retries a failed turn's prompt as it was in a new tab, in the tab's own mode
   render(<ContinuationDialog session={session} source={{ ...source, permissionMode: "bypassPermissions" }} initialHarness="codex" reviewPrompt="Fix the flaky test" retry onClose={vi.fn()} />);
   await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
   expect(mocks.launch).toHaveBeenCalledWith(expect.objectContaining({ sessionId: session.id }), expect.objectContaining({ harness: "codex", permissionMode: "bypassPermissions" }), "Fix the flaky test", expect.any(Function), undefined, expect.any(Function), "review");
-  expect(screen.getByRole("heading", { name: "Retry in a new chat" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Retry in a new tab" })).toBeTruthy();
   expect(screen.getByTestId("review-settings").textContent).not.toContain("Plan");
 });
 it("does not fall back to the source agent when the requested counterpart disappears", async () => {
@@ -128,8 +128,7 @@ it("keeps the dialog's choices to this launch, leaving the saved preferences as 
   const saved = { lastAgent: getPrefs().lastAgent, lastModel: getPrefs().lastModel, lastEffort: getPrefs().lastEffort, lastMode: getPrefs().lastMode };
   open(); await loaded();
   await pickAgent("Codex");
-  fireEvent.click(screen.getByTitle("Model"));
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "GPT-6" }));
+  fireEvent.click(within(await openPickerSection("Model")).getByRole("menuitemradio", { name: "GPT-6" }));
   expect(shown()).toEqual(["Codex", "GPT-6", "Medium", "Plan"]);
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
   await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "plan", pipeline: { autoMerge: false, resolveConflicts: false } }, expect.any(String), expect.any(Function), undefined, expect.any(Function)));
@@ -170,7 +169,7 @@ it("prevents duplicate starts and closes only on delivered success", async () =>
   expect(mocks.launch).toHaveBeenCalledTimes(1);
   expect(view.onClose).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByTitle("Agent").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByTestId("session-agent-pill").hasAttribute("disabled")).toBe(true);
   resolve({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
   await waitFor(() => expect(view.onClose).toHaveBeenCalledTimes(1));
 });
@@ -312,7 +311,7 @@ describe("linking a chat to a project", () => {
     const view = link(repo, true); await loaded("Link and Start");
     fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/The chat has not been archived/);
-    expect(screen.getByTitle("Agent").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByTestId("session-agent-pill").hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }).hasAttribute("disabled")).toBe(true);
     mocks.move.mockResolvedValueOnce({ stage: "delivered", launched });
     fireEvent.click(screen.getByRole("button", { name: "Retry Start" }));
@@ -705,8 +704,7 @@ describe("agent accounts", () => {
     render(<ContinuationDialog session={session} source={{ ...source, launchedAccount: WORK } as TabEntry} onClose={vi.fn()} />);
     await loaded();
     expect((await screen.findByTitle("Account")).textContent).toContain("work@example.com · Max");
-    fireEvent.click(screen.getByTitle("Account"));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /This Mac's login/ }));
+    fireEvent.click(within(await openPickerSection("Account")).getByRole("menuitemradio", { name: /This Mac's login/ }));
     await waitFor(() => expect(screen.getByTitle("Account").textContent).toContain("This Mac's login"));
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
     await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, { ...sourceSettings, account: "local" }, expect.any(String), expect.any(Function), undefined, expect.any(Function)));

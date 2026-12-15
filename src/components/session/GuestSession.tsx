@@ -399,7 +399,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                       title={
                         unanswered
                           ? "Ends the host's agent process. The conversation resumes with the next message."
-                          : "Interrupts the running turn. The host's agent keeps running."
+                          : "Stops the current turn. The host's agent keeps running."
                       }
                       onClick={() => {
                         if (unanswered) return void run("session.stop", { force: true });

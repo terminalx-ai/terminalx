@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
-import { OnyxSelect, type OnyxSelectGroup } from "@/components/ui/select";
+import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
 import { cloudPipelineSettings, pipelineSettings, switchChoiceOf, switchDefaultOf, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
-import { EFFORT_LABEL, useModels } from "@/lib/models";
+import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { updateProject } from "@/lib/sessions";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
@@ -32,64 +32,43 @@ function SwitchDefaultControl({ choice, onChange, disabled, "aria-label": ariaLa
 const REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const LOCAL_CMD_INPUT = "h-8 min-w-0 rounded-lg border border-hairline bg-well px-2.5 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-60";
 
+const REVIEWER_AGENTS = [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
+];
+
 /**
  * The model and effort a project's reviewer runs on. Left alone the
  * reviewer copies the author's, as it always did; a review reads a diff, so
  * a project may put it on a smaller model than the one that wrote the change.
+ * Chosen in the shared picker (P8); the pipeline stores no Fast for its
+ * reviewer, so none is offered.
  */
 function ReviewerChoice({ settings, disabled, save }: { settings: IssuePipelineSettings; disabled: boolean; save: (patch: Partial<IssuePipelineSettings>) => void }) {
-  const claude = useModels("claude");
-  const codex = useModels("codex");
-  const chosen = [...claude, ...codex].find((model) => model.id === settings.reviewerModel);
+  const models = useModels().filter((model) => model.harness === "claude" || model.harness === "codex");
+  const chosen = models.find((model) => model.id === settings.reviewerModel);
+  // The agent is the chosen model's; with the author's model it is the one last looked at.
+  const [looked, setLooked] = useState("claude");
+  const agent = chosen?.harness ?? looked;
   // The efforts the chosen model has; any of them while the author's model decides.
   const efforts = settings.reviewerModel ? chosen?.efforts ?? REVIEWER_EFFORTS : REVIEWER_EFFORTS;
-  const modelGroups: OnyxSelectGroup[] = [
-    {
-      options: [
-        { value: "", label: "The author's model" },
-        ...(settings.reviewerModel && !chosen ? [{ value: settings.reviewerModel, label: settings.reviewerModel }] : []),
-      ],
-    },
-    ...(claude.length > 0 ? [{ label: "Claude Code", options: claude.map((model) => ({ value: model.id, label: model.label })) }] : []),
-    ...(codex.length > 0 ? [{ label: "Codex", options: codex.map((model) => ({ value: model.id, label: model.label })) }] : []),
-  ];
-  const effortOptions = [
-    { value: "", label: settings.reviewerModel ? "Default effort" : "The author's effort" },
-    ...(settings.reviewerEffort && !efforts.includes(settings.reviewerEffort)
-      ? [{ value: settings.reviewerEffort, label: EFFORT_LABEL[settings.reviewerEffort] ?? settings.reviewerEffort }]
-      : []),
-    ...efforts.map((effort) => ({ value: effort, label: EFFORT_LABEL[effort] ?? effort })),
-  ];
   return (
-    <span className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-      <OnyxSelect
-        aria-label="Reviewer model"
-        variant="pill"
-        align="end"
-        className="h-7 rounded-lg px-2.5 text-xs"
+    <span className="flex min-w-0 justify-end">
+      <AgentModelField
+        testIdPrefix="reviewer-model"
+        label="Reviewer model"
+        className="h-7 w-auto max-w-full rounded-lg px-2.5"
         disabled={disabled}
-        value={settings.reviewerModel ?? ""}
-        groups={modelGroups}
-        onValueChange={(value) => {
-          const next = [...claude, ...codex].find((model) => model.id === value);
-          // An effort the new model does not have goes back to that model's default.
-          save({
-            reviewerModel: value || null,
-            reviewerEffort: settings.reviewerEffort && (!next || next.efforts.includes(settings.reviewerEffort)) ? settings.reviewerEffort : null,
-          });
+        value={{ agent, model: settings.reviewerModel ?? "", effort: settings.reviewerEffort ?? "" }}
+        onChange={(next, changed) => {
+          if (changed === "agent") setLooked(next.agent);
+          save({ reviewerModel: next.model || null, reviewerEffort: next.effort || null });
         }}
-        data-testid="reviewer-model-select"
-      />
-      <OnyxSelect
-        aria-label="Reviewer effort"
-        variant="pill"
-        align="end"
-        className="h-7 rounded-lg px-2.5 text-xs"
-        disabled={disabled}
-        value={settings.reviewerEffort ?? ""}
-        options={effortOptions}
-        onValueChange={(value) => save({ reviewerEffort: value || null })}
-        data-testid="reviewer-effort-select"
+        agents={REVIEWER_AGENTS}
+        models={models}
+        efforts={efforts}
+        defaultModelLabel="The author's model"
+        defaultEffortLabel={settings.reviewerModel ? "Default effort" : "The author's effort"}
       />
     </span>
   );

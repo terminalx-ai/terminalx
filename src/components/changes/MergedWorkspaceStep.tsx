@@ -75,7 +75,7 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
         ? {
             tone: "muted" as const,
             label: `Archiving ${mergedDue(status)}`,
-            body: `Runs the archive script and removes the worktree${frees ? `, freeing ${frees}` : ""}. Chats stay searchable.`,
+            body: `Runs the archive script and removes the worktree${frees ? `, freeing ${frees}` : ""}. Sessions stay searchable.`,
             actions: <>{archive("Archive now")}{keep}</>,
           }
         : {
@@ -112,7 +112,7 @@ function ArchiveCard({ onArchive }: { onArchive: () => void }) {
       <Archive aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-foreground">Archive the session</div>
-        <div className="text-xs text-faint">Runs the archive script and removes the worktree. Chats stay searchable.</div>
+        <div className="text-xs text-faint">Runs the archive script and removes the worktree. Sessions stay searchable.</div>
       </div>
       <Button size="sm" className="shrink-0 bg-merged font-medium text-merged-foreground hover:bg-merged/90" onClick={onArchive}>Archive</Button>
     </section>

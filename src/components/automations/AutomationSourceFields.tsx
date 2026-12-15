@@ -1,6 +1,7 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, Loader2 } from "@/icons";
+import { ExternalLink } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Checkbox, Switch } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
 import {
@@ -255,7 +256,7 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
       <div className="col-span-2 rounded-xl border border-hairline bg-well/80 p-2.5" aria-label="Matching now">
         <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium">
-            {previewing && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
+            {previewing && <ProcessingMark decorative className="size-3 text-muted-foreground" />}
             {previewing ? "Checking matches…" : `${preview.length} matching ${noun}${preview.length === 1 ? "" : "s"} now`}
           </span>
           {previewError && <span className="min-w-0 truncate text-destructive">{previewError}</span>}

@@ -13,16 +13,21 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 
 use crate::store::index::AgentTransport;
 use crate::swarm_board::{
-    normalize_handle, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
+    normalize_handle, MemberBoardRead, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
     SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
-    SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, SWARM_BOARD_EVENT,
+    KilledWorker, SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, WorkerWorkspaceRequest,
+    SWARM_BOARD_EVENT,
 };
+
+/// How long a killed worker's agent is given to exit before its worktree is kept instead.
+const WORKER_EXIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Deep-link URL identifying a live swarm board inside TerminalX.
 pub fn swarm_url(swarm_id: &str) -> String {
@@ -51,6 +56,16 @@ pub fn worker_dispatch_prompt_with_workspace(
         Some(path) => format!("{base}\nTarget workspace directory: {path}"),
         None => base,
     }
+}
+
+/// The swarm member cap: `requested`, else the setting, within its range.
+fn configured_max_members(requested: Option<u32>) -> u32 {
+    requested
+        .unwrap_or_else(|| crate::store::settings::load().orchestrator.swarm_max_members)
+        .clamp(
+            crate::store::settings::MIN_SWARM_MAX_MEMBERS,
+            crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+        )
 }
 
 /// Format the wake prompt dispatched to a parked swarm member when new relevant messages arrive.
@@ -113,6 +128,22 @@ pub trait SwarmSessionDriver: Send + Sync {
 
     /// Return `true` when `(session_id, tab_id)` is currently executing a turn or has pending work.
     fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool;
+
+    /// Stop `(session_id, tab_id)`'s agent and wait up to `within` for it to end: `Ok(true)`
+    /// once it has, `Ok(false)` while it still runs at the deadline.
+    fn stop_and_wait(&self, session_id: &str, tab_id: &str, within: Duration) -> Result<bool> {
+        self.cancel_turn(session_id, tab_id)?;
+        let deadline = Instant::now() + within;
+        loop {
+            if !self.is_tab_busy(session_id, tab_id) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
 }
 
 impl SwarmSessionDriver for crate::session::SessionManager {
@@ -174,6 +205,24 @@ impl SwarmSessionDriver for crate::session::SessionManager {
     fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
         self.is_tab_busy(session_id, tab_id)
     }
+
+    /// Its agent's process has exited: the tab runs none, and the process it ran is gone.
+    fn stop_and_wait(&self, session_id: &str, tab_id: &str, within: Duration) -> Result<bool> {
+        let process = self.agent_process(session_id, tab_id);
+        self.stop(session_id, tab_id)?;
+        let deadline = Instant::now() + within;
+        loop {
+            let ended = !self.is_running(session_id, tab_id)
+                && process.is_none_or(|pid| !crate::harness::host::is_alive(pid));
+            if ended {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 /// Parameters for spawning a swarm worker via [`SwarmHost::spawn_worker`].
@@ -192,6 +241,19 @@ pub struct SpawnWorkerInput {
     /// Optional explicit `(session_id, tab_id)` if already created externally.
     pub session_id: Option<String>,
     pub tab_id: Option<String>,
+    /// Optional workspace to work in: a worktree of the swarm's repository (default: its root).
+    pub cwd: Option<String>,
+    /// `branch` mode only: the ref the worker's branch starts from (default `origin/main`).
+    pub base_ref: Option<String>,
+}
+
+/// Result of [`SwarmHost::wait_and_pump`].
+#[derive(Clone, Debug)]
+pub enum SwarmWaitOutcome {
+    /// The member is parked until relevant board messages arrive.
+    Parked(Box<SwarmMember>),
+    /// The member had unread delivered messages; its cursor now covers them and it is not parked.
+    Unread(MemberBoardRead),
 }
 
 /// Live Swarm Host coordinating [`SwarmManager`] with real agent tabs.
@@ -266,13 +328,10 @@ impl SwarmHost {
                     .tab_meta(session_id, tab_id)
                     .ok()
                     .map(|m| m.cwd);
-                let resolved = crate::swarm_board::resolve_root_dir(raw, base_cwd.as_deref())?;
-                if !resolved.is_dir() {
-                    bail!(
-                        "target swarm root_dir '{}' does not exist or is not a directory",
-                        resolved.display()
-                    );
-                }
+                let resolved = std::path::PathBuf::from(crate::swarm_board::validated_swarm_root(
+                    raw,
+                    base_cwd.as_deref(),
+                )?);
                 if !snap.root_dir.trim().is_empty()
                     && !crate::swarm_board::swarm_roots_match(
                         &snap.root_dir,
@@ -292,19 +351,10 @@ impl SwarmHost {
 
         let meta = self.driver.tab_meta(session_id, tab_id)?;
         let resolved_root_dir = match root_dir.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => {
-                let resolved = crate::swarm_board::resolve_root_dir(
-                    raw,
-                    (!meta.cwd.trim().is_empty()).then_some(meta.cwd.as_str()),
-                )?;
-                if !resolved.is_dir() {
-                    bail!(
-                        "target swarm root_dir '{}' does not exist or is not a directory",
-                        resolved.display()
-                    );
-                }
-                resolved.to_string_lossy().into_owned()
-            }
+            Some(raw) => crate::swarm_board::validated_swarm_root(
+                raw,
+                (!meta.cwd.trim().is_empty()).then_some(meta.cwd.as_str()),
+            )?,
             None => meta.cwd.clone(),
         };
         let orch = crate::store::settings::load().orchestrator;
@@ -353,29 +403,11 @@ impl SwarmHost {
     /// its initial brief.
     pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
         let settings = crate::store::settings::load().orchestrator;
-        let max_members = input
-            .max_members
-            .unwrap_or(settings.swarm_max_members)
-            .clamp(
-                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
-                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
-            );
+        let max_members = configured_max_members(input.max_members);
 
+        // The member cap is checked by the add itself, under the lock the wake path leases
+        // under: workers parked after a done report have finished and do not hold a slot.
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
-        // S6: Only actively working members count toward the concurrent member cap;
-        // finished or parked (waiting/stopped) members do not block new workers.
-        let live_count = snap
-            .workers
-            .iter()
-            .filter(|m| {
-                m.is_live() && (m.name == "coordinator" || m.state == SwarmMemberState::Working)
-            })
-            .count();
-        if live_count >= max_members as usize {
-            bail!(
-                "Swarm member limit reached ({live_count}/{max_members}). Wait for a worker to finish, kill one, or raise orchestrator.swarmMaxMembers."
-            );
-        }
 
         let coordinator = snap.workers.iter().find(|m| m.name == "coordinator");
         let coord_meta = coordinator
@@ -417,7 +449,12 @@ impl SwarmHost {
             .unwrap_or_default();
 
         let brief_clean = input.brief.trim().to_string();
-        let mut member = self.manager.add_worker_with_options(
+        let explicit_cwd = input
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|c| !c.is_empty());
+        let mut member = self.manager.add_worker_within(
             swarm_id,
             input.name,
             input.role.unwrap_or_default(),
@@ -427,6 +464,11 @@ impl SwarmHost {
             input.machine_target,
             input.owned_slice,
             input.thread_id,
+            &WorkerWorkspaceRequest {
+                cwd: input.cwd,
+                base_ref: input.base_ref,
+            },
+            Some(max_members as usize),
         )?;
 
         let explicit_binding = input
@@ -466,8 +508,14 @@ impl SwarmHost {
             let permission_mode = coord_meta
                 .as_ref()
                 .and_then(|m| m.permission_mode.clone());
+            // A `branch` worker gets its own worktree; a worker given an explicit `cwd` is
+            // pointed at it; otherwise a worker shares the swarm's target root when that is not
+            // the coordinator's own workspace.
             let (worker_workspace, is_isolated_branch) = match workspace_mode {
                 SwarmWorkspaceMode::Branch => (member.worktree_path.clone(), true),
+                SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share if explicit_cwd => {
+                    (member.worktree_path.clone(), false)
+                }
                 SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => {
                     let target_root = snap.root_dir.trim();
                     let differs_from_coord = !target_root.is_empty()
@@ -515,8 +563,7 @@ impl SwarmHost {
                             true,
                             Some(&format!("dispatch worker '@{}' failed: {err:#}", member.name)),
                         );
-                        let _ = self.manager.kill_worker(swarm_id, &member.name);
-                        let _ = self.driver.cancel_turn(&target_session_id, &child_tab_id);
+                        let _ = self.manager.kill_worker_then(swarm_id, &member.name, |member| self.stop_worker(member));
                         return Err(err);
                     }
                 }
@@ -552,14 +599,8 @@ impl SwarmHost {
         if inputs.is_empty() {
             bail!("sharded worker spawn requires at least one worker");
         }
-        let settings = crate::store::settings::load().orchestrator;
         let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
-        let max_members = requested_cap
-            .unwrap_or(settings.swarm_max_members)
-            .clamp(
-                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
-                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
-            );
+        let max_members = configured_max_members(requested_cap);
 
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
         let live_count = snap
@@ -610,26 +651,34 @@ impl SwarmHost {
     }
 
     /// Permanently kill a worker, cancel any active turn on its bound tab, and clean up its worktree.
+    /// The turn is stopped before the worktree is checked, so the worker cannot write there
+    /// after the check found it empty.
     pub fn kill_worker(&self, swarm_id: &str, name: &str) -> Result<SwarmMember> {
+        self.kill_worker_reported(swarm_id, name).map(|killed| killed.member)
+    }
+
+    /// [`Self::kill_worker`], saying which worktree was kept: one whose worker could not be
+    /// stopped, or did not exit within [`WORKER_EXIT_WAIT`], is never removed.
+    pub fn kill_worker_reported(&self, swarm_id: &str, name: &str) -> Result<KilledWorker> {
         let handle = normalize_handle(name);
         if handle == "coordinator" {
             bail!("cannot kill the swarm coordinator");
         }
-        let binding = self
-            .manager
-            .get_swarm_snapshot(swarm_id)?
-            .workers
-            .into_iter()
-            .find(|m| m.name == handle)
-            .and_then(|m| m.session_id.zip(m.tab_id));
+        self.manager.kill_worker_then(swarm_id, &handle, |member| self.stop_worker(member))
+    }
 
-        let killed = self.manager.kill_worker(swarm_id, &handle)?;
-        if let Some((sid, tid)) = binding {
-            if let Err(err) = self.driver.cancel_turn(&sid, &tid) {
-                log::warn!("cancel turn for killed swarm worker '@{handle}' ({sid}/{tid}): {err:#}");
-            }
-        }
-        Ok(killed)
+    /// Stop a killed worker's agent and wait for it to end; why it may still run otherwise.
+    fn stop_worker(&self, member: &SwarmMember) -> std::result::Result<(), String> {
+        let Some((sid, tid)) = member.session_id.as_deref().zip(member.tab_id.as_deref()) else {
+            return Ok(());
+        };
+        let why = match self.driver.stop_and_wait(sid, tid, WORKER_EXIT_WAIT) {
+            Ok(true) => return Ok(()),
+            Ok(false) => format!("its agent did not exit within {}s", WORKER_EXIT_WAIT.as_secs()),
+            Err(err) => format!("its agent could not be stopped: {err:#}"),
+        };
+        log::warn!("killed swarm worker '@{}' ({sid}/{tid}): {why}", member.name);
+        Err(why)
     }
 
     /// Post a board message and immediately pump wakes for any idle concerned members.
@@ -680,6 +729,25 @@ impl SwarmHost {
         };
         self.pump(swarm_id);
         Ok(member)
+    }
+
+    /// `swarm_wait`: park `name`, first reading any delivered wake it has not read. When that
+    /// read finds messages, the member is not parked and gets them back to act on; calling
+    /// again then parks it. Never fails just because `read_board` was skipped.
+    pub fn wait_and_pump(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        mode: SwarmWakeMode,
+    ) -> Result<SwarmWaitOutcome> {
+        if let Some(read) = self.manager.catch_up_before_park(swarm_id, name)? {
+            if !read.messages.is_empty() {
+                return Ok(SwarmWaitOutcome::Unread(read));
+            }
+        }
+        self.park_and_pump(swarm_id, name, since, mode)
+            .map(|member| SwarmWaitOutcome::Parked(Box::new(member)))
     }
 
     /// Handle completion of a tab's agent turn: auto-parks idle `Working` swarm members
@@ -738,19 +806,22 @@ impl SwarmHost {
         let _guard = self.pump_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut delivered = 0usize;
         let mut failed_this_pass = skip;
+        // A finished worker woken again runs again, so it needs a slot under the cap.
+        let max_members = configured_max_members(None) as usize;
 
         loop {
-            let wake = self.manager.take_wake_if(swarm_id, |member| {
-                if failed_this_pass.contains(&member.name) {
-                    return false;
-                }
-                let Some((sid, tid)) =
-                    member.session_id.as_deref().zip(member.tab_id.as_deref())
-                else {
-                    return false;
-                };
-                !self.driver.is_tab_busy(sid, tid)
-            });
+            // Read before the board's lock is taken: a turn that ends holds its tab's lock
+            // while it looks its member up on the board.
+            let idle: HashSet<String> = self
+                .manager
+                .pending_wake_tabs(swarm_id)
+                .into_iter()
+                .filter(|(name, sid, tid)| !failed_this_pass.contains(name) && !self.driver.is_tab_busy(sid, tid))
+                .map(|(name, _, _)| name)
+                .collect();
+            let wake = self
+                .manager
+                .take_wake_within(swarm_id, max_members, |member| idle.contains(&member.name));
 
             let Some(wake) = wake else {
                 break;
@@ -810,9 +881,10 @@ impl SwarmHost {
                 let goal = params["goal"]
                     .as_str()
                     .ok_or_else(|| anyhow!("goal is required"))?;
-                let root_dir = params["rootDir"]
-                    .as_str()
-                    .unwrap_or_default();
+                let root_dir = match params["rootDir"].as_str().map(str::trim).unwrap_or_default() {
+                    "" => String::new(),
+                    raw => crate::swarm_board::validated_swarm_root(raw, None)?,
+                };
                 let coordinator_model = params["coordinatorModel"]
                     .as_str()
                     .map(str::to_owned);
@@ -884,6 +956,8 @@ impl SwarmHost {
                     max_members: None,
                     session_id: params["sessionId"].as_str().map(str::to_owned),
                     tab_id: params["tabId"].as_str().map(str::to_owned),
+                    cwd: params["cwd"].as_str().map(str::to_owned),
+                    base_ref: params["baseRef"].as_str().map(str::to_owned),
                 };
                 let member = self.spawn_worker(swarm_id, input)?;
                 Ok(to_value(member)?)
@@ -1005,8 +1079,12 @@ impl SwarmHost {
                 let name = params["name"]
                     .as_str()
                     .ok_or_else(|| anyhow!("name is required"))?;
-                let killed = self.kill_worker(swarm_id, name)?;
-                Ok(to_value(killed)?)
+                let killed = self.kill_worker_reported(swarm_id, name)?;
+                let mut member = to_value(killed.member)?;
+                if let (Some(path), Some(object)) = (killed.kept_worktree, member.as_object_mut()) {
+                    object.insert("keptWorktree".into(), serde_json::Value::String(path));
+                }
+                Ok(member)
             }
             "publishOverview" => {
                 let swarm_id = params["swarmId"]
@@ -1089,6 +1167,14 @@ mod tests {
         next_tab_id: AtomicU64,
         fail_next_send: AtomicBool,
         fail_create_worker_named: Mutex<Option<String>>,
+        /// Runs on every cancel, before the cancel returns: what a worker does until it is stopped.
+        on_cancel: Mutex<Option<Box<dyn Fn() + Send>>>,
+        /// Every stop fails: the worker's agent could not be told to stop.
+        fail_cancel: AtomicBool,
+        /// A stop is taken, but the worker keeps running.
+        keeps_running: AtomicBool,
+        /// Runs on every busy check, before it answers: what reading a tab's state waits on.
+        on_busy: Mutex<Option<Box<dyn Fn() + Send>>>,
     }
 
     impl MockSessionDriver {
@@ -1101,6 +1187,10 @@ mod tests {
                 next_tab_id: AtomicU64::new(1),
                 fail_next_send: AtomicBool::new(false),
                 fail_create_worker_named: Mutex::new(None),
+                on_cancel: Mutex::new(None),
+                fail_cancel: AtomicBool::new(false),
+                keeps_running: AtomicBool::new(false),
+                on_busy: Mutex::new(None),
             }
         }
 
@@ -1176,15 +1266,26 @@ mod tests {
         }
 
         fn cancel_turn(&self, session_id: &str, tab_id: &str) -> Result<()> {
+            if self.fail_cancel.load(Ordering::SeqCst) {
+                bail!("the agent did not take the stop");
+            }
+            if let Some(on_cancel) = self.on_cancel.lock().unwrap().as_ref() {
+                on_cancel();
+            }
             self.cancelled
                 .lock()
                 .unwrap()
                 .push((session_id.to_string(), tab_id.to_string()));
-            self.set_busy(session_id, tab_id, false);
+            if !self.keeps_running.load(Ordering::SeqCst) {
+                self.set_busy(session_id, tab_id, false);
+            }
             Ok(())
         }
 
         fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
+            if let Some(on_busy) = self.on_busy.lock().unwrap().as_ref() {
+                on_busy();
+            }
             self.busy
                 .lock()
                 .unwrap()
@@ -1239,6 +1340,45 @@ mod tests {
             .iter()
             .filter(|(_, tab, _)| tab == "tab-coord")
             .count()
+    }
+
+    /// A turn that ends looks its member up on the board while its tab's lock is held, so the
+    /// pump never waits on a tab while it holds the board's lock.
+    #[test]
+    fn the_pump_reads_tab_states_before_it_takes_the_board_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let host = Arc::new(host);
+        let tab = Arc::new(Mutex::new(()));
+        let (asked, asking) = std::sync::mpsc::channel::<()>();
+        {
+            let tab = tab.clone();
+            let asked = Mutex::new(asked);
+            let first = AtomicBool::new(true);
+            *driver.on_busy.lock().unwrap() = Some(Box::new(move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = asked.lock().unwrap().send(());
+                    drop(tab.lock().unwrap());
+                }
+            }));
+        }
+        let held = tab.lock().unwrap();
+        let pump = {
+            let (host, swarm_id) = (host.clone(), swarm_id.clone());
+            std::thread::spawn(move || {
+                host.post_message_and_pump(&swarm_id, "backend", "@coordinator look".into(), PostMessageOptions::default())
+                    .map(|_| ())
+            })
+        };
+        asking.recv_timeout(std::time::Duration::from_secs(10)).expect("the pump asked whether the tab is busy");
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(mgr.lookup_member_by_tab("sess-1", "tab-coord"));
+        });
+        let looked_up = finished.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        pump.join().unwrap().unwrap();
+        assert!(looked_up.is_ok(), "the board was free while the pump waited on the tab");
     }
 
     #[test]
@@ -1535,7 +1675,11 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("limit reached"), "{err}");
 
-        // After w1 finishes and parks (Waiting), it no longer consumes a running slot, so w2 succeeds.
+        // After w1 finishes (a done report) and parks (Waiting), it no longer consumes a
+        // running slot, so w2 succeeds.
+        host.manager()
+            .post_message(&snap.swarm_id, "w1", "@coordinator [done] first worker finished")
+            .unwrap();
         host.manager()
             .update_member_state(&snap.swarm_id, "w1", SwarmMemberState::Waiting)
             .unwrap();
@@ -1643,6 +1787,360 @@ mod tests {
     }
 
     #[test]
+    fn swarm_wait_reads_an_unread_delivered_wake_instead_of_failing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let posted = host
+            .post_message_and_pump(
+                &swarm_id,
+                "backend",
+                "@coordinator need a decision".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 1, "the wake was delivered");
+
+        // The coordinator calls swarm_wait without read_board first.
+        let outcome = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap();
+        let SwarmWaitOutcome::Unread(read) = outcome else {
+            panic!("expected the unread messages back, got {outcome:?}");
+        };
+        assert!(read.messages.iter().any(|m| m.seq == posted.seq));
+        let coord = mgr
+            .get_swarm_snapshot(&swarm_id)
+            .unwrap()
+            .workers
+            .into_iter()
+            .find(|m| m.name == "coordinator")
+            .unwrap();
+        assert!(coord.last_read_seq >= posted.seq, "the read cursor covers them");
+
+        // Called again, it parks.
+        let again = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap();
+        let SwarmWaitOutcome::Parked(member) = again else {
+            panic!("expected a park, got {again:?}");
+        };
+        assert_eq!(member.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(member.wait_since, posted.seq);
+    }
+
+    #[test]
+    fn member_cap_skips_workers_parked_after_a_done_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s1".into(),
+                tab_id: "t0".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let (snap, _) = host
+            .ensure_coordinator("s1", "t0", Some("Cap"), Some("Cap goal"))
+            .unwrap();
+        let spawn = |name: &str| {
+            host.spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: name.into(),
+                    brief: format!("{name} work"),
+                    max_members: Some(2),
+                    ..Default::default()
+                },
+            )
+        };
+        let w1 = spawn("w1").unwrap();
+        let w1_tab = w1.tab_id.clone().unwrap();
+
+        // Parked but not finished: still holds its slot.
+        host.post_message_and_pump(&snap.swarm_id, "w1", "@coordinator question".into(), PostMessageOptions::default())
+            .unwrap();
+        driver.set_busy("s1", &w1_tab, false);
+        host.on_turn_completed("s1", &w1_tab, None).unwrap();
+        let err = spawn("w2").unwrap_err();
+        assert!(err.to_string().contains("limit reached"), "{err}");
+
+        // Parked after a done report: finished, the slot is free.
+        host.post_message_and_pump(&snap.swarm_id, "w1", "@coordinator [done] all shipped".into(), PostMessageOptions::default())
+            .unwrap();
+        let w2 = spawn("w2").unwrap();
+        assert_eq!(w2.name, "w2");
+        // The finished worker is still on the roster, untouched.
+        let w1_after = mgr
+            .get_swarm_snapshot(&snap.swarm_id)
+            .unwrap()
+            .workers
+            .into_iter()
+            .find(|m| m.name == "w1")
+            .unwrap();
+        assert!(w1_after.is_live());
+        // A third worker is refused again: w2 is running.
+        assert!(spawn("w3").unwrap_err().to_string().contains("limit reached"));
+    }
+
+    fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A git repository with one commit, or `None` without git.
+    fn git_repo(tmp: &std::path::Path) -> Option<std::path::PathBuf> {
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["init", "-q"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return None;
+        }
+        git_in(&repo, &["config", "user.email", "test@terminalx.dev"]);
+        git_in(&repo, &["config", "user.name", "TerminalX Test"]);
+        git_in(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("README.md"), "one\n").unwrap();
+        git_in(&repo, &["add", "README.md"]);
+        git_in(&repo, &["commit", "-q", "-m", "one"]);
+        Some(repo)
+    }
+
+    /// A host whose coordinator tab (`s1`/`t0`) is idle and works in `cwd`.
+    fn host_with_coordinator(
+        tmp: &tempfile::TempDir,
+        cwd: &std::path::Path,
+    ) -> (SwarmHost, Arc<SwarmManager>, Arc<MockSessionDriver>, String) {
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s1".into(),
+                tab_id: "t0".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let (snap, _) = host
+            .ensure_coordinator("s1", "t0", Some("Swarm"), Some("Goal"))
+            .unwrap();
+        (host, mgr, driver, snap.swarm_id)
+    }
+
+    #[test]
+    fn killing_a_worker_stops_its_turn_before_its_worktree_is_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let (host, _mgr, driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+        let worker = host
+            .spawn_worker(
+                &swarm_id,
+                SpawnWorkerInput {
+                    name: "w".into(),
+                    brief: "Work".into(),
+                    workspace_mode: Some(SwarmWorkspaceMode::Branch),
+                    base_ref: Some("HEAD".into()),
+                    max_members: Some(4),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let wt = std::path::PathBuf::from(worker.worktree_path.clone().unwrap());
+        assert!(wt.join("README.md").exists());
+
+        // The worker keeps writing until its turn is stopped.
+        let late = wt.join("late.txt");
+        *driver.on_cancel.lock().unwrap() = Some(Box::new(move || {
+            let _ = std::fs::write(&late, "late\n");
+        }));
+        host.kill_worker(&swarm_id, "w").unwrap();
+        assert_eq!(driver.cancelled_tabs().len(), 1, "the worker's turn was stopped");
+        assert!(wt.join("late.txt").exists(), "what it wrote before it stopped is kept");
+    }
+
+    /// A Branch worker of the swarm in `repo`, with its worktree.
+    fn branch_worker(host: &SwarmHost, swarm_id: &str) -> std::path::PathBuf {
+        let worker = host
+            .spawn_worker(
+                swarm_id,
+                SpawnWorkerInput {
+                    name: "w".into(),
+                    brief: "Work".into(),
+                    workspace_mode: Some(SwarmWorkspaceMode::Branch),
+                    base_ref: Some("HEAD".into()),
+                    max_members: Some(4),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let wt = std::path::PathBuf::from(worker.worktree_path.unwrap());
+        assert!(wt.join("README.md").exists());
+        wt
+    }
+
+    #[test]
+    fn a_worker_whose_stop_fails_keeps_its_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let (host, mgr, driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+        let wt = branch_worker(&host, &swarm_id);
+        driver.fail_cancel.store(true, Ordering::SeqCst);
+        let _ = host.kill_worker(&swarm_id, "w");
+        assert!(wt.join("README.md").exists(), "a worker that may still run keeps its worktree");
+        let snap = mgr.get_swarm_snapshot(&swarm_id).unwrap();
+        assert_eq!(snap.workers.iter().find(|m| m.name == "w").unwrap().state, SwarmMemberState::Killed);
+    }
+
+    #[test]
+    fn a_worker_still_running_after_its_stop_keeps_its_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let (host, _mgr, driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+        let wt = branch_worker(&host, &swarm_id);
+        driver.keeps_running.store(true, Ordering::SeqCst);
+        host.kill_worker(&swarm_id, "w").unwrap();
+        assert_eq!(driver.cancelled_tabs().len(), 1, "it was asked to stop");
+        assert!(wt.join("README.md").exists(), "a worker that did not exit keeps its worktree");
+    }
+
+    /// A swarm's root is the top of a git work tree, on every route that sets it.
+    #[test]
+    fn a_swarm_root_must_be_the_top_of_a_git_work_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo) = git_repo(tmp.path()) else { return };
+        let plain = tmp.path().join("plain");
+        let inside = repo.join("sub");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let (host, _mgr, driver, _swarm_id) = host_with_coordinator(&tmp, &repo);
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s2".into(),
+                tab_id: "t2".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: repo.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        for root in [&plain, &inside, &tmp.path().join("missing")] {
+            let root = root.to_string_lossy().into_owned();
+            assert!(host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&root)).is_err(), "{root}");
+            let create = |extra: serde_json::Value| {
+                let mut params = serde_json::json!({"title": "S", "goal": "G", "rootDir": root});
+                params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                host.dispatch_runtime_call("create", params)
+            };
+            assert!(create(serde_json::json!({})).is_err(), "{root}");
+            assert!(create(serde_json::json!({"sessionId": "s3", "tabId": "t3"})).is_err(), "{root}");
+        }
+        let created = host
+            .dispatch_runtime_call("create", serde_json::json!({"title": "S", "goal": "G", "rootDir": repo.to_string_lossy()}))
+            .unwrap();
+        assert!(!created["rootDir"].as_str().unwrap().is_empty());
+        host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&repo.to_string_lossy())).unwrap();
+    }
+
+    #[test]
+    fn a_spawn_counts_the_slot_of_a_wake_already_leased_to_a_finished_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, _driver, swarm_id) = host_with_coordinator(&tmp, tmp.path());
+        let spawn = |name: &str| {
+            host.spawn_worker(
+                &swarm_id,
+                SpawnWorkerInput {
+                    name: name.into(),
+                    brief: format!("{name} work"),
+                    max_members: Some(2),
+                    ..Default::default()
+                },
+            )
+        };
+        spawn("alpha").unwrap();
+        let done = mgr.post_message(&swarm_id, "alpha", "[done] shipped").unwrap();
+        mgr.park(&swarm_id, "alpha", done.seq, SwarmWakeMode::Mentions).unwrap();
+        mgr.post_message(&swarm_id, "coordinator", "@alpha one more thing").unwrap();
+
+        // The wake path takes the last slot for the finished worker...
+        let wake = mgr.take_wake_within(&swarm_id, 2, |_| true).expect("room for alpha");
+        assert_eq!(wake.member, "alpha");
+        // ...so a spawn at the same moment finds none.
+        let err = spawn("beta").unwrap_err();
+        assert!(err.to_string().contains("limit reached"), "{err}");
+        let roster = mgr.get_swarm_snapshot(&swarm_id).unwrap().workers;
+        assert!(roster.iter().all(|m| m.name != "beta"), "no worker was added");
+    }
+
+    #[test]
+    fn swarm_wait_hands_back_a_bounded_batch_and_keeps_the_rest_unread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let before = prompts_to_coordinator(&driver);
+        let posted: Vec<u64> = (0..150)
+            .map(|n| {
+                mgr.post_message(&swarm_id, "backend", format!("@coordinator update {n}"))
+                    .unwrap()
+                    .seq
+            })
+            .collect();
+        let last = *posted.last().unwrap();
+        host.pump(&swarm_id);
+        assert_eq!(prompts_to_coordinator(&driver), before + 1, "one wake covers them all");
+
+        let cursor = || {
+            mgr.get_swarm_snapshot(&swarm_id)
+                .unwrap()
+                .workers
+                .into_iter()
+                .find(|m| m.name == "coordinator")
+                .unwrap()
+                .last_read_seq
+        };
+        let SwarmWaitOutcome::Unread(first) = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap()
+        else {
+            panic!("expected the unread messages back");
+        };
+        assert!(!first.messages.is_empty() && first.messages.len() <= 100, "{}", first.messages.len());
+        assert!(first.more, "the caller is told more follow");
+        assert!(cursor() < last, "what was not returned stays unread");
+
+        let SwarmWaitOutcome::Unread(second) = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap()
+        else {
+            panic!("expected the rest back");
+        };
+        assert!(!second.more, "nothing follows the rest");
+        let returned: Vec<u64> = first.messages.iter().chain(&second.messages).map(|m| m.seq).collect();
+        let unique: HashSet<u64> = returned.iter().copied().collect();
+        assert_eq!(unique.len(), returned.len(), "none is returned twice");
+        assert!(posted.iter().all(|seq| unique.contains(seq)), "every message is returned");
+        assert!(cursor() >= last);
+
+        let again = host
+            .wait_and_pump(&swarm_id, "coordinator", 0, SwarmWakeMode::Mentions)
+            .unwrap();
+        assert!(matches!(again, SwarmWaitOutcome::Parked(_)), "{again:?}");
+    }
+
+    #[test]
     fn worker_tab_uses_requested_worktree_as_effective_cwd_and_fails_on_invalid_dir() {
         let _home = crate::store::temp_home();
         let tmp = tempfile::tempdir().unwrap();
@@ -1730,6 +2228,9 @@ mod tests {
         let checkout_b = tmp.path().join("checkout-b");
         std::fs::create_dir_all(&checkout_a).unwrap();
         std::fs::create_dir_all(&checkout_b).unwrap();
+        // A swarm's root is the top of a git work tree.
+        git_in(&checkout_a, &["init", "-q"]);
+        git_in(&checkout_b, &["init", "-q"]);
 
         let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
         let driver = Arc::new(MockSessionDriver::new());

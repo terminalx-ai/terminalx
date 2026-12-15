@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import { PresenceFaces, OwnerProfile, useTeamOverview } from "./TeamOverview";
 import { ThisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
@@ -157,7 +158,7 @@ export function AgentDashboard() {
   const quickPaths = useMemo(() => new Set(store.sessions.filter(isQuickChat).map((s) => s.projectPath)), [store.sessions]);
   const hasQuickChats = store.sessions.some(isQuickChat);
   const projectName = useCallback(
-    (path: string) => (quickPaths.has(path) ? QUICK_CHATS_LABEL : (cloudProjects.get(path) ?? store.projects.find((p) => p.path === path)?.name ?? path.replace(/\/+$/, "").split("/").pop() ?? path)),
+    (path: string) => (quickPaths.has(path) ? QUICK_CHATS_LABEL : (cloudProjects.get(path) ?? store.projects.find((p) => p.path === path)?.name ?? basename(path))),
     [store.projects, cloudProjects, quickPaths],
   );
   // The filter holds project paths; choosing "Quick chats" stands for every quick chat's own path.
@@ -441,7 +442,7 @@ export function AgentDashboard() {
               onSelect={(e) => e.preventDefault()}
               onCheckedChange={() => setFilters((f) => ({ ...f, harnesses: toggleFilter(f.harnesses, h.id) }))}
             >
-              <AgentMark id={h.id} decorative />
+              <AgentMark id={h.id} decorative brand />
               <span className="truncate">{h.name}</span>
             </DropdownMenuCheckboxItem>
           ))}
@@ -623,7 +624,7 @@ const EMPTY: Record<DashboardState, string> = {
   needs: "None",
   working: "Nothing running.",
   done: "Nothing finished yet.",
-  "not-started": "No chats waiting to start.",
+  "not-started": "No sessions waiting to start.",
 };
 
 function Column({

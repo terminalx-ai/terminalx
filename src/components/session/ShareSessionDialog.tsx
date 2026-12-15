@@ -17,6 +17,7 @@ import { changeShare, closeSessionShare, createShare, defaultShareSettings, isWa
 import { errorMessage } from "@/lib/api";
 import { usePairing } from "@/lib/pairing";
 import { useAccount, signIn } from "@/lib/account";
+import { copyText } from "@/lib/clipboard";
 
 const field = "h-7 rounded-md border border-hairline bg-background px-2 text-xs";
 const sectionLabel = "text-2xs uppercase tracking-[.08em] text-faint";
@@ -191,7 +192,7 @@ function SecretLink({ link, revoke }: { link: ShareLink; revoke: () => void }) {
   }, [link.url]);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(link.url);
+      await copyText(link.url);
       setCopied(true);
     } catch (e) {
       setError(errorMessage(e));

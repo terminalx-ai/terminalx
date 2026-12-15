@@ -88,7 +88,7 @@ export interface SessionUnavailable {
   reset?: string;
   /** Turn footer: a second opinion from another agent. */
   secondOpinion?: string;
-  /** A failed turn: Retry in a new chat. */
+  /** A failed turn: Retry in a new tab. */
   retryInNewChat?: string;
   /** Composer, Agent menu: hand the conversation off to another agent in a new tab (#1327). */
   agentHandoff?: string;
@@ -103,7 +103,7 @@ export interface SessionUnavailable {
 /**
  * What a session that runs on a workspace runtime or a paired machine cannot
  * do, and why. Fork and Reset are its runtime's (#1326): see `TURNS_*`; a
- * second opinion, Retry in a new chat and the agent handoff too (#1327): see `HANDOFF_*`.
+ * second opinion, Retry in a new tab and the agent handoff too (#1327): see `HANDOFF_*`.
  */
 export const REMOTE_UNAVAILABLE: Readonly<SessionUnavailable> = Object.freeze({
   runMenu: "Saved actions and previews run on this computer. A cloud workspace's ports and previews are in its workspace menu.",
@@ -127,20 +127,20 @@ export const TURNS_NEED_ADMIN: Readonly<Pick<SessionUnavailable, "fork" | "reset
 
 type HandoffOff = Pick<SessionUnavailable, "secondOpinion" | "retryInNewChat" | "agentHandoff">;
 
-/** Why a second opinion, Retry in a new chat and the agent handoff are off on a remote session that could offer them (#1327). */
+/** Why a second opinion, Retry in a new tab and the agent handoff are off on a remote session that could offer them (#1327). */
 export const HANDOFF_OFFLINE: Readonly<HandoffOff> = Object.freeze({
   secondOpinion: "A second opinion needs this session's runtime connected. It is offered once the workspace or machine is back.",
-  retryInNewChat: "Retry in a new chat needs this session's runtime connected. Retry sends the prompt again in this chat.",
+  retryInNewChat: "Retry in a new tab needs this session's runtime connected. Retry sends the prompt again in this tab.",
   agentHandoff: "Handing off to another agent needs this session's runtime connected. It is offered once the workspace or machine is back.",
 });
 export const HANDOFF_OLD_RUNTIME: Readonly<HandoffOff> = Object.freeze({
   secondOpinion: "A second opinion needs a newer runtime. It is offered here once this session's runtime is updated.",
-  retryInNewChat: "Retry in a new chat needs a newer runtime. Retry sends the prompt again in this chat.",
+  retryInNewChat: "Retry in a new tab needs a newer runtime. Retry sends the prompt again in this tab.",
   agentHandoff: "Handing off to another agent needs a newer runtime. It is offered here once this session's runtime is updated.",
 });
 export const HANDOFF_NEED_ADMIN: Readonly<HandoffOff> = Object.freeze({
   secondOpinion: "A second opinion opens a new tab in this session, which needs a workspace admin.",
-  retryInNewChat: "Retry in a new chat opens a new tab in this session, which needs a workspace admin. Retry sends the prompt again in this chat.",
+  retryInNewChat: "Retry in a new tab needs a workspace admin. Retry sends the prompt again in this tab.",
   agentHandoff: "Handing off opens a new tab in this session, which needs a workspace admin.",
 });
 
@@ -160,7 +160,7 @@ function remoteUnavailable(turns: object | null, handoff: object | null): Readon
 }
 
 /**
- * A second opinion, Retry in a new chat and the composer's agent handoff
+ * A second opinion, Retry in a new tab and the composer's agent handoff
  * (#1327) on a remote session: another agent's tab in it, opened with its
  * first prompt by the runtime in one call (`handoff/1`). A local session
  * takes them through `ContinuationDialog` on this computer.
@@ -365,7 +365,7 @@ export interface SessionBackend {
   /** Reset, Fork and turn checkpoints (#1326). Absent where the session cannot take them; `unavailable` says why. */
   turns?: TurnActions;
   /**
-   * Remote only (#1327): a second opinion, Retry in a new chat and the agent
+   * Remote only (#1327): a second opinion, Retry in a new tab and the agent
    * handoff, on the session's runtime. Absent on a local session (it hands
    * off on this computer) and where the runtime cannot take them; `unavailable` says why.
    */
@@ -830,7 +830,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
   // Reset and Fork (#1326): live calls to a runtime that keeps the turns' checkpoints, by a workspace admin.
   const turnsOff = !client ? TURNS_OFFLINE : !client.hasCapability("checkpoints/1") ? TURNS_OLD_RUNTIME : ctx.authority !== "manage" ? TURNS_NEED_ADMIN : null;
   const turns = !turnsOff && write && client ? cloudTurnActions(ctx, client) : undefined;
-  // A second opinion, Retry in a new chat and the agent handoff (#1327): a new tab with its first prompt, by a workspace admin.
+  // A second opinion, Retry in a new tab and the agent handoff (#1327): a new tab with its first prompt, by a workspace admin.
   const handoffOff = !client ? HANDOFF_OFFLINE : !client.hasCapability("handoff/1") ? HANDOFF_OLD_RUNTIME : ctx.authority !== "manage" ? HANDOFF_NEED_ADMIN : null;
   const handoff = !handoffOff && write && client ? cloudHandoff(ctx, client) : undefined;
   // Turn cards read what a turn changed while the runtime is up, whoever may read the chat.

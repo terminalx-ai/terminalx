@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
-  Loader2,
   PictureInPicture2,
   Play,
   Plus,
@@ -9,6 +8,7 @@ import {
   RefreshCw,
   Smartphone,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import {
@@ -120,7 +120,7 @@ export function SimulatorPanel({ active }: { active: boolean }) {
           onClick={() => void refreshSimulators()}
           aria-label="Refresh simulators"
         >
-          <RefreshCw className={cn("size-3", loading && "animate-spin")} />
+          {loading ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
           Refresh
         </Button>
       </div>
@@ -232,7 +232,7 @@ function PlatformSection({
                   onClick={() => onLaunch(device, "floating", "primary")}
                   title="Open in bottom-right floating simulator"
                 >
-                  {isBooting ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+                  {isBooting ? <ProcessingMark tone="current" decorative className="size-3" /> : <Play className="size-3" />}
                   {device.booted ? "Float" : "Boot"}
                 </Button>
                 {canDuo && (

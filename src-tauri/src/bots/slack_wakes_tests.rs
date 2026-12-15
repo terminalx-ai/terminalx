@@ -303,3 +303,32 @@ fn a_duty_reads_the_slack_events_of_its_kind_and_wakes_only_on_what_came_after_i
     release_slack("b1").unwrap();
     assert_eq!(slack_events("b1").unwrap().iter().map(|kept| kept.ts.as_str()).collect::<Vec<_>>(), ["1.2"]);
 }
+
+#[test]
+fn a_direct_message_that_shares_a_file_wakes_a_duty_with_its_caption_and_file_name() {
+    let shared = crate::bots::slack::incoming("events_api", &envelope(json!({
+        "type": "message", "subtype": "file_share", "channel": "D1", "user": "U1", "text": "the failing log", "ts": "1.7", "channel_type": "im",
+        "files": [{"name": "ci.log"}],
+    })), "U0BOT");
+    let event = slack_event(&shared).expect("a file shared in a direct message is a message to the bot");
+    assert_eq!((event.kind.as_str(), event.channel.as_str(), event.user.as_str()), ("slackMessage", "D1", "U1"));
+    assert!(event.text.contains("the failing log") && event.text.contains("ci.log"), "{}", event.text);
+    // Another app sharing a file is still not an ask, nor is any other subtype.
+    let by_app = crate::bots::slack::incoming("events_api", &envelope(json!({"type": "message", "subtype": "file_share", "bot_id": "B9", "channel": "D1", "user": "U9", "text": "x", "ts": "1.8", "channel_type": "im"})), "U0BOT");
+    let joined = crate::bots::slack::incoming("events_api", &envelope(json!({"type": "message", "subtype": "channel_join", "channel": "D1", "user": "U1", "text": "x", "ts": "1.9", "channel_type": "im"})), "U0BOT");
+    assert_eq!(slack_event(&by_app), None);
+    assert_eq!(slack_event(&joined), None);
+}
+
+#[test]
+fn a_slack_message_the_full_duty_inbox_refuses_shows_on_the_bots_slack_channel() {
+    use crate::bots::chat_apps::{note_for_duties, status_for_tests, Taken, SLACK};
+    let _home = crate::store::temp_home();
+    duty("d-full", "b-full", "slackMessage", Some("2020-01-01T00:00:00Z"));
+    for index in 0..=INBOX_PER_BOT {
+        note_for_duties("b-full", &Taken::Waiting, &dm(&format!("5.{index}"), "more"));
+    }
+    let (state, why) = status_for_tests("b-full", SLACK).expect("the refusal must show on the bot's Slack channel");
+    assert_eq!(state, "failing");
+    assert!(why.contains("not read yet"), "{why}");
+}

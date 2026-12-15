@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, RefreshCw } from "@/icons";
+import { RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
 import {
@@ -181,7 +182,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
         <div className="text-sm font-medium">Cloud compute</div>
         {loading ? (
           <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading compute limits…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading compute limits…
           </div>
         ) : (
           <div className="mt-2 flex items-center gap-2">
@@ -266,7 +267,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Cloud compute</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh cloud compute" disabled={loading} onClick={() => void load()}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
       <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" aria-label="Billing responsibility">
@@ -326,7 +327,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                 />
               )}
               <Button size="sm" className="h-7" variant={policy.provisioningPaused ? "default" : "outline"} disabled={Boolean(busy)} onClick={togglePause}>
-                {busy === "pause" ? <Loader2 className="animate-spin" /> : policy.provisioningPaused ? "Allow new workspaces" : "Pause new workspaces"}
+                {busy === "pause" ? <ProcessingMark size="icon" tone="current" decorative /> : policy.provisioningPaused ? "Allow new workspaces" : "Pause new workspaces"}
               </Button>
             </div>
           </div>
@@ -460,7 +461,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
             ))}
             <div className="flex items-center gap-2">
               <Button size="sm" className="h-7" type="submit" disabled={Boolean(busy) || limitsInvalid}>
-                {busy === "limits" ? <Loader2 className="animate-spin" /> : "Save limits"}
+                {busy === "limits" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save limits"}
               </Button>
               <p className="text-2xs text-faint">Lowering a limit never stops running workspaces; it refuses new ones until usage drops.</p>
             </div>

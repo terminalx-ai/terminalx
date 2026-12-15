@@ -45,7 +45,7 @@ export function SourceBadge({ kind, label, ...button }: { kind: SourceBadgeKind;
 export function shortFileName(displayPath: string): string {
   const repository = displayPath.lastIndexOf("/.terminalx/");
   if (repository >= 0) return displayPath.slice(repository + 1);
-  return displayPath.slice(displayPath.lastIndexOf("/") + 1);
+  return displayPath.slice(Math.max(displayPath.lastIndexOf("/"), displayPath.lastIndexOf("\\")) + 1);
 }
 
 export const EDITORS: readonly { label: string; id: SettingsEditor }[] = [

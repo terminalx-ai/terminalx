@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, type FormEvent } from "react";
-import { CircleQuestionMark, Loader2, MessageSquare, RotateCw, Send, Split, TriangleAlert } from "@/icons";
+import { CircleQuestionMark, MessageSquare, RotateCw, Send, Split, TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { agent, errorMessage } from "@/lib/api";
 import { answerBotItem, openBotItem, questionKey, refreshNeedsYou, replyDraftKey, resendBotItem, useBotItemDraft, useNeedsYou } from "@/lib/botItems";
@@ -67,7 +68,7 @@ function UndeliveredNote({ bot, entry }: { bot: Bot; entry: NeedsYouUndelivered 
     <div role="alert" className="flex min-w-0 items-start gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">
       <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
       <p className="min-w-0 flex-1 break-words">{undeliveredNote(bot, entry)}{error ? ` ${error}` : ""}</p>
-      <Button size="xs" variant="outline" disabled={busy} onClick={again} className="shrink-0">{busy ? <Loader2 className="animate-spin" /> : <RotateCw />} Send again</Button>
+      <Button size="xs" variant="outline" disabled={busy} onClick={again} className="shrink-0">{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />} Send again</Button>
     </div>
   );
 }
@@ -125,7 +126,7 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
             or reply…
           </button>
         )}
-        {busy && <Loader2 aria-label="Sending" className="size-3.5 animate-spin text-faint" />}
+        {busy && <ProcessingMark label="Sending" className="size-3.5 text-faint" />}
       </div>
       {replying && (
         <form onSubmit={submit} className="flex min-w-0 items-center gap-2">

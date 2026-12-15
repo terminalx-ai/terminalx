@@ -185,3 +185,13 @@ it("a cloud session's files are named, not opened: they are not on this computer
   expect(names(screen.getByTestId("message-files"))).toEqual(["notes.md"]);
   expect(screen.queryByRole("button", { name: "Open notes.md" })).toBeNull();
 });
+
+it("files sent from a Windows path are local too: the image previews and the text file opens", () => {
+  const winFolder = "C:\\Users\\sample\\.terminalx\\attachments\\files\\k3f9qa";
+  const winShot = { ...SHOT, path: `${winFolder}\\shot.png` };
+  const winNotes = { ...NOTES, path: `${winFolder}\\notes.md` };
+  render(<Session files={[winShot, winNotes]} />);
+  expect(screen.getByRole("button", { name: "View shot.png" })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
+  expect(getEditors().editors).toMatchObject([{ sessionId: SESSION, root: "C:\\Users\\sample\\.terminalx\\attachments\\files", rel: "k3f9qa/notes.md", kind: "attachment", attachment: { path: winNotes.path } }]);
+});

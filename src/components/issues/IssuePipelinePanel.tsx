@@ -1,7 +1,8 @@
 import { setCloudPipelineResolveConflicts } from "@/lib/cloudPipelines";
 import { actionInstructions, primeSharedPrompts } from "@/lib/sharedSetups";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Cloud, CornerUpLeft, ExternalLink, GitMerge, GitPullRequest, Loader2, MessageSquare, Pause, RotateCw } from "@/icons";
+import { Check, ChevronRight, CircleAlert, Cloud, CornerUpLeft, ExternalLink, GitMerge, GitPullRequest, MessageSquare, Pause, RotateCw } from "@/icons";
+import { StatusPinwheel, ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -20,7 +21,7 @@ import type { FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } 
 const TONE_DOT: Record<PipelineTone, string> = {
   add: "bg-add",
   warning: "bg-warning",
-  info: "bg-info animate-pulse-soft",
+  info: "bg-info",
   merged: "bg-merged",
   faint: "bg-faint",
   failed: "bg-destructive",
@@ -57,7 +58,9 @@ export function PipelineStatus({
   const headline = given ?? pipelineHeadline(pipeline);
   return (
     <span className={cn("flex items-center gap-1.5 text-2xs font-medium", TONE_TEXT[headline.tone], className)}>
-      <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[headline.tone], dotClassName)} />
+      {headline.tone === "info"
+        ? <StatusPinwheel state="working" decorative className={cn("-m-[3px] size-3", dotClassName)} />
+        : <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[headline.tone], dotClassName)} />}
       <span className={labelClassName}>
         {lead}
         {headline.label}
@@ -75,7 +78,7 @@ function readWhen(at: number): string {
 
 function StepGlyph({ status, failed }: { status: PipelineStep["status"]; failed?: boolean }) {
   if (status === "done") return <Check className="size-3 text-add" aria-label="done" />;
-  if (status === "current") return <Loader2 className="size-3 animate-spin text-info" aria-label="in progress" />;
+  if (status === "current") return <ProcessingMark state="processing" tone="info" label="in progress" className="size-3" />;
   if (status === "attention") return <CircleAlert className={cn("size-3", failed ? "text-destructive" : "text-warning")} aria-label="needs you" />;
   if (status === "stopped") return <Pause className="size-3 text-faint" aria-label="stopped" />;
   return <span aria-hidden>·</span>;
@@ -320,7 +323,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                       title={sendTitle}
                       onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId))).then((said) => said && "Sent the failure to the author session."))}
                     >
-                      {busy === "sendFailure" ? <Loader2 className="animate-spin" /> : <CornerUpLeft />}
+                      {busy === "sendFailure" ? <ProcessingMark size="icon" tone="current" decorative /> : <CornerUpLeft />}
                       Send the failure to the author
                     </Button>
                   </span>
@@ -344,7 +347,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                         })
                       }
                     >
-                      {busy === "rerun" ? <Loader2 className="animate-spin" /> : <RotateCw />}
+                      {busy === "rerun" ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}
                       Re-run check
                     </Button>
                   </span>
@@ -364,13 +367,13 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
               disabled={busy != null}
               onClick={() => void run(primary.action, () => actOnAnyPipeline(pipeline, primary.action))}
             >
-              {busy === primary.action ? <Loader2 className="animate-spin" /> : primary.action === "merge" ? <GitMerge /> : null}
+              {busy === primary.action ? <ProcessingMark size="icon" tone="current" decorative /> : primary.action === "merge" ? <GitMerge /> : null}
               {primary.label}
             </Button>
           )}
           {secondary.map((button) => (
             <Button key={button.action} size="sm" variant="ghost" className="text-xs" disabled={busy != null} onClick={() => void run(button.action, () => actOnAnyPipeline(pipeline, button.action))}>
-              {busy === button.action ? <Loader2 className="animate-spin" /> : null}
+              {busy === button.action ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               {button.label}
             </Button>
           ))}

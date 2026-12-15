@@ -58,7 +58,7 @@ vi.mock("@/lib/prefs", () => ({
   setPrefs: vi.fn((patch: Record<string, unknown>) => Object.assign(prefsState, patch)),
 }));
 vi.mock("@/lib/hotkeys", () => ({ useHotkey: vi.fn(), keycaps: () => [], useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
-vi.mock("@/lib/dialogs", () => ({ openSettle: vi.fn(), openWorkspaceDelete: vi.fn() }));
+vi.mock("@/lib/dialogs", () => ({ openSettle: vi.fn(), openWorkspaceDelete: vi.fn(), openWorkspaceRemove: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({ setActiveTab: setActiveTabMock, openTarget: openTargetMock }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/changes/ChangesPanel", () => ({
@@ -124,7 +124,7 @@ vi.mock("@/components/terminal/TerminalDock", () => ({
   },
 }));
 vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
-  LiveSwarmBoard: (props: { swarmId: string | null; onSelectWorker?: (w: { id: string; name: string; tabId?: string; sessionId?: string }) => void }) => {
+  LiveSwarmBoard: (props: { swarmId: string | null; onSelectWorker?: (w: { id: string; name: string; tabId?: string; sessionId?: string; state?: string }) => void }) => {
     liveSwarmMounted(props);
     return (
       <div data-testid="mock-live-swarm-board">
@@ -141,6 +141,12 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
         >
           Jump remote worker
         </button>
+        <button type="button" onClick={() => props.onSelectWorker?.({ id: "w3", name: "worker-busy", state: "working" })}>
+          Jump busy worker
+        </button>
+        <button type="button" onClick={() => props.onSelectWorker?.({ id: "w4", name: "worker-held", state: "blocked" })}>
+          Jump held worker
+        </button>
       </div>
     );
   },
@@ -149,7 +155,8 @@ const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
 const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
 const { rememberPanelTab, resetPanelTabs, showPanelFile, showPanelTab } = await import("@/lib/panelTab");
-const { dropEditors, getEditors, isPanelEditor, isTabEditor, openPanelFile } = await import("@/lib/editors");
+const { dropEditors, getEditors, isPanelEditor, isTabEditor, openPanelFile, setEditorDirty } = await import("@/lib/editors");
+const { answerConfirm, pendingConfirm } = await import("@/lib/confirm");
 const { dropSessionTerminals, getTerminalState, renameTerminal } = await import("@/lib/terminal");
 const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
 const { getDraft, onDraftInjected, setDraft } = await import("@/lib/drafts");
@@ -506,6 +513,21 @@ it("renders the first-class Swarm tab synced with activeSwarmId and inspects wor
   expect(screen.queryByTestId("panel-subagent-tab-worker-2")).toBeNull();
   fireEvent.click(screen.getByTestId("panel-subagent-tab-close-worker-1"));
   expect(screen.queryByTestId("panel-subagent-tab-worker-1")).toBeNull();
+});
+
+it("marks each worker tab with the shared status pinwheel: busy turns, held up by another worker is neutral, never red", () => {
+  setActiveSwarmId("swarm-live-77");
+  showPanelTab("swarm");
+  render(<RightPanel cwd="/repo" isGit sessionId="session-1" />);
+  const glyph = (name: string) =>
+    screen.getByTestId(`panel-subagent-tab-${name}`).querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel");
+
+  fireEvent.click(screen.getByRole("button", { name: "Jump busy worker" }));
+  expect(glyph("worker-busy")).toBe("working");
+  fireEvent.click(screen.getByTestId("panel-core-tab-swarm"));
+  fireEvent.click(screen.getByRole("button", { name: "Jump held worker" }));
+  expect(glyph("worker-held")).toBe("stopped");
+  expect(screen.getByTestId("panel-subagent-tab-worker-held").innerHTML).not.toContain("destructive");
 });
 
 it("supports the vertical + New Tab launcher (search, URL launch, actions), closeable auxiliary tabs, maximize, and close", async () => {
@@ -994,6 +1016,43 @@ it("includes file and terminal tabs in Close other tabs and Close all tabs conte
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
 
+it("closes unsaved file tabs one at a time and stops at the first cancelled discard, keeping the open tab (G3)", async () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-close-dirty" />);
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  fireEvent.click(screen.getByRole("button", { name: "Open src/app.ts" }));
+  fireEvent.click(screen.getByTestId("panel-core-tab-files"));
+  fireEvent.click(screen.getByRole("button", { name: "Open README.md" }));
+  for (const entry of getEditors().editors.filter((item) => isPanelEditor(item))) setEditorDirty(entry.id, true);
+  expect(screen.getByTestId("panel-file-tab-README.md").getAttribute("aria-selected")).toBe("true");
+
+  fireEvent.contextMenu(screen.getByTestId("panel-file-tab-README.md"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Close all tabs" }));
+
+  // One question at a time; cancelling it ends the whole close.
+  await waitFor(() => expect(pendingConfirm()).not.toBeNull());
+  const first = pendingConfirm()!;
+  await act(async () => answerConfirm(first.id, "cancel"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(pendingConfirm()).toBeNull();
+  expect(screen.getByTestId("panel-file-tab-src/app.ts")).toBeTruthy();
+  expect(screen.getByTestId("panel-file-tab-README.md")).toBeTruthy();
+  // Something stayed open, so the panel did not jump to the hub.
+  expect(screen.queryByTestId("right-panel-new-tab-hub")).toBeNull();
+  expect(screen.getByTestId("panel-file-tab-README.md").getAttribute("aria-selected")).toBe("true");
+
+  // Agreeing to each closes them in turn.
+  fireEvent.contextMenu(screen.getByTestId("panel-file-tab-README.md"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Close all tabs" }));
+  for (let index = 0; index < 2; index++) {
+    await waitFor(() => expect(pendingConfirm()).not.toBeNull());
+    const ask = pendingConfirm()!;
+    await act(async () => answerConfirm(ask.id, "action"));
+  }
+  await waitFor(() => expect(screen.queryByTestId("panel-file-tab-README.md")).toBeNull());
+  expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
 it("wires onSendImageAnnotationsToChat and onSendCommentsToChat into ChangesPanel and suppresses them in read-only mode", () => {
   setDraft("tab-img-chat", "Existing context");
   const injectedSpy = vi.fn();
@@ -1116,6 +1175,19 @@ it("ignores a file opened for another session's panel", () => {
   act(() => showPanelFile(openPanelFile("sess-other", "/repo", "src/app.ts", undefined, "/repo")));
   expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull();
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("deletes a session's workspace from the PR panel through the settling dialog, so it can move the session to the project", async () => {
+  const { workspaceDeleteAction } = await import("./RightPanel");
+  const dialogs = await import("@/lib/dialogs");
+  vi.mocked(dialogs.openWorkspaceRemove).mockClear();
+  vi.mocked(dialogs.openWorkspaceDelete).mockClear();
+  workspaceDeleteAction({ projectPath: "/repo", name: "feature" }, "/repo/.wt/feature", "s-1")();
+  expect(dialogs.openWorkspaceRemove).toHaveBeenCalledWith({ projectPath: "/repo", path: "/repo/.wt/feature", name: "feature", mode: "settle", sessionId: "s-1" });
+  expect(dialogs.openWorkspaceDelete).not.toHaveBeenCalled();
+  // With no session to move, it is a plain delete.
+  workspaceDeleteAction({ projectPath: "/repo", name: "feature" }, "/repo/.wt/feature", undefined)();
+  expect(dialogs.openWorkspaceDelete).toHaveBeenCalledWith("/repo", "/repo/.wt/feature", "feature");
 });
 
 it("labels the computer tab Desktop and renders cloudDesktop when provided on a cloud session", () => {

@@ -13,13 +13,13 @@ import {
   Filter,
   FolderOpen,
   Github,
-  Loader2,
   Plus,
   Puzzle,
   RefreshCw,
   Search,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { InstallSkillDialog } from "./InstallSkillDialog";
 import { PluginGlyph, PluginLogo } from "./PluginLogo";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -34,6 +34,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
+import { copyText } from "@/lib/clipboard";
 import { errorMessage, fs, skills } from "@/lib/api";
 import { invalidateLocalCommands } from "@/lib/localCommands";
 import {
@@ -89,9 +90,10 @@ function PluginDocCodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    void copyText(code).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }, () => setCopied(false));
   };
   return (
     <div className="my-2.5 overflow-hidden rounded-lg border border-hairline bg-well">
@@ -1123,7 +1125,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                     disabled={loading}
                     onClick={() => setRefresh((value) => value + 1)}
                   >
-                    <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                    {loading ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RefreshCw className="size-3.5" />}
                   </Button>
                 </WithTooltip>
               </div>
@@ -1180,7 +1182,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
                   {loading && !rows.length && (
                     <div className="flex items-center gap-2 py-8 text-xs text-faint">
-                      <Loader2 className="size-3.5 animate-spin" /> Reading skill folders…
+                      <ProcessingMark tone="current" decorative className="size-3.5" /> Reading skill folders…
                     </div>
                   )}
 
@@ -1534,7 +1536,7 @@ function SkillDetailPanel({ skill }: { skill: DiscoveredSkill }) {
         <div className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>
       ) : !detail ? (
         <div className="flex items-center gap-2 py-4 text-xs text-faint">
-          <Loader2 className="size-3.5 animate-spin" /> Reading SKILL.md…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Reading SKILL.md…
         </div>
       ) : (
         <div className="flex flex-col gap-4">
@@ -1986,7 +1988,7 @@ function PluginAuthCard({
           onClick={onSignIn}
           className="inline-flex h-7 items-center gap-1.5 rounded-full border border-hairline bg-transparent px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
         >
-          {signingIn && <Loader2 className="size-3 animate-spin" aria-hidden />}
+          {signingIn && <ProcessingMark tone="current" decorative className="size-3" />}
           {signingIn ? "Waiting for browser sign-in…" : hasAccount ? "Add account" : "Sign in"}
         </button>
       </div>
@@ -2037,7 +2039,7 @@ function PluginAuthCard({
             >
               <p className="text-2xs leading-relaxed text-muted-foreground">
                 For self-hosted or open-source builds, create a <strong className="font-medium text-foreground">Desktop app</strong>{" "}
-                OAuth 2.0 Client ID in Google Cloud Console and save it here. Credentials are stored in your OS Keychain.
+                OAuth 2.0 Client ID in Google Cloud Console and save it here. Credentials are stored in {secretStoreThe}.
               </p>
 
               {oauthConfig?.configured && oauthConfig.clientIdMasked && (
@@ -2085,7 +2087,7 @@ function PluginAuthCard({
                   onChange={(event) => setClientSecretInput(event.target.value)}
                   placeholder={
                     oauthConfig?.source === "custom" && oauthConfig.hasClientSecret
-                      ? "Saved in Keychain · paste to replace"
+                      ? `Saved in ${secretStoreShort} · paste to replace`
                       : "GOCSPX-… (required by some Google Desktop clients)"
                   }
                   autoComplete="off"
@@ -2101,7 +2103,7 @@ function PluginAuthCard({
                   disabled={oauthConfigBusy || !clientIdInput.trim()}
                   className="h-7 rounded-full px-3"
                 >
-                  {oauthConfigBusy && <Loader2 className="size-3 animate-spin" aria-hidden />}
+                  {oauthConfigBusy && <ProcessingMark tone="current" decorative className="size-3" />}
                   Save client
                 </Button>
                 {oauthConfig?.hasCustomSaved && (
@@ -2228,7 +2230,7 @@ function PluginMcpCard({
                 onClick={onSignIn}
                 className="inline-flex h-7 items-center gap-1.5 rounded-full border border-hairline bg-transparent px-3 text-xs font-medium text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
               >
-                {busy && <Loader2 className="size-3 animate-spin" aria-hidden />}
+                {busy && <ProcessingMark tone="current" decorative className="size-3" />}
                 Sign in
               </button>
             )}
@@ -2269,7 +2271,7 @@ function PluginMcpCard({
               onClick={onAdd}
               className="inline-flex h-7 items-center gap-1.5 rounded-full border border-hairline bg-transparent px-3 text-xs font-medium text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
             >
-              {busy && <Loader2 className="size-3 animate-spin" aria-hidden />}
+              {busy && <ProcessingMark tone="current" decorative className="size-3" />}
               {busy ? "Connecting…" : "Connect MCP server"}
             </button>
             <button

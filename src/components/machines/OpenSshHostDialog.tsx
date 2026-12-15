@@ -11,7 +11,6 @@ import {
   FolderPlus,
   Key,
   Link2,
-  LoaderCircle,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -19,6 +18,7 @@ import {
   Unplug,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -750,7 +750,7 @@ function OpenSshHostModal({
             >
               {busy ? (
                 <>
-                  <LoaderCircle className="animate-spin" /> Connecting…
+                  <ProcessingMark size="icon" tone="current" decorative /> Connecting…
                 </>
               ) : (
                 "Connect"
@@ -912,7 +912,7 @@ function OpenSshHostModal({
             )}
             {loading && hosts.length === 0 && !error && (
               <p className="flex items-center gap-2 px-2 py-2 text-xs text-faint">
-                <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+                <ProcessingMark tone="current" decorative className="size-3.5" />
                 Scanning SSH config…
               </p>
             )}
@@ -944,7 +944,7 @@ function OpenSshHostModal({
                           {host.alias}
                         </span>
                         {isConnectingThis && (
-                          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+                          <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />
                         )}
                       </button>
                     </li>
@@ -1143,7 +1143,7 @@ function InlineManualPairBox({
           disabled={!pairing.inspected || waiting}
           onClick={() => pairing.ask()}
         >
-          {waiting ? <LoaderCircle className="size-3 animate-spin" /> : null} Pair
+          {waiting ? <ProcessingMark tone="current" decorative className="size-3" /> : null} Pair
         </Button>
         <Button
           type="button"
@@ -1221,7 +1221,7 @@ function ConnectStatusBanner({
         data-connect-status="inspecting"
         className="mt-3 flex items-center gap-2 rounded-lg border border-hairline bg-raised/60 px-3 py-2 text-xs text-muted-foreground"
       >
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">Checking host key for {state.label}…</span>
       </div>
     );
@@ -1235,7 +1235,7 @@ function ConnectStatusBanner({
         data-connect-status="connecting"
         className="mt-3 flex items-center gap-2 rounded-lg border border-hairline bg-raised/60 px-3 py-2 text-xs text-muted-foreground"
       >
-        <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">{state.detail ?? `Connecting to ${state.label}…`}</span>
       </div>
     );
@@ -1379,7 +1379,7 @@ function ConnectStatusBanner({
             data-testid="open-ssh-add-project"
             className="shrink-0 gap-1"
           >
-            {openingProjectPicker ? <LoaderCircle className="size-3 animate-spin" /> : <FolderPlus className="size-3" />}
+            {openingProjectPicker ? <ProcessingMark tone="current" decorative className="size-3" /> : <FolderPlus className="size-3" />}
             Open project
           </Button>
         </div>

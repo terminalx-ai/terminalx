@@ -203,6 +203,7 @@ export function Composer({
   onDismissFastModeNotice,
   onApplyFavouriteSlot,
   onSwitchModel,
+  planMode = true,
   agentHandoff,
   hasConversation = false,
   contextUsed,
@@ -355,6 +356,8 @@ export function Composer({
   onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /** Unified model switch request from the shared AgentModelMenu (P6/P8). */
   onSwitchModel?: (req: ModelSwitchRequest) => void;
+  /** This agent has a Plan mode it enforces: off, Shift+Tab offers no Plan and nothing is called read-only. */
+  planMode?: boolean;
   /**
    * Counterpart agent info used by `ModelPickerEmpty` to note when another agent's models still work.
    * Context handoff itself lives in the session top header bar.
@@ -1271,7 +1274,7 @@ export function Composer({
       if (goalProblem === "unsupported") {
         const name = tab.title?.trim();
         showError(`${name ? `“${name}”` : "This tab"} runs ${agentName(tab.harness)}, which has no goals. Your text is still in the composer`, undefined, {
-          title: "Goals work in Codex chats only",
+          title: "Goals work in Codex tabs only",
           icon: "target",
           copy: false,
           key: `goal-codex-only:${tab.id}`,
@@ -1572,12 +1575,12 @@ export function Composer({
     : activeTurnTrack === "queue"
       ? "Queue until the turn ends"
       : activeTurnTrack === "interrupt"
-        ? "Interrupt and send now"
+        ? "Send now"
         : followUps === "hold"
           ? "Hold until the turn ends"
           : "Send";
   const sendHint = busy && followUps && alternateKeys
-    ? `${sendLabel} · ${alternateKeys} ${followUps === "hold" ? "interrupts and sends" : "holds until the turn ends"}`
+    ? `${sendLabel} · ${alternateKeys} ${followUps === "hold" ? "sends now" : "holds until the turn ends"}`
     : sendLabel;
   const basePlaceholder = composerPlaceholder({
     busy,
@@ -1610,7 +1613,7 @@ export function Composer({
   const sideQuestionShortcutHint = joinKeycaps(keysOf("composer.sideQuestion"));
   const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
   const snippetsShortcutHint = joinKeycaps(keysOf("composer.snippets"));
-  const canPlanMode = PERMISSION_MODES.some((m) => m.id === "plan");
+  const canPlanMode = planMode && PERMISSION_MODES.some((m) => m.id === "plan");
   const startMention = useCallback(() => {
     const sep = draft && !/\s$/.test(draft) ? " " : "";
     const next = draft + sep + "@";
@@ -1779,7 +1782,7 @@ export function Composer({
         {...attach.dropZoneProps}
         onPaste={handleBoxPaste}
       >
-        {isPlanMode && (
+        {isPlanMode && canPlanMode && (
           <div
             data-testid="composer-plan-mode-banner"
             className="mb-2 flex items-center justify-between gap-2 border-b border-info/20 pb-2 text-xs text-info"
@@ -2003,6 +2006,7 @@ export function Composer({
             autoCorrect={textProps.autoCorrect}
             autoCapitalize={textProps.autoCapitalize}
             commandNames={commandNames}
+            commandSourceOf={(name) => chipSources.get(name) ?? chipSources.get(name.toLowerCase())}
             skillNames={skillNames}
             linkedDirs={linkedDirs ?? tab.addedDirs}
             threadLabels={threadLabels}

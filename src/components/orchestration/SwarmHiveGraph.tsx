@@ -14,6 +14,7 @@
  */
 import { useMemo, useState } from "react";
 import { Maximize2, Minus, Plus } from "@/icons";
+import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import {
   getMessageMentions,
@@ -56,6 +57,8 @@ export interface SwarmHoneycombGraphProps {
   isReplaying?: boolean;
   selectedWorker?: string | null;
   onSelectWorker?: (worker: SwarmWorker) => void;
+  /** A question or approval from this swarm waits on the person right now; only then is `needs_you` work marked so. */
+  questionPending?: boolean;
   className?: string;
 }
 
@@ -395,6 +398,8 @@ interface HiveClusterCell {
   id: string;
   title: string;
   subtitle: string;
+  /** The workstream's state as the shared status pinwheel draws it; none for queued work. */
+  status?: PinwheelState | null;
   progressRatio: number;
   isHub: boolean;
   workers: SwarmWorker[];
@@ -410,6 +415,7 @@ function buildHiveClusterCells(
   overview: SwarmOverview | null | undefined,
   messages: readonly SwarmMessage[] = [],
   isReplaying = false,
+  questionPending = false,
 ): { cells: HiveClusterCell[]; viewBox: string } {
   const hexR = 72;
   const workerByHandle = new Map(workers.map((w) => [normalizeHandle(w.name), w]));
@@ -453,6 +459,8 @@ function buildHiveClusterCells(
     title: string;
     done: number;
     total: number;
+    needsYou?: number;
+    status?: PinwheelState | null;
     workers: SwarmWorker[];
   }> = [];
 
@@ -466,6 +474,25 @@ function buildHiveClusterCells(
         .filter((t): t is NonNullable<typeof t> => Boolean(t));
       const done = thTasks.filter((t) => isTaskDoneNow(t)).length;
       const total = thTasks.length;
+      // `needs_you` work waits on the person only while a question is pending; otherwise it is queued.
+      // A replayed frame knows only which tasks were done by then, not their other states.
+      const needsYou =
+        questionPending && !isReplaying ? thTasks.filter((t) => t.state === "needs_you").length : 0;
+      const has = (state: string) => !isReplaying && thTasks.some((t) => t.state === state);
+      const status: PinwheelState | null =
+        total > 0 && done === total
+          ? "done"
+          : has("failed")
+            ? "failed"
+            : needsYou > 0
+              ? "needs-you"
+              : has("active")
+                ? "working"
+                : has("review")
+                  ? "subagent"
+                  : has("blocked")
+                    ? "stopped"
+                    : null;
       const ownerSet = new Set<string>();
       for (const t of thTasks) {
         for (const o of t.owners) {
@@ -481,6 +508,8 @@ function buildHiveClusterCells(
         title: th.title,
         done,
         total,
+        needsYou,
+        status,
         workers: [...ownerSet]
           .map((h) => workerByHandle.get(h)!)
           .filter(isWorkerVisible),
@@ -584,7 +613,13 @@ function buildHiveClusterCells(
       rawCells.push({
         id: ws.id,
         title: ws.title,
-        subtitle: ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} active`,
+        subtitle: [
+          ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} active`,
+          ws.needsYou ? `${ws.needsYou} ${ws.needsYou === 1 ? "needs" : "need"} you` : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        status: ws.status ?? null,
         progressRatio: ws.total > 0 ? ws.done / ws.total : 0,
         isHub: false,
         workers: ws.workers,
@@ -673,6 +708,7 @@ export function SwarmHoneycombGraph({
   isReplaying = false,
   selectedWorker = null,
   onSelectWorker,
+  questionPending = false,
   className,
 }: SwarmHoneycombGraphProps) {
   const [zoom, setZoom] = useState(1);
@@ -691,8 +727,9 @@ export function SwarmHoneycombGraph({
   }, [overview?.tasks]);
 
   const { cells, viewBox } = useMemo(
-    () => buildHiveClusterCells(workers, threads, tasks, overview, messages, isReplaying),
-    [workers, threads, tasks, overview, messages, isReplaying],
+    () =>
+      buildHiveClusterCells(workers, threads, tasks, overview, messages, isReplaying, questionPending),
+    [workers, threads, tasks, overview, messages, isReplaying, questionPending],
   );
 
   const latestMessage = messages[messages.length - 1] ?? null;
@@ -968,6 +1005,14 @@ export function SwarmHoneycombGraph({
                     </>
                   ) : (
                     <>
+                      {cell.status && (
+                        <g
+                          data-testid={`swarm-honeycomb-status-${cell.id}`}
+                          transform={`translate(${cell.x - 6} ${cell.y - cell.r * 0.45 - 24})`}
+                        >
+                          <StatusPinwheel state={cell.status} decorative className="size-3" />
+                        </g>
+                      )}
                       {titleLines.map((line, i) => (
                         <text
                           key={line + i}
@@ -1042,31 +1087,23 @@ export function SwarmHoneycombGraph({
                               size={beeSize}
                               sleeping={renderState === "waiting" || isRetired}
                             />
+                            {/* The shared status pinwheel: busy turns; held up by another worker is
+                                neutral and still, never an attention colour. */}
                             {hasError ? (
-                              <circle
+                              <g
                                 data-testid={`swarm-honeycomb-dot-error-${handle}`}
-                                cx={bx + beeSize}
-                                cy={by + 2}
-                                r={2.8}
-                                className="fill-destructive stroke-card"
-                                strokeWidth={1}
-                              />
-                            ) : renderState === "working" ? (
-                              <circle
-                                cx={bx + beeSize}
-                                cy={by + 2}
-                                r={2.8}
-                                className="fill-add stroke-card"
-                                strokeWidth={1}
-                              />
-                            ) : renderState === "blocked" ? (
-                              <circle
-                                cx={bx + beeSize}
-                                cy={by + 2}
-                                r={2.8}
-                                className="fill-warning stroke-card"
-                                strokeWidth={1}
-                              />
+                                transform={`translate(${bx + beeSize - 4} ${by - 2})`}
+                              >
+                                <StatusPinwheel state="failed" decorative className="size-2" />
+                              </g>
+                            ) : renderState === "working" || renderState === "blocked" ? (
+                              <g transform={`translate(${bx + beeSize - 4} ${by - 2})`}>
+                                <StatusPinwheel
+                                  state={renderState === "working" ? "working" : "stopped"}
+                                  decorative
+                                  className="size-2"
+                                />
+                              </g>
                             ) : null}
                             {!cell.isHub && (
                               <text

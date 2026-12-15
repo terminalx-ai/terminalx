@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelInfo } from "@/lib/api";
 import type { AgentAccount, AgentAccounts } from "@/lib/agentAccounts";
 import type { HarnessInfo } from "@/types/session";
+import { openPickerSection } from "@/test/agentPicker";
 
 // The agents' model lists and the Mac's account index are read from the machine; the rest is real.
 const catalog = vi.hoisted(() => ({ models: [] as ModelInfo[] }));
@@ -23,6 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { SessionAgentControls } = await import("./SessionAgentControls");
 const { AgentMenu } = await import("./AgentMenu");
 const { forgetAgentAccounts, launchDefaults, useSessionAgent } = await import("@/lib/useSessionAgent");
+const { setPrefs } = await import("@/lib/prefs");
 type LaunchSettings = import("@/lib/useSessionAgent").LaunchSettings;
 
 const HARNESSES = [{ id: "claude", name: "Claude Code", available: true }, { id: "codex", name: "Codex", available: true }] as HarnessInfo[];
@@ -34,10 +36,17 @@ const one: AgentAccounts = { agent: "claude", accounts: [account("local", "This 
 const two: AgentAccounts = { agent: "claude", accounts: [account("local", "This Mac's login"), account(WORK, "work@example.com · Max")], defaultAccount: "local", projectDefaults: { "/repos/raccoon": WORK } };
 
 /** A handoff's form: it owns its launch settings, and shows what it would send. */
-function Form({ project }: { project: string | null }) {
+function Form({ project, context }: { project: string | null; context?: "new" | "dialog" | "automation" }) {
   const [value, setValue] = useState<LaunchSettings>(launchDefaults());
-  const selection = useSessionAgent(HARNESSES, true, null, { value, onChange: setValue }, undefined, project);
-  return <><SessionAgentControls selection={selection} /><output>{selection.accountId ?? "none"}</output></>;
+  // An automation runs unattended: its form warns about Bypass in place rather than asking to confirm.
+  const selection = useSessionAgent(HARNESSES, true, null, { value, onChange: setValue, bypassWarning: context === "automation" }, undefined, project);
+  return (
+    <>
+      <SessionAgentControls selection={selection} />
+      <output>{selection.accountId ?? "none"}</output>
+      <span data-testid="sent-launch">{`${value.harness}/${value.model}/${value.effort ?? ""}/${value.permissionMode}`}</span>
+    </>
+  );
 }
 
 /** New Session's chip, as it draws from the saved preferences. */
@@ -73,8 +82,7 @@ describe("the account picker in the shared launch settings (#980)", () => {
     const pill = await screen.findByTitle("Account");
     expect(pill.textContent).toContain("work@example.com · Max");
     expect(sent()).toBe(WORK);
-    fireEvent.click(pill);
-    const items = await screen.findAllByRole("menuitemradio");
+    const items = within(await openPickerSection("Account")).getAllByRole("menuitemradio");
     expect(items.map((item) => item.textContent)).toEqual(["This Mac's logindefault", "work@example.com · Max"]);
     expect(items[1].getAttribute("aria-checked")).toBe("true");
     fireEvent.click(items[0]);
@@ -102,5 +110,50 @@ describe("the account picker in the shared launch settings (#980)", () => {
     await waitFor(() => expect(screen.getByTestId("agent-account").textContent).toBe("work@example.com · Max"));
     expect(screen.getByTestId("agent-menu").getAttribute("aria-label")).toBe("Opus High on work@example.com · Max, Ask every time");
     expect(sent()).toBe(WORK);
+  });
+});
+
+describe("the launch form's shared model picker", () => {
+  const favourite = { provider: "codex", model: "gpt-6", effort: "medium", fast: false };
+  beforeEach(() => {
+    index.views.claude = one;
+    catalog.models.push({ id: "gpt-6", label: "GPT-6", harness: "codex", efforts: ["low", "medium"], defaultEffort: "low", acceptsImages: true, isDefault: true, upgrade: null, description: null });
+    setPrefs({ favourites: [favourite], favouritesMigrated: true });
+  });
+
+  it.each(["dialog", "automation"] as const)("in a %s form, opens Search and Favourites from the pill, and a favourite only fills the form", async (context) => {
+    render(<Form project={null} context={context} />);
+    await settle();
+    fireEvent.click(screen.getByTestId("session-agent-pill"));
+    expect(await screen.findByTestId("model-picker-search")).toBeTruthy();
+    const row = screen.getByTestId("model-picker-favorite-codex-gpt-6");
+    expect(row.querySelector('[data-agent-id="codex"]')).toBeTruthy();
+    fireEvent.click(row);
+    await waitFor(() => expect(screen.getByTestId("sent-launch").textContent).toMatch(/^codex\/gpt-6\/medium\//));
+    expect(screen.getByTitle("Agent").textContent).toBe("Codex");
+    expect(screen.getByTitle("Model").textContent).toBe("GPT-6");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("lists the agents with their logos under Agent, and switches the form's agent", async () => {
+    render(<Form project={null} />);
+    await settle();
+    const agents = within(await openPickerSection("Agent")).getAllByRole("menuitem");
+    expect(agents.map((item) => item.querySelector("[data-agent-id]")?.getAttribute("data-agent-id"))).toEqual(["claude", "codex"]);
+    fireEvent.click(agents[1]);
+    await waitFor(() => expect(screen.getByTitle("Agent").textContent).toBe("Codex"));
+  });
+
+  it("marks Bypass as a warning on the permission pill and in its menu", async () => {
+    render(<Form project={null} context="automation" />);
+    await settle();
+    const pill = screen.getByTitle("Permissions");
+    expect(pill.className).not.toContain("text-warning");
+    fireEvent.click(pill);
+    const bypass = await screen.findByRole("menuitemradio", { name: /Bypass permissions/ });
+    expect(bypass.className).toContain("text-warning");
+    fireEvent.click(bypass);
+    await waitFor(() => expect(screen.getByTestId("sent-launch").textContent).toMatch(/\/bypassPermissions$/));
+    expect(screen.getByTitle("Permissions").className).toContain("text-warning");
   });
 });

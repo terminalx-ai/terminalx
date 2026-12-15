@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, type AgentLogin, type AgentLoginAffectedWorkspaces } from "@/lib/api";
@@ -61,7 +61,7 @@ export function DisconnectCloudLoginDialog({ login, agent, organization, organiz
             submitted.current = true;
             onConfirm();
           }}>
-            {busy && <Loader2 className="animate-spin" />}
+            {busy && <ProcessingMark size="icon" tone="current" decorative />}
             Disconnect key
           </Button>
         </DialogFooter>

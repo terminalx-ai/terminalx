@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { thisComputer } from "@/lib/platform";
 import { Popover } from "radix-ui";
-import { LoaderCircle, Lock } from "@/icons";
+import { Lock } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { disconnectMachine, machineConnection, reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
@@ -213,7 +215,7 @@ export function toneText(tone: MachineTone): string {
 export function MachineStateMark({ state, className }: { state: MachineConnectionState; className?: string }) {
   const tone = machineTone(state);
   if (tone === "connecting" || tone === "reconnecting" || tone === "updating") {
-    return <LoaderCircle className={cn("size-3 shrink-0 animate-spin", TONE_TEXT[tone], className)} aria-hidden data-testid="machine-state-mark" data-tone={tone} />;
+    return <ProcessingMark decorative data-testid="machine-state-mark" data-tone={tone} className={cn("size-3", TONE_TEXT[tone], className)} />;
   }
   return <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone], className)} aria-hidden data-testid="machine-state-mark" data-tone={tone} />;
 }
@@ -277,7 +279,7 @@ export function MachineChip({ machine, name, state }: { machine: PairedMachine |
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           align="start"
           sideOffset={6}
           aria-label={`${name} connection`}

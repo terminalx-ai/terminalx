@@ -9,10 +9,11 @@ import {
   Lock,
   RotateCw,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { isArtifactPreviewUrl } from "@/lib/remoteDevProxy";
+import { copyText } from "@/lib/clipboard";
 
 export interface ParsedArtifactUri {
   scheme: "artifact";
@@ -90,7 +91,6 @@ export function ArtifactPreviewSurface({
   children,
   className,
 }: ArtifactPreviewSurfaceProps) {
-  const reducedMotion = useReducedMotion();
   const trimmedUrl = url?.trim() ?? "";
   const parsed = useMemo(() => (trimmedUrl ? parseArtifactUri(trimmedUrl) : null), [trimmedUrl]);
   const isInvalidUrl = Boolean(trimmedUrl) && !parsed;
@@ -144,7 +144,7 @@ export function ArtifactPreviewSurface({
       if (onCopyUrl) {
         await onCopyUrl(parsed.raw);
       } else {
-        await navigator.clipboard?.writeText(parsed.raw);
+        await copyText(parsed.raw);
       }
       setCopied(true);
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
@@ -220,11 +220,7 @@ export function ArtifactPreviewSurface({
             onClick={handleReload}
             data-testid="artifact-reload-button"
           >
-            <RotateCw
-              className={cn(
-                frameState === "loading" && parsed && !reducedMotion && "animate-spin",
-              )}
-            />
+            {frameState === "loading" && parsed ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}
           </Button>
           <Button
             type="button"
@@ -315,10 +311,9 @@ export function ArtifactPreviewSurface({
                 <div
                   className={cn(
                     "inline-flex items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-surface",
-                    !reducedMotion && !timedOut && "animate-pulse-soft",
                   )}
                 >
-                  <FileCode2 aria-hidden className="size-3.5 text-accent" />
+                  {timedOut ? <FileCode2 aria-hidden className="size-3.5 text-accent" /> : <ProcessingMark decorative />}
                   <span>{timedOut ? "Preview is taking longer than expected…" : "Loading artifact preview…"}</span>
                 </div>
                 {timedOut && (

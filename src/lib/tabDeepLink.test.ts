@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The native side builds a tab's link in this build's scheme; links reach `followTabDeepLink` through the router.
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
-    if (command === "tab_link_for") return `terminalx://tab/${args?.sessionId}/${args?.tabId}`;
+    if (command === "tab_link_for") return `terminalx://tab/${args?.sessionId}/${args?.tabId}${args?.turn ? `?turn=${args.turn}` : ""}`;
     throw new Error(`unexpected command ${command}`);
   }),
 }));
@@ -37,5 +37,18 @@ describe("tab links (PRO-381)", () => {
     expect(await followTabDeepLink({ sessionId: "s1", tabId: "gone" })).toBe(false);
     expect(sessions.activate).toHaveBeenCalledTimes(1);
     expect(getErrorToasts().find((toast) => toast.key === "tab-link")?.title).toBe("No open chat matches that link");
+  });
+
+  it("link to one turn: built natively with the turn, and followed to that turn of the chat (G29)", async () => {
+    expect(await tabLinkFor("s1", "t1", "t42")).toBe("terminalx://tab/s1/t1?turn=t42");
+    const page = { location: { hash: "" } };
+    vi.stubGlobal("window", page);
+    try {
+      expect(await followTabDeepLink({ sessionId: "s1", tabId: "t1", turn: "t42" })).toBe(true);
+      expect(sessions.activate).toHaveBeenCalledWith("s1", { kind: "agent", id: "t1" });
+      expect(page.location.hash).toBe("turn=t42");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

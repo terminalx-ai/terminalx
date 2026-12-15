@@ -65,4 +65,10 @@ describe("quick chats", () => {
     expect(rows.get("pointed")).toBe("Quick chat · notes · Claude");
     expect(rows.get("s-project")).toBe("API · api · Claude");
   });
+
+  it("names a Windows project and folder by their last part in the command palette", () => {
+    const win = { ...ordinary, id: "s-win", projectPath: "C:\\Users\\sample\\repos\\api", cwd: "C:\\Users\\sample\\repos\\api\\web" };
+    const index = buildPaletteIndex([win], [], {}, [{ id: "claude", name: "Claude" } as never]);
+    expect(index.sessions.find((row) => row.sessionId === "s-win")?.secondary).toBe("api · web · Claude");
+  });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Code2, FileText, ListTodo, Loader2, Square, Users } from "@/icons";
+import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { Check, ChevronRight, CircleAlert, Code2, FileText, ListTodo, Square, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { agent as agentApi, type SidechainStep, type SidechainTranscript } from "@/lib/api";
@@ -137,7 +138,9 @@ export function SubagentCard({
           aria-label={`${open ? "Collapse" : "Expand"} subagent ${description ?? call.name}`}
           className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? null : failed ? (
+          {!done ? (
+            <StatusPinwheel state="subagent" label="Subagent running" />
+          ) : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <Users className="size-3.5 shrink-0 text-thinking" />
@@ -192,7 +195,7 @@ export function SubagentCard({
                 Raw
               </button>
             </div>
-            {loading && <Loader2 className="size-3 animate-spin text-faint" aria-label="Loading transcript" />}
+            {loading && <ProcessingMark label="Loading transcript" className="size-3 text-faint" />}
           </div>
 
           {view === "raw" ? (
@@ -403,21 +406,25 @@ export function TaskToolCard({ call, defaultOpen, linkContext }: ToolCardProps) 
             aria-label={`${open ? "Collapse" : "Expand"} ${label}${summary ? ` ${summary}` : ""}`}
             className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            {!done ? null : failed ? (
+            {!done ? (
+              <StatusPinwheel state="working" decorative className="size-4" />
+            ) : failed ? (
               <CircleAlert className="size-4 shrink-0 text-destructive" />
             ) : (
               <ListTodo className="size-4 shrink-0 text-thinking" />
             )}
-            <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
+            <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
           </button>
         ) : (
           <span className="flex shrink-0 items-center gap-2">
-            {!done ? null : failed ? (
+            {!done ? (
+              <StatusPinwheel state="working" decorative className="size-4" />
+            ) : failed ? (
               <CircleAlert className="size-4 shrink-0 text-destructive" />
             ) : (
               <ListTodo className="size-4 shrink-0 text-thinking" />
             )}
-            <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
+            <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
           </span>
         )}
         {summary && (

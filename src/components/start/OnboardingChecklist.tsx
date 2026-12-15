@@ -4,11 +4,11 @@ import {
   FolderGit2,
   FolderOpen,
   KeyRound,
-  Loader2,
   Monitor,
   RefreshCw,
   Sparkles,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { BrowserImportDialog } from "@/components/browser/BrowserImportDialog";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
@@ -252,7 +252,7 @@ export function OnboardingChecklist({
                     aria-label="Re-check coding agents"
                     onClick={() => void handleRecheckAgents()}
                   >
-                    <RefreshCw className={cn("size-3", checkingAgents && "animate-spin")} />
+                    {checkingAgents ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
                   </Button>
                 </div>
               </div>
@@ -338,7 +338,7 @@ export function OnboardingChecklist({
                       className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-hairline bg-well px-2.5 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       {openingPath === repo.path ? (
-                        <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" />
+                        <ProcessingMark decorative className="size-3 shrink-0 text-muted-foreground" />
                       ) : (
                         <FolderGit2 aria-hidden className="size-3 shrink-0 text-faint" />
                       )}
@@ -409,7 +409,7 @@ export function OnboardingChecklist({
                     aria-label="Re-check desktop permissions"
                     onClick={() => void refreshPermissions()}
                   >
-                    <RefreshCw className={cn("size-3", checkingPerms && "animate-spin")} />
+                    {checkingPerms ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
                   </Button>
                 </div>
                 <p className="text-xs leading-5 text-muted-foreground">

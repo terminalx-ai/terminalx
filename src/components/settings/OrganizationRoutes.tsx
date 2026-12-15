@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Building, Ellipsis, Loader2, Waypoints } from "@/icons";
+import { Building, Ellipsis, Waypoints } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -91,7 +92,7 @@ export function OrganizationRoutes({ contextRevision, organizationId, organizati
 
       {loading && !data && (
         <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Loading routes…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Loading routes…
         </p>
       )}
       {data && data.routes.length === 0 && <p className="text-xs text-muted-foreground" data-testid="organization-routes-empty">No routes.</p>}
@@ -176,7 +177,7 @@ export function RemoveRouteDialog({ route, busy, onClose, onConfirm }: {
             submitted.current = true;
             onConfirm();
           }}>
-            {busy && <Loader2 className="animate-spin" />}
+            {busy && <ProcessingMark size="icon" tone="current" decorative />}
             Remove route
           </Button>
         </DialogFooter>

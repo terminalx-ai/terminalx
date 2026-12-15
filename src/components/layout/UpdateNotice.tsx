@@ -1,4 +1,5 @@
-import { ArrowDownToLine, Loader2, X } from "@/icons";
+import { ArrowDownToLine, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -19,14 +20,14 @@ export function UpdateButton({ compact = false }: { compact?: boolean } = {}) {
             role="status"
             aria-label={`Installing update, ${state.pct}%`}
           >
-            <Loader2 aria-hidden className="size-3.5 animate-spin" />
+            <ProcessingMark tone="current" decorative className="size-3.5" />
           </span>
         </WithTooltip>
       );
     }
     return (
       <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground" role="status">
-        <Loader2 className="size-3.5 animate-spin" /> {state.pct}%
+        <ProcessingMark tone="current" decorative className="size-3.5" /> {state.pct}%
       </span>
     );
   }

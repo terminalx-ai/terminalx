@@ -1450,9 +1450,30 @@ pub(crate) fn shell() -> String {
         .filter(|path| path.is_absolute() && path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))) {
         return shell.to_string_lossy().into_owned();
     }
-    ["pwsh.exe", "powershell.exe", "cmd.exe"].into_iter()
-        .find_map(crate::binpath::resolve)
-        .map_or_else(|| "powershell.exe".into(), |path| path.to_string_lossy().into_owned())
+    shell_from(
+        crate::binpath::resolve("pwsh.exe"),
+        crate::binpath::system_tool("powershell"),
+        crate::binpath::system_tool("cmd"),
+        &crate::binpath::system32_dir(),
+    )
+}
+
+/// The default shell: PowerShell 7 where the person installed it, else Windows
+/// PowerShell, else cmd, both from System32 by full path. With none found, the
+/// full path Windows PowerShell has in `system32`, never a bare name a folder
+/// on `PATH` or the current folder could answer to.
+#[cfg(any(windows, test))]
+fn shell_from(
+    pwsh: Option<std::path::PathBuf>,
+    powershell: Option<std::path::PathBuf>,
+    cmd: Option<std::path::PathBuf>,
+    system32: &std::path::Path,
+) -> String {
+    pwsh.or(powershell)
+        .or(cmd)
+        .unwrap_or_else(|| system32.join("WindowsPowerShell").join("v1.0").join("powershell.exe"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `command`'s words when it is a launch line the app built: a program named
@@ -1752,14 +1773,12 @@ fn matches_resource_exhaustion(
         return true;
     }
     let text = format!("{error:#}").to_ascii_lowercase();
-    if phrases.iter().any(|phrase| text.contains(phrase)) {
-        return true;
-    }
+    let by_phrase = phrases.iter().any(|phrase| text.contains(phrase));
     #[cfg(unix)]
-    if unix_errnos.iter().any(|&code| contains_os_error_code(&text, code)) {
-        return true;
-    }
-    false
+    let by_code = unix_errnos.iter().any(|&code| contains_os_error_code(&text, code));
+    #[cfg(not(unix))]
+    let by_code = false;
+    by_phrase || by_code
 }
 
 fn is_pty_resource_exhaustion(error: &anyhow::Error) -> bool {
@@ -5380,6 +5399,23 @@ time.sleep(60)
         assert_eq!(lines.last().copied(), Some("line 30"));
         assert!(!rendered.contains("\x1b["), "ANSI escapes must be stripped");
         assert_eq!(render_scrollback_lines(b"", 10, 80, 400), "");
+    }
+
+    /// The default shell is always a full path: with no shell found, Windows
+    /// PowerShell's place in System32, never a bare `powershell.exe`.
+    #[test]
+    fn the_default_shell_is_never_a_bare_name() {
+        let system32 = std::path::Path::new(r"C:\Windows\System32");
+        let found = |path: &str| Some(std::path::PathBuf::from(path));
+        assert_eq!(
+            shell_from(None, None, None, system32),
+            system32.join("WindowsPowerShell").join("v1.0").join("powershell.exe").to_string_lossy()
+        );
+        assert_eq!(shell_from(None, None, found(r"C:\Windows\System32\cmd.exe"), system32), r"C:\Windows\System32\cmd.exe");
+        assert_eq!(
+            shell_from(found(r"C:\Program Files\PowerShell\7\pwsh.exe"), found(r"C:\ps.exe"), None, system32),
+            r"C:\Program Files\PowerShell\7\pwsh.exe"
+        );
     }
 
     #[cfg(unix)]

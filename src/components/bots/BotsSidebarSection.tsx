@@ -17,6 +17,7 @@ import {
   Settings,
   Users,
 } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import {
   AsyncContextMenu,
   ContextMenu,
@@ -26,7 +27,6 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { ListSection, RowContextMenu } from "@/components/layout/SessionSidebar";
@@ -330,12 +330,14 @@ function BotGroup({ bot }: { bot: Bot }) {
               <span
                 aria-hidden
                 title={status}
-                className={cn(
-                  "mr-1 size-1.5 shrink-0 rounded-full",
-                  doing.state === "waiting" ? "bg-warning" : "bg-info animate-pulse-soft",
-                  yieldsToRowActions,
+                className={cn("mr-1 inline-flex shrink-0 items-center", yieldsToRowActions)}
+              >
+                {doing.state === "waiting" ? (
+                  <span className="size-1.5 rounded-full bg-warning" />
+                ) : (
+                  <ProcessingMark state="working" tone="info" decorative className="size-3" />
                 )}
-              />
+              </span>
             ) : null}
 
             <RowActions>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { LoaderCircle, Search } from "@/icons";
+import { Search } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -89,7 +90,7 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
               placeholder="Search"
               className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
             />
-            {loading && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-faint" />}
+            {loading && <ProcessingMark decorative className="size-3.5 shrink-0 text-faint" />}
           </div>
         </div>
         <ul className="mt-2 max-h-80 min-h-24 overflow-y-auto rounded-lg bg-well p-1" aria-label="Issues">

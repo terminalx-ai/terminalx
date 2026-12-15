@@ -66,6 +66,11 @@ describe("ProjectSearch", () => {
     // Each of the four matches is shown struck out beside what it becomes.
     await waitFor(() => expect(screen.getAllByText("foo", { selector: "del" })).toHaveLength(4));
     expect(screen.getAllByText("bar", { selector: "ins" })).toHaveLength(4);
+    // Not colour alone: struck through, and screen readers hear removed and added.
+    const struck = screen.getAllByText("foo", { selector: "del" })[0];
+    expect(struck.className).toContain("line-through");
+    expect(struck.previousElementSibling?.textContent).toBe("removed: ");
+    expect(screen.getAllByText("bar", { selector: "ins" })[0].previousElementSibling?.textContent).toBe("added: ");
 
     // Leave the second line of a.ts out: that file is now rewritten by line, b.md whole.
     fireEvent.click(screen.getByRole("checkbox", { name: "Include line 2" }));

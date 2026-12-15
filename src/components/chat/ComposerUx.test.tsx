@@ -412,7 +412,7 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     mouseClick(chip);
     fireEvent.click(await screen.findByTestId("turn-track-chip-interrupt"));
     expect(onTurnTrackChange).toHaveBeenLastCalledWith("interrupt");
-    expect(within(toolbar).getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Interrupt");
+    expect(within(toolbar).getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Send now");
 
     // Idle, a follow-up mode means nothing, so it is not shown.
     rerender(<Composer {...baseProps} busy={false} followUps="hold" onTurnTrackChange={onTurnTrackChange} />);
@@ -439,12 +439,12 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
     const chip = within(toolbar).getByTestId("permission-mode");
     expect(chip.getAttribute("data-bypass-active")).toBe("false");
-    expect(within(chip).getByTestId("permission-mode-label").textContent).toBe("Ask");
+    expect(within(chip).getByTestId("permission-mode-label").textContent).toBe("Ask every time");
 
     rerender(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: "bypassPermissions" }} />);
     const bypassChip = within(toolbar).getByTestId("permission-mode");
     expect(bypassChip.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(bypassChip).getByTestId("permission-mode-label").textContent).toBe("Bypass");
+    expect(within(bypassChip).getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
     expect(bypassChip.getAttribute("aria-label")).toBe("Permission mode: Bypass permissions");
   });
 
@@ -729,6 +729,21 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
     expect((screen.getByTestId("composer-exit-plan-mode") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("offers Shift+Tab Plan and the Read-only banner only for an agent that enforces Plan (G23)", () => {
+    const onSetMode = vi.fn();
+    const props = { busy: false, draft: "", onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onSetModel: vi.fn(), onSetEffort: vi.fn(), onSetMode };
+    const { rerender } = render(<Composer {...props} tab={{ ...baseTab, id: "tab-no-plan", permissionMode: "manual" }} planMode={false} />);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true });
+    expect(onSetMode).not.toHaveBeenCalled();
+    // A mode reported as "plan" by an agent with no Plan enforcement is not called read-only.
+    rerender(<Composer {...props} tab={{ ...baseTab, id: "tab-no-plan", permissionMode: "plan" }} planMode={false} />);
+    expect(screen.queryByTestId("composer-plan-mode-banner")).toBeNull();
+    // An agent that has Plan keeps both.
+    rerender(<Composer {...props} tab={{ ...baseTab, id: "tab-no-plan", permissionMode: "manual" }} />);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true });
+    expect(onSetMode).toHaveBeenCalledWith("plan");
+  });
+
   it("opens Quick Slots (1–5) in compact mode without duplicate model search and supports nested Microphone selection inside + menu", async () => {
     let selectedDevice: string | null = null;
     invoke.mockImplementation(async (command: string, args?: { device?: string | null }) => {
@@ -896,7 +911,7 @@ describe("hidden composer tools within reach", () => {
     expect(screen.queryByTestId("ai-editor-panel")).toBeNull();
   });
 
-  it("toggles Autocorrect from the + menu", async () => {
+  it("toggles Spell check while typing (formerly Autocorrect) from the + menu", async () => {
     act(() => setPrefs({ autocorrect: false }));
     try {
       render(<ToolsComposer />);

@@ -1,8 +1,10 @@
 import { useEffect, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Globe, Plus, TerminalSquare } from "@/icons";
+import { ChevronDown, Globe, MessageSquarePlus, Plus, TerminalSquare } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
+import { AsyncDropdownMenu, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuShortcut, useCloseMenu } from "@/components/ui/menu";
+import { AgentModelMenu } from "@/components/models/AgentModelMenu";
+import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { closeEditor, isPanelEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
@@ -32,6 +34,10 @@ import { defaultLaunchForAgent, useAgentAccounts } from "@/lib/useSessionAgent";
 import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import { useModelLoadoutSlots } from "@/lib/modelLoadouts";
 import type { FavouriteSlot } from "@/lib/prefs";
+import { effectiveDefaultSlot } from "@/lib/modelDefaultsSync";
+
+/** The preferences a new tab's starting model is read from. */
+type LaunchDefaultsPrefs = { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[]; favouriteSlots?: (FavouriteSlot | null)[] };
 
 /** How old a tab mark's accounts may be before a newly drawn mark reads them again. */
 const TAB_ACCOUNTS_MAX_AGE_MS = 30_000;
@@ -234,7 +240,7 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   const positionKeys = positions.map(({ action, open }) => <TabPositionShortcut key={action} action={action} open={open} />);
   if (!newTabs) return <>{positionKeys}</>;
   return (
-    <DropdownMenu {...picker.root}>
+    <AsyncDropdownMenu {...picker.root}>
       {positionKeys}
       {defaultTarget.kind === "menu" ? (
         <NewTabTrigger trigger={picker.trigger} />
@@ -255,7 +261,7 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
       <DropdownMenuContent align="start" className="w-[290px] max-w-[calc(100vw-1rem)]">
         <LocalNewTabItems session={session} />
       </DropdownMenuContent>
-    </DropdownMenu>
+    </AsyncDropdownMenu>
   );
 }
 
@@ -270,7 +276,7 @@ export function cloudTabModel(
   models: readonly ModelInfo[],
   foreign: boolean,
   harness: string,
-  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[]; favouriteSlots?: (FavouriteSlot | null)[] },
+  prefs: LaunchDefaultsPrefs,
 ): { model?: string; effort?: string } {
   const defaults = defaultLaunchForAgent(harness, prefs);
   const model = models.find((candidate) => candidate.harness === harness && candidate.id === defaults.model);
@@ -281,7 +287,7 @@ export function cloudTabModel(
 export function newChatStartsWith(
   models: readonly ModelInfo[] | null | undefined,
   harness: string,
-  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[]; favouriteSlots?: (FavouriteSlot | null)[] },
+  prefs: LaunchDefaultsPrefs,
 ): string | null {
   const own = (models ?? []).filter((model) => model.harness === harness);
   const defaults = defaultLaunchForAgent(harness, prefs);
@@ -323,7 +329,7 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
           : defaultTarget.kind === "menu" && harness.id === first;
         return (
           <DropdownMenuItem key={harness.id} disabled={!harness.available} onSelect={() => void add(harness.id)} aria-label={`${harness.name} chat`}>
-            <AgentMark id={harness.id} decorative />
+            <AgentMark id={harness.id} decorative brand />
             <span className="min-w-0 flex-1">
               <span className="block truncate">{harness.name} chat</span>
               <span className="block truncate text-xs text-faint">{harness.available ? [where, startsWith].filter(Boolean).join(" · ") : "Not installed"}</span>
@@ -332,6 +338,7 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
           </DropdownMenuItem>
         );
       })}
+      <NewChatPicker session={session} />
       <DropdownMenuItem onSelect={() => void openLocalTab(session, "terminal")}>
         <TerminalSquare /><span>Terminal</span>
         {defaultTarget.kind === "terminal" && newTabKeys.length ? <MenuShortcut keys={newTabKeys} /> : null}
@@ -363,6 +370,51 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
         </>
       )}
     </>
+  );
+}
+
+/**
+ * "Chat with…": the shared model picker in the new-tab menu. Picking a
+ * favourite, a model, an effort or another agent opens a chat on it; it starts
+ * from what a new chat would. A new tab's Fast is set in its composer, so none
+ * is offered here.
+ */
+function NewChatPicker({ session }: { session: SessionEntry }) {
+  const closeMenu = useCloseMenu();
+  const store = useSessionStore();
+  const prefs = usePrefs();
+  const models = useModels();
+  const agents = useMemo(() => store.harnesses.map((h) => ({ id: h.id, name: h.name, available: h.available, disabled: !h.available })), [store.harnesses]);
+  const preferredAgent = effectiveDefaultSlot(prefs)?.agent ?? prefs.lastAgent;
+  const agent = store.harnesses.find((h) => h.available && h.id === preferredAgent)?.id ?? store.harnesses.find((h) => h.available)?.id ?? "";
+  const startsWith = (id: string) => {
+    const defaults = defaultLaunchForAgent(id, prefs);
+    return { model: defaults.model, effort: defaults.effort ?? "" };
+  };
+  const open = (harness: string, model: string, effort: string) =>
+    void openAgentTabTelling(session, harness, () => addTab(session.id, harness, model, effort || null, getPrefs().lastMode));
+  const picker = useFormAgentPicker({
+    value: { agent, ...startsWith(agent) },
+    onChange: (next, changed) => {
+      const chosen = changed === "agent" ? { ...next, ...startsWith(next.agent) } : next;
+      open(chosen.agent, chosen.model, chosen.effort);
+    },
+    agents,
+    models,
+    defaultModelLabel: "The agent's default model",
+    // A favourite or search pick opens the chat, so the new-tab menu closes with it.
+    onPicked: () => closeMenu?.(),
+  });
+  if (!agent) return null;
+  return (
+    <DropdownMenuSub onOpenChange={(open) => { if (!open) picker.resetQuery(); }}>
+      <DropdownMenuSubTrigger data-testid="new-tab-picker">
+        <MessageSquarePlus /><span>Chat with…</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+        <AgentModelMenu {...picker.menu} testIdPrefix="new-tab-picker" />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 
@@ -495,7 +547,7 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
             disabled={!!blocked || !cloud.canAddTabs}
             onSelect={() => run(`Couldn’t open a new ${agent.name} tab`, () => cloud.addAgentTab({ agent: agent.id, ...cloudTabModel(models, foreign, agent.id, prefs), mode: prefs.lastMode }))}
           >
-            <AgentMark id={agent.id} decorative /><span>{agent.name}</span>
+            <AgentMark id={agent.id} decorative brand /><span>{agent.name}</span>
             {!blocked && !cloud.canAddTabs ? <span className="ml-auto pl-3 text-xs text-faint">update the runtime</span> : null}
           </DropdownMenuItem>
         ))}

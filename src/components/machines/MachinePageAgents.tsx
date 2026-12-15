@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
-import { Check, Download, Loader2, RotateCw } from "@/icons";
+import { Check, Download, RotateCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { AgentMark } from "@/components/AgentMark";
 import { TerminalView } from "@/components/terminal/TerminalView";
@@ -135,7 +136,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
+          <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1" role="status">
             {flow.phase === "checking"
               ? `Checking ${row.name} on ${machine.name}…`

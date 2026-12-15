@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, CircleAlert, CircleOff, Copy, KeyRound, Loader2, Plug, RefreshCw, SquareTerminal } from "@/icons";
+import { Check, CircleAlert, CircleOff, Copy, KeyRound, Plug, RefreshCw, SquareTerminal } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -55,7 +56,7 @@ function StateIcon({ state, className }: { state: McpServerState; className?: st
     case "needs_auth":
       return <KeyRound aria-hidden className={cn("size-3.5 shrink-0 text-warning", className)} />;
     case "pending":
-      return <Loader2 aria-hidden className={cn("size-3.5 shrink-0 animate-spin text-muted-foreground", className)} />;
+      return <ProcessingMark decorative className={cn("shrink-0", className)} />;
     case "disabled":
       return <CircleOff aria-hidden className={cn("size-3.5 shrink-0 text-faint", className)} />;
   }
@@ -240,7 +241,7 @@ export function McpStatusControl({
                 data-testid="mcp-refresh"
                 className="shrink-0 text-muted-foreground"
               >
-                <RefreshCw className={cn("size-3", loading && "animate-spin")} />
+                {loading ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
                 Refresh
               </Button>
             </div>
@@ -361,7 +362,7 @@ export function McpStatusControl({
                 onClick={() => void load(true)}
                 data-testid="mcp-details-refresh"
               >
-                <RefreshCw className={cn("size-3", loading && "animate-spin")} />
+                {loading ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
                 Refresh
               </Button>
             </div>

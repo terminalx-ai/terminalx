@@ -10,6 +10,7 @@ import {
 } from "@/lib/reviewThreads";
 import type { GitSource } from "@/lib/gitSource";
 import { ReviewThreadList } from "./PrChecks";
+import { copyText } from "@/lib/clipboard";
 
 export { REVIEW_REFRESH_MS };
 
@@ -167,7 +168,7 @@ function Suggestion({ before, text }: { before: string | null; text: string }) {
       <span>Suggestion</span>
       <Button size="xs" variant="ghost" onClick={() => {
         void (async () => {
-          try { await navigator.clipboard.writeText(text); setNotice("Copied"); }
+          try { await copyText(text); setNotice("Copied"); }
           catch { setNotice("Could not copy suggestion"); }
         })();
       }}>Copy suggestion</Button>

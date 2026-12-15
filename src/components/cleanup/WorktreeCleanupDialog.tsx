@@ -1,7 +1,8 @@
 import { CONVERSATION_DELETION } from "@/lib/conversationRetention";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CleanupCandidate, CleanupVerdict } from "@terminalx/portable/workspace";
-import { Cloud, Loader2, Lock, Monitor, RefreshCw, Trash2 } from "@/icons";
+import { Cloud, Lock, Monitor, RefreshCw, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { CleanupRunView } from "@/components/cleanup/CleanupRunView";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -181,7 +182,7 @@ export function WorktreeCleanupDialog() {
               </Button>
               {estimating && (
                 <>
-                  <Loader2 className="size-3 animate-spin" />
+                  <ProcessingMark tone="current" decorative className="size-3" />
                   <span>Estimating sizes…</span>
                   <Button variant="ghost" size="xs" onClick={stopEstimating}>
                     Stop estimating
@@ -192,7 +193,7 @@ export function WorktreeCleanupDialog() {
             <DialogScrollArea aria-label="Worktrees">
               {!scans && (
                 <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
-                  <Loader2 className="size-3.5 animate-spin" /> Scanning worktrees…
+                  <ProcessingMark tone="current" decorative className="size-3.5" /> Scanning worktrees…
                 </div>
               )}
               {scans?.map((entry) => {

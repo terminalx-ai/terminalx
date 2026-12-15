@@ -1,3 +1,4 @@
+import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { invoke } from "./api";
 import reserved from "../../src-tauri/src/store/environment_reserved.json";
 
@@ -140,8 +141,8 @@ export const REPOSITORY_FILES: Partial<Record<EnvironmentSource, string>> = {
 
 /** The project a repository's Git common directory belongs to, for a label. */
 export function repositoryName(commonDir: string, projects: { name: string; path: string }[]): string {
-  const root = commonDir.replace(/\/\.git\/?$/, "");
-  return projects.find((p) => p.path.replace(/\/$/, "") === root)?.name ?? root.split("/").filter(Boolean).pop() ?? root;
+  const root = commonDir.replace(/[\\/]\.git[\\/]?$/, "");
+  return projects.find((p) => trimTrailingSeparators(p.path) === root)?.name ?? basename(root);
 }
 
 /**

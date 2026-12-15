@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { FolderPlus, Info, Loader2, X } from "@/icons";
+import { FolderPlus, Info, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MachineClone, MachineFolder, MachineProject, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -183,7 +184,7 @@ function FolderTab({
           Cancel
         </Button>
         <Button size="sm" disabled={!chosen || busy} onClick={() => void add()}>
-          {busy ? <Loader2 className="animate-spin" /> : null} Add project
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Add project
         </Button>
       </footer>
     </>
@@ -347,7 +348,7 @@ function CloneTab({
         {clone?.state === "cloning" && (
           <div className="grid gap-1.5" data-testid="machine-clone-progress">
             <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-              <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+              <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{cloneProgressText(clone)}</span>
             </div>
             <div
@@ -385,7 +386,7 @@ function CloneTab({
           Cancel
         </Button>
         <Button size="sm" disabled={!destination || running} onClick={() => void start()}>
-          {running ? <Loader2 className="animate-spin" /> : null} Clone
+          {running ? <ProcessingMark size="icon" tone="current" decorative /> : null} Clone
         </Button>
       </footer>
     </>

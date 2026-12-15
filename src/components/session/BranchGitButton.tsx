@@ -1,7 +1,8 @@
 import { gh } from "@/lib/api";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ChevronDown, CircleX, GitBranch, Loader2 } from "@/icons";
+import { ChevronDown, CircleX, GitBranch } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { isFailingCheck } from "@/lib/checks";
 import { checksMarkOf, noteChecksMark } from "@/lib/panelMarks";
 import { cn } from "@/lib/cn";
@@ -189,7 +190,7 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
       {!keysOnly && <div className="flex shrink-0 items-center">
         <WithTooltip label={tooltip} shortcut={state?.action ? BRANCH_ACTIONS[state.action].shortcut : undefined}>
           <Button variant="outline" size="sm" className={cn("max-w-52 rounded-r-none border-r-0", failing && "border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive/25")} aria-label={label} data-tone={failing ? "bad" : undefined} disabled={!state?.action || !enabled(state.action) || !!pending} onClick={() => state?.action && void prepare(state.action)}>
-            {running || refreshing || agentWorking ? <Loader2 className="size-3.5 animate-spin" /> : failing ? <CircleX className="size-3.5" /> : <GitBranch className="size-3.5" />}
+            {running || refreshing || agentWorking ? <ProcessingMark tone="current" decorative className="size-3.5" /> : failing ? <CircleX className="size-3.5" /> : <GitBranch className="size-3.5" />}
             <span className="truncate @max-[520px]/session-header:hidden">{label}</span>
           </Button>
         </WithTooltip>

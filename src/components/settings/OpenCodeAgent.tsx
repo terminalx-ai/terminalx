@@ -10,7 +10,8 @@ import { thisComputer, fileManager } from "@/lib/platform";
 import { bindingText } from "@/lib/shortcuts";
 import { invoke } from "@tauri-apps/api/core";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { BookOpen, Check, ChevronRight, CircleAlert, CircleCheck, Eye, EyeOff, FileText, FolderOpen, KeyRound, Loader2, Plus, RefreshCw, Search, Settings2, Trash2, X } from "@/icons";
+import { BookOpen, Check, ChevronRight, CircleAlert, CircleCheck, Eye, EyeOff, FileText, FolderOpen, KeyRound, Plus, RefreshCw, Search, Settings2, Trash2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
@@ -129,7 +130,9 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
 
   return <div>
     <div className="mt-4 flex items-center gap-2 text-xs">
-      <span aria-hidden className={cn("size-2 shrink-0 rounded-full", installed ? "bg-add" : checking ? "animate-pulse bg-faint" : "bg-faint")} />
+      {!installed && checking
+        ? <ProcessingMark decorative className="-m-0.5 size-3" />
+        : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", installed ? "bg-add" : "bg-faint")} />}
       <span role="status" className="min-w-0">
         {checking && !readiness ? "Checking…" : installed ? <>Installed{version ? ` · ${version}` : ""}</> : "Not installed"}
       </span>
@@ -145,7 +148,7 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
         </Button>
         <Button size="xs" variant="ghost" className="text-xs" onClick={() => void openExternalWebUrl(DOCS)}><BookOpen /> Docs</Button>
         <Button size="xs" variant="ghost" className="text-xs" disabled={checking} onClick={() => { recheck(); void load(); }}>
-          {checking ? <Loader2 className="animate-spin" /> : <RefreshCw />} Refresh
+          {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
         </Button>
       </span>
     </div>
@@ -257,7 +260,7 @@ function PickerModels({ overview, take, onAdd }: { overview: OpenCodeOverview; t
           <span className="min-w-0 truncate font-mono text-xs text-faint">{model.id}</span>
           <Button size="xs" variant="ghost" aria-label={`Remove ${model.name}`} className="ml-auto shrink-0 text-muted-foreground" disabled={busy === model.id}
             onClick={() => void remove(model.provider, model.model, model.id)}>
-            {busy === model.id ? <Loader2 className="animate-spin" /> : <X />}
+            {busy === model.id ? <ProcessingMark size="icon" tone="current" decorative /> : <X />}
           </Button>
         </li>)}
         {shown.length === 0 && <li className="px-3.5 py-2.5 text-xs text-faint">No model matches “{filter}”.</li>}
@@ -447,7 +450,7 @@ function ConnectForm({ provider, take, onCancel, onConnected, replacing }: {
     <div className="mt-4 flex justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       <Button size="sm" disabled={!ready || busy} onClick={() => void connect()}>
-        {busy ? <Loader2 className="animate-spin" /> : null} {replacing ? "Save key" : `Connect ${provider.name}`}
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {replacing ? "Save key" : `Connect ${provider.name}`}
         <kbd aria-hidden className="ml-1 text-2xs opacity-70">{bindingText("mod+enter")}</kbd>
       </Button>
     </div>
@@ -492,7 +495,7 @@ function ConnectedDetail({ provider, entry, authPath, take, onGone, note, onNote
       </div>
       {entry && !entry.local && <Button size="xs" variant="outline" disabled={busy} onClick={() => setReplacing(!replacing)}>Replace</Button>}
       <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={() => void disconnect()}>
-        {busy ? <Loader2 className="animate-spin" /> : <Trash2 />} Disconnect
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Disconnect
       </Button>
     </div>
     {replacing && entry && <div className="mt-2 rounded-lg border border-hairline px-3.5 pb-3 pt-1">
@@ -547,7 +550,7 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
           <span className="min-w-0 truncate font-mono text-xs">{model}</span>
           {names.get(model) && <span className="min-w-0 truncate text-faint">{names.get(model)}</span>}
           <Button size="xs" variant="ghost" aria-label={`Remove ${model}`} className="ml-auto shrink-0 text-muted-foreground" disabled={Boolean(busy)} onClick={() => void change(model, false)}>
-            {busy === model ? <Loader2 className="animate-spin" /> : <X />}
+            {busy === model ? <ProcessingMark size="icon" tone="current" decorative /> : <X />}
           </Button>
         </li>)}
       </ul>}
@@ -557,7 +560,7 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
         onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (draft.trim()) void change(draft.trim(), true); } }}
         className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
       <Button size="sm" variant="outline" className="shrink-0" disabled={!draft.trim() || !!busy} onClick={() => void change(draft.trim(), true)}>
-        {busy && busy === draft.trim() ? <Loader2 className="animate-spin" /> : <Plus />} Add model
+        {busy && busy === draft.trim() ? <ProcessingMark size="icon" tone="current" decorative /> : <Plus />} Add model
       </Button>
     </div>
     {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
@@ -566,7 +569,7 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
     </button>}
     {browsing && <div className="mt-2 max-h-[220px] overflow-y-auto rounded-lg border border-hairline" data-testid="model-catalogue">
       {catalogue === null
-        ? <div className="flex items-center gap-2 px-3 py-2 text-xs text-faint"><Loader2 className="size-3.5 animate-spin" />Reading the catalogue…</div>
+        ? <div className="flex items-center gap-2 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" />Reading the catalogue…</div>
         : catalogue.filter((model) => matches(filter, model.id, model.name)).map((model) => {
           const on = provider.models.includes(model.id);
           return <div key={model.id} className="flex h-9 items-center gap-3 border-b border-hairline px-3 text-xs last:border-0">

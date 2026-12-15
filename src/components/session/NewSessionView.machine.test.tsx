@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineProject, WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import type { MachineAgentReport } from "@/lib/machineNewSession";
@@ -41,6 +41,7 @@ vi.mock("@/lib/machineConnections", () => {
     connection: { state: "connected", capabilities: ["machine/1", "session-base/1"] } as unknown as WorkspaceConnectionState,
     hasCapability: (cap: string) => cap === "session-base/1",
     onState: () => () => undefined,
+    forProject: () => fakeClient,
   };
   return {
     useMachineConnections: () => ({
@@ -60,6 +61,20 @@ vi.mock("@/lib/machineConnections", () => {
     refreshPairedMachines: vi.fn(async () => undefined),
   };
 });
+vi.mock("@terminalx/portable/workspaceGit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@terminalx/portable/workspaceGit")>()),
+  RemoteGit: class {
+    branches = async () => ({
+      branches: [
+        { name: "main", current: true, remote: false },
+        { name: "feat/login", current: false, remote: false },
+        { name: "origin/feat/login", current: false, remote: true },
+      ],
+      current: "main",
+      defaultBranch: "main",
+    });
+  },
+}));
 vi.mock("@/lib/machineCatalog", () => ({
   useMachineCatalog: () => ({
     machines: {
@@ -134,5 +149,20 @@ describe("NewSessionView on a paired remote machine", () => {
     expect(screen.getByTestId("machine-project").textContent).toContain("cloud-demo");
     expect(screen.queryByTestId("machine-no-agents")).toBeNull();
     expect(screen.queryByTestId("machine-form-line")).toBeNull();
+  });
+
+  it("picks the machine's base branch with the same searchable branch picker as a local session", async () => {
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("machine-branch"));
+    const menu = await screen.findByTestId("base-branch-menu");
+    const search = within(menu).getByRole("combobox", { name: "Search branches" });
+    await waitFor(() => expect(within(menu).getAllByRole("option").map((o) => o.getAttribute("aria-label"))).toEqual(["main default branch", "feat/login"]));
+    fireEvent.change(search, { target: { value: "login" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("machine-branch").textContent).toContain("from feat/login"));
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openOverlays, overlayOrPopoverOpen } from "@/lib/hotkeys";
 import { confirmInApp } from "@/lib/confirm";
 import { copyText } from "@/lib/clipboard";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -17,7 +18,6 @@ import {
   FolderGit2,
   GitBranch,
   GitPullRequest,
-  Loader2,
   MessageSquare,
   Monitor,
   MoreHorizontal,
@@ -42,6 +42,7 @@ import { useBotStore } from "@/lib/bots";
 import { eventTriggerSentence } from "@/components/automations/AutomationSourceFields";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
+import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { OnyxSelect } from "@/components/ui/select";
@@ -87,10 +88,15 @@ function statusDotClass(status: AutomationRunStatus | null | undefined, waiting 
   if (status === "completed") return "bg-add";
   // A first check that found nothing to do is a quiet success, not a warning.
   if (status === "skippedPrecheck") return "bg-faint";
-  if (status === "pending" || status === "running") return "bg-info animate-pulse-soft";
   if (status === "failed" || status === "timedOut") return "bg-destructive";
   if (status?.startsWith("skipped") || status === "cancelled") return "bg-warning";
   return "bg-faint";
+}
+
+/** A run's status mark: the working pinwheel while it is starting or running, a still dot once it has settled. */
+function StatusDot({ status, waiting = false }: { status: AutomationRunStatus | null | undefined; waiting?: boolean }) {
+  if (!waiting && (status === "pending" || status === "running")) return <StatusPinwheel state="working" decorative className="size-3" />;
+  return <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(status, waiting))} />;
 }
 
 function statusPillTone(status: AutomationRunStatus | null | undefined, waiting = false): string {
@@ -315,13 +321,13 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     let overlayOpenOnCapture = false;
     const onKeyDownCapture = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        overlayOpenOnCapture = Boolean(document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]'));
+        overlayOpenOnCapture = overlayOrPopoverOpen();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || editing !== undefined || duplicating !== null) return;
       if (event.key === "Escape") {
-        if (overlayOpenOnCapture || document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')) {
+        if (overlayOpenOnCapture || overlayOrPopoverOpen()) {
           overlayOpenOnCapture = false;
           return;
         }
@@ -332,7 +338,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           return;
         }
       }
-      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (openOverlays().length > 0) return;
       if (event.key === "/" && !selected && !organizationId && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditableTarget(event.target)) {
         if (searchInputRef.current) {
           event.preventDefault();
@@ -401,6 +407,12 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   };
 
   const toggleAutomationEnabled = async (automation: Automation, enabled: boolean) => {
+    // A one-time run whose time has gone would only turn itself off again: ask for a new time instead.
+    if (enabled && automation.schedule.kind === "once" && !(Date.parse(automation.schedule.dtstart) > Date.now())) {
+      setSelectedId(automation.id);
+      setEditing({ ...automation, enabled: true });
+      return;
+    }
     setTogglingId(automation.id);
     setError(null);
     try {
@@ -546,7 +558,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               <WithTooltip label="Refresh runs">
                 <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh runs" onClick={() => void refresh()}>
-                  <RefreshCw className={cn(refreshing && "animate-spin")} />
+                  {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
                 </Button>
               </WithTooltip>
               <WithTooltip label="Duplicate automation">
@@ -571,11 +583,11 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                   disabled={stoppingRunId === activeRun.runId}
                   onClick={() => void stopActiveRun(activeRun)}
                 >
-                  {stoppingRunId === activeRun.runId ? <Loader2 className="animate-spin" /> : <Square className="size-3" />} Stop run
+                  {stoppingRunId === activeRun.runId ? <ProcessingMark size="icon" tone="current" decorative /> : <Square className="size-3" />} Stop run
                 </Button>
               )}
               <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={isRunningNow} onClick={() => void runAutomation(selected)}>
-                {isRunningNow ? <Loader2 className="animate-spin" /> : <Play />} Run now
+                {isRunningNow ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Run now
               </Button>
             </div>
           </div>
@@ -735,7 +747,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               {(organizationId || automationStore.automations.length > 0) && (
                 <WithTooltip label="Refresh">
                   <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh automations" onClick={() => void refresh()}>
-                    <RefreshCw className={cn(refreshing && "animate-spin")} />
+                    {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
                   </Button>
                 </WithTooltip>
               )}
@@ -889,7 +901,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
 
             {!automationStore.loaded ? (
               <div className="flex items-center gap-2 px-1 py-6 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> Reading automations…
+                <ProcessingMark tone="current" decorative className="size-4" /> Reading automations…
               </div>
             ) : automationStore.automations.length === 0 ? (
               <div className="pt-8 space-y-1.5" data-testid="automations-empty-state">
@@ -1064,7 +1076,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                   <div className="mt-1.5 flex flex-wrap items-center gap-2 @[620px]:hidden">
                                     {automation.lastOutcome && (
                                       <span className={cn("tx-status-pill text-2xs", statusPillTone(automation.lastOutcome))}>
-                                        <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(automation.lastOutcome))} />
+                                        <StatusDot status={automation.lastOutcome} />
                                         {STATUS_LABEL[automation.lastOutcome]}
                                       </span>
                                     )}
@@ -1089,7 +1101,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                     <span className="whitespace-nowrap text-2xs tabular-nums text-muted-foreground">{timingText}</span>
                                     {automation.lastOutcome && (
                                       <span className={cn("tx-status-pill text-2xs", statusPillTone(automation.lastOutcome))}>
-                                        <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(automation.lastOutcome))} />
+                                        <StatusDot status={automation.lastOutcome} />
                                         {STATUS_LABEL[automation.lastOutcome]}
                                       </span>
                                     )}
@@ -1107,7 +1119,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                         disabled={isBusy}
                                         onClick={() => void runAutomation(automation, true)}
                                       >
-                                        {isBusy ? <Loader2 className="animate-spin" /> : <Play />}
+                                        {isBusy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}
                                       </Button>
                                     </WithTooltip>
                                     <WithTooltip label="Edit">
@@ -1264,7 +1276,7 @@ function RunTable({
           <tr>
             <td colSpan={6} className="h-36 px-4 text-center text-xs text-muted-foreground">
               {loading ? (
-                <span className="inline-flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" /> Reading history…</span>
+                <span className="inline-flex items-center gap-2"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading history…</span>
               ) : totalCount > 0 ? (
                 <div className="flex flex-col items-center gap-2">
                   <span>No runs match the selected status filter.</span>
@@ -1386,7 +1398,7 @@ function RunTableRows({
         </td>
         <td className="px-3 py-2.5">
           <span className={cn("tx-status-pill whitespace-nowrap text-2xs", statusPillTone(run.status, waiting))}>
-            <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(run.status, waiting))} />
+            <StatusDot status={run.status} waiting={waiting} />
             {statusText}
           </span>
         </td>
@@ -1446,7 +1458,7 @@ function RunTableRows({
                 onStop();
               }}
             >
-              {stopping ? <Loader2 className="animate-spin" /> : <Square className="size-2.5" />} Stop
+              {stopping ? <ProcessingMark size="icon" tone="current" decorative /> : <Square className="size-2.5" />} Stop
             </Button>
           ) : (
             <span className="text-faint">—</span>

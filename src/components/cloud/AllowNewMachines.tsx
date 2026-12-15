@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import type { CloudProviderSummary } from "@/lib/api";
 import { getAccount } from "@/lib/account";
@@ -33,7 +33,7 @@ export function AllowNewMachines({ providers, onAllowed }: { providers: readonly
       <div className="flex flex-wrap gap-2">
         {allowable.map((provider) => (
           <Button key={provider.id} type="button" size="sm" disabled={busy} onClick={() => void allow(provider)}>
-            {busy ? <Loader2 className="animate-spin" /> : allowable.length > 1 ? `Allow new machines on ${provider.displayName}` : "Allow new machines"}
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : allowable.length > 1 ? `Allow new machines on ${provider.displayName}` : "Allow new machines"}
           </Button>
         ))}
       </div>

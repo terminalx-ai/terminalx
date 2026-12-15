@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Loader2, TriangleAlert } from "@/icons";
+import { TriangleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage, skills } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { thisComputer } from "@/lib/platform";
@@ -23,6 +24,11 @@ export function formatBytes(bytes: number): string {
 }
 
 type Phase = { kind: "idle" } | { kind: "previewing"; id: string } | { kind: "installing" };
+
+/** Clean-up nobody waits on (the dialog closing, a new preview) still says when it failed. */
+function putAwayFailed(what: string) {
+  return (cause: unknown) => console.warn(`Install from git: could not ${what}: ${errorMessage(cause)}`);
+}
 
 /**
  * Skills › Install from git…: download a repository over https://, show what
@@ -47,13 +53,13 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
     alive.current = true;
     return () => {
       alive.current = false;
-      if (running.current) void Promise.resolve(skills.installCancel(running.current)).catch(() => {});
-      if (token.current) void Promise.resolve(skills.installDiscard(token.current)).catch(() => {});
+      if (running.current) void Promise.resolve(skills.installCancel(running.current)).catch(putAwayFailed("cancel the download"));
+      if (token.current) void Promise.resolve(skills.installDiscard(token.current)).catch(putAwayFailed("remove the downloaded preview"));
     };
   }, []);
 
   const putAway = () => {
-    if (token.current) void Promise.resolve(skills.installDiscard(token.current)).catch(() => {});
+    if (token.current) void Promise.resolve(skills.installDiscard(token.current)).catch(putAwayFailed("remove the downloaded preview"));
     token.current = null;
     setPreview(null);
     setChosen(null);
@@ -71,7 +77,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
       const next = await skills.installPreview(id, url.trim(), folder.trim() || null);
       running.current = null;
       if (!alive.current) {
-        void Promise.resolve(skills.installDiscard(next.token)).catch(() => {});
+        void Promise.resolve(skills.installDiscard(next.token)).catch(putAwayFailed("remove the downloaded preview"));
         return;
       }
       token.current = next.token;
@@ -169,7 +175,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
 
           {phase.kind === "previewing" && (
             <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> Downloading and checking the repository…
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Downloading and checking the repository…
             </div>
           )}
           {error && <p role="alert" className="whitespace-pre-wrap break-words rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
@@ -210,7 +216,17 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
 
         <DialogFooter>
           {phase.kind === "previewing" ? (
-            <Button variant="secondary" className="rounded-full" onClick={() => void Promise.resolve(skills.installCancel(phase.id)).catch(() => {})}>Cancel download</Button>
+            <Button
+              variant="secondary"
+              className="rounded-full"
+              onClick={() =>
+                void Promise.resolve(skills.installCancel(phase.id)).catch((cause) => {
+                  if (alive.current) setError(`Couldn't cancel the download: ${errorMessage(cause)}`);
+                })
+              }
+            >
+              Cancel download
+            </Button>
           ) : (
             <>
               <Button variant="ghost" className="rounded-full" disabled={phase.kind === "installing"} onClick={onClose}>{installed ? "Done" : "Cancel"}</Button>

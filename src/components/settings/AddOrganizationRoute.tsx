@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Building, CircleAlert, Loader2, Plus } from "@/icons";
+import { Building, CircleAlert, Plus } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { hasSecureDialog, SECURE_DIALOG_OFF, ThisComputer, thisComputer } from "@/lib/platform";
@@ -174,7 +175,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
           <div className="flex shrink-0 gap-2">
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button type="button" disabled={busy || invalid || !hasSecureDialog} onClick={() => void submit()}>
-              {busy && <Loader2 className="animate-spin" />}
+              {busy && <ProcessingMark size="icon" tone="current" decorative />}
               {failed ? (saveUnchecked ? "Test and save anyway" : "Test again") : "Test and save"}
             </Button>
           </div>

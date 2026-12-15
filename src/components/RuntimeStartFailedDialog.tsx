@@ -62,7 +62,7 @@ export function reportUrl(failed: LocalRuntimeStartFailed): string {
  * whole path is still what a selection copies, and what the title says.
  */
 function LogFooter({ path }: { path: string }) {
-  const cut = path.lastIndexOf("/");
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return (
     <div className="mt-5 flex min-w-0 items-center gap-x-1.5 whitespace-nowrap border-t border-hairline pt-3 text-xs text-faint">
       <ScrollText className="size-3 shrink-0" aria-hidden />

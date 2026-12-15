@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Play } from "@/icons";
+import { Play } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { AUTOMATION_INPUT, AUTOMATION_LABEL, AUTOMATION_TEXTAREA, AUTOMATION_TOGGLE_ROW } from "@/components/automations/automationFormStyles";
@@ -139,7 +140,7 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
               disabled={trying || !precheck.command.trim() || (!onTry && (!input.projectPath || !folderReady))}
               onClick={() => void tryIt()}
             >
-              {trying ? <><Loader2 className="size-3.5 animate-spin" /> Trying…</> : <><Play className="size-3" /> Try it</>}
+              {trying ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Trying…</> : <><Play className="size-3" /> Try it</>}
             </Button>
             <span className="min-w-0 flex-1 pb-2 text-2xs text-faint">
               {where ?? (input.workspace === "session" ? "Runs in the chosen session's folder." : "Runs in the project folder, not in the run's new worktree.")}

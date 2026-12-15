@@ -31,7 +31,8 @@ import { startMachineSession } from "./machineNewSession";
  * reached keeps its section, dimmed, with the sessions it last reported.
  * Nothing shows while no machine is paired.
  */
-export function MachinesSection() {
+/** `archivedOnly`: in the sidebar's Archived view, each machine lists only its archived sessions. */
+export function MachinesSection({ archivedOnly = false }: { archivedOnly?: boolean } = {}) {
   const store = useMachineConnections();
   const sessions = useSessionStore();
   const [sshHostOpen, setSshHostOpen] = useState(false);
@@ -65,6 +66,7 @@ export function MachinesSection() {
             client={connection?.client ?? null}
             attachError={attachError}
             selected={sessions.selectedCloudWorkspace === machineSectionKey(machine.machineId)}
+            archivedOnly={archivedOnly}
           />
         );
       })}
@@ -73,7 +75,7 @@ export function MachinesSection() {
   );
 }
 
-function MachineSection({ machine, state, client, attachError, selected }: { machine: PairedMachine; state: MachineConnectionState; client: WorkspaceRpcClient | null; attachError: string | null; selected: boolean }) {
+function MachineSection({ machine, state, client, attachError, selected, archivedOnly }: { machine: PairedMachine; state: MachineConnectionState; client: WorkspaceRpcClient | null; attachError: string | null; selected: boolean; archivedOnly: boolean }) {
   const now = useTick(state.state === "reconnecting");
   const label = machineStateLabel(state, machine, { seen: true, compact: true });
   const fullLabel = machineStateLabel(state, machine, { seen: true });
@@ -94,9 +96,10 @@ function MachineSection({ machine, state, client, attachError, selected }: { mac
   const connected = (state.state === "direct" || state.state === "relay") && client != null;
   const showArchived = store.showArchived && filter.filter === "all";
   const groups = projects
-    .map((node) => ({ node, sessions: shownMachineSessions(node.sessions, { showArchived, shows: filter.shows, selectedId: store.selectedSessionId }) }))
-    // A filter shows only the projects it found something in.
-    .filter(({ sessions }) => !filter.active || sessions.length > 0);
+    .map((node) => ({ node, sessions: shownMachineSessions(node.sessions, { showArchived: showArchived || archivedOnly, shows: filter.shows, selectedId: store.selectedSessionId })
+      .filter((row) => !archivedOnly || row.archived) }))
+    // A filter, or the Archived view, shows only the projects it found something in.
+    .filter(({ sessions }) => (!filter.active && !archivedOnly) || sessions.length > 0);
   const startable = projects.filter((node) => !node.project.archived);
   // The header's + and fold sit over the end of its row, beside the section rather than in it:
   // the section's own control is the header button that opens the machine.

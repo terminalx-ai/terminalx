@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { InNoticeColumn } from "@/components/ui/NoticeColumn";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Streamdown } from "streamdown";
@@ -98,7 +99,9 @@ export function IssueConfirmation() {
   };
   return <>
     {!expired && (
-      <aside role="alert" aria-label="Pending issue request" className="fixed bottom-10 right-4 z-(--z-notice) flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border bg-popover p-3 text-sm shadow-lg">
+      // In the window's notice deck, which keeps it clear of the composer and the held tray.
+      <InNoticeColumn>
+      <aside role="alert" aria-label="Pending issue request" className="pointer-events-auto z-(--z-notice) flex w-full items-center gap-3 rounded-lg border bg-popover p-3 text-sm shadow-lg">
         <div className="min-w-0 max-w-64">
           <p className="truncate font-medium">{q.title}</p>
           <p className="truncate text-muted-foreground">{q.sessionTitle ?? "Unknown session"} · {q.project}</p>
@@ -106,6 +109,7 @@ export function IssueConfirmation() {
         </div>
         <Button size="sm" onClick={() => setReview({ id: request.id, navigation: store.navigationVersion, context })}>Review</Button>
       </aside>
+      </InNoticeColumn>
     )}
     <Dialog open={open} onOpenChange={(next) => { if (!next) dismiss(); }}>
       <DialogContent layout="pinned" showClose={false} className="overflow-hidden" onOpenAutoFocus={(event) => { event.preventDefault(); cancel.current?.focus(); }}>

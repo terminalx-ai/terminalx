@@ -1,5 +1,6 @@
 import * as Notifications from "expo-notifications";
-import { Linking } from "react-native";
+import { Linking, Platform } from "react-native";
+import { ensureAndroidNotificationChannels } from "./android-channels";
 
 /** `IosAuthorizationStatus.PROVISIONAL`; the enum is not re-exported where lint can see it. */
 const IOS_PROVISIONAL = 3;
@@ -21,6 +22,8 @@ export async function notificationPermission(): Promise<PermissionState> {
 export async function requestNotificationPermission(): Promise<PermissionState> {
   const before = await notificationPermission();
   if (before !== "undetermined") return before;
+  // Android 13 and later show the prompt only once the app has a notification channel.
+  if (Platform.OS === "android") await ensureAndroidNotificationChannels().catch(() => undefined);
   return stateOf(await Notifications.requestPermissionsAsync());
 }
 

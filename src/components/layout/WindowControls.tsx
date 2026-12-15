@@ -77,22 +77,30 @@ function cardGap(frame: HTMLElement): number {
 }
 
 /**
- * Whether the strip holding `ref` reaches the window's top right corner, or the top right corner of the main area's
- * inset card (within the card's gap of the window's corner). At the window's own corner the strip's padding is pulled
- * back, so the buttons meet the corner; inside the card they keep it, clear of the card's rounded edge. Measured
- * again when the strip or the window changes size.
+ * The top strip that holds the buttons: the title bar strip they sit in (a drag region), even when they sit in a
+ * button group at its end, else their own parent.
+ */
+function topStrip(element: HTMLElement): HTMLElement | null {
+  return element.parentElement?.closest<HTMLElement>("[data-tauri-drag-region]") ?? element.parentElement;
+}
+
+/**
+ * Whether the strip holding `ref` reaches the window's top right corner, or the top right corner of an inset card
+ * (within the card's gap of the window's corner): the main area's card, or the right panel when it is the card at the
+ * top right. At the window's own corner the strip's padding is pulled back, so the buttons meet the corner; inside a
+ * card they keep it, clear of the card's rounded edge. Measured again when the strip or the window changes size.
  */
 export function useAtTopRight(ref: React.RefObject<HTMLElement | null>, enabled: boolean): boolean {
   const [corner, setCorner] = useState(false);
   useLayoutEffect(() => {
     const element = ref.current;
-    const strip = element?.parentElement;
+    const strip = element ? topStrip(element) : null;
     if (!enabled || !element || !strip) return;
     const measure = () => {
       const box = strip.getBoundingClientRect();
       const width = document.documentElement.clientWidth;
       const atWindow = box.top <= 1 && box.width > 0 && box.right >= width - 1;
-      const frame = atWindow ? null : strip.closest<HTMLElement>("[data-inset-sheet-frame]");
+      const frame = atWindow ? null : strip.closest<HTMLElement>("[data-inset-sheet-frame], [data-right-panel]");
       const gap = frame ? cardGap(frame) : 0;
       const atSheet = !!frame && box.width > 0 && box.top <= gap + 1 && box.right >= width - gap - 1;
       element.style.marginRight = atWindow ? `-${getComputedStyle(strip).paddingRight}` : "";

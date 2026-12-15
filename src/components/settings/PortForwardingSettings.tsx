@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Loader2, Plus, Trash2 } from "@/icons";
+import { Plus, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { api, errorMessage, type FixedPortMapping, type PortForwardingSettings as PortForwardingConfig, type PortForwardingStrategy } from "@/lib/api";
@@ -345,7 +346,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               className="h-8 min-w-36 flex-1 rounded-md border border-hairline bg-well px-2 text-xs outline-none placeholder:text-faint focus-visible:border-ring"
             />
             <Button size="sm" variant="outline" type="submit" disabled={busy || checkingPort || !newRemote || !newLocal}>
-              {checkingPort ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+              {checkingPort ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Plus className="size-3.5" />}
               Add mapping
             </Button>
           </form>

@@ -86,9 +86,11 @@ describe("the tab strip", () => {
     expect(tab("Review").getAttribute("aria-description")).toBe("Claude Code, waiting for an answer");
     expect(tab("Docs").getAttribute("aria-description")).toBe("Codex, unread reply");
     expect(tab("Terminal 1").getAttribute("aria-description")).toBe("Terminal");
-    // The same indicator as the sidebar row: a stripe in the state's colour.
-    expect(tab("Fix flaky test").querySelector("span[aria-hidden].bg-info")).toBeTruthy();
-    expect(tab("Review").querySelector("span[aria-hidden].bg-warning")).toBeTruthy();
+    // The one status glyph: a working tab turns, a waiting one holds amber, a finished one keeps its own icon.
+    expect(tab("Fix flaky test").querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
+    expect(tab("Review").querySelector('[data-status-pinwheel="needs-you"]')).toBeTruthy();
+    expect(tab("Docs").querySelector("[data-status-pinwheel]")).toBeNull();
+    for (const item of tabs()) expect(item.querySelector("[class*='animate-pulse']")).toBeNull();
     // One row for the workspace: both sessions' tabs, and nothing of the other workspace.
     expect(screen.queryByRole("tab", { name: "A tab of another workspace" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Page page-main" })).toBeNull();
@@ -121,14 +123,14 @@ describe("the tab strip", () => {
     expect(tab("Terminal 4").getAttribute("aria-description")).toBe("Terminal");
     // A terminal's icon, and nothing of the state its agent was last in.
     expect(tab("Terminal 4").querySelector("svg")?.getAttribute("class")).toBe(tab("Terminal 1").querySelector("svg")?.getAttribute("class"));
-    expect(tab("Terminal 4").querySelector("span[aria-hidden].bg-info")).toBeNull();
+    expect(tab("Terminal 4").querySelector("[data-status-pinwheel]")).toBeNull();
     expect(rowNames("a")).toEqual([LONG, "Terminal 4", "Review", "Page page-feature browser page", "Terminal 1"]);
     // An agent is started in it again: the same tab, where it was, as that agent's.
     Object.assign(a2, { front: "by_hand" });
     await act(async () => void (await refreshSessions()));
     expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Docs", "Page page-feature", "Terminal 1"]);
     expect(tab("Fix flaky test").getAttribute("aria-description")).toBe("Codex, working");
-    expect(tab("Fix flaky test").querySelector("span[aria-hidden].bg-info")).toBeTruthy();
+    expect(tab("Fix flaky test").querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
   });
 
   it("marks the open tab, and a tab's panel is named by its tab in the strip", () => {

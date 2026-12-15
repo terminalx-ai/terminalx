@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isMac, thisComputer } from "@/lib/platform";
 import QRCode from "qrcode";
-import { Check, Copy, Loader2, RefreshCw, Smartphone, X } from "@/icons";
+import { Check, Copy, RefreshCw, Smartphone, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -14,6 +15,7 @@ import { approvePairing, closePairPhone, declinePairing, generatePairing, setKee
 import type { PairingApprovalRequest, PairingConnectionMode, PairingStatus } from "@/types/pairing";
 import { PairedDeviceList } from "./PairedDevices";
 import { fallbackCode, minutesSeconds, pathLabel, useSecondsLeft } from "./pairingText";
+import { copyText } from "@/lib/clipboard";
 
 const MODE_OPTIONS = [
   { value: "automatic" as const, label: "Relay and nearby" },
@@ -159,7 +161,7 @@ function RelayLine({ signedIn, accountReady, accountBusy, status }: { signedIn: 
         <span className="size-1.5 shrink-0 rounded-full bg-faint" aria-hidden />
         <span className="min-w-0 flex-1">Sign in to pair through Relay, or choose Only this network.</span>
         <Button size="xs" variant="outline" disabled={accountBusy} onClick={() => void signIn()}>
-          {accountBusy ? <Loader2 className="animate-spin" /> : null} Sign in
+          {accountBusy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Sign in
         </Button>
       </div>
     );
@@ -214,7 +216,7 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
   }, [expired, offer]);
 
   const copyCode = async () => {
-    await navigator.clipboard.writeText(code);
+    await copyText(code);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1_500);
   };
@@ -235,7 +237,7 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
           image ? (
             <PrivacyImage src={image} alt="TerminalX phone pairing QR code" className="size-full" />
           ) : (
-            <Loader2 className="size-5 animate-spin text-black/50" />
+            <ProcessingMark decorative className="size-5 text-black/50" />
           )
         ) : (
           <EmptyCode expired={expired} busy={pairing.busy} error={generationError} mode={mode} signedIn={signedIn} />
@@ -256,7 +258,7 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
         <p className="text-center text-2xs text-faint">Nearby connections are unavailable right now. This code works through Relay.</p>
       )}
       <Button variant="outline" size="sm" disabled={pairing.busy || !canGenerate} onClick={() => void generatePairing(mode)}>
-        {pairing.busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Generate a new code
+        {pairing.busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Generate a new code
       </Button>
       {showing && (
         <Button variant="ghost" size="xs" onClick={() => void copyCode()}>
@@ -269,7 +271,7 @@ function CodeColumn({ mode, signedIn, canGenerate }: { mode: PairingConnectionMo
 
 function EmptyCode({ expired, busy, error, mode, signedIn }: { expired: boolean; busy: boolean; error: string | null; mode: PairingConnectionMode; signedIn: boolean }) {
   if (error) return <p role="alert" className="text-xs text-destructive">{error}</p>;
-  if (busy) return <Loader2 className="size-5 animate-spin text-muted-foreground" aria-label="Making a code" />;
+  if (busy) return <ProcessingMark label="Making a code" className="size-5 text-muted-foreground" />;
   const [title, detail] = expired
     ? ["This code has expired", "It can no longer be scanned. Generate a new code to pair a phone."]
     : mode === "automatic" && !signedIn

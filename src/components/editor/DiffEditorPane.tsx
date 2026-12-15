@@ -6,6 +6,7 @@ import { activeChatTabIdForSession } from "@/lib/tabFront";
 import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { DiffPane } from "@/components/changes/DiffPane";
 import { DiffModeToggle, DiffViewOptionsMenu } from "@/components/changes/DiffOptions";
 import { useViewedChanges } from "@/lib/viewedChanges";
@@ -285,7 +286,7 @@ function DiffEditorContent({
       <PathChip path={entry.rel} size={tooLarge ? pair?.size : undefined} />
       {changedFile && <DiffStats additions={changedFile.additions} deletions={changedFile.deletions} />}
       <Segmented aria-label="Diff view" value={mode} onChange={(next) => void setDiffMode(entry.id, next)} options={modes} className="ml-1" />
-      {scope === "all" && <Button variant="ghost" size="icon-xs" aria-label="Refresh diff" title="Refresh diff" disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={cn(refreshing && "animate-spin")} /></Button>}
+      {scope === "all" && <Button variant="ghost" size="icon-xs" aria-label="Refresh diff" title="Refresh diff" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}</Button>}
       {copy && <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied === "done" ? <Check /> : <Copy />}</Button>}
       {mode === "diff" && !media && !binary && !tooLarge && <DiffModeToggle />}
       {!pair?.deleted && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={entry.rel} />}

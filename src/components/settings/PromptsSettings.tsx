@@ -157,8 +157,8 @@ export function PromptsSettings() {
         </div>
         <p className="mt-3 text-xs text-muted-foreground">
           {showShared
-            ? `Added to everyone’s chats in ${org.name}, before their personal prompts. ${shared?.canEdit ? "Owners and admins can edit." : "Only owners and admins can edit."}`
-            : org ? `Added to your chats after ${whose(org.name)} shared prompts. Only you see these.` : "Added to your chats. Only you see these."}
+            ? `Added to everyone’s sessions in ${org.name}, before their personal prompts. ${shared?.canEdit ? "Owners and admins can edit." : "Only owners and admins can edit."}`
+            : org ? `Added to your sessions after ${whose(org.name)} shared prompts. Only you see these.` : "Added to your sessions. Only you see these."}
         </p>
         <ul className="mt-1">
           {ACTION_PROMPTS.map((action) => {

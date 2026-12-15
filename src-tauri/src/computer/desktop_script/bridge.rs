@@ -50,12 +50,16 @@ impl Platform {
                 command
             }
             Self::Windows => {
-                // Windows PowerShell ships with Windows 10/11. Accept a pwsh-only install too.
-                let mut command = Command::new(if which::which("powershell.exe").is_ok() {
-                    "powershell.exe"
-                } else {
-                    "pwsh.exe"
-                });
+                // Windows PowerShell ships with Windows 10/11, in System32; a pwsh-only install
+                // is accepted from the folders programs are trusted from. Always by full path,
+                // never whichever program of that name comes first on `PATH`. Without either,
+                // [`call`] refuses before this runs.
+                #[cfg(windows)]
+                let program = windows_powershell()
+                    .unwrap_or_else(|| crate::binpath::system32_dir().join(r"WindowsPowerShell\v1.0\powershell.exe"));
+                #[cfg(not(windows))]
+                let program = PathBuf::from("pwsh");
+                let mut command = Command::new(program);
                 command.args([
                     "-NoProfile",
                     "-NonInteractive",
@@ -99,7 +103,20 @@ pub fn script_path(platform: Platform, resources: Option<&Path>) -> Option<PathB
 }
 
 pub fn call(platform: Platform, script: &Path, request: &Value) -> Result<Value, ComputerError> {
+    #[cfg(windows)]
+    if matches!(platform, Platform::Windows) && windows_powershell().is_none() {
+        return Err(ComputerError::new(
+            "unsupported_capability",
+            "Windows Computer Use runs in Windows PowerShell, and powershell.exe is missing from System32 (and no PowerShell 7 pwsh.exe was found). Restore Windows PowerShell, or install PowerShell 7, then retry.",
+        ));
+    }
     execute(platform.command(), script, request, TIMEOUT, None)
+}
+
+/// Windows PowerShell from System32, else PowerShell 7 from the folders programs are trusted from.
+#[cfg(windows)]
+fn windows_powershell() -> Option<PathBuf> {
+    crate::binpath::system_tool("powershell").or_else(|| crate::binpath::find("pwsh"))
 }
 
 fn io_error(error: std::io::Error) -> ComputerError {
@@ -500,5 +517,16 @@ time.sleep(60)
         assert!(script_candidates(Platform::Linux, Some(root.path())).contains(&linux));
         assert!(script_candidates(Platform::Windows, Some(root.path()))
             .contains(&root.path().join("computer-use-windows/runtime.ps1")));
+    }
+
+    /// Windows PowerShell is run from System32 by its full path, never
+    /// whichever `powershell.exe` comes first on `PATH`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_provider_runs_powershell_by_its_full_system_path() {
+        let command = Platform::Windows.command();
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute(), "{program:?}");
+        assert_eq!(Some(program.to_path_buf()), crate::binpath::system_tool("powershell"));
     }
 }

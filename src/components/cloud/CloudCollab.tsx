@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useState } from "react";
 import { CloudAccessRequest, type AccessRequestTarget } from "./CloudAccessRequest";
-import { Keyboard, Loader2, Lock, StickyNote, Trash2, Users, X } from "@/icons";
+import { Keyboard, Lock, StickyNote, Trash2, Users, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceRpcClient, WorkspaceYou } from "@terminalx/portable/workspace";
 import { leaseHeldBy, leaseLive, type TabLease } from "@terminalx/portable/workspaceCollab";
 import { Button } from "@/components/ui/button";
@@ -241,7 +242,7 @@ export function NotSharedNotice({ kind = "not-shared", onBack, onOverview, onRec
       data-kind={kind}
       role="status"
     >
-      {kind === "checking" ? <Loader2 className="size-4 animate-spin" /> : kind === "deleted" ? <Trash2 className="size-4" /> : <Lock className="size-4" />}
+      {kind === "checking" ? <ProcessingMark tone="current" decorative className="size-4" /> : kind === "deleted" ? <Trash2 className="size-4" /> : <Lock className="size-4" />}
       <p className="text-sm text-foreground">{copy.title}</p>
       <p className="max-w-md">{copy.body}</p>
       {(onBack || onRecheck) && (

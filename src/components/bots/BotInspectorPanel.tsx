@@ -13,7 +13,6 @@ import {
   Github,
   Hash,
   History,
-  Loader2,
   MessageSquarePlus,
   Moon,
   Play,
@@ -26,8 +25,8 @@ import {
   Users,
   X,
 } from "@/icons";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -360,7 +359,7 @@ function WorkTab({
 
       <div className="flex min-w-0 flex-col gap-3" data-testid="inspector-sessions">
         <SessionGroup
-          label={`Chats with ${bot.name}`}
+          label={`Sessions with ${bot.name}`}
           action={
             places.length > 1 ? (
               <NewChatMenu bot={bot} places={places} busy={busy} onNewChat={onNewChat} />
@@ -446,7 +445,7 @@ function QuickGiveTask({ bot }: { bot: Bot }) {
           className="h-6 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
         />
         <Button type="submit" size="icon-xs" variant="secondary" disabled={busy || !title.trim()} aria-label="Give task">
-          {busy ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUp />}
         </Button>
       </div>
       {error && <p role="alert" className="text-2xs text-destructive">{error}</p>}
@@ -510,7 +509,7 @@ function InspectorNeedsRow({
       <div className="flex flex-wrap items-center gap-1.5 pl-5">
         {recLabel && (
           <Button size="xs" variant="accent" disabled={busy} onClick={answerRecommended} className="max-w-full" data-testid="inspector-needs-recommended">
-            {busy && <Loader2 className="animate-spin" />}
+            {busy && <ProcessingMark size="icon" tone="current" decorative />}
             <span className="truncate">{recLabel}</span>
           </Button>
         )}
@@ -719,7 +718,7 @@ function DutiesTab({
                     onClick={() => act(`run:${duty.id}`, () => dutiesApi.run(bot.id, duty.id))}
                     data-testid="inspector-duty-run"
                   >
-                    {runningNow ? <Loader2 className="animate-spin" /> : <Play />} Run now
+                    {runningNow ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Run now
                   </Button>
                 </div>
               </li>

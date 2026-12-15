@@ -96,12 +96,13 @@ describe("Appearance font size and Advanced Settings controls", () => {
     expect(document.documentElement.dataset.screenReaderMode).toBeUndefined();
   });
 
-  it("uses zero transition duration, visible running dots, and scoped action reveal in Screen reader mode CSS", () => {
+  it("uses zero transition duration, a still status mark, and scoped action reveal in Screen reader mode CSS", () => {
     const css = readFileSync(resolve(process.cwd(), "src/styles/accessibility.css"), "utf8");
     const srSection = css.slice(css.indexOf("/* ---------- Screen reader mode"));
     expect(srSection).toContain("transition-duration: 0s !important;");
     expect(srSection).not.toContain("transition-duration: 0.01ms !important;");
     expect(srSection).toContain('[data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-dot');
+    expect(srSection).toMatch(/\[data-screen-reader-mode="true"\] \.status-pinwheel \.status-pinwheel-dot \{\s*animation: none !important;/);
     expect(srSection).toContain('[data-screen-reader-mode="true"] [data-turn] button.opacity-0');
     expect(srSection).toContain('[data-screen-reader-mode="true"] [data-testid="conversation-list"] button.opacity-0');
     expect(srSection).toContain('[data-screen-reader-mode="true"] [data-right-panel] [role="tablist"] button.opacity-0');

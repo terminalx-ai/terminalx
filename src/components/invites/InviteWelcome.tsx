@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Bot, Check, CreditCard, Github, Loader2, Server, Sparkles } from "@/icons";
+import { AlertCircle, Bot, Check, CreditCard, Github, Server, Sparkles } from "@/icons";
+import { LoadingIcon, ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -72,10 +73,10 @@ export function welcomeLines(welcome: Welcome): Line[] {
 
 function Pill({ state }: { state: LineState }) {
   const pill = PILL[state];
-  const Icon = state === "ready" ? Check : state === "building" ? Loader2 : AlertCircle;
+  const Icon = state === "ready" ? Check : state === "building" ? LoadingIcon : AlertCircle;
   return (
     <span className={cn("inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium", pill.className)}>
-      <Icon aria-hidden className={cn("size-3", state === "building" && "animate-spin")} />
+      <Icon aria-hidden className="size-3" />
       {pill.label}
     </span>
   );
@@ -222,7 +223,7 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
             </p>
           ) : !welcome ? (
             <div role="status" className="mt-8 flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 aria-hidden className="size-4 animate-spin" /> Checking what {organization} has ready…
+              <ProcessingMark tone="current" decorative className="size-4" /> Checking what {organization} has ready…
             </div>
           ) : (
             <>
@@ -272,14 +273,14 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <Button ref={primary} className="h-9 px-3 text-xs" disabled={busy !== null} onClick={() => void accept()}>
-              {busy === "accept" && <Loader2 className="animate-spin" />}
+              {busy === "accept" && <ProcessingMark size="icon" tone="current" decorative />}
               Accept and join
               <kbd aria-hidden className="ml-1 rounded border border-current/25 px-1 text-xs leading-4 opacity-70">
                 ↵
               </kbd>
             </Button>
             <Button variant="outline" className="h-9 px-3 text-xs" disabled={busy !== null} onClick={() => void decline()}>
-              {busy === "decline" && <Loader2 className="animate-spin" />}
+              {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
               Decline
             </Button>
             <span className="ml-2 text-xs text-muted-foreground">

@@ -18,9 +18,9 @@ const numberClass = "h-7 w-16 rounded-md border border-hairline bg-background px
 const modelInputClass = "h-7 w-44 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
 const SWARM_WORKSPACE_MODES = [
-  { value: "inherit", label: "Shared workspace (inherit)" },
-  { value: "share", label: "Isolated git worktree (share)" },
-  { value: "branch", label: "Branch clone (branch)" },
+  { value: "inherit", label: "Coordinator's checkout (inherit)" },
+  { value: "share", label: "Same checkout, no worktree (share)" },
+  { value: "branch", label: "Own worktree on a new branch from origin/main (branch)" },
 ] as const;
 
 const MIN_SWARM_MEMBERS = 2;

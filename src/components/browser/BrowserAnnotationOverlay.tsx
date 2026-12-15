@@ -23,6 +23,8 @@ interface PendingDraft {
   note: string;
   selector: string | null;
   element?: PageElement | null;
+  /** The page was asked and couldn't say which element is there (G48). */
+  elementUnread?: boolean;
 }
 
 const TOOLS: { id: AnnotationTool; label: string; icon: typeof Square }[] = [
@@ -164,7 +166,10 @@ export function BrowserAnnotationOverlay({
       setDraft({ editingId: null, tool: "element", ...(known ? elementBox(known) : { start: pt, end: pt }), note: "", selector: known?.selector ?? null, element: known });
       const seq = nextLookup();
       void elementAt(pt).then((element) => {
-        if (element && latestLookup(seq)) setDraft((cur) => (cur && !cur.editingId && cur.tool === "element" ? { ...cur, ...elementBox(element), selector: element.selector, element } : cur));
+        if (!latestLookup(seq)) return;
+        if (element) setDraft((cur) => (cur && !cur.editingId && cur.tool === "element" ? { ...cur, ...elementBox(element), selector: element.selector, element, elementUnread: false } : cur));
+        // Nothing read: said so, unless the outline already named the element.
+        else setDraft((cur) => (cur && !cur.editingId && cur.tool === "element" && !cur.element ? { ...cur, elementUnread: true } : cur));
       });
       return;
     }
@@ -439,6 +444,9 @@ export function BrowserAnnotationOverlay({
                   <code className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                     {draft.selector}
                   </code>
+                )}
+                {draft.tool === "element" && draft.elementUnread && (
+                  <span role="status" className="min-w-0 truncate text-warning" data-testid="annotation-element-unread">Couldn’t read the element</span>
                 )}
               </div>
               <textarea

@@ -2,21 +2,24 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
+import { agentName } from "@/components/AgentMark";
+import { AgentModelMenu } from "@/components/models/AgentModelMenu";
+import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { PieceStateMark } from "@/components/orchestration/PieceStateMark";
+import { ProcessingMark, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import { SwarmBoardView, type SwarmMessageDraft } from "@/components/orchestration/SwarmBoardView";
 import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import {
-  Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, CornerUpLeft, FileJson, FileText, FolderOpen, Gauge, GitBranch, GitMerge, GitPullRequestClosed, Info, Layers, LoaderCircle, MessageSquare, Network, Pause, Pencil, Play, RotateCw, ScanSearch,
+  Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, CornerUpLeft, FileJson, FileText, FolderOpen, Gauge, GitBranch, GitMerge, GitPullRequestClosed, Info, Layers, MessageSquare, Network, Pause, Pencil, Play, RotateCw, ScanSearch,
   Send, Settings, ShieldAlert, ShieldOff, SkipForward, Sparkles, Square, SquareArrowOutUpRight, Terminal, Trash2, TriangleAlert, Users, X,
 } from "@/icons";
 import { agent as agentApi, errorMessage, fs, orchestration } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
-import { useReducedMotion } from "@/lib/reducedMotion";
-import { EFFORT_LABEL, effortChoices, modeLabel, modelForTab, modelLabel, modelOptionText, PERMISSION_MODES, useModels } from "@/lib/models";
+import { EFFORT_LABEL, effortChoices, modeLabel, modelForTab, modelLabel, PERMISSION_MODES, useModels } from "@/lib/models";
 import {
   PLAN_APPROVAL_GATE_ID,
   runToSwarmBoardState,
@@ -42,7 +45,7 @@ import { familyNeeds, modelTier, pieceSpend, runSpend, type Need } from "@/lib/r
 import { formatCost } from "@/components/session/SessionCost";
 import { SESSION_STATUSES } from "@terminalx/portable/sessionStatus";
 import { relativeTime } from "@/lib/time";
-import type { Cap, CommandRun, GateResult, OrchestratorLimits, PieceTry, Run, RunEvent, RunLimits, RunPiece, RunPlan, RunPlanPiece, RunReview, RunVerification, RunVerifier, Tier } from "@/types/orchestration";
+import type { Cap, CommandRun, GateResult, OrchestratorLimits, PieceTry, Run, RunEvent, RunLimits, RunPiece, RunPlan, RunPlanPiece, RunReview, RunState, RunVerification, RunVerifier, Tier } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
 import { WindowControls } from "@/components/layout/WindowControls";
 
@@ -85,6 +88,19 @@ const RUN_VIEW_MODES: readonly { id: RunViewMode; label: string; icon: typeof Ne
 
 /** A session's Run view: the run it leads, or how to start one. `pieceColumn` is the window's right column, beside the
  * title bar, where an open piece is shown when there is room (PRO-383); without it the piece opens under the table. */
+/** The run's state as the shared status pinwheel draws it: busy runs turn, a run waiting on the person holds. */
+const RUN_PINWHEEL: Record<RunState, PinwheelState> = {
+  planned: "stopped",
+  awaitingApproval: "needs-you",
+  running: "working",
+  needsYou: "needs-you",
+  verifying: "working",
+  merging: "working",
+  done: "done",
+  stopped: "stopped",
+  failed: "failed",
+};
+
 export function RunView({
   session,
   onShowChat,
@@ -98,7 +114,6 @@ export function RunView({
   swarmId?: string | null;
   initialMode?: RunViewMode;
 }) {
-  const reduced = useReducedMotion();
   const run = useRun(session.id);
   const activeSwarmId = useActiveSwarmId();
   const effectiveSwarmId = swarmId ?? activeSwarmId;
@@ -123,17 +138,7 @@ export function RunView({
   const pendingGateCount = run
     ? (run.state === "awaitingApproval" ? 1 : 0) + run.pieces.filter((p) => p.state === "blocked").length
     : 0;
-  const runStatusDotClass = !run
-    ? null
-    : run.state === "running" || run.state === "verifying" || run.state === "merging"
-      ? cn("bg-accent", !reduced && "animate-pulse-soft")
-      : run.state === "awaitingApproval" || run.state === "needsYou"
-        ? cn("bg-warning", !reduced && "animate-pulse-soft")
-        : run.state === "done"
-          ? "bg-add"
-          : run.state === "failed"
-            ? "bg-destructive"
-            : "bg-faint";
+  const runPinwheel = run ? RUN_PINWHEEL[run.state] : null;
 
   return (
     <div ref={setView} className="@container/run flex min-h-0 flex-1 flex-col bg-chat" data-testid="run-view" data-run-state={run?.state ?? "none"}>
@@ -169,7 +174,7 @@ export function RunView({
                     data-testid="run-view-tab-run-badge"
                     className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
                   >
-                    {runStatusDotClass && <span aria-hidden className={cn("size-1.5 rounded-full", runStatusDotClass)} />}
+                    {runPinwheel && <StatusPinwheel state={runPinwheel} decorative className="size-3" />}
                     {doneCount}/{run.pieces.length}
                   </span>
                 )}
@@ -178,7 +183,7 @@ export function RunView({
                     data-testid="run-view-tab-swarm-badge"
                     className="inline-flex items-center gap-1 rounded-full border border-add/35 bg-add/10 px-1.5 py-0.5 text-2xs font-medium text-add"
                   >
-                    <span aria-hidden className={cn("size-1.5 rounded-full bg-add", !reduced && "animate-pulse-soft")} />
+                    <StatusPinwheel state="working" decorative className="size-3" />
                     Live
                   </span>
                 ) : run ? (
@@ -195,7 +200,7 @@ export function RunView({
                       data-testid="run-view-tab-dag-badge"
                       className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-warning"
                     >
-                      <span aria-hidden className={cn("size-1.5 rounded-full bg-warning", !reduced && "animate-pulse-soft")} />
+                      <StatusPinwheel state="needs-you" decorative className="size-3" />
                       {pendingGateCount} {pendingGateCount === 1 ? "gate" : "gates"}
                     </span>
                   ) : (
@@ -216,12 +221,12 @@ export function RunView({
           <div className="hidden items-center gap-2 text-2xs text-muted-foreground @[640px]/run:flex">
             {effectiveSwarmId ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-add/30 bg-add/10 px-2 py-0.5 font-medium text-add">
-                <span aria-hidden className={cn("size-1.5 rounded-full bg-add", !reduced && "animate-pulse-soft")} />
+                <StatusPinwheel state="working" decorative className="size-3" />
                 Live swarm connected
               </span>
             ) : run ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-card px-2 py-0.5 text-muted-foreground">
-                {runStatusDotClass && <span aria-hidden className={cn("size-1.5 rounded-full", runStatusDotClass)} />}
+                {runPinwheel && <StatusPinwheel state={runPinwheel} decorative className="size-3" />}
                 <span>{RUN_STATE_LABEL[run.state]}</span>
               </span>
             ) : null}
@@ -538,7 +543,7 @@ function RunBoard({ run, lead, onShowChat, column }: { run: Run; lead: SessionEn
               </Button>
               <Button variant="outline" disabled={!!busy} aria-pressed={editingPlan} onClick={() => setEditingPlan((on) => !on)}><Pencil />Edit plan</Button>
               <Button variant="accent" disabled={!!busy} onClick={() => void act("approve", async () => (await orchestration.approve(run.id)).run)}>
-                {busy === "approve" ? <LoaderCircle className="animate-spin" /> : <Play />}Approve and start
+                {busy === "approve" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}Approve and start
               </Button>
             </>}
             {run.state === "planned" && <Button variant="outline" disabled={!!busy} aria-pressed={editingPlan} onClick={() => setEditingPlan((on) => !on)}><Pencil />Edit plan</Button>}
@@ -565,7 +570,7 @@ function RunBoard({ run, lead, onShowChat, column }: { run: Run; lead: SessionEn
               return (
                 <span className="inline-flex" title={startTitle}>
                   <Button variant="accent" disabled={!!busy} title={startTitle} onClick={() => void act("start", async () => (await orchestration.start(run.id)).run)}>
-                    {busy === "start" ? <LoaderCircle className="animate-spin" /> : <Play />}Start run
+                    {busy === "start" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}Start run
                   </Button>
                 </span>
               );
@@ -576,7 +581,7 @@ function RunBoard({ run, lead, onShowChat, column }: { run: Run; lead: SessionEn
               return (
                 <span className="inline-flex" title={mergeTitle}>
                   <Button variant="outline" disabled={mergeDisabled} data-testid="run-merge" title={mergeTitle} onClick={() => void merge()}>
-                    {busy === "merge" || run.mergeUnderWay ? <LoaderCircle className="animate-spin" /> : <GitMerge />}{mergeAction.label}
+                    {busy === "merge" || run.mergeUnderWay ? <ProcessingMark size="icon" tone="current" decorative /> : <GitMerge />}{mergeAction.label}
                   </Button>
                 </span>
               );
@@ -659,7 +664,6 @@ function footnote(run: Run): string {
 }
 
 /** A permission mode in a word or two, as the design's rows name it: `Bypass`, `Accept edits`. */
-const modeShort = (mode: string) => modeLabel(mode).replace(/ permissions$/i, "");
 
 /** The defaults of a run stored by a runtime older than PRO-280, which sends no limits. */
 const DEFAULTS = { workers: 4, dollars: 15, points: 25, ceiling: 85 } as const;
@@ -811,14 +815,14 @@ const MERGE_STYLE: Record<MergeRowState, { icon: typeof CircleCheck; className: 
   integrationFailed: { icon: CircleX, className: "text-destructive" },
   skipped: { icon: SkipForward, className: "text-faint" },
   failed: { icon: CircleAlert, className: "text-destructive" },
-  merging: { icon: LoaderCircle, className: "text-accent" },
+  merging: { icon: CircleDashed, className: "text-accent" },
   waiting: { icon: CircleDashed, className: "text-faint" },
   notAccepted: { icon: CircleDashed, className: "text-faint" },
 };
 
 function MergeStateMark({ state }: { state: MergeRowState }) {
   const { icon: Icon, className } = MERGE_STYLE[state];
-  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", className)}><Icon aria-hidden className={cn("size-3.5 shrink-0", state === "merging" && "animate-spin")} />{MERGE_STATE_LABEL[state]}</span>;
+  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", className)}>{state === "merging" ? <StatusPinwheel state="working" decorative /> : <Icon aria-hidden className="size-3.5 shrink-0" />}{MERGE_STATE_LABEL[state]}</span>;
 }
 
 /** How the integration check came out for a row: its result, that it is running, or that it was not run. */
@@ -944,7 +948,7 @@ function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) 
         </span>
         <span className="flex items-center gap-2">
           <span className="text-muted-foreground">Workers run in</span>
-          <span className={cn(valueChip, "gap-1.5")} title={modeLabel(run.workerMode)}><ShieldOff aria-hidden className="size-3.5 text-accent" />{modeShort(run.workerMode)}</span>
+          <span className={cn(valueChip, "gap-1.5")} title={modeLabel(run.workerMode)}><ShieldOff aria-hidden className="size-3.5 text-accent" />{modeLabel(run.workerMode)}</span>
         </span>
         <span className="ml-auto flex items-center gap-1.5 text-xs text-add"><CircleCheck aria-hidden className="size-3.5" />No shared files</span>
       </div>
@@ -1056,7 +1060,7 @@ function LeadCard({ run, lead }: { run: Run; lead: SessionEntry }) {
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-faint" data-testid="run-workers">
         <span>{running} running</span>·<span>{limitsOf(run).workers} workers at a time</span>·
-        <span className="flex items-center gap-1"><ShieldOff aria-hidden className="size-3" />{modeShort(run.workerMode).toLowerCase()}</span>
+        <span className="flex items-center gap-1"><ShieldOff aria-hidden className="size-3" />{modeLabel(run.workerMode).toLowerCase()}</span>
       </div>
     </div>
   );
@@ -1146,7 +1150,7 @@ function PieceTable({ run, numbers, selected, editable, busy, refused, costOf, o
               <div role="cell" className={cn("font-mono text-xs text-muted-foreground", wide)}>{after || "–"}</div>
               <div role="cell" className={cn("font-mono text-xs", wide)}>{estimateText(piece.estimate) ?? <span className="text-faint">–</span>}</div>
             </> : <>
-              <div role="cell"><PieceStateMark state={shown} /></div>
+              <div role="cell"><PieceStateMark state={shown} toLead={!!piece.toLead} /></div>
               <div role="cell" className={cn("font-mono text-xs text-muted-foreground", wide)}>{piece.tries?.length || piece.attempts || "–"}</div>
               <div role="cell" data-testid="piece-cost" className={cn("font-mono text-xs", mid)}>{costOf(piece) ?? <span className="text-faint">–</span>}</div>
               <div role="cell" title={piece.note} className={cn("min-w-0 truncate text-xs", piece.state === "blocked" || piece.state === "failed" ? "text-destructive" : "text-muted-foreground", wide)} data-testid="piece-report">{reportLine(piece, waitsFor, limitsOf(run))}</div>
@@ -1352,13 +1356,13 @@ function Checks({ piece }: { piece: RunPiece }) {
           {GATE_ORDER.map((gate) => {
             const ran = check.gates.find((result) => result.gate === gate);
             const state = ran ? (ran.passed ? "passed" : "failed") : gate === next || (gate === "review" && check.review && !check.outcome) ? "running" : failed ? "skipped" : check.outcome ? "notNeeded" : "waiting";
-            const Icon = state === "passed" ? CircleCheck : state === "failed" ? CircleX : state === "running" ? LoaderCircle : CircleDashed;
+            const Icon = state === "passed" ? CircleCheck : state === "failed" ? CircleX : CircleDashed;
             const unasked = gate === "commands" && !ran && !!check.facts?.commandsNotRun;
             const words = unasked ? "not run" : state === "notNeeded" ? (gate === "commands" ? "no command" : "not needed") : state === "skipped" ? "not run" : state;
             return (
               <li key={gate} data-gate={gate} data-gate-state={state} title={ran?.detail ?? (unasked ? "Not run: nobody approved this plan, and this piece's worker is asked before it runs a command. A verifier read the result instead." : state === "skipped" ? "A check before it failed, so it did not run." : state === "notNeeded" && gate === "review" ? "The checks before it passed and nothing called for a reader: no model was asked." : undefined)}
                 className={cn("inline-flex items-center gap-1 whitespace-nowrap", state === "passed" ? "text-add" : state === "failed" ? "text-destructive" : state === "running" ? "text-info" : "text-faint")}>
-                <Icon aria-hidden className="size-3 shrink-0" />
+                {state === "running" ? <StatusPinwheel state="working" decorative className="size-3" /> : <Icon aria-hidden className="size-3 shrink-0" />}
                 <span className={state === "passed" || state === "failed" ? "text-foreground" : undefined}>{GATE_LABEL[gate]}</span>
                 <span className="sr-only">: {words}</span>
               </li>
@@ -1425,9 +1429,8 @@ const NAMED_TIER: Record<string, Tier | undefined> = { Haiku: "small", Sonnet: "
  */
 function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabled: boolean; onChange: (patch: Partial<RunPlanPiece>) => void }) {
   const models = useModels(piece.agent);
-  const menu = useRowMenu();
+  const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.resetQuery(); } });
   const current = modelForTab(models, piece.model);
-  const listed = models.some((model) => model.id === piece.model);
   const efforts = effortChoices(current, piece.effort);
   // The empty choice is "not named by the plan": the piece's kind decides, and it shows what that came to.
   const byKind = piece.kind ? `by kind: ${piece.kind}` : "by kind";
@@ -1446,6 +1449,25 @@ function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabl
   const chooseEffort = (effort: string) => {
     if (effort !== effortValue) onChange({ effort: effort || undefined });
   };
+  // The shared model picker over the piece's own agent; a plan stores no Fast, so none is offered.
+  const agents = useMemo(() => [{ id: piece.agent, name: agentName(piece.agent) }], [piece.agent]);
+  const picker = useFormAgentPicker({
+    value: { agent: piece.agent, model: modelValue, effort: effortValue },
+    onChange: (next, changed) => {
+      if (changed === "model") chooseModel(next.model);
+      else if (changed === "effort") chooseEffort(next.effort);
+      else if (changed === "pick" && (next.model !== modelValue || next.effort !== effortValue)) onChange({ model: next.model, effort: next.effort || undefined });
+    },
+    agents,
+    models,
+    efforts,
+    alwaysEffort: true,
+    defaultModelLabel: piece.modelByKind ? `${kindModel} (${byKind})` : `By kind${piece.kind ? ` (${piece.kind})` : ""}`,
+    defaultEffortLabel: piece.effortByKind && piece.effort ? `${EFFORT_LABEL[piece.effort] ?? piece.effort} (${byKind})` : "Default",
+    unknownModelLabel: (id) => modelLabel(piece.agent, id),
+    groupLabels: { model: `Model of ${piece.title}`, effort: `Effort of ${piece.title}` },
+    onPicked: () => menu.setOpen(false),
+  });
   return (
     <span className="flex min-w-0" onClick={(event) => event.stopPropagation()}>
       <DropdownMenu {...menu.root}>
@@ -1460,20 +1482,8 @@ function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabl
             <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-[14rem]">
-          <DropdownMenuLabel>Model</DropdownMenuLabel>
-          <DropdownMenuRadioGroup aria-label={`Model of ${piece.title}`} value={modelValue} onValueChange={chooseModel}>
-            {/* No model named: the plan is stored again with the routing table's model for the piece's kind. */}
-            <DropdownMenuRadioItem value="">{piece.modelByKind ? `${kindModel} (${byKind})` : `By kind${piece.kind ? ` (${piece.kind})` : ""}`}</DropdownMenuRadioItem>
-            {piece.model && !listed && <DropdownMenuRadioItem value={piece.model}>{modelLabel(piece.agent, piece.model)}</DropdownMenuRadioItem>}
-            {models.map((model) => <DropdownMenuRadioItem key={model.id} value={model.id} title={modelOptionText(model, models)}>{model.label}</DropdownMenuRadioItem>)}
-          </DropdownMenuRadioGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel>Effort</DropdownMenuLabel>
-          <DropdownMenuRadioGroup aria-label={`Effort of ${piece.title}`} value={effortValue} onValueChange={chooseEffort}>
-            <DropdownMenuRadioItem value="">{piece.effortByKind && piece.effort ? `${EFFORT_LABEL[piece.effort] ?? piece.effort} (${byKind})` : "Default"}</DropdownMenuRadioItem>
-            {efforts.map((effort) => <DropdownMenuRadioItem key={effort} value={effort}>{EFFORT_LABEL[effort] ?? effort}</DropdownMenuRadioItem>)}
-          </DropdownMenuRadioGroup>
+        <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+          <AgentModelMenu {...picker.menu} testIdPrefix="piece-model" />
         </DropdownMenuContent>
       </DropdownMenu>
     </span>
@@ -1638,7 +1648,7 @@ function BlockedActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; 
           <span className="flex items-center gap-2">
             <span className="min-w-0 flex-1 text-2xs text-faint">Sent to its last worker, in its own worktree. Its next report is checked again.</span>
             <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
-            <Button type="submit" size="sm" variant="accent" disabled={busy || !text.trim()}>{busy ? <LoaderCircle className="animate-spin" /> : <Send />}Send note</Button>
+            <Button type="submit" size="sm" variant="accent" disabled={busy || !text.trim()}>{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}Send note</Button>
           </span>
         </form>
       )}
@@ -1650,7 +1660,7 @@ function BlockedActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; 
           <span className="flex items-center gap-2">
             <span className="min-w-0 flex-1 text-2xs text-faint">A fresh worker tries again on {piece.model ? modelLabel(piece.agent, piece.model) : "the same model"}, told what went before.</span>
             <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
-            <Button type="submit" size="sm" variant="accent" disabled={busy || !split(files).length}>{busy ? <LoaderCircle className="animate-spin" /> : <RotateCw />}Widen and retry</Button>
+            <Button type="submit" size="sm" variant="accent" disabled={busy || !split(files).length}>{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}Widen and retry</Button>
           </span>
         </form>
       )}
@@ -1666,7 +1676,7 @@ function BlockedActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; 
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="accent" disabled={busy || !!paused} title={paused ?? "The lead finishes it in its own checkout, where it may change any file. You are shown when it is done."} onClick={() => void act("takeOver", () => orchestration.takeOver(run.id, piece.id))}>
-          {busy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}Take over in lead
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />}Take over in lead
         </Button>
         <Button size="sm" variant="outline" disabled={busy || !!paused} aria-pressed={open === "widen"} title={paused} onClick={() => toggle("widen")}><RotateCw />Widen scope and retry</Button>
         <Button size="sm" variant="outline" disabled={busy || !!paused || !worker} aria-pressed={open === "note"} title={paused ?? (worker ? undefined : "It has no worker session to send a note to. Widen its scope to start a fresh one.")} onClick={() => toggle("note")}><MessageSquare />Send a note to the worker</Button>
@@ -1724,7 +1734,7 @@ function LeadActions({ run, piece, number, busy, act, onShowChat }: { run: Run; 
             <span className="min-w-0 flex-1 text-2xs text-faint">The piece owns {widens.length === 1 ? "it" : "them"} from then on.</span>
             <Button size="sm" variant="ghost" onClick={() => setWidens(null)}>Cancel</Button>
             <Button size="sm" variant="accent" disabled={busy} onClick={() => { const accept = widens; void finish(accept).then((ok) => { if (ok) setWidens((now) => (now === accept ? null : now)); }); }}>
-              {busy ? <LoaderCircle className="animate-spin" /> : <CircleCheck />}Add and finish
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <CircleCheck />}Add and finish
             </Button>
           </span>
         </div>
@@ -1732,7 +1742,7 @@ function LeadActions({ run, piece, number, busy, act, onShowChat }: { run: Run; 
       <div className="flex flex-wrap items-center gap-2">
         {!widens && (
           <Button size="sm" variant="accent" disabled={busy} title="Runs this piece's commands in the lead's checkout on what it committed. The piece is done when they pass." onClick={check}>
-            {busy ? <LoaderCircle className="animate-spin" /> : <CircleCheck />}Check and finish
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <CircleCheck />}Check and finish
           </Button>
         )}
         <Button size="sm" variant="outline" onClick={onShowChat}><Sparkles />Open lead chat</Button>
@@ -1812,7 +1822,7 @@ function PieceDetail({ run, piece, number, editable, column, busy, cost, act, on
           {/* A piece whose merge stopped opens on that: its result was accepted, which its tries below still say. */}
           {unmerged && <MergePanel run={run} piece={piece} />}
           <div className={cn("mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5", unmerged && "hidden")}>
-            {editable ? (piece.kind ? <span className={chip}>{piece.kind}</span> : null) : <PieceStateMark state={shownPieceState(run, piece)} />}
+            {editable ? (piece.kind ? <span className={chip}>{piece.kind}</span> : null) : <PieceStateMark state={shownPieceState(run, piece)} toLead={!!piece.toLead} />}
             {!editable && piece.state === "done" && pieceCheck(piece)?.outcome === "passed" && <span className="text-xs text-muted-foreground" data-testid="piece-check-passed">· {pieceCheck(piece)?.review ? "checked and read" : "check passed"}</span>}
             {!editable && (workerTries > 1 || gaveUp(piece) || stuck) && <span className="text-xs text-muted-foreground" data-testid="piece-tries-used">· {workerTries} of {maxTries} tries used</span>}
             <span className="ml-auto text-xs"><ModelName piece={piece} /></span>
@@ -2153,7 +2163,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
               <div className="text-xs font-medium">Ask the lead to plan a run</div>
               <div className="text-xs text-muted-foreground">It reads the task, decides whether splitting helps, and writes a plan for you to approve</div>
             </div>
-            <Button variant="accent" disabled={!lead || !!busy} title={lead ? undefined : "This session has no agent to ask."} onClick={() => void ask()}>{busy === "ask" ? <LoaderCircle className="animate-spin" /> : <Play />}Plan a run</Button>
+            <Button variant="accent" disabled={!lead || !!busy} title={lead ? undefined : "This session has no agent to ask."} onClick={() => void ask()}>{busy === "ask" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}Plan a run</Button>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline px-4 py-3.5">
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-veil-raised text-muted-foreground"><FileJson aria-hidden className="size-4" /></span>
@@ -2161,7 +2171,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
               <div className="text-xs font-medium">Start from a plan file</div>
               <div className="mt-0.5"><code className={code}>terminalx runs create --from plan.json</code></div>
             </div>
-            <Button variant="outline" disabled={!!busy} onClick={() => void choose()}>{busy === "file" ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}Choose file</Button>
+            <Button variant="outline" disabled={!!busy} onClick={() => void choose()}>{busy === "file" ? <ProcessingMark size="icon" tone="current" decorative /> : <FolderOpen />}Choose file</Button>
           </div>
         </div>
         {error && <p role="alert" className="-mt-2 text-xs text-destructive">{error}</p>}
@@ -2191,7 +2201,7 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
                 ...(limits?.workersPerRun != null ? [[Users, "Workers at once", String(limits.workersPerRun)] as const] : []),
                 ...(limits?.budgetDollars != null ? [[Gauge, "Budget, API key", limits.budgetDollars === "none" ? "No limit" : dollarsText(limits.budgetDollars)] as const] : []),
                 ...(limits?.budgetPoints != null ? [[Gauge, "Budget, subscription", limits.budgetPoints === "none" ? "No limit" : pointsText(limits.budgetPoints)] as const] : []),
-                [ShieldOff, "Workers run in", limits ? modeShort(limits.workerMode) : ""],
+                [ShieldOff, "Workers run in", limits ? modeLabel(limits.workerMode) : ""],
               ] as const).map(([Icon, label, value]) => (
                 <div key={label} className="flex items-center gap-2.5 px-4 py-2.5">
                   <Icon aria-hidden className="size-3.5 shrink-0 text-faint" />

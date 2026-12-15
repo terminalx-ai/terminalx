@@ -34,4 +34,28 @@ describe("Settings → Integrations → Jira", () => {
     expect(await screen.findByTestId("jira-connect-form")).toBeTruthy();
     expect(screen.getByTestId("jira-row").textContent).toContain("Not connected");
   });
+
+  it("says the stored token can't be read, with the real error, instead of not connected", async () => {
+    invoke.mockResolvedValue({
+      connected: false,
+      lastError: "TerminalX can't read the stored Jira token: the keychain is locked. Connect again to replace it.",
+    });
+    render(<JiraAccountRow />);
+    const row = await screen.findByTestId("jira-row");
+    await waitFor(() => expect(row.textContent).toContain("Can't read the stored token"));
+    expect(row.textContent).not.toContain("Not connected");
+    expect(screen.getByRole("alert").textContent).toContain("the keychain is locked");
+  });
+
+  it("shows why the status could not be read instead of not connected", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "jira_status") throw new Error("the app is not answering");
+      return undefined;
+    });
+    render(<JiraAccountRow />);
+    const row = await screen.findByTestId("jira-row");
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("the app is not answering"));
+    expect(row.textContent).toContain("Couldn't check");
+    expect(row.textContent).not.toContain("Not connected");
+  });
 });

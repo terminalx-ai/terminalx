@@ -7,7 +7,8 @@ import { OrganizationPresenceCount } from "./WorkspaceFollowingSection";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeftRight, Check, Ellipsis, EyeOff, Folder, FolderGit2, FolderPlus, Loader2, Plus, RefreshCw, Settings, Trash2, X } from "@/icons";
+import { ArrowLeftRight, Check, Ellipsis, EyeOff, Folder, FolderGit2, FolderPlus, Plus, RefreshCw, Settings, Trash2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openOrganizationSettings } from "@/lib/settingsLinks";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
@@ -470,7 +471,7 @@ function OrgLoadState({ orgId, name, error }: { orgId: string; name: string; err
   if (!error) {
     return (
       <div role="status" className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint" data-testid="cloud-org-loading">
-        <Loader2 className="size-3 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3" />
         Loading cloud projects…
       </div>
     );

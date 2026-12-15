@@ -217,7 +217,7 @@ pub fn offered_tools(session_tools: bool) -> Vec<Value> {
 
 /// Descriptors of the session tools ([`SESSION_TOOLS`]).
 pub fn session_tool_definitions() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         json!({
             "name": "sessions_create",
             "description": "Start a new TerminalX session, as `terminalx sessions create` does: an agent working on a prompt in a project, or a quick chat with no project. The new session is recorded as started by this one.",
@@ -277,7 +277,15 @@ pub fn session_tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
-    ]
+    ];
+    // The app refuses them to a tab in plan, manual or accept-edits mode
+    // (`control::SESSION_TOOL_COMMANDS`); the agent reads why up front.
+    for tool in &mut tools {
+        if let Some(Value::String(description)) = tool.get_mut("description") {
+            description.push_str(" Only a tab in auto or bypass-permissions mode may use it; a tab in plan, manual or accept-edits mode is refused.");
+        }
+    }
+    tools
 }
 
 fn publish_overview_schema() -> Value {
@@ -327,7 +335,7 @@ fn publish_overview_schema() -> Value {
     });
     json!({
         "type": "object",
-        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected.",
+        "description": "Structured overview payload (version 1) for `publish_overview`. Unknown fields are rejected. When a worker posts a `[done]` report, its open tasks move to `review` automatically; publishing again overrides that.",
         "required": ["version"],
         "additionalProperties": false,
         "properties": {
@@ -644,7 +652,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "workspace": {
                         "type": "string",
                         "enum": ["inherit", "share", "branch"],
-                        "description": "Workspace isolation mode for `add` (defaults to orchestrator.swarmWorkspaceMode)."
+                        "description": "Workspace mode for `add` (defaults to orchestrator.swarmWorkspaceMode). `inherit` and `share` work in the swarm's root (`root_dir`, by default the coordinator's workspace) or in `cwd`, with no new worktree; `branch` creates a worktree on a new branch from `base`."
                     },
                     "workspace_mode": {
                         "type": "string",
@@ -654,6 +662,22 @@ pub fn tool_definitions() -> Vec<Value> {
                     "owned_slice": {
                         "type": "string",
                         "description": "Optional concise summary of the files/paths owned by the worker."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional for `add`: an existing worktree of the same repository for the worker to work in, instead of the coordinator's workspace (no need to tell it to cd)."
+                    },
+                    "base": {
+                        "type": "string",
+                        "description": "Optional for `add` with workspace `branch`: the ref the worker's new branch starts from (default `origin/main`)."
+                    },
+                    "include_briefs": {
+                        "type": "boolean",
+                        "description": "Optional for `status`: include each member's brief in the roster (default false)."
+                    },
+                    "include_killed": {
+                        "type": "boolean",
+                        "description": "Optional for `status`: include killed members in the roster (default false)."
                     },
                     "thread_id": {
                         "type": "string",
@@ -740,7 +764,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "swarm_wait",
-            "description": "Park this swarm member until relevant board messages arrive, then end your turn immediately so the host resumes you automatically without polling.",
+            "description": "Park this swarm member until relevant board messages arrive, then end your turn immediately so the host resumes you automatically without polling. If a delivered wake is still unread, it returns those messages with `parked: false` instead (your read cursor then covers them): act on them, then call swarm_wait again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1599,6 +1623,14 @@ mod tests {
     /// Only the tab's own scoped token holds a request to the tab's permission
     /// mode: a server without one, which would use the master token, offers no
     /// session tools whatever the setting says.
+    #[test]
+    fn each_session_tool_says_which_permission_modes_may_use_it() {
+        for tool in session_tool_definitions() {
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains("auto or bypass-permissions mode"), "{description}");
+        }
+    }
+
     #[test]
     fn the_session_tools_need_the_setting_and_the_tabs_own_token() {
         let tab_token = crate::hooks::mint_tab_token("master", &crate::hooks::TabCapability {

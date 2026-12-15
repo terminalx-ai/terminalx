@@ -345,4 +345,25 @@ describe("ReplicaCache", () => {
     expect(resyncResult.fresh?.generation).toBe(2);
     expect(resyncResult.fresh?.sessions[0]?.title).toBe("Resynced");
   });
+
+  it("lets go of the cached diffs of repositories the workspace no longer has", async () => {
+    const cache = createReplicaCache({ indexedDbFactory: null });
+    await cache.put({
+      workspaceKey: "cloud:org-1:ws-prune",
+      sessions: [],
+      transcripts: {},
+      diffSummaries: {
+        api: { filesChanged: 2, additions: 3, deletions: 1 },
+        gone: { filesChanged: 9, additions: 90, deletions: 9 },
+      },
+      lastSeq: 5,
+    });
+    const pruned = await cache.pruneDiffSummaries("cloud:org-1:ws-prune", ["api", "new"]);
+    expect(Object.keys(pruned?.diffSummaries ?? {})).toEqual(["api"]);
+    expect(Object.keys((await cache.get("cloud:org-1:ws-prune"))?.diffSummaries ?? {})).toEqual(["api"]);
+    expect((await cache.get("cloud:org-1:ws-prune"))?.lastSeq).toBe(5);
+    // Nothing cached for a workspace: nothing is made.
+    expect(await cache.pruneDiffSummaries("cloud:org-1:none", ["api"])).toBeNull();
+    await cache.close();
+  });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Check, CircleAlert, Loader2 } from "@/icons";
+import { Check, CircleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { JiraConnectForm } from "@/components/session/ConnectJira";
 import { errorMessage, issues, type JiraStatus } from "@/lib/api";
@@ -12,7 +13,7 @@ import { secretStoreThe } from "@/lib/platform";
  * kept in the system's secret store and never shown again.
  */
 export function JiraAccountRow({ revision }: { revision?: number }) {
-  const [status, setStatus] = useState<JiraStatus | null>(null);
+  const [status, setStatus] = useState<(JiraStatus & { unchecked?: boolean }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +22,7 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
     issues
       .jiraStatus()
       .then((next) => live && next && typeof next.connected === "boolean" && setStatus(next))
-      .catch(() => live && setStatus({ connected: false }));
+      .catch((failure) => live && setStatus({ connected: false, lastError: errorMessage(failure), unchecked: true }));
     return () => {
       live = false;
     };
@@ -40,7 +41,11 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
     }
   };
 
-  const jira: JiraStatus = status ?? { connected: false };
+  const jira: JiraStatus & { unchecked?: boolean } = status ?? { connected: false };
+  // Not connected because the kept token can't be read, or because the status
+  // itself could not be read: neither is "not connected".
+  const unreadable = !jira.connected && !!jira.lastError?.includes("can't read the stored Jira token");
+  const notConnectedLabel = unreadable ? "Can't read the stored token" : jira.unchecked ? "Couldn't check" : "Not connected";
   const description = jira.connected
     ? `Connected to ${jira.site ?? "your site"} as ${jira.viewer ?? jira.email ?? "you"}. The API token is in ${secretStoreThe}. TerminalX reads issues only.`
     : "Connect your Jira Cloud site with your e-mail and an API token. TerminalX reads issues only.";
@@ -57,7 +62,7 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-2xs font-normal text-faint">
-                <CircleAlert className="size-3" /> Not connected
+                <CircleAlert className="size-3" /> {notConnectedLabel}
               </span>
             )}
           </div>
@@ -65,7 +70,7 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
         </div>
         {jira.connected && (
           <Button size="sm" variant="outline" className="shrink-0" disabled={busy} onClick={() => void disconnect()}>
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
             Disconnect
           </Button>
         )}

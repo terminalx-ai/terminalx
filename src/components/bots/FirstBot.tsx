@@ -1,6 +1,7 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { Bell, Bot as BotIcon, CalendarClock, CircleDot, GitPullRequest, Laptop, LayoutGrid, Loader2, MessageSquare, Plus, ShieldOff, SquareTerminal } from "@/icons";
+import { Bell, Bot as BotIcon, CalendarClock, CircleDot, GitPullRequest, Laptop, LayoutGrid, MessageSquare, Plus, ShieldOff, SquareTerminal } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import { createBot, loadBotTemplates, useBotStore } from "@/lib/bots";
@@ -96,7 +97,7 @@ export function FirstBot() {
 
           <div className="grid grid-cols-1 gap-4 @3xl/editor-host:grid-cols-3" data-testid="bots-first-roles">
             {!templates && !error && (
-              <p className="flex items-center gap-2 text-xs text-faint" role="status"><Loader2 className="size-3.5 animate-spin" /> Reading the roles…</p>
+              <p className="flex items-center gap-2 text-xs text-faint" role="status"><ProcessingMark tone="current" decorative className="size-3.5" /> Reading the roles…</p>
             )}
             {offered.map((template, index) => (
               <RoleCard key={template.id} template={template} lead={index === 0} hiring={hiring === template.id} disabled={!!hiring} onHire={() => hire(template)} />
@@ -164,7 +165,7 @@ function RoleCard({ template, lead, hiring, disabled, onHire }: { template: BotR
       )}
       <div className="mt-auto pt-4">
         <Button variant={lead ? "accent" : "outline"} size="sm" className="w-full" disabled={disabled} onClick={onHire} data-testid="bots-role-hire">
-          {hiring ? <Loader2 className="animate-spin" /> : <Plus />} Hire {template.title}
+          {hiring ? <ProcessingMark size="icon" tone="current" decorative /> : <Plus />} Hire {template.title}
         </Button>
       </div>
     </article>

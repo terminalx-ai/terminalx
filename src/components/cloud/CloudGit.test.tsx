@@ -260,6 +260,7 @@ describe("CloudGitView unified transport and ReplicaCache diff summaries (PRO-61
       subscribe: () => () => {},
     });
     const onDiffSummaryHydrated = vi.fn();
+    const onRepositoriesListed = vi.fn();
 
     const { rerender } = render(
       <TooltipProvider>
@@ -297,6 +298,7 @@ describe("CloudGitView unified transport and ReplicaCache diff summaries (PRO-61
             app: { branch: "feature/cached", filesChanged: 3, additions: 12, deletions: 4 },
           }}
           onDiffSummaryHydrated={onDiffSummaryHydrated}
+          onRepositoriesListed={onRepositoriesListed}
           state={manage}
           active
         />
@@ -308,11 +310,49 @@ describe("CloudGitView unified transport and ReplicaCache diff summaries (PRO-61
       "app",
       expect.objectContaining({ branch: "feature/x", filesChanged: 1, additions: 5, deletions: 2 }),
     ));
+    // What the workspace has now prunes the cache of repositories it no longer has.
+    expect(onRepositoriesListed).toHaveBeenCalledWith(["app"]);
     expect(unifiedCalls).toContain("git.repositories");
     expect(unifiedCalls).toContain("git.status");
     expect(unifiedCalls).toContain("git.workingChanges");
     expect(unifiedCalls).toContain("lifecycle.dispositionFacts");
     expect(fake.sent).toHaveLength(0);
     await unifiedClient.close();
+  });
+  it("shows a cached diff only for one repository it can name, with when it was read", () => {
+    const fake = runtime();
+    const legacyClient = new WorkspaceRpcClient(fake);
+    const at = Date.now() - 5 * 60_000;
+    const { rerender } = render(
+      <TooltipProvider>
+        <CloudGitView
+          workspaceKey="cloud:org-1:ws-git-cached"
+          client={legacyClient}
+          cachedDiffSummaries={{
+            api: { branch: "main", filesChanged: 9, additions: 90, deletions: 9, updatedAt: at },
+            web: { branch: "main", filesChanged: 1, additions: 1, deletions: 0, updatedAt: at },
+          }}
+          state={{ state: "connecting", attempt: 0 }}
+          active
+        />
+      </TooltipProvider>,
+    );
+    // Several repositories and none chosen: no other repository's counts stand in.
+    expect(screen.queryByTestId("cloud-git-cached-diff")).toBeNull();
+
+    rerender(
+      <TooltipProvider>
+        <CloudGitView
+          workspaceKey="cloud:org-1:ws-git-cached"
+          client={legacyClient}
+          cachedDiffSummaries={{ api: { branch: "main", filesChanged: 9, additions: 90, deletions: 9, updatedAt: at } }}
+          state={{ state: "connecting", attempt: 0 }}
+          active
+        />
+      </TooltipProvider>,
+    );
+    const banner = screen.getByTestId("cloud-git-cached-diff");
+    expect(banner.textContent).toContain("api · main");
+    expect(banner.textContent).toContain("5m ago");
   });
 });

@@ -1,9 +1,10 @@
 import "@testing-library/dom";
 import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import type { Automation, AutomationRun } from "@/types/automations";
+import { openPickerSection } from "@/test/agentPicker";
 
 const { automationStore, createAutomation, updateAutomation, runAutomationNow, selectSession, openNewSessionWithPrompt, openUrl, signInMock, accountState } = vi.hoisted(() => ({
   automationStore: {
@@ -27,6 +28,9 @@ const { automationStore, createAutomation, updateAutomation, runAutomationNow, s
 
 vi.mock("@/lib/account", () => ({
   useAccount: () => accountState,
+  // The shared picker's shortcut keycaps read the account's organisation settings.
+  getAccount: () => accountState,
+  subscribeAccount: () => () => {},
   signIn: signInMock,
 }));
 
@@ -78,7 +82,7 @@ const { catalog, refreshModels, setPrefs } = vi.hoisted(() => ({
 const discovery = vi.hoisted(() => ({
   harnesses: [{ id: "claude", name: "Claude Code", available: true }, { id: "codex", name: "Codex", available: true }],
 }));
-const prefs = vi.hoisted(() => ({ lastProject: "/repo", lastAgent: "claude", lastModel: {} as Record<string, string>, lastMode: "auto", lastEffort: {} as Record<string, string> }));
+const prefs = vi.hoisted(() => ({ lastProject: "/repo", lastAgent: "claude", lastModel: {} as Record<string, string>, lastMode: "auto", lastEffort: {} as Record<string, string>, favourites: [] }));
 vi.mock("@/lib/prefs", () => ({
   setPrefs,
   usePrefs: () => prefs,
@@ -281,6 +285,12 @@ describe("automation workspace navigation", () => {
     for (const label of ["Starting", "Running", "Completed", "Failed", "Cancelled", "Timed out", "Nothing new", "Missed", "Unavailable"]) {
       expect(await screen.findByText(label)).toBeTruthy();
     }
+    // A run under way turns the working pinwheel; a settled one keeps its still dot, and nothing pulses.
+    const table = screen.getByRole("table", { name: "Automation runs" });
+    const pill = (label: string) => within(table).getByText(label).closest(".tx-status-pill")!;
+    for (const label of ["Starting", "Running"]) expect(pill(label).querySelector('[data-status-pinwheel="working"]'), label).toBeTruthy();
+    for (const label of ["Completed", "Failed", "Cancelled"]) expect(pill(label).querySelector("[data-status-pinwheel]"), label).toBeNull();
+    expect(document.querySelector("[class*='animate-pulse']")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Expand run 1" }));
     expect(screen.getByText("Expanded output")).toBeTruthy();
@@ -454,8 +464,14 @@ it("offers existing-session automations without Git actions for folders", async 
 });
 
 async function pick(title: string, name: string) {
+  const role = title === "Agent" ? "menuitem" : "menuitemradio";
+  // Agent, model and effort are sections of the one shared picker (P8); the permission mode keeps its own pill.
+  if (title === "Agent" || title === "Model" || title === "Effort") {
+    fireEvent.click(within(await openPickerSection(title)).getByRole(role, { name }));
+    return;
+  }
   fireEvent.click(screen.getByTitle(title));
-  fireEvent.click(await screen.findByRole(title === "Agent" ? "menuitem" : "menuitemradio", { name }));
+  fireEvent.click(await screen.findByRole(role, { name }));
 }
 
 describe("automation launch controls", () => {
@@ -525,11 +541,11 @@ describe("automation launch controls", () => {
   it("refreshes grouped, annotated models without resetting the edit and saves Default effort", async () => {
     await edit();
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Changed audit" } });
-    fireEvent.click(screen.getByTitle("Model"));
+    const modelMenu = await openPickerSection("Model");
     expect(refreshModels).toHaveBeenCalledOnce();
-    expect(await screen.findByText("Pinned version")).toBeTruthy();
-    expect(screen.getByRole("menuitemradio", { name: "Sonnetlatest" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Sonnet 4.6" }));
+    expect(within(modelMenu).getByText("Pinned version")).toBeTruthy();
+    expect(within(modelMenu).getByRole("menuitemradio", { name: "Sonnetlatest" })).toBeTruthy();
+    fireEvent.click(within(modelMenu).getByRole("menuitemradio", { name: "Sonnet 4.6" }));
     await pick("Effort", "High");
     await pick("Effort", "Default");
     await pick("Permissions", "Bypass permissions");
@@ -1309,6 +1325,9 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
   });
 
   it("creates a one-time (Once) automation using Onyx controls with zero native date/time inputs", async () => {
+    // The run date below must stay in the future: a past "Once" is refused (G1).
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T00:00:00Z") });
+    onTestFinished(() => { vi.useRealTimers(); });
     const { container } = render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: "New" }));
     await screen.findByTestId("automation-editor-canvas");
@@ -1345,6 +1364,42 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     }));
     expect(screen.getByText("One-time")).toBeTruthy();
     expect(screen.getByText(/Once · Dec 15, 2026/)).toBeTruthy();
+  });
+
+  it("refuses a Once time in the past and asks for a new time when a fired Once is turned back on (G1)", async () => {
+    const fired: Automation = {
+      ...automation("automation-1", "Dependency audit"),
+      enabled: false,
+      schedule: { kind: "once", hour: 9, minute: 0, weekdays: [], timezone: "UTC", dtstart: "2020-01-02T09:00:00.000Z" },
+      lastRunAt: "2020-01-02T09:00:00Z",
+    };
+    automationStore.automations[0] = fired;
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
+
+    // Turning it on does not quietly save a time that has gone: the editor opens to pick a new one.
+    fireEvent.click(screen.getByRole("switch", { name: "Enable automation" }));
+    await screen.findByTestId("automation-editor-canvas");
+    expect(updateAutomation).not.toHaveBeenCalled();
+    expect(screen.getByTestId("automation-once-past").textContent).toMatch(/already passed/);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // A future date clears it and saves it switched on.
+    fireEvent.change(screen.getByTestId("automation-once-date"), { target: { value: "2099-03-04" } });
+    expect(screen.queryByTestId("automation-once-past")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateAutomation).toHaveBeenLastCalledWith("automation-1", expect.objectContaining({
+      enabled: true,
+      schedule: expect.objectContaining({ kind: "once", dtstart: expect.stringMatching(/^2099-03-04T/) }),
+    })));
+  });
+
+  it("says the run timeout is wall-clock time, waiting for an answer included (G2)", async () => {
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    openMoreOptions();
+    expect(screen.getByTestId("automation-run-timeout-hint").textContent).toMatch(/including time waiting for your answer/);
   });
 
   it("omits resident persona templates under the empty state and keeps them collapsed when automations exist", () => {

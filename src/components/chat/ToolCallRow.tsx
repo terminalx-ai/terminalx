@@ -1,5 +1,6 @@
 import { ActivityList } from "./ActivityList";
 import { useEffect, useMemo, useState } from "react";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { parseStepResult, prettyJson } from "@/lib/stepResult";
 import { FoldedJson, StepResultRow } from "./StepResultRow";
 import { Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, Globe, ListChecks, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
@@ -542,7 +543,11 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
   if (step) return <StepResultRow result={step} durationMs={callDuration(call)} linkContext={linkContext} className="-mx-2" />;
 
   const rowIcon = pending ? (
-    paused && <Clock className="size-3.5 shrink-0 text-warning" data-testid="tool-paused" />
+    paused ? (
+      <Clock className="size-3.5 shrink-0 text-warning" data-testid="tool-paused" />
+    ) : (
+      <StatusPinwheel state="working" decorative data-testid="tool-running" />
+    )
   ) : failed && !shellNonZeroExit ? (
     <CircleAlert className="size-3.5 shrink-0 text-destructive" />
   ) : mcpCall ? (
@@ -576,7 +581,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
               className={cn(
                 "shrink-0",
                 pending
-                  ? "text-warning"
+                  ? paused ? "text-warning" : "text-foreground"
                   : failed && !shellNonZeroExit
                     ? "text-destructive"
                     : isHumanizedShellTarget
@@ -594,7 +599,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
               className={cn(
                 "shrink-0",
                 pending
-                  ? "text-warning"
+                  ? paused ? "text-warning" : "text-foreground"
                   : failed && !shellNonZeroExit
                     ? "text-destructive"
                     : isHumanizedShellTarget
@@ -801,13 +806,17 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
           {!done ? (
-            paused && !open && <Clock className="size-3.5 shrink-0 text-warning" />
+            open ? null : paused ? (
+              <Clock className="size-3.5 shrink-0 text-warning" />
+            ) : (
+              <StatusPinwheel state="working" decorative data-testid="tool-running" />
+            )
           ) : endedFailed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : !isShellGroup ? (
             <Icon className={cn("size-3.5 shrink-0", toneFor(calls[0].toolType))} />
           ) : null}
-          <span className={cn("shrink-0", !done ? "text-warning" : isShellGroup ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85")}>
+          <span className={cn("shrink-0", !done ? (paused ? "text-warning" : "text-foreground") : isShellGroup ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85")}>
             {single ? verb : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`}
           </span>
         </button>
