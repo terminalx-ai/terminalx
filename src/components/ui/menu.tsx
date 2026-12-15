@@ -3,6 +3,7 @@ import { joinKeycaps } from "@/lib/shortcuts";
 import { ContextMenu as Ctx, DropdownMenu as Prim } from "radix-ui";
 import { Check, ChevronRight } from "@/icons";
 import { cn } from "@/lib/cn";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { isContextMenuKey, isContextMenuTextField, openContextMenu } from "@/lib/contextMenu";
 
 const CloseMenu = React.createContext<(() => void) | null>(null);
@@ -61,7 +62,7 @@ function scrollFocusedMenuItemIntoView(event: React.FocusEvent<HTMLElement>) {
 export const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof Prim.Content>,
   React.ComponentPropsWithoutRef<typeof Prim.Content>
->(({ className, sideOffset = 4, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, ...props }, ref) => (
+>(({ className, sideOffset = 4, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, onCloseAutoFocus = returnFocusAfterKeyboardOnly, ...props }, ref) => (
   <Prim.Portal>
     <Prim.Content
       ref={ref}
@@ -69,6 +70,7 @@ export const DropdownMenuContent = React.forwardRef<
       collisionPadding={collisionPadding}
       sticky={sticky}
       avoidCollisions={avoidCollisions}
+      onCloseAutoFocus={onCloseAutoFocus}
       onFocusCapture={(event) => {
         onFocusCapture?.(event);
         scrollFocusedMenuItemIntoView(event);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, Globe, Loader2, Play, RotateCw, X } from "@/icons";
+import { ChevronDown, Globe, Play, RotateCw, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
@@ -342,7 +343,7 @@ export function RunRestartOffer({ session }: { session: Pick<Place, "id"> }) {
           void offer.restart().finally(() => setBusy(false));
         }}
       >
-        {busy ? <Loader2 className="size-3 animate-spin" /> : <RotateCw className="size-3" />}
+        {busy ? <ProcessingMark tone="current" decorative className="size-3" /> : <RotateCw className="size-3" />}
         Restart
       </Button>
       <Button size="xs" variant="ghost" aria-label="Dismiss" onClick={() => dismissRestartOffer(session.id)}>

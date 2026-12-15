@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, ExternalLink, KeyRound, Loader2, Trash2 } from "@/icons";
+import { Check, ExternalLink, KeyRound, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { errorMessage, gh, type AccountGithubIdentity } from "@/lib/api";
@@ -243,7 +244,7 @@ export function GitHubSignInSheet({
                     disabled={busy !== null}
                     onClick={() => void removeToken()}
                   >
-                    {busy === "remove" ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
+                    {busy === "remove" ? <ProcessingMark tone="current" decorative className="size-3" /> : <Trash2 className="size-3" />}
                     Remove token
                   </Button>
                 </div>
@@ -272,7 +273,7 @@ export function GitHubSignInSheet({
                   className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:border-ring"
                 />
                 <Button size="sm" type="submit" disabled={busy !== null || !token.trim()}>
-                  {busy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  {busy === "save" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
                   Save token
                 </Button>
               </form>

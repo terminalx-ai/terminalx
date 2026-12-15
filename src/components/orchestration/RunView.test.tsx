@@ -100,11 +100,18 @@ const row = (id: string) => document.querySelector<HTMLElement>(`[data-piece="${
 const detail = () => screen.getByTestId("piece-detail");
 /** A piece's model and effort pill (18.02), in its row. */
 const pill = (id: string, title: string) => within(row(id)).getByRole("button", { name: `Model and effort of ${title}` });
-/** Opens a piece's pill: its menu's two choices, the model's and the effort's. */
+/** Opens the shared picker's Model or Effort submenu (P8) in an open pill's menu, and returns its list. */
+const pillSection = (which: "model" | "effort", title: string) => {
+  fireEvent.keyDown(screen.getByTestId(`piece-model-${which}`), { key: "ArrowRight" });
+  return screen.getByRole("group", { name: `${which === "model" ? "Model" : "Effort"} of ${title}` });
+};
+/** Opens a piece's pill: its menu's two choices, the model's and the effort's, each opened when read. */
 const openPill = (id: string, title: string) => {
   fireEvent.click(pill(id, title));
-  return { model: screen.getByRole("group", { name: `Model of ${title}` }), effort: screen.getByRole("group", { name: `Effort of ${title}` }) };
+  return { get model() { return pillSection("model", title); }, get effort() { return pillSection("effort", title); } };
 };
+/** The pill's own menu, under any submenu open in it. */
+const pillMenu = () => screen.getAllByRole("menu")[0];
 /** What a group of the open pill has ticked, and every choice it offers. */
 const ticked = (group: HTMLElement) => within(group).getAllByRole("menuitemradio").filter((item) => item.getAttribute("aria-checked") === "true").map((item) => item.textContent);
 const choices = (group: HTMLElement) => within(group).getAllByRole("menuitemradio").map((item) => item.textContent);
@@ -205,7 +212,10 @@ describe("a plan waiting for approval (PRO-274)", () => {
     expect(ticked(groups.effort)).toEqual(["Medium"]);
     expect(choices(groups.model)).toEqual(["By kind", "Haiku 5.5", "Sonnet 5.5", "Opus 5.5"]);
     expect(choices(groups.effort)).toEqual(["Default", "Low", "Medium", "High"]);
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    // The shared picker for a plan's piece: its agent is the piece's, and no Fast is stored for it.
+    expect(screen.getByTestId("piece-model-agent").textContent).toContain("Claude");
+    expect(within(pillMenu()).queryByText("Fast")).toBeNull();
+    fireEvent.keyDown(pillMenu(), { key: "Escape" });
     expect(row("store").textContent).toContain("cargo t");
     expect(row("store").textContent).toContain("$1.60–2.40");
     // "After" names pieces by their number in the plan.
@@ -476,7 +486,7 @@ describe("a run's cost and what it waits on (PRO-281)", () => {
     // The pill is a button: Enter opens its menu, and the menu's items are reached and chosen from the keyboard.
     pill("store", "Typed store module").focus();
     fireEvent.keyDown(pill("store", "Typed store module"), { key: "Enter" });
-    const effort = screen.getByRole("group", { name: "Effort of Typed store module" });
+    const effort = pillSection("effort", "Typed store module");
     const high = within(effort).getByRole("menuitemradio", { name: "High" });
     fireEvent.keyDown(high, { key: "Enter" });
     await waitFor(() => expect(saved).toHaveLength(1));
@@ -490,6 +500,28 @@ describe("a run's cost and what it waits on (PRO-281)", () => {
     choose("store", "Typed store module", "model", "Opus 5.5");
     await waitFor(() => expect(saved).toHaveLength(2));
     expect([saved[1].pieces[1].model, saved[1].pieces[1].effort]).toEqual(["opus", "high"]);
+  });
+
+  it("sets a piece's model and effort from a favourite of its own agent; another agent's cannot be picked (P8)", async () => {
+    const { setPrefs } = await import("@/lib/prefs");
+    setPrefs({ favourites: [{ provider: "claude", model: "opus", effort: "high", fast: false }, { provider: "codex", model: "gpt-5.6-sol", effort: null, fast: false }], favouritesMigrated: true });
+    try {
+      const saved: RunPlan[] = [];
+      answers.orchestration_update_plan = ({ plan }: { plan: RunPlan }) => {
+        saved.push(plan);
+        return { ...waiting(), planEdited: true };
+      };
+      await open(waiting());
+      await waitFor(() => expect(pill("store", "Typed store module").textContent).toBe("Sonnet 5.5 Medium"));
+      fireEvent.click(pill("store", "Typed store module"));
+      // A piece runs on its own agent: another agent's favourite is shown but cannot be picked.
+      expect((screen.getByTestId("model-picker-favorite-codex-gpt-5.6-sol") as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByTestId("model-picker-favorite-claude-opus"));
+      await waitFor(() => expect(saved).toHaveLength(1));
+      expect([saved[0].pieces[1].model, saved[0].pieces[1].effort]).toEqual(["opus", "high"]);
+    } finally {
+      setPrefs({ favourites: [] });
+    }
   });
 
   it("while the plan waits, Approve is the only way to start it: changing a piece's model saves the plan and starts nothing", async () => {
@@ -607,7 +639,7 @@ describe("a piece's tries and what they cost (PRO-275)", () => {
     expect(pill("map", "Map every settings read").title).toBe("The model and effort come from the routing table, by kind: research");
     const map = openPill("map", "Map every settings read");
     expect([ticked(map.model), ticked(map.effort)]).toEqual([["GPT-5.6 Sol (by kind: research)"], ["Medium (by kind: research)"]]);
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.keyDown(pillMenu(), { key: "Escape" });
     // A piece whose plan named its model offers the kind's choice as a choice.
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     const store = openPill("store", "Typed store module");
@@ -1473,7 +1505,7 @@ describe("a session with no run (18.08)", () => {
   it("states what a run in this project may use: workers at once, then the budget in dollars and in points", async () => {
     answers.orchestrator_limits = { requireApproval: true, pieceLimit: 8, workerMode: "bypassPermissions", workersPerRun: 4, budgetDollars: 15, budgetPoints: 25 };
     await open(null);
-    await waitFor(() => expect(screen.getByTestId("run-limits").textContent).toBe("Waits for your approvalOnPieces, at most8Workers at once4Budget, API key$15.00Budget, subscription25 pointsWorkers run inBypass"));
+    await waitFor(() => expect(screen.getByTestId("run-limits").textContent).toBe("Waits for your approvalOnPieces, at most8Workers at once4Budget, API key$15.00Budget, subscription25 pointsWorkers run inBypass permissions"));
   });
 });
 

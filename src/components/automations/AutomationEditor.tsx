@@ -1,7 +1,9 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
+import { overlayOrPopoverOpen } from "@/lib/hotkeys";
 import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ChevronDown, ChevronRight, CircleAlert, Clock3, Loader2, Monitor, Sparkles, X } from "@/icons";
+import { ChevronDown, ChevronRight, CircleAlert, Clock3, Monitor, Sparkles, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { defaultLaunchForAgent, launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import { AgentMark } from "@/components/AgentMark";
@@ -39,7 +41,7 @@ import { createAutomation, updateAutomation } from "@/lib/automations";
 import { deleteAutomationDraft, saveAutomationDraft, type AutomationDraft } from "@/lib/automationDrafts";
 import { chooseInApp, confirmInApp } from "@/lib/confirm";
 import { showError } from "@/lib/errorToasts";
-import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, useModels } from "@/lib/models";
+import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, modeLabel, useModels } from "@/lib/models";
 import { usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { useSessionStore } from "@/lib/sessions";
@@ -612,6 +614,9 @@ export function AutomationEditor({
   const timezoneValid = polled || isValidTimezone(input.schedule.timezone);
   const onceDateValid = polled || cadenceChoice !== "once" || isValidOnceDate(onceDate);
   const dtstartValid = polled || Number.isFinite(new Date(input.schedule.dtstart).getTime());
+  // On, a one-time run at a time already gone could never run: the backend refuses it too.
+  const oncePast = !polled && cadenceChoice === "once" && onceDateValid && dtstartValid && input.enabled
+    && new Date(input.schedule.dtstart).getTime() <= Date.now();
   const timeoutTrimmed = timeoutText.trim();
   const timeoutValid = timeoutTrimmed === ""
     || (/^\d+$/.test(timeoutTrimmed) && input.runTimeoutMinutes != null && input.runTimeoutMinutes >= 1 && input.runTimeoutMinutes <= 1440);
@@ -629,6 +634,7 @@ export function AutomationEditor({
     if (!polled && !timezoneValid) issues.push("Enter a valid IANA timezone");
     if (!polled && !onceDateValid) issues.push("Enter a valid run date (YYYY-MM-DD)");
     if (!polled && !dtstartValid) issues.push("Choose a valid start time");
+    if (oncePast) issues.push("Pick a run time in the future");
     if (!timeoutValid) issues.push("Run timeout must be between 1 and 1440 minutes");
     if (input.issueTrigger) {
       if (!isValidGithubRepo(input.issueTrigger.repo)) issues.push("Enter repository as owner/name");
@@ -639,7 +645,7 @@ export function AutomationEditor({
       issues.push(input.eventTrigger.source.kind === "linearIssue" ? "Choose a Linear team" : "Enter a repository and select at least one PR event");
     }
     return issues;
-  }, [input, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, timeoutValid]);
+  }, [input, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid]);
 
   const canSave = validationIssues.length === 0;
   const isDirty = userEditedRef.current && JSON.stringify(input) !== baselineRef.current;
@@ -698,7 +704,7 @@ export function AutomationEditor({
     let overlayOpenOnCapture = false;
     const onWindowKeyDownCapture = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
-        overlayOpenOnCapture = Boolean(document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]'));
+        overlayOpenOnCapture = overlayOrPopoverOpen();
       }
     };
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -707,7 +713,7 @@ export function AutomationEditor({
         overlayOpenOnCapture = false;
         return;
       }
-      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')) return;
+      if (overlayOrPopoverOpen()) return;
       event.preventDefault();
       void requestClose();
     };
@@ -838,7 +844,7 @@ export function AutomationEditor({
             </Button>
           )}
           <Button type="submit" variant="accent" size="default" className="rounded-full px-4" disabled={!canSave || saving}>
-            {saving ? <><Loader2 className="size-3.5 animate-spin" /> Saving…</> : submitLabel}
+            {saving ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Saving…</> : submitLabel}
           </Button>
         </div>
       </div>
@@ -917,7 +923,7 @@ export function AutomationEditor({
         <div role="note" aria-label="Bypass permissions warning" className="mt-2 flex items-start gap-1.5 text-2xs leading-relaxed text-muted-foreground">
           <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" />
           <span>
-            <span className="font-medium text-foreground">Runs bypass permissions.</span> {bypassEffect(input.harness).effect} Unattended runs never pause for approval; pick another mode above if this automation should ask.
+            <span className="font-medium text-foreground">Runs in {modeLabel(BYPASS_MODE)}.</span> {bypassEffect(input.harness).effect} Unattended runs never pause for approval; pick another mode above if this automation should ask.
           </span>
         </div>
       )}
@@ -997,7 +1003,7 @@ export function AutomationEditor({
               <div className="col-span-2 rounded-xl border border-hairline bg-well/80 p-2.5">
                 <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5 font-medium">
-                    {previewing && <Loader2 className="size-3 animate-spin" />}
+                    {previewing && <ProcessingMark tone="current" decorative className="size-3" />}
                     {previewing ? "Checking matches…" : `${preview.length} matching issue${preview.length === 1 ? "" : "s"}`}
                   </span>
                   {previewError && <span className="min-w-0 truncate text-destructive">{previewError}</span>}
@@ -1196,7 +1202,12 @@ export function AutomationEditor({
               {cadenceChoice === "once" && !onceDateValid && (
                 <span className="text-2xs font-normal text-destructive">Enter a valid calendar date as YYYY-MM-DD (e.g. 2026-12-15).</span>
               )}
-              {cadenceChoice === "once" && onceDateValid && (
+              {cadenceChoice === "once" && onceDateValid && oncePast && (
+                <span className="text-2xs font-normal text-destructive" data-testid="automation-once-past">
+                  This date and time have already passed. Pick a new one to run it again.
+                </span>
+              )}
+              {cadenceChoice === "once" && onceDateValid && !oncePast && (
                 <span className="text-2xs text-faint">Runs once at this time, then disables itself automatically.</span>
               )}
 
@@ -1424,7 +1435,9 @@ export function AutomationEditor({
                 {!timeoutValid ? (
                   <span className="text-2xs font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
                 ) : (
-                  <span className="text-2xs text-faint">Stop an active run after this many minutes (1–1440). Leave blank for no limit.</span>
+                  <span className="text-2xs text-faint" data-testid="automation-run-timeout-hint">
+                    Stop a run this many minutes after it starts (1–1440), including time waiting for your answer. Leave blank for no limit.
+                  </span>
                 )}
               </div>
 

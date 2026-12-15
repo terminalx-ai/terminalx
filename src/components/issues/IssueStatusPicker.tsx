@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Loader2 } from "@/icons";
+import { ChevronDown } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -188,7 +189,7 @@ export function IssueStatusPicker({
               disabled={busy}
               className="flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded px-1 -mx-1 text-foreground transition-colors hover:bg-veil-raised disabled:opacity-70"
             >
-              {busy ? <Loader2 className="size-3 shrink-0 animate-spin text-faint" /> : <Dot issue={issue} color={details.stateColor} />}
+              {busy ? <ProcessingMark decorative className="size-3 shrink-0 text-faint" /> : <Dot issue={issue} color={details.stateColor} />}
               <span className="truncate">{label}</span>
               <ChevronDown className="size-3 shrink-0 text-faint" />
             </button>
@@ -205,7 +206,7 @@ export function IssueStatusPicker({
             optionsError ? (
               <p className="px-2 py-1 text-xs text-destructive">{optionsError}</p>
             ) : !options ? (
-              <p className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint"><Loader2 className="size-3 animate-spin" /> Loading states…</p>
+              <p className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading states…</p>
             ) : (
               <DropdownMenuRadioGroup
                 value={currentId}

@@ -11,12 +11,12 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
-  Loader2,
   MessageCircleQuestion,
   RefreshCw,
   Trash2,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { matchesShortcut } from "@/lib/shortcuts";
@@ -275,7 +275,7 @@ export function SideQuestionDrawer({
             className="flex items-center justify-between gap-2 text-2xs text-muted-foreground"
           >
             <span className="flex items-center gap-1.5">
-              <Loader2 aria-hidden className="size-3 animate-spin" />
+              <ProcessingMark tone="current" decorative className="size-3" />
               <span>Answering side question…</span>
             </span>
             <button

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { thisComputer } from "@/lib/platform";
-import { Check, Loader2 } from "@/icons";
+import { Check } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type AgentLogin, type AgentLoginProvider, type CloudProviderSummary, type CloudWorkspaceQuote } from "@/lib/api";
 import { createErrorMessage, createWorkspace, listedNames, failureMessage, isClientError, launchInput, preflightCreate, repositoriesInput, CreateRefused, type CreateForm, type PendingCreate } from "@/lib/cloudCreate";
@@ -330,7 +331,7 @@ export function OrganizationSetupSteps({
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-medium">Finish cloud setup</div>
         <Button variant="ghost" size="sm" disabled={checking || busy} onClick={() => void check()}>
-          {checking ? <Loader2 className="animate-spin" /> : "Check again"}
+          {checking ? <ProcessingMark size="icon" tone="current" decorative /> : "Check again"}
         </Button>
       </div>
       <ol className="mt-1 space-y-1 text-xs">
@@ -363,7 +364,7 @@ export function OrganizationSetupSteps({
                 .filter((provider) => provider.canManage)
                 .map((provider) => (
                   <Button key={provider.id} size="sm" disabled={busy || checking} onClick={() => void allow(provider)}>
-                    {busy ? <Loader2 className="animate-spin" /> : paused.length > 1 ? `Allow new machines on ${provider.displayName}` : "Allow new machines"}
+                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : paused.length > 1 ? `Allow new machines on ${provider.displayName}` : "Allow new machines"}
                   </Button>
                 ))}
             </div>
@@ -414,7 +415,7 @@ export function OrganizationSetupSteps({
         <div className="mt-2 text-xs text-muted-foreground">
           <p>The setup workspace was requested but not confirmed. Resuming sends the same request again: it cannot create a second workspace.</p>
           <Button className="mt-2" size="sm" disabled={busy} onClick={() => void send(RESEND_FORM, unsent)}>
-            {busy ? <Loader2 className="animate-spin" /> : "Resume creating the setup workspace"}
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Resume creating the setup workspace"}
           </Button>
         </div>
       )}
@@ -439,7 +440,7 @@ export function OrganizationSetupSteps({
               </select>
             </label>
             <Button size="sm" disabled={busy} onClick={() => void prepare(false)}>
-              {busy ? <Loader2 className="animate-spin" /> : "Prepare setup workspace"}
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Prepare setup workspace"}
             </Button>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => void prepare(true)}>
               Terminal only, no agent
@@ -456,7 +457,7 @@ export function OrganizationSetupSteps({
           {prepared.form.prompt && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-hairline p-2 text-2xs">{prepared.form.prompt}</pre>}
           <div className="mt-2 flex gap-2">
             <Button size="sm" disabled={busy} onClick={() => void send(prepared.form, prepared.pending)}>
-              {busy ? <Loader2 className="animate-spin" /> : "Create setup workspace"}
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Create setup workspace"}
             </Button>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => setPrepared(null)}>
               Cancel

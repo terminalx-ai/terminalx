@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { organizationDeletionOffered, organizationDeletionError, organizationDeletionText as text, organizationNameConfirmed } from "@terminalx/portable/organizationDeletion";
-import { Check, Copy, Loader2 } from "@/icons";
+import { Check, Copy } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, type OrganizationSummary } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -114,7 +115,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
               className="block h-8 w-full rounded-md border border-hairline bg-well px-2 text-sm" />
             <div className="flex gap-2">
               <Button type="submit" variant="destructive" size="sm" disabled={working || !confirmed}>
-                {working && <Loader2 className="animate-spin" />} {text.confirm(confirmation.confirmationName)}
+                {working && <ProcessingMark size="icon" tone="current" decorative />} {text.confirm(confirmation.confirmationName)}
               </Button>
               <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
             </div>

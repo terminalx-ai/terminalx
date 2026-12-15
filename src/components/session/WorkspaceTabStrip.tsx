@@ -3,7 +3,8 @@ import { ChevronDown, FileCode2, FileDiff, GitPullRequest, Globe, Lock, ScrollTe
 import { isFailingCheck } from "@/lib/checks";
 import { AgentMark } from "@/components/AgentMark";
 import { fileChipIcon } from "@/components/chat/FileChip";
-import { StatusStripe } from "@/components/layout/SidebarRows";
+import { TAB_PINWHEEL, TabStatusMark } from "@/components/layout/SidebarRows";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Tooltip, TooltipContent, TooltipTrigger, WithTooltip } from "@/components/ui/tooltip";
@@ -23,7 +24,7 @@ import { landingIndex, moveTab, renamePeer } from "@/lib/tabActions";
 import { tabKey } from "@/lib/tabLayouts";
 import { useTabViews } from "@/lib/tabViews";
 import type { SelectedSessionTab } from "@/lib/terminal";
-import { TAB_STATUS_LABEL, type SessionEntry, type TabStatus } from "@/types/session";
+import { TAB_STATUS_LABEL, type SessionEntry } from "@/types/session";
 import { InlineTabRenameHint, InlineTabTitleInput } from "./InlineTabRename";
 import { TabMenuItems } from "./TabMenu";
 import { TabAccountMark } from "./TabStrip";
@@ -40,12 +41,6 @@ const DRAG_THRESHOLD = 5;
 const TAB_MIN_REM = 4.75;
 /** A tab's width when there is room for it: wide enough that most titles are read whole. */
 const TAB_MAX_REM = 14;
-
-const STATUS_DOT: Partial<Record<TabStatus, string>> = {
-  waiting: "bg-warning",
-  completed: "bg-add",
-  in_progress: "bg-info animate-pulse-soft",
-};
 
 /** What a tab is now, at a glance: the mark of the agent in it, a terminal, a page. */
 export function TabIcon({ tab, className = "size-3.5 shrink-0" }: { tab: PeerTab; className?: string }) {
@@ -362,8 +357,9 @@ export function WorkspaceTabStrip({
                       aria-label={label}
                       className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-3 pr-1 text-xs outline-none"
                     >
-                      {status ? <StatusStripe status={status} size="tab" /> : null}
-                      <TabIcon tab={tab} />
+                      <TabStatusMark status={status}>
+                        <TabIcon tab={tab} />
+                      </TabStatusMark>
                       <InlineTabTitleInput
                         initialValue={label}
                         onSave={(value) => commitRename(tab, label, value)}
@@ -398,8 +394,9 @@ export function WorkspaceTabStrip({
                         )}
                       >
                         {tab.kind === "review" && tab.editor.dirty ? <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" /> : null}
-                        {status ? <StatusStripe status={status} size="tab" /> : null}
-                        <TabIcon tab={tab} />
+                        <TabStatusMark status={status}>
+                          <TabIcon tab={tab} />
+                        </TabStatusMark>
                         {tab.pinned ? null : <span className={cn("min-w-0 flex-1 truncate text-left", exited && "text-faint line-through")}>{label}</span>}
                         {accounts && !tab.pinned && tab.kind === "agent" && !isShellPeer(tab) ? <TabAccountMark tab={tab.tab} /> : null}
                         {!tab.pinned && tab.kind === "agent" && mobileDriven.has(tab.id) ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
@@ -483,6 +480,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
         {row.tabs.map((tab) => {
           const { label, state, kind } = describe(tab);
           const status = peerStatus(tab);
+          const pinwheel = status ? TAB_PINWHEEL[status] : undefined;
           return (
             <DropdownMenuItem key={tab.key} onSelect={() => openRowTab(row, tab)} aria-current={tab.key === active ? "true" : undefined} className={cn("items-start whitespace-normal", tab.key === active && "bg-veil-raised")}>
               <TabIcon tab={tab} className="mt-0.5 size-4 shrink-0" />
@@ -490,7 +488,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
                 <span className="block break-words">{label}</span>
                 <span className="block text-2xs text-faint">{state ? `${kind} · ${state}` : kind}</span>
               </span>
-              {status && STATUS_DOT[status] ? <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", STATUS_DOT[status])} aria-label={TAB_STATUS_LABEL[status]} /> : null}
+              {pinwheel && status ? <StatusPinwheel state={pinwheel} label={TAB_STATUS_LABEL[status]} className="mt-0.5" /> : null}
             </DropdownMenuItem>
           );
         })}

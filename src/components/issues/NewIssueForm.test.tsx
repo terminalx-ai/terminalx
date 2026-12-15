@@ -184,13 +184,12 @@ describe("NewIssueForm", () => {
   });
 
   it("copies the identifier", async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.assign(navigator, { clipboard: { writeText } });
     const form = await openForm("github");
     fireEvent.change(within(form).getByRole("textbox", { name: "Title" }), { target: { value: "Copy me" } });
     fireEvent.keyDown(within(form).getByRole("textbox", { name: "Title" }), { key: "Enter", metaKey: true });
     fireEvent.click(await screen.findByRole("button", { name: "Copy #101" }));
-    expect(writeText).toHaveBeenCalledWith("#101");
+    // The desktop app copies through the system clipboard (lib/clipboard.ts).
+    expect(invoke).toHaveBeenCalledWith("copy_text", { text: "#101" });
   });
 
   it("creates a Linear issue in the team the list is narrowed to, with state, priority, label and assignee", async () => {

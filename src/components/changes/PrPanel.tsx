@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Loader2, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, X } from "@/icons";
+import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
@@ -597,7 +598,7 @@ export function PrPanel({
       {!inline && (
         <div className="flex items-center justify-end px-3 pt-2">
           <Button size="xs" className="text-xs" variant="ghost" disabled={loading || !!working} onClick={() => { setTick((t) => t + 1); setConversationRefresh((value) => value + 1); }} aria-label={`Refresh ${noun}s`}>
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} /> Refresh
+            {loading ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RefreshCw className="size-3.5" />} Refresh
           </Button>
         </div>
       )}
@@ -762,7 +763,7 @@ export function PrPanel({
         const automergeButton = showAutomerge ? (
           <Button size={inline ? "xs" : "sm"} variant={pr.autoMergeEnabled ? "secondary" : "outline"} disabled={!!working || loading || !fresh}
             onClick={() => toggleAutomerge(row)} aria-pressed={pr.autoMergeEnabled}>
-            {working === "automerge" && <Loader2 className="animate-spin" />}
+            {working === "automerge" && <ProcessingMark size="icon" tone="current" decorative />}
             {pr.autoMergeEnabled ? "Automerge on" : "Automerge"}
           </Button>
         ) : null;
@@ -771,7 +772,7 @@ export function PrPanel({
           <>
             {pr.isDraft && !gitlab && (
               <Button size="sm" variant="secondary" disabled={!!working || loading || !fresh} onClick={() => void act("ready", () => row.association && source.prAccess ? source.prAccess(row.association).ready() : source.readyPr(pr.number))}>
-                {working === "ready" && <Loader2 className="animate-spin" />} Mark ready
+                {working === "ready" && <ProcessingMark size="icon" tone="current" decorative />} Mark ready
               </Button>
             )}
             {queueable(pr) && <Button size="xs" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
@@ -973,7 +974,7 @@ export function PrPanel({
           </label>}
           <div className="flex items-center gap-1">
             <Button size="sm" variant="accent" type="submit" disabled={!title.trim() || !!working || !fresh || !!currentOpen}>
-              {working === "create" ? <Loader2 className="animate-spin" /> : null} Create
+              {working === "create" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Create
             </Button>
             <Button size="sm" variant="ghost" type="button" onClick={() => setCreating(false)}>
               Cancel
@@ -1171,7 +1172,7 @@ function PrDraft({ cwd, forge, head, base, bases, onBase, onOpenBases, ahead, pu
       {canCreate && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" size="sm" variant="accent" disabled={disabled || !title.trim()}>
-            {working ? <Loader2 className="animate-spin" /> : <GitPullRequest />}{pushed ? `Create ${noun}` : `Push and create ${noun}`}
+            {working ? <ProcessingMark size="icon" tone="current" decorative /> : <GitPullRequest />}{pushed ? `Create ${noun}` : `Push and create ${noun}`}
           </Button>
           {onCreateWithAgent && (
             <Button type="button" size="sm" variant="secondary" disabled={disabled} onClick={() => onCreateWithAgent(draft)}>

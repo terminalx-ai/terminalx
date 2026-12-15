@@ -14,6 +14,7 @@ import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { compactionStatus, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { basename } from "@/lib/paths";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
@@ -41,7 +42,8 @@ import { TurnChanges } from "./TurnChanges";
 import { DisclosureScope, useAnySearchRevealed, useDisclosure, useSearchSection } from "./disclosures";
 import { ActivityList } from "./ActivityList";
 import { ChatMedia } from "./ChatMedia";
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { processingSignal } from "@/lib/statusSignals";
 import { MessageFiles } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
 import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
@@ -439,6 +441,7 @@ function TurnBody({
     const isShellStream = effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false;
     return (
       <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-control py-1 text-sm" data-testid="streaming-tool">
+        <ProcessingMark state="working" tone="info" decorative className="size-3.5 shrink-0" />
         <span className="shrink-0 font-medium text-warning">{verb}</span>
         {preview && (
           <span className={cn("min-w-0 truncate text-xs text-muted-foreground", !isShellStream && "font-mono")}>
@@ -530,6 +533,11 @@ function TurnBody({
     turnFocus?.focus && (!turnSteps || hasIncompleteChecklistStep || !hasStreamingOrTrailingAnswer)
       ? turnFocus.focus
       : null;
+  // A slow step (image reads) names itself as Processing in the live line, in the same mark.
+  const liveProcessing = useMemo(
+    () => (turn.live && isActivelyProgressing ? processingSignal(work.flatMap((w) => (w.kind === "tool" ? [w.call] : w.kind === "tool_group" ? w.calls : []))) : null),
+    [turn.live, isActivelyProgressing, work],
+  );
   const isLiveActivelyWorking = turn.live && isActivelyProgressing;
   const isLiveThinkingOnly =
     !hasToolOrSubagentWork &&
@@ -627,6 +635,7 @@ function TurnBody({
             {isLiveActivelyWorking ? (
               isLiveThinkingOnly ? (
                 <>
+                  <StatusPinwheel state="thinking" decorative />
                   <span className="min-w-0 truncate tabular-nums">
                     Thinking<ThinkingElapsed since={liveHeaderSince} active={isActivelyProgressing} />
                   </span>
@@ -634,8 +643,9 @@ function TurnBody({
                 </>
               ) : (
                 <>
+                  <StatusPinwheel state={liveProcessing ? "processing" : "working"} decorative />
                   <span className={cn("min-w-0 truncate", !expanded && "text-shimmer")}>
-                    Working
+                    {liveProcessing?.label ?? "Working"}
                   </span>
                   <CompactElapsed since={workingSince} active={isActivelyProgressing} />
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
@@ -884,11 +894,11 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
           ) : (
             <>
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
-              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
+              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new tab</Button>}
               {freshOff && (
                 // A disabled button takes no hover, so the reason is on a wrapper that does.
                 <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
+                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new tab: ${freshOff}`}>Retry in a new tab</Button>
                 </span>
               )}
             </>
@@ -1231,12 +1241,14 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "retry":
       return (
         <div className="my-1 flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-warning">
+          <StatusPinwheel state="retrying" decorative />
           <span className="min-w-0 wrap-anywhere">Retrying ({item.attempt}/{item.maxRetries}){item.reason ? <>: <LinkedText text={item.reason} context={linkContext} /></> : null}</span>
         </div>
       );
     case "subagent":
       return (
         <div className="flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-sm text-muted-foreground">
+          <StatusPinwheel state={item.done ? "done" : "subagent"} decorative />
           <span className="sr-only">{item.done ? "Subagent done" : "Subagent running"}</span>
           <span className={cn("min-w-0 truncate", !item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
         </div>
@@ -2124,6 +2136,7 @@ function ActivityGroupRow({
           data-testid="activity-group-toggle"
           className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
+          {running && !open && <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />}
           <span className="min-w-0 truncate">{label}</span>
           <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
         </button>
@@ -2232,7 +2245,7 @@ function isLoadableUrl(p: string): boolean {
 function viewable(images: { url: string; name?: string | null }[], cwd?: string): ViewerImage[] {
   return images
     .filter((im) => cwd || isLoadableUrl(im.url))
-    .map((im) => ({ src: toAssetUrl(im.url), name: im.name || (isLoadableUrl(im.url) ? "Image" : im.url.split("/").pop() || "Image"), path: isLoadableUrl(im.url) ? undefined : im.url }));
+    .map((im) => ({ src: toAssetUrl(im.url), name: im.name || (isLoadableUrl(im.url) ? "Image" : basename(im.url) || "Image"), path: isLoadableUrl(im.url) ? undefined : im.url }));
 }
 
 export function toAssetUrl(p: string): string {

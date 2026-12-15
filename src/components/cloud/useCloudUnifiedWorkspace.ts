@@ -87,6 +87,8 @@ export interface UseCloudUnifiedWorkspaceResult {
   isStale: boolean;
   persistSessions: (sessions: ReplicaSessionRecord[], lastSeq?: number) => Promise<void>;
   persistDiffSummary: (repoKey: string, summary: ReplicaDiffSummary) => Promise<void>;
+  /** Keep only the cached diff summaries of the repositories the workspace has now. */
+  pruneDiffSummaries: (repositories: string[]) => Promise<void>;
 }
 
 /**
@@ -162,6 +164,15 @@ export function useCloudUnifiedWorkspace(
     [cache, targetKey],
   );
 
+  const pruneDiffSummaries = useCallback(
+    async (repositories: string[]) => {
+      if (!cache) return;
+      const updated = await cache.pruneDiffSummaries(targetKey, repositories);
+      if (updated) setPersisted({ targetKey, snapshot: updated });
+    },
+    [cache, targetKey],
+  );
+
   return {
     client: unified.client,
     target,
@@ -174,5 +185,6 @@ export function useCloudUnifiedWorkspace(
     isStale,
     persistSessions,
     persistDiffSummary,
+    pruneDiffSummaries,
   };
 }

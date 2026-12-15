@@ -475,11 +475,10 @@ it.each([null, new Error("Credential storage unavailable")])("keeps credential f
 
 it("reports malformed stored credentials without leaving an unhandled selection rejection", async () => {
   fake.credentialRead = async () => "{";
-  let expected = "";
-  try { JSON.parse("{"); } catch (cause) { expected = (cause as Error).message; }
   fake.start.mockClear();
   await act(async () => { expect(await app.connectHost({ ...HOST, id: "host-bbbb2222" })).toBe(false); });
-  expect(app.error).toBe(expected);
+  // A damaged credential reads as none: the person is asked to pair again instead of seeing a JSON error.
+  expect(app.error).toBe("The device credential is unavailable. Pair this computer again.");
   expect(app.activeHost?.id).toBe(HOST.id);
   expect(fake.start).not.toHaveBeenCalled();
 });

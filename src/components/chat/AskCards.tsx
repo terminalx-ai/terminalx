@@ -536,7 +536,7 @@ export function QuestionCard({
 }: {
   ask: PendingAsk;
   onAnswer: (answers: Record<string, string>) => void | Promise<void>;
-  /** Interrupt the waiting agent (`Cancel agent ⇧⌘⌫`). */
+  /** Stop the waiting agent's turn (`Stop ⇧⌘⌫`). */
   onCancel?: () => void;
   busy?: boolean;
   /** Why this reader may not answer (see PermissionCard): Answer and Skip are plainly off, with the reason. */
@@ -822,9 +822,9 @@ export function QuestionCard({
               <button
                 type="button"
                 disabled={busy}
-                aria-label="Cancel agent"
+                aria-label="Stop"
                 data-testid="question-cancel-agent"
-                title={takesKeys ? `Cancel agent (${cancelHint})` : "Cancel agent"}
+                title={takesKeys ? `Stop (${cancelHint})` : "Stop"}
                 onClick={onCancel}
                 className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >

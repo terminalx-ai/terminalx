@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TabEntry } from "@/types/session";
 import type { TranscriptionOptions } from "@/lib/transcriptionPersonalization";
@@ -40,9 +40,9 @@ import { sensitiveSurface } from "@/lib/dictationContext";
 import { resetComposerHistory } from "./useComposerHistory";
 const tab: TabEntry = { id: "learning-race", harness: "codex", model: "default", permissionMode: "auto", status: "idle", created: "2026-10-25T00:00:00Z", modified: "2026-10-25T00:00:00Z" };
 let options: TranscriptionOptions;
-function Field({ onSend, initial = "" }: { onSend: (text: string) => Promise<void>; initial?: string }) {
+function Field({ onSend, initial = "", aiEditor }: { onSend: (text: string) => Promise<void>; initial?: string; aiEditor?: { run: (...args: never[]) => Promise<string>; cancel: () => void } }) {
   const [draft, setDraft] = useState(initial);
-  return <Composer tab={tab} busy={false} draft={draft} onDraftChange={setDraft} onSend={onSend}
+  return <Composer tab={tab} busy={false} draft={draft} onDraftChange={setDraft} onSend={onSend} aiEditor={aiEditor as never}
     onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
 }
 const box = () => screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -233,4 +233,21 @@ it("preserves microphone permission recovery UI when dictation_start emits a pri
   expect(screen.getByRole("button", { name: "Open System Settings" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("offers the AI Editor's Fix on dictated text and never applies it on its own", async () => {
+  const aiEditor = { run: vi.fn(async () => "fix the prompt"), cancel: vi.fn() };
+  render(<Field onSend={vi.fn(async () => {})} aiEditor={aiEditor} />);
+  await act(async () => {});
+  await record("fix teh prompt");
+  const offer = await screen.findByTestId("dictation-fix-offer");
+  expect(offer.textContent).toContain("Dictated text added.");
+  expect(aiEditor.run).not.toHaveBeenCalled();
+  expect(box().value).toContain("fix teh prompt");
+  fireEvent.click(within(offer).getByRole("button", { name: "Dismiss dictation fix offer" }));
+  expect(screen.queryByTestId("dictation-fix-offer")).toBeNull();
+
+  await record(" again");
+  fireEvent.click(within(await screen.findByTestId("dictation-fix-offer")).getByRole("button", { name: "Fix with AI Editor" }));
+  expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
 });

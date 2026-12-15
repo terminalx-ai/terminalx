@@ -143,6 +143,18 @@ describe("the shortcut registry", () => {
     expect(keycaps(reopen, mac)).toEqual(mac ? ["⌥", "⇧", "⌘", "T"] : ["Ctrl", "Alt", "Shift", "T"]);
   });
 
+  it("the first five Favourites use one scheme, Alt+1–5 (⌃⌘1–5 on macOS), owned by nothing else", () => {
+    for (const mac of [false, true]) {
+      const keymap = resolveKeymap({}, mac);
+      for (const digit of [1, 2, 3, 4, 5]) {
+        const chord = mac ? `mod+ctrl+${digit}` : `alt+${digit}`;
+        const owners = SHORTCUT_ACTIONS.filter((action) => keymap[action.id].includes(chord)).map((action) => action.id);
+        expect(owners).toEqual([`composer.favouriteModel${digit}`]);
+        expect(SHORTCUT_ACTIONS.find((action) => action.id === `composer.favouriteModel${digit}`)?.label).toBe(`Use favourite model ${digit}`);
+      }
+    }
+  });
+
   it("nothing else is bound to ⌥⌘T or ⌥⇧⌘T on macOS", () => {
     const keymap = resolveKeymap({}, true);
     const owners = (chord: string) => SHORTCUT_ACTIONS.filter((action) => keymap[action.id].includes(chord)).map((action) => action.id);

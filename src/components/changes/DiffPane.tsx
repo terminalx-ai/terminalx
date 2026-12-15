@@ -134,7 +134,7 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
       void loadLanguageFor(path).then((ext) => {
         if (!alive || (Array.isArray(ext) && ext.length === 0)) return;
         for (const v of views) v.dispatch({ effects: langSlot.reconfigure(ext) });
-      }).catch(() => {});
+      }).catch(() => { /* loadLanguageFor logs the failure; the file stays plain text. */ });
     }
     comments?.update(); setSelection(null);
     const frame = requestAnimationFrame(() => {

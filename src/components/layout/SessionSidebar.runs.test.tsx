@@ -223,7 +223,13 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     expect(needs.dataset.needs).toBe("approval");
     expect(needs.textContent).toBe("1");
     expect(needs.getAttribute("title")).toBe("Needs approval\nTyped store module: Needs permission");
-    expect(within(leadRow()).getByRole("img", { name: "Unread" })).toBeTruthy();
+    // Unread is a bold title, not a dot; it is still read out with the row's description.
+    expect(within(leadRow()).queryByRole("img", { name: "Unread" })).toBeNull();
+    const title = leadRow().querySelector<HTMLElement>("[data-row-title]")!;
+    expect(title.dataset.unread).toBe("true");
+    expect(title.className).toContain("font-semibold");
+    expect(title.className).toContain("text-foreground");
+    expect(leadRow().querySelector("[data-row-unread]")?.textContent).toBe("Unread. ");
   });
 
   it("raises the lead's Needs you for a blocked piece and for spend past the budget, each with its reason", async () => {

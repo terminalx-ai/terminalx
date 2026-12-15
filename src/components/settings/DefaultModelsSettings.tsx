@@ -123,7 +123,7 @@ function FavouriteEditorRow({
           )}
         </div>
         {index === 0 && (
-          <div className="text-2xs text-faint">First favourite starts new chats</div>
+          <div className="text-2xs text-faint">First favourite starts new sessions</div>
         )}
       </div>
 
@@ -164,7 +164,7 @@ function FavouriteEditorRow({
 
 /**
  * Settings › Default models (PRO-219 + PRO-154 + P7):
- * manages the unified Favourites list (first 5 carry shortcuts, index 0 starts new chats),
+ * manages the unified Favourites list (first 5 carry shortcuts, index 0 starts new sessions),
  * organization sharing / link export, Claude's default output style, and Codex's default personality.
  */
 export function DefaultModelsSettings() {
@@ -357,7 +357,7 @@ export function DefaultModelsSettings() {
                   <DropdownMenuTrigger asChild>
                     <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="review-model-trigger">
                       <span className="flex min-w-0 items-center gap-1.5 truncate">
-                        {reviewModel && <AgentMark id={reviewModel.agent} decorative className="size-3.5 shrink-0" />}
+                        {reviewModel && <AgentMark id={reviewModel.agent} decorative brand className="size-3.5 shrink-0" />}
                         <span className="truncate">{activeReviewLabel}</span>
                       </span>
                       <ChevronDown className="size-3.5 shrink-0 text-faint" />

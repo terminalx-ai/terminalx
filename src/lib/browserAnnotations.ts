@@ -64,14 +64,15 @@ export function addAnnotation(
 ): BrowserAnnotation[] {
   const trimmed = draft.note.trim();
   if (!trimmed) return [...list];
-  // An Element note whose element the page never named is a pin where it was clicked.
-  const tool = draft.tool === "element" && !draft.element ? "pin" : draft.tool;
+  const tool = draft.tool;
+  // An Element note whose element the page couldn't read stays an Element note, at the point clicked.
+  const atPoint = tool === "pin" || (tool === "element" && !draft.element);
   const entry: BrowserAnnotation = {
     id: `ann-${Date.now()}-${++seq}`,
     number: list.length + 1,
     tool,
     start: normalizePoint(draft.start),
-    end: tool === "pin" ? normalizePoint(draft.start) : normalizePoint(draft.end),
+    end: atPoint ? normalizePoint(draft.start) : normalizePoint(draft.end),
     note: trimmed,
     selector: (draft.element?.selector ?? draft.selector)?.trim() || null,
     ...(draft.element ? { element: draft.element } : {}),
@@ -154,6 +155,7 @@ export function formatBrowserNotesPrompt({
     const tag = where ? `${TOOL_LABELS[item.tool]} · ${where}` : TOOL_LABELS[item.tool];
     lines.push(`${item.number}. [${tag}] ${item.note}`);
     if (item.element) lines.push(...elementLines(item.element));
+    else if (item.tool === "element") lines.push("   (Couldn't read the element at this point.)");
   }
   if (attachmentPath) {
     lines.push("", `Annotated screenshot: ${attachmentPath}`);

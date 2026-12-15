@@ -2,7 +2,8 @@ import { usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import { EmptyView } from "@/components/start/EmptyView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, ChevronDown, Cloud, Copy, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, GitBranch, Loader2, Plus, RefreshCw, Search, Settings2, Users } from "@/icons";
+import { Check, ChevronDown, Cloud, Copy, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, GitBranch, Plus, RefreshCw, Search, Settings2, Users } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { GH_INSTALL_URL, ghInstallCommand } from "@/lib/ghInstall";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ import { cloudPipelineSettings, pipelineForIssue, pipelineSettings, startPipelin
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry, WorkStatus } from "@/types/session";
 import { cloudSessionKey, type CloudProject } from "@/types/target";
+import { copyText } from "@/lib/clipboard";
 
 /** Jira only while Settings → Experimental → Jira is on; it is read only. */
 type Provider = "github" | "linear" | "jira";
@@ -677,7 +679,7 @@ export function IssuesView({
   useEffect(() => setCopied(false), [selected?.provider, selected?.id]);
   const copyIdentifier = () => {
     if (!selected) return;
-    void navigator.clipboard?.writeText(selected.identifier).then(() => setCopied(true), () => {});
+    void copyText(selected.identifier).then(() => setCopied(true), () => {});
   };
   // The editors are the open issue's own: a switch starts them afresh.
   const issueKey = selected ? `${projectPath}:${selected.provider}:${selected.id}` : "";
@@ -842,7 +844,7 @@ export function IssuesView({
             </WithTooltip>
             <WithTooltip label="Refresh">
               <Button variant="ghost" size="icon-xs" aria-label="Refresh" onClick={() => { startedRows.current.keys.clear(); setTick((t) => t + 1); }}>
-                {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
               </Button>
             </WithTooltip>
           </div>
@@ -938,7 +940,7 @@ export function IssuesView({
             </div>
           ) : shownList.length === 0 ? (
             <div role="status" className="flex items-center gap-1.5 px-4 py-6 text-sm text-faint">
-              <Loader2 className="size-3.5 animate-spin" /> Loading issues…
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Loading issues…
             </div>
           ) : (
             <ul className="px-2 pb-4">
@@ -1113,13 +1115,13 @@ export function IssuesView({
                     {orchestrateShown && (
                       <WithTooltip label={ORCHESTRATE_TITLE}>
                         <Button size="sm" variant="accent" disabled={starting || detailLoading || !harness?.available} onClick={() => void start(false, true)}>
-                          {starting && orchestrating ? <Loader2 className="animate-spin" /> : null}
+                          {starting && orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
                           Orchestrate
                         </Button>
                       </WithTooltip>
                     )}
                     <Button size="sm" variant="accent" disabled={starting || detailLoading || (cloud ? !harness || cloud.mayStart !== true || !cloud.project.selected : !harness?.available)} onClick={() => void start(false)}>
-                      {starting && !orchestrating ? <Loader2 className="animate-spin" /> : null}
+                      {starting && !orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
                       Start session
                     </Button>
                     {/* Or on a paired machine (PRO-348): the new-session form opens there with this issue in it. */}

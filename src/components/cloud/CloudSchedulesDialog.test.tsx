@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openPickerSection } from "@/test/agentPicker";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
@@ -74,7 +75,8 @@ vi.mock("@/lib/cloudCatalog", async (original) => ({
   relistCloudCatalog: mocks.relistCatalog,
 }));
 
-vi.mock("@/lib/models", async (original) => ({ ...(await original<typeof import("@/lib/models")>()), useModels: () => [] }));
+const offered = vi.hoisted(() => ({ models: [] as import("@/lib/api").ModelInfo[] }));
+vi.mock("@/lib/models", async (original) => ({ ...(await original<typeof import("@/lib/models")>()), useModels: (harness?: string) => offered.models.filter((m) => !harness || m.harness === harness) }));
 
 import { CloudSchedulesDialog, CloudSchedulesDialogHost, ESTIMATE_DELAY_MS, openSchedulesDialog, OrganizationAutomationEditor } from "./CloudSchedulesDialog";
 
@@ -374,6 +376,35 @@ describe("a new scheduled task", () => {
     );
     // Back to the list, read again.
     await waitFor(() => expect(screen.queryByTestId("cloud-schedule-form")).toBeNull());
+  });
+
+  it("chooses the agent, model and effort in the shared picker, with a new agent or model starting on its default (P8)", async () => {
+    const info = (harness: string, id: string, label: string, efforts: string[]) => ({ id, label, harness, efforts, defaultEffort: efforts[0] ?? null, acceptsImages: false, isDefault: false, upgrade: null, description: null });
+    offered.models = [info("claude", "opus", "Opus", ["low", "high"]), info("codex", "gpt-5.4", "GPT-5.4", ["low", "high"]), info("codex", "gpt-5.5", "GPT-5.5", ["medium"])];
+    try {
+      open();
+      await fillForm();
+      // One field for what three selects asked; it reads as the agent and the model.
+      expect(within(screen.getByTestId("cloud-schedule-agent")).getByTitle("Model").textContent).toBe("Default");
+      fireEvent.click(within(await openPickerSection("Agent", "cloud-schedule-agent")).getByTestId("cloud-schedule-agent-agent-codex"));
+      fireEvent.click(within(await openPickerSection("Model", "cloud-schedule-agent")).getByRole("menuitemradio", { name: "GPT-5.4" }));
+      fireEvent.click(within(await openPickerSection("Effort", "cloud-schedule-agent")).getByRole("menuitemradio", { name: "High" }));
+      expect(screen.getByTestId("cloud-schedule-agent").getAttribute("aria-label")).toBe("Agent and model: Codex, GPT-5.4, High");
+      // Another model starts on its own default effort, as the separate selects did.
+      fireEvent.click(within(await openPickerSection("Model", "cloud-schedule-agent")).getByRole("menuitemradio", { name: "GPT-5.5" }));
+      expect(screen.getByTestId("cloud-schedule-agent").getAttribute("aria-label")).toBe("Agent and model: Codex, GPT-5.5, Default");
+      // No Fast field is stored for a scheduled run, so the picker offers none.
+      fireEvent.click(screen.getByTitle("Agent"));
+      expect(screen.queryByText("Fast")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await rest();
+      fireEvent.click(await screen.findByRole("checkbox", { name: /billed compute by itself/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Create scheduled task/ }));
+      await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ agent: "codex", model: "gpt-5.5" }), "org-1"));
+      expect(mocks.create.mock.calls[0][0]).not.toHaveProperty("effort");
+    } finally {
+      offered.models = [];
+    }
   });
 
   it("offers every permission mode but bypass", async () => {

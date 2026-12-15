@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { PrMergeMethods } from "@terminalx/portable/workspaceGit";
-import { Check, GitCommitVertical, GitFork, GitMerge, Layers, Loader2 } from "@/icons";
+import { Check, GitCommitVertical, GitFork, GitMerge, Layers } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
@@ -58,7 +59,7 @@ export function MergeMenu({ url, base, headSha, methods, commits, disabled, work
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button size={size} className="bg-merge text-merge-foreground hover:opacity-90" disabled={disabled}>
-          {working ? <Loader2 className="animate-spin" /> : <GitMerge />} Merge
+          {working ? <ProcessingMark size="icon" tone="current" decorative /> : <GitMerge />} Merge
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[296px]" aria-label="Merge pull request">

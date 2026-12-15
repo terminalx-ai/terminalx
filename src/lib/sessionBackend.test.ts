@@ -218,7 +218,7 @@ describe("Reset, Fork and turn checkpoints on a remote session (#1326)", () => {
   });
 });
 
-describe("a second opinion, Retry in a new chat and the agent handoff on a remote session (#1327)", () => {
+describe("a second opinion, Retry in a new tab and the agent handoff on a remote session (#1327)", () => {
   type Call = [string, unknown[]];
   const client = (capabilities: string[]) => {
     const calls: Call[] = [];

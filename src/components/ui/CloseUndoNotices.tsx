@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Loader2, Undo2, X } from "@/icons";
+import { Undo2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
@@ -54,7 +55,7 @@ function UndoCard({ offer }: { offer: CloseUndo }) {
           {tabs.length || busy ? (
             <div className="mt-2 flex items-center gap-2">
               <Button size="sm" variant="secondary" disabled={busy} onClick={undo}>
-                {busy ? <Loader2 aria-hidden className="animate-spin" /> : <Undo2 aria-hidden />} Undo
+                {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Undo
               </Button>
             </div>
           ) : null}

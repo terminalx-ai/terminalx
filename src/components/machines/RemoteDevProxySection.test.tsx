@@ -17,6 +17,16 @@ vi.mock("@/lib/remoteDevProxy", () => ({
   stopRemoteDevProxy: mocks.stopRemoteDevProxy,
 }));
 
+const sessionStore = vi.hoisted(() => ({
+  sessions: [
+    { id: "sess-live", title: "Fix the login page", archived: false },
+    { id: "sess-old", title: "Archived work", archived: true },
+  ],
+}));
+vi.mock("@/lib/sessions", () => ({
+  useSessionSelector: <T,>(select: (store: typeof sessionStore) => T) => select(sessionStore),
+}));
+
 vi.mock("@/lib/clipboard", () => ({ copyText: mocks.copyText }));
 vi.mock("@/lib/externalUrl", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/externalUrl")>()),
@@ -25,6 +35,7 @@ vi.mock("@/lib/externalUrl", async (importOriginal) => ({
 
 import { validateExternalWebUrl } from "@/lib/externalUrl";
 import {
+  PROXY_POLL_MS,
   RemoteDevProxySection,
   isLoopbackHttpUrl,
   localProxyUrl,
@@ -313,6 +324,43 @@ describe("RemoteDevProxySection UI", () => {
         protocol: "socks5",
       }),
     );
+  });
+
+  it("picks the proxy's session from the real sessions instead of a typed id", async () => {
+    mocks.startRemoteDevProxy.mockResolvedValueOnce({ ...HTTP_MAPPING, sessionId: "sess-live" });
+    render(<RemoteDevProxySection />);
+    await screen.findByTestId("remote-dev-proxy-empty");
+    fireEvent.click(screen.getByRole("button", { name: /New proxy/i }));
+    const form = screen.getByTestId("remote-dev-proxy-form");
+    expect(within(form).queryByRole("textbox", { name: "Session ID" })).toBeNull();
+    const picker = within(form).getByRole("combobox", { name: "Session" }) as HTMLSelectElement;
+    const options = [...picker.options].map((option) => [option.value, option.textContent]);
+    expect(options).toEqual([
+      ["desktop", "This computer (no session)"],
+      ["sess-live", "Fix the login page"],
+    ]);
+    fireEvent.change(picker, { target: { value: "sess-live" } });
+    fireEvent.change(within(form).getByLabelText("Remote host"), { target: { value: "dev-box" } });
+    fireEvent.change(within(form).getByLabelText("Local upstream port"), { target: { value: "15173" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Start proxy" }));
+    await waitFor(() =>
+      expect(mocks.startRemoteDevProxy).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "sess-live" })),
+    );
+  });
+
+  it("keeps the proxies' state fresh while shown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocks.listRemoteDevProxies.mockResolvedValueOnce([HTTP_MAPPING]);
+      render(<RemoteDevProxySection />);
+      expect(within(await screen.findByTestId("remote-dev-proxy-row")).getByText("Active")).toBeTruthy();
+      mocks.listRemoteDevProxies.mockResolvedValue([{ ...HTTP_MAPPING, state: { kind: "unhealthy", reason: "tunnel reset" } }]);
+      await vi.advanceTimersByTimeAsync(PROXY_POLL_MS);
+      await waitFor(() => expect(within(screen.getByTestId("remote-dev-proxy-row")).queryByText("Active")).toBeNull());
+      expect(mocks.listRemoteDevProxies.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows an honest error message when listing proxies fails", async () => {

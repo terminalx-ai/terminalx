@@ -1,4 +1,5 @@
-import { MessageSquare, CircleAlert, Loader2 } from "@/icons";
+import { MessageSquare, CircleAlert } from "@/icons";
+import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import type { ToolCall } from "@/lib/transcript";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { reviewLocation, type CommentAuthor, type ReviewComment } from "@/lib/reviewComments";
@@ -24,7 +25,7 @@ export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCa
   const failed = call.result?.isError;
   const done = !!call.result;
   const label = failed ? "Could not comment on" : done ? "Commented on" : call.abandoned ? "Comment interrupted on" : "Saving comment on";
-  const Icon = failed ? CircleAlert : !done && !call.abandoned ? Loader2 : MessageSquare;
+  const Icon = failed ? CircleAlert : !done && !call.abandoned ? LoadingIcon : MessageSquare;
   const location = reviewLocation(comment);
   // Bound legacy transcript events too, and mount the quote only when opened.
   const quote = comment.lineText.split("\n").slice(0, 20).join("\n").slice(0, 4096);

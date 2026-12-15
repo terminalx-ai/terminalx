@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
-import { CircleX, Loader2, Lock, WifiOff } from "@/icons";
+import { CircleX, Lock, WifiOff } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { Button } from "./button";
 
@@ -35,7 +36,7 @@ export function SurfaceState({ status, title, description, icon, action, seconda
     <div className={cn("flex flex-col items-center gap-3 px-4 py-8 text-center", className)}>
       <div role={status === "error" ? "alert" : "status"} aria-atomic="true" className="flex max-w-sm flex-col items-center gap-1">
         {status === "loading"
-          ? <Loader2 aria-hidden className="mb-1 size-4 text-accent motion-safe:animate-spin" />
+          ? <ProcessingMark decorative className="mb-1 size-4" />
           : Glyph && <Glyph aria-hidden className={cn("mb-1 size-4", status === "error" ? "text-destructive" : "text-muted-foreground")} />}
         {title && <p className="text-sm font-medium text-foreground">{title}</p>}
         {description && <p className="break-words text-xs text-muted-foreground">{description}</p>}

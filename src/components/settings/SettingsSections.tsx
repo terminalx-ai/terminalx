@@ -5,7 +5,8 @@ import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarOrderError } from "@/components/layout/SidebarSort";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronRight, ChevronsUpDown, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Search, Sun } from "@/icons";
+import { Check, ChevronRight, ChevronsUpDown, ExternalLink, Monitor, Moon, RefreshCw, Search, Sun } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
@@ -150,7 +151,7 @@ export function GeneralTab() {
           }
           control={
             <Button size="sm" variant="outline" className="rounded-full" disabled={cliBusy || cli?.installed} onClick={() => void installCli()}>
-              {cliBusy ? <Loader2 className="animate-spin" /> : cli?.installed ? <Check /> : null}
+              {cliBusy ? <ProcessingMark size="icon" tone="current" decorative /> : cli?.installed ? <Check /> : null}
               {cli?.installed ? "Installed" : "Install"}
             </Button>
           }
@@ -1008,12 +1009,12 @@ function BrowserRuntimeRow() {
         control={
           status?.binary && !status.browser ? (
             <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void install()}>
-              {busy === "install" ? <Loader2 className="animate-spin" /> : null}
+              {busy === "install" ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               Install Chromium
             </Button>
           ) : (
             <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void refresh()}>
-              {busy === "check" ? <Loader2 className="animate-spin" /> : status?.browser ? <Check /> : <RefreshCw />}
+              {busy === "check" ? <ProcessingMark size="icon" tone="current" decorative /> : status?.browser ? <Check /> : <RefreshCw />}
               {status?.browser ? "Ready" : "Re-check"}
             </Button>
           )
@@ -1084,7 +1085,7 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
               {skillError && <div className="mt-1 text-xs text-destructive">{skillError}</div>}
             </div>
             <Button size="sm" variant="outline" className="shrink-0 rounded-full" disabled={skillBusy || skill?.installed} onClick={() => void installSkill()}>
-              {skillBusy ? <Loader2 className="animate-spin" /> : skill?.installed ? <Check /> : null}
+              {skillBusy ? <ProcessingMark size="icon" tone="current" decorative /> : skill?.installed ? <Check /> : null}
               {skill?.installed ? "Installed" : "Install skill"}
             </Button>
           </div>

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { Loader2, Package } from "@/icons";
+import { Package } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
@@ -164,7 +165,7 @@ export function UpdateButton({ action, className, variant = "default" }: { actio
   return (
     <>
       <Button size="sm" variant={variant} className={cn("shrink-0", className)} disabled={action.busy} onClick={action.run} data-testid="machine-update-button">
-        {action.busy ? <Loader2 className="animate-spin" /> : null}
+        {action.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null}
         {action.label}
       </Button>
       {action.dialog}

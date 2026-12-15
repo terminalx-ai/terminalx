@@ -120,6 +120,9 @@ describe("the link router (PRO-130)", () => {
     expect(asDesktopLink({ kind: "settings", id: "general.sounds", enable: true })).toEqual({ kind: "settings", id: "general.sounds", enable: true });
     expect(asDesktopLink({ kind: "new", project: null, branch: null, prompt: null, linear: "PRO-1" })).toEqual({ kind: "new", project: null, branch: null, prompt: null, linear: "PRO-1" });
     expect(asDesktopLink({ kind: "invalid", link: "terminalx://x", problem: { reason: "notWeb", scheme: "file" } })).not.toBeNull();
+    // A tab link may name one turn of its chat (G29).
+    expect(asDesktopLink({ kind: "tab", sessionId: "s1", tabId: "t1", turn: "t42" })).toEqual({ kind: "tab", sessionId: "s1", tabId: "t1", turn: "t42" });
+    expect(asDesktopLink({ kind: "tab", sessionId: "s1", tabId: "t1", turn: 42 })).toBeNull();
     // Line breaks, tabs and ordinary non-Latin text and emoji are prompts like any other.
     expect(asDesktopLink({ kind: "new", project: null, branch: null, prompt: "Fix it\n\tin café 修正 👍", linear: null })).not.toBeNull();
     for (const value of [

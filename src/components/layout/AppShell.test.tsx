@@ -103,6 +103,7 @@ const shortcuts = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("@/lib/hotkeys", () => ({
   hasEscapeOverlay: () => false,
   keycaps: () => [],
+  openOverlays: () => [],
   useHotkey: vi.fn(),
   useShortcut: (id: string, handler: () => void) => void shortcuts.set(id, handler),
   useShortcutKeys: () => [],

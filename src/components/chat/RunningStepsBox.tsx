@@ -172,9 +172,11 @@ export function extractTurnFocus(work: WorkItem[]): TurnFocusState | null {
   return { focus: latestFocus ?? "", allKeys };
 }
 
+/** The status mark for a step in progress: the working wave while the turn runs, still and set back once it is history. */
 export function RunningDotsIcon({ active = true, className }: { active?: boolean; className?: string }) {
   return (
     <WorkingIndicator
+      state={active ? "working" : "queued"}
       active={active}
       label="In progress"
       className={cn("size-4 text-faint", className)}

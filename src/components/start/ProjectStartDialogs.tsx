@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { homeShort, useHome } from "@/lib/homePath";
 import { ghInstallCommand } from "@/lib/ghInstall";
 import type { LucideIcon } from "lucide-react";
-import { Atom, Bot, Check, File, Folder, FolderGit2, GitBranch, Loader2, Lock, Zap } from "@/icons";
+import { Atom, Bot, Check, File, Folder, FolderGit2, GitBranch, Lock, Zap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -216,7 +217,7 @@ function GithubProjectDialog() {
         <div className="flex flex-col gap-3">
           {repositories === null ? (
             <div role="status" className="flex items-center gap-2 px-1 py-3 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> Loading your repositories…
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your repositories…
             </div>
           ) : repositories.status === "ready" ? (
             <div>
@@ -354,7 +355,7 @@ function CloneProgressBar({ progress }: { progress: CloneProgress | null }) {
   return (
     <div data-testid="start-clone-progress">
       <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground" role="status">
-        <Loader2 className="size-3.5 animate-spin" />
+        <ProcessingMark tone="current" decorative className="size-3.5" />
         <span className="min-w-0 flex-1 truncate">{label}…</span>
         {percent !== null && <span className="tabular-nums">{percent}%</span>}
       </div>
@@ -568,7 +569,7 @@ function QuickStartDialog() {
               <FailureNote failure={templatesFailure} />
             ) : (
               <div role="status" className="flex h-[118px] items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Loading templates…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Loading templates…
               </div>
             )}
           </div>
@@ -603,7 +604,7 @@ function QuickStartDialog() {
               <Kbd className="ml-1 text-xs">esc</Kbd>
             </Button>
             <Button variant="accent" className="font-semibold" disabled={!ready} onClick={() => void create()} aria-keyshortcuts="Meta+Enter">
-              {busy ? <Loader2 className="animate-spin" /> : null}
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               Create
               <Kbd className="ml-1 bg-accent-foreground/15 text-xs text-accent-foreground">{bindingText("mod+enter")}</Kbd>
             </Button>

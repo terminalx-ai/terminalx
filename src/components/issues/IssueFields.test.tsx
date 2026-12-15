@@ -305,8 +305,6 @@ describe.each(["github", "linear"] as const)("%s description", (provider) => {
   });
 
   it("does not overwrite someone else's edit, shows theirs, and replaces it only when asked", async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const area = await startEditing();
     fireEvent.change(area, { target: { value: "Mine" } });
     // Someone edits it on the website meanwhile.
@@ -319,7 +317,8 @@ describe.each(["github", "linear"] as const)("%s description", (provider) => {
     fireEvent.click(screen.getByRole("button", { name: "Show their text" }));
     expect(screen.getByTestId("their-description").textContent).toBe("Theirs");
     fireEvent.click(screen.getByRole("button", { name: /Copy theirs/ }));
-    expect(writeText).toHaveBeenCalledWith("Theirs");
+    // The desktop app copies through the system clipboard (lib/clipboard.ts).
+    expect(invoke).toHaveBeenCalledWith("copy_text", { text: "Theirs" });
 
     fireEvent.click(screen.getByRole("button", { name: "Replace theirs with mine" }));
     await waitFor(() => expect(screen.queryByTestId("description-editor")).toBeNull());

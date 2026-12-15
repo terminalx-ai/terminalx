@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ThisComputer } from "@/lib/platform";
-import { Check, ChevronDown, Cloud, Folder, GitBranch, Laptop, Plus, RefreshCw, Server } from "@/icons";
+import { Check, ChevronDown, Cloud, Folder, Laptop, Plus, RefreshCw, Server } from "@/icons";
 import { WorkspaceRpcError, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { RemoteGit, type RemoteBranch } from "@terminalx/portable/workspaceGit";
+import { RemoteGit } from "@terminalx/portable/workspaceGit";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -21,7 +21,8 @@ import { errorMessage, type Issue } from "@/lib/api";
 import { runNewSessionHere, startCloudSessionIn, startMachineSessionIn, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
-import type { HarnessInfo } from "@/types/session";
+import type { BranchInfo, HarnessInfo } from "@/types/session";
+import { BaseBranchMenu } from "./BaseBranchMenu";
 
 /**
  * The machine half of the new-session form (PRO-348, screen 21.07): the
@@ -382,70 +383,43 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
   );
 }
 
-type BranchList = { state: "idle" | "loading" } | { state: "loaded"; branches: RemoteBranch[]; defaultBranch: string | null } | { state: "failed"; error: string };
-
 /**
  * "from main": the branch the session's worktree is cut from, from the
  * project's branches on the machine. `base` null is the project's default
  * branch. A machine without `session-base/1` starts from its default only.
  */
 export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: MachineDraft; base: string | null; onBase: (branch: string | null) => void; disabled?: boolean }) {
-  const menu = useRowMenu();
-  const [list, setList] = useState<BranchList>({ state: "idle" });
+  const [listedDefault, setListedDefault] = useState<string | null>(null);
   const projectId = draft.project?.projectId ?? null;
   const client = draft.client;
   const canChoose = !!client?.hasCapability("session-base/1");
-  useEffect(() => setList({ state: "idle" }), [client, projectId]);
-  const load = () => {
-    if (!client || !projectId || list.state === "loading" || list.state === "loaded") return;
-    setList({ state: "loading" });
-    new RemoteGit(client.forProject(projectId), ".")
-      .branches()
-      .then((result) => setList({ state: "loaded", branches: result.branches.filter((branch) => !branch.remote), defaultBranch: result.defaultBranch }))
-      .catch((error: unknown) => setList({ state: "failed", error: error instanceof WorkspaceRpcError ? error.message : errorMessage(error) }));
-  };
-  const defaultBranch = (list.state === "loaded" ? list.defaultBranch : null) ?? draft.project?.defaultBranch ?? "the default branch";
-  const shown = base ?? defaultBranch;
+  useEffect(() => setListedDefault(null), [client, projectId]);
+  const defaultBranch = listedDefault ?? draft.project?.defaultBranch ?? "the default branch";
   const locked = !canChoose && client ? machineFeatureMessage(draft.name, draft.machine?.version ?? null, { id: "baseBranch", label: "Starting from another branch", capability: "session-base/1", action: "start a session from another branch" }) : null;
   if (draft.project?.kind === "folder") return null;
+  const only = (name: string): BranchInfo => ({ name, current: false, remote: false });
+  const loadBranches = async (): Promise<BranchInfo[]> => {
+    if (!client || !projectId || !canChoose) return [only(defaultBranch)];
+    const result = await new RemoteGit(client.forProject(projectId), ".").branches().catch((error: unknown) => {
+      throw new Error(error instanceof WorkspaceRpcError ? error.message : errorMessage(error));
+    });
+    const listed = result.defaultBranch ?? defaultBranch;
+    setListedDefault(result.defaultBranch);
+    const local = result.branches.filter((branch) => !branch.remote);
+    return local.some((branch) => branch.name === listed) ? local : [only(listed), ...local];
+  };
   return (
-    <DropdownMenu
-      {...menu.root}
-      onOpenChange={(open) => {
-        menu.root.onOpenChange?.(open);
-        if (open) load();
-      }}
-    >
-      <DropdownMenuTrigger asChild {...menu.trigger}>
-        <button type="button" className={cn(chip, "text-muted-foreground")} disabled={disabled || !client || !projectId} title={locked ?? "The branch the new worktree is made from"} data-testid="machine-branch">
-          <GitBranch className="size-[13px]" />
-          <span className="truncate">from {shown}</span>
-          <ChevronDown className="size-3 text-faint" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-w-[20rem]">
-        <DropdownMenuLabel>New worktree from</DropdownMenuLabel>
-        {locked && <div className="max-w-64 px-2 pb-1.5 text-xs leading-snug text-muted-foreground">{locked}</div>}
-        <DropdownMenuItem onSelect={() => onBase(null)}>
-          <GitBranch />
-          <span className="truncate">{defaultBranch}</span>
-          <span className="ml-auto pl-3 text-2xs text-faint">default</span>
-        </DropdownMenuItem>
-        {canChoose && list.state === "loading" && <div className="px-2 py-1.5 text-xs text-faint">Reading branches on {draft.name}…</div>}
-        {canChoose && list.state === "failed" && <div className="px-2 py-1.5 text-xs text-destructive">{list.error}</div>}
-        {canChoose &&
-          list.state === "loaded" &&
-          list.branches
-            .filter((branch) => branch.name !== list.defaultBranch)
-            .map((branch) => (
-              <DropdownMenuItem key={branch.name} onSelect={() => onBase(branch.name)}>
-                <GitBranch className={cn(branch.name === base && "text-foreground")} />
-                <span className="truncate font-mono text-xs">{branch.name}</span>
-                {branch.name === base && <Check className="ml-auto" />}
-              </DropdownMenuItem>
-            ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <BaseBranchMenu
+      projectPath=""
+      value={base ?? defaultBranch}
+      defaultBranch={defaultBranch}
+      onChange={(branch) => onBase(branch === defaultBranch ? null : branch)}
+      disabled={!!disabled || !client || !projectId}
+      loadBranches={loadBranches}
+      note={locked}
+      title={locked ?? "The branch the new worktree is made from"}
+      testId="machine-branch"
+    />
   );
 }
 

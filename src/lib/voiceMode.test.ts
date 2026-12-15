@@ -113,7 +113,7 @@ describe("voiceMode full-duplex state machine", () => {
     expect(controller.getState().inputLevel).toBe(0);
   });
 
-  it("auto-selects local-onnx when model readiness reports VAD and STT ready", () => {
+  it("stays on OS speech when local models are present: local transcription isn't available yet", () => {
     let state = createInitialVoiceModeState();
     expect(state.engine).toBe("os-speech");
 
@@ -127,7 +127,7 @@ describe("voiceMode full-duplex state machine", () => {
         activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
       },
     });
-    expect(state.engine).toBe("local-onnx");
+    expect(state.engine).toBe("os-speech");
   });
 });
 

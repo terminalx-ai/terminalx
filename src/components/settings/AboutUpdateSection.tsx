@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronRight, ExternalLink, Loader2, RefreshCw } from "@/icons";
+import { ChevronRight, ExternalLink, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -273,7 +274,7 @@ export function AboutUpdatesSection({
                   disabled={installing}
                   onClick={() => void checkForUpdate()}
                 >
-                  {checking ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                  {checking ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
                   {checking ? "Checking…" : "Check for updates"}
                 </Button>
               </div>

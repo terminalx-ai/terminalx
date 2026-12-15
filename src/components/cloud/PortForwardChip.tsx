@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { isMac, thisComputer } from "@/lib/platform";
 import { Popover } from "radix-ui";
 import { PlugZap } from "@/icons";
@@ -87,7 +88,7 @@ export function PortForwardChip({ follow, ...inputs }: Omit<PortsInputs, "active
         </WithTooltip>
       </span>
       <Popover.Portal>
-        <Popover.Content
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           ref={popover}
           side="bottom"
           align="end"

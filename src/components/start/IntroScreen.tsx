@@ -3,8 +3,9 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import appMark from "../../../src-tauri/icons/128x128.png";
 import {
   ArrowDown, ArrowRight, ArrowUp, Bell, Check, CircleCheck, CircleHelp, CornerDownLeft, GitBranch, GitMerge,
-  Loader2, LoaderCircle, MessageSquare, ShieldAlert, Smartphone, Sparkles, Users, type LucideIcon,
+  MessageSquare, ShieldAlert, Smartphone, Sparkles, Users, type LucideIcon,
 } from "@/icons";
+import { WorkingIcon, ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { signIn, useAccount } from "@/lib/account";
@@ -180,7 +181,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
                 Optional. An account pairs your phone, lets you join your team's organization and runs cloud workspaces. Local projects and agents work without one.
               </p>
               <Button size="lg" className="mt-6 w-full" disabled={waiting} onClick={() => void signIn()}>
-                {waiting ? <><Loader2 className="animate-spin" /> Waiting for your browser…</> : "Sign in"}
+                {waiting ? <><ProcessingMark size="icon" tone="current" decorative /> Waiting for your browser…</> : "Sign in"}
               </Button>
               {account.status.lastError && <p role="alert" className="mt-2 text-xs text-destructive">{account.status.lastError}</p>}
               <Button variant="outline" size="lg" className="mt-6 w-full border-dashed font-normal text-muted-foreground" onClick={finishIntro}>
@@ -249,7 +250,7 @@ function WindowBar({ children }: { children: ReactNode }) {
 
 function SessionsPicture() {
   const rows = [
-    { icon: <LoaderCircle className="size-4 text-accent" />, title: "Fix duplicate permission cards", branch: "dedupe-permission-cards", agent: "Claude Code", state: "Editing AskCards.tsx" },
+    { icon: <WorkingIcon className="size-4" />, title: "Fix duplicate permission cards", branch: "dedupe-permission-cards", agent: "Claude Code", state: "Editing AskCards.tsx" },
     { icon: <ShieldAlert className="size-4 text-destructive" />, title: "Show the diff inside edit approvals", branch: "approval-diff", agent: "Codex", state: "Waiting for you · 2 files" },
     { icon: <GitMerge className="size-4 text-add" />, title: "Notarize release builds", branch: "notarize-release", agent: "Claude Code", state: "Checks passed" },
   ];

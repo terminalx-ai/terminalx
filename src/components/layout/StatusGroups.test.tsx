@@ -75,6 +75,9 @@ describe("StatusGroups", () => {
       expect(svgs).toHaveLength(2);
       expect(svgs[1].getAttribute("class")).toContain(expectedColors[index]);
     });
+    // The running header is the working status mark, never a spinning loader.
+    expect(groups[1].querySelector("button[aria-expanded] > svg[data-status-pinwheel='working']")).toBeTruthy();
+    expect(groups[1].querySelector(".animate-spin")).toBeNull();
   });
 
   it("omits empty groups", () => {

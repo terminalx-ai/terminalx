@@ -1,3 +1,5 @@
+import { basename } from "@/lib/paths";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { AllowNewMachines } from "@/components/cloud/AllowNewMachines";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -8,7 +10,8 @@ import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
-import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -1161,7 +1164,7 @@ export function NewSessionView({
         branch: null,
         baseRef: null,
         worktreeRemoved: false,
-        title: title || "New chat",
+        title: title || "New session",
         created: nowIso,
         modified: nowIso,
         archived: false,
@@ -1512,6 +1515,7 @@ export function NewSessionView({
   };
 
   // "Where it runs" (PRO-348): This Computer, Remote (each organization's cloud) and SSH hosts, first in the header once a project is chosen.
+  // A projectless chat has no chip: it can only run on this computer (cloud and SSH sessions start in a project), so there is nothing to choose.
   const whereShown = !projectless && (!!project || !!cloud || !!machine);
   const cloudWhere: CloudWhere[] = cloudChoices.flatMap((section) => {
     if (placement.ready.some(({ orgId }) => orgId === section.orgId)) {
@@ -1573,7 +1577,7 @@ export function NewSessionView({
   ) : preset?.cwd ? (
     <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
       <GitBranch className="size-3.5 shrink-0" />
-      <span className="truncate font-mono">{workspace?.name ?? preset.cwd.split("/").pop()}</span>
+      <span className="truncate font-mono">{workspace?.name ?? basename(preset.cwd)}</span>
     </span>
   ) : useWorktree ? (
     <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
@@ -1717,7 +1721,7 @@ export function NewSessionView({
                   <DropdownMenuTrigger asChild {...folderMenu.trigger}>
                     <button type="button" className={projectButton} title={quickCwd ?? (quick ? "A scratch folder made for this chat" : "The shared folder for ordinary chats")} aria-label="Working directory">
                       {quickCwd ? <FolderOpen className="size-3.5 text-muted-foreground" /> : <MessageCircle className="size-3.5 text-muted-foreground" />}
-                      <span className="truncate">{quickCwd ? (quickCwd.replace(/\/+$/, "").split("/").pop() || quickCwd) : defaultFolder}</span>
+                      <span className="truncate">{quickCwd ? basename(quickCwd) : defaultFolder}</span>
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
@@ -1971,7 +1975,7 @@ export function NewSessionView({
                     </Popover.Trigger>
                   </WithTooltip>
                   <Popover.Portal>
-                    <Popover.Content
+                    <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
                       side="top"
                       align="start"
                       sideOffset={8}
@@ -2310,7 +2314,7 @@ export function NewSessionView({
                         : "bg-veil-strong text-muted-foreground opacity-70",
                     )}
                   >
-                    {busy ? <Loader2 className="animate-spin" /> : <ArrowRight aria-hidden />}
+                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowRight aria-hidden />}
                   </button>
                 </div>
               </div>
@@ -2328,7 +2332,7 @@ export function NewSessionView({
               )}
               {cloud && starting && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="cloud-start-status">
-                  {busy && <Loader2 className="size-3.5 animate-spin" />} {starting}
+                  {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} {starting}
                 </div>
               )}
               {/* The notice above already offers the install when it is for this agent. */}

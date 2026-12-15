@@ -1,4 +1,5 @@
-import { Check, Circle, Loader2 } from "@/icons";
+import { Check, Circle } from "@/icons";
+import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import type { cloudStartPhase, cloudStartSteps } from "@/lib/cloudStartProgress";
 
@@ -31,10 +32,10 @@ export function CloudStartProgress({ name, phase, steps, hasPrompt, cancel, canc
           {hasPrompt && <p className="mt-2 text-xs text-muted-foreground">Your first message sends once the agent is ready.</p>}
           <ol aria-label="Start steps" className="mt-3 space-y-2">
             {steps.map(({ label, detail, state, duration }) => {
-              const Icon = state === "done" ? Check : state === "current" ? Loader2 : Circle;
+              const Icon = state === "done" ? Check : state === "current" ? LoadingIcon : Circle;
               return (
                 <li key={label} data-state={state} aria-current={state === "current" ? "step" : undefined} className="flex items-start gap-2">
-                  <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${state === "done" ? "text-success" : state === "current" ? "motion-safe:animate-spin" : "text-faint"}`} />
+                  <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${state === "done" ? "text-success" : state === "current" ? "text-info" : "text-faint"}`} />
                   <div className="min-w-0 flex-1 wrap-anywhere">
                     <span className={state === "waiting" ? "text-muted-foreground" : undefined}>{label}</span>
                     {detail && <p className="text-xs text-muted-foreground">{detail}</p>}

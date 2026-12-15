@@ -130,7 +130,7 @@ async function openMenu(element: HTMLElement) {
 describe("a bot's chats have the app's session actions (PRO-521)", () => {
   it("opens the sidebar's own session menu on a chat in every group, by right-click and by its ⋯", async () => {
     render(<Window />);
-    for (const [name, title] of [["Chats with Atlas", "Check the runner"], ["Started by Atlas", "Fix the relay log"], ["Duty runs", "Morning look around"]]) {
+    for (const [name, title] of [["Sessions with Atlas", "Check the runner"], ["Started by Atlas", "Fix the relay log"], ["Duty runs", "Morning look around"]]) {
       const menu = await openMenu(row(name, title));
       const items = menu.getAllByRole("menuitem").map((item) => item.textContent?.trim());
       expect(items, title).toEqual(expect.arrayContaining([
@@ -156,7 +156,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
 
   it("renames a chat with the app's rename dialog, and the new name is the session's and its tab's", async () => {
     render(<Window />);
-    const menu = await openMenu(row("Chats with Atlas", "Check the runner"));
+    const menu = await openMenu(row("Sessions with Atlas", "Check the runner"));
     fireEvent.click(menu.getByRole("menuitem", { name: "Rename" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Rename session" }));
     const field = dialog.getByRole("textbox", { name: "Session title" }) as HTMLInputElement;
@@ -174,17 +174,17 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     act(() => mocks.listeners.get("session_updated")?.({ payload: renamed }));
 
     // The bot's page shows it, and so does the name the sidebar and search go by.
-    expect(titles("Chats with Atlas")).toEqual(["Home chat", "Runner secrets audit"]);
+    expect(titles("Sessions with Atlas")).toEqual(["Home chat", "Runner secrets audit"]);
     const entry = store.getSessionStore().sessions.find((candidate) => candidate.id === "check")!;
     expect([entry.title, store.conversationTitle(entry)]).toEqual(["Runner secrets audit", "Runner secrets audit"]);
     // Opened, its header carries the new name too.
-    fireEvent.click(row("Chats with Atlas", "Runner secrets audit"));
+    fireEvent.click(row("Sessions with Atlas", "Runner secrets audit"));
     expect(screen.getByTestId("session-view").textContent).toBe("Runner secrets audit");
   });
 
   it("renames by double-click and by the menu's N key, as a sidebar row does", async () => {
     render(<Window />);
-    fireEvent.doubleClick(row("Chats with Atlas", "Check the runner"));
+    fireEvent.doubleClick(row("Sessions with Atlas", "Check the runner"));
     const dialog = within(await screen.findByRole("dialog", { name: "Rename session" }));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Rename session" })).toBeNull());
@@ -197,14 +197,14 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
 
   it("renames the home chat, which then goes by its new name on the bot's page", async () => {
     render(<Window />);
-    expect(titles("Chats with Atlas")[0]).toBe("Home chat");
-    const menu = await openMenu(row("Chats with Atlas", "Home chat"));
+    expect(titles("Sessions with Atlas")[0]).toBe("Home chat");
+    const menu = await openMenu(row("Sessions with Atlas", "Home chat"));
     fireEvent.click(menu.getByRole("menuitem", { name: "Rename" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Rename session" }));
     fireEvent.change(dialog.getByRole("textbox", { name: "Session title" }), { target: { value: "Atlas desk" } });
     fireEvent.click(dialog.getByRole("button", { name: "Rename" }));
     await waitFor(() => expect(calls("rename_session")).toEqual([{ sessionId: "home", title: "Atlas desk" }]));
-    await waitFor(() => expect(titles("Chats with Atlas")[0]).toBe("Atlas desk"));
+    await waitFor(() => expect(titles("Sessions with Atlas")[0]).toBe("Atlas desk"));
     expect(calls("rename_tab")).toEqual([{ sessionId: "home", tabId: "home-tab", title: "Atlas desk" }]);
   });
 
@@ -213,7 +213,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     // The row's own Archive button is on every chat but the home chat.
     expect(screen.queryByRole("button", { name: "Archive Home chat" })).toBeNull();
     expect(screen.getByRole("button", { name: "Archive Check the runner" })).toBeTruthy();
-    const menu = await openMenu(row("Chats with Atlas", "Home chat"));
+    const menu = await openMenu(row("Sessions with Atlas", "Home chat"));
     const items = menu.getAllByRole("menuitem").map((item) => item.textContent?.trim());
     expect(items).toContain("Rename");
     expect(items.some((label) => /^Archive/.test(label ?? ""))).toBe(false);
@@ -224,9 +224,9 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     render(<Window />);
     act(() => store.selectSession("check"));
     expect(screen.getByTestId("session-view").getAttribute("data-session")).toBe("check");
-    const menu = await openMenu(row("Chats with Atlas", "Check the runner"));
+    const menu = await openMenu(row("Sessions with Atlas", "Check the runner"));
     fireEvent.click(menu.getByRole("menuitem", { name: /^Archive/ }));
-    await waitFor(() => expect(titles("Chats with Atlas")).toEqual(["Home chat"]));
+    await waitFor(() => expect(titles("Sessions with Atlas")).toEqual(["Home chat"]));
     expect(calls("set_session_archived")).toEqual([{ sessionId: "check", archived: true }]);
     expect(calls("delete_session")).toEqual([]);
     // The open chat was the one archived: not Welcome, the bot's page on its home chat.
@@ -235,7 +235,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     // The app's own notice, with its undo.
     const notice = within(await screen.findByRole("status"));
     fireEvent.click(notice.getByRole("button", { name: /Restore/ }));
-    await waitFor(() => expect(titles("Chats with Atlas")).toEqual(["Home chat", "Check the runner"]));
+    await waitFor(() => expect(titles("Sessions with Atlas")).toEqual(["Home chat", "Check the runner"]));
     expect(calls("set_session_archived")).toEqual([{ sessionId: "check", archived: true }, { sessionId: "check", archived: false }]);
   });
 
@@ -249,7 +249,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
   it("deletes a chat only after the app's confirmation, and stays on the bot when it was the open one", async () => {
     render(<Window />);
     act(() => store.selectSession("check"));
-    let menu = await openMenu(row("Chats with Atlas", "Check the runner"));
+    let menu = await openMenu(row("Sessions with Atlas", "Check the runner"));
     fireEvent.click(menu.getByRole("menuitem", { name: "Delete" }));
     const question = { name: 'Delete "Check the runner"?' };
     let confirm = within(await screen.findByRole("alertdialog", question));
@@ -257,14 +257,14 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     fireEvent.click(confirm.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog", question)).toBeNull());
     expect(calls("delete_session")).toEqual([]);
-    expect(titles("Chats with Atlas")).toEqual(["Home chat", "Check the runner"]);
+    expect(titles("Sessions with Atlas")).toEqual(["Home chat", "Check the runner"]);
 
-    menu = await openMenu(row("Chats with Atlas", "Check the runner"));
+    menu = await openMenu(row("Sessions with Atlas", "Check the runner"));
     fireEvent.click(menu.getByRole("menuitem", { name: "Delete" }));
     confirm = within(await screen.findByRole("alertdialog", question));
     fireEvent.click(confirm.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(calls("delete_session")).toEqual([{ sessionId: "check" }]));
-    await waitFor(() => expect(titles("Chats with Atlas")).toEqual(["Home chat"]));
+    await waitFor(() => expect(titles("Sessions with Atlas")).toEqual(["Home chat"]));
     // Not Welcome: the bot's page, on its home chat.
     expect(screen.queryByTestId("not-a-bot-view")).toBeNull();
     expect(store.getSessionStore()).toMatchObject({ view: "bot", selectedBotId: "b1", selectedSessionId: null });
@@ -286,6 +286,20 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     expect(screen.getByTestId("not-a-bot-view").textContent).toBe("welcome");
   });
 
+  it("marks a working chat with the working pinwheel, never an amber spinner", async () => {
+    sessions = [
+      chat("home", "Home chat", { bot: { id: "b1", home: true } }),
+      { ...chat("busy", "Busy chat", { bot: { id: "b1" } }), tabs: [{ id: "busy-tab", title: "Busy chat", harness: "claude", model: "", permissionMode: "auto", status: "in_progress", created: "", modified: "" }] },
+      chat("calm", "Calm chat", { bot: { id: "b1" } }),
+    ];
+    await act(async () => { await store.refreshEverything(); });
+    render(<Window />);
+    const busy = row("Sessions with Atlas", "Busy chat");
+    expect(busy.querySelector('[data-status-pinwheel="working"]')?.getAttribute("aria-label")).toBe("Working");
+    expect(busy.querySelector(".animate-spin, .text-warning")).toBeNull();
+    expect(row("Sessions with Atlas", "Calm chat").querySelector("[data-status-pinwheel]")).toBeNull();
+  });
+
   it("shows Home chat in both the chat list and header even if its tab had a prompt title (PRO-585)", async () => {
     sessions = [
       { ...chat("home", "Home chat", { bot: { id: "b1", home: true } }), tabs: [{ id: "home-tab", title: "Old prompt title", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: "", modified: "" }] },
@@ -293,7 +307,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     ];
     await act(async () => { await store.refreshEverything(); });
     render(<Window />);
-    expect(titles("Chats with Atlas")).toEqual(["Home chat", "Clone this repo in ~/code/ai/ and zip"]);
+    expect(titles("Sessions with Atlas")).toEqual(["Home chat", "Clone this repo in ~/code/ai/ and zip"]);
     expect(screen.getByTestId("session-view").textContent).toBe("Home chat");
     act(() => store.selectSession("check"));
     expect(screen.getByTestId("session-view").textContent).toBe("Clone this repo in ~/code/ai/ and zip");

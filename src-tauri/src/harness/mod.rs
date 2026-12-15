@@ -706,7 +706,7 @@ fn chosen_spec(program: &str) -> Option<&'static Spec> {
         return None;
     }
     let settings = crate::store::settings::load_arc();
-    REGISTRY.iter().find(|spec| settings.agents.executables.get(spec.id).is_some_and(|path| path == program))
+    REGISTRY.iter().find(|spec| settings.agents.executables.get(spec.id).is_some_and(|path| crate::paths::same_program(path, program)))
 }
 
 /// The agents the UI lists. `catalog` keeps the hidden ones so a tab already
@@ -808,6 +808,11 @@ mod tests {
         assert_eq!(recognise([program]), Some("claude"));
         assert_eq!(recognise([program, "-p", "hi"]), None, "a headless run is still nobody's session");
         assert_eq!(recognise(["claude-dev.exe"]), None);
+        // The command line may spell the chosen program another way Windows reads as the same file.
+        assert_eq!(recognise([r"c:\tools\DEV\Claude-Dev.EXE"]), Some("claude"), "letter case");
+        assert_eq!(recognise(["C:/Tools/dev/claude-dev.exe"]), Some("claude"), "forward slashes");
+        assert_eq!(recognise([r"C:\Tools\dev\claude-dev"]), Some("claude"), "without .exe");
+        assert_eq!(recognise([r"C:\Tools\other\claude-dev.exe"]), None, "another folder is another program");
     }
 
     /// What each CLI drew after a 6 KB bracketed paste and nothing else,

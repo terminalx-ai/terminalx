@@ -1630,6 +1630,16 @@ pub fn project_forge(cwd: &Path) -> ProjectForge {
         true if crate::forge::gitlab::signed_in(cwd) => GitlabLookup::SignedIn,
         true => GitlabLookup::Unavailable,
     };
+    // A forge set for the project (`crate::forge::kind_for`) wins over its host's name.
+    match crate::forge::kind_set_for(cwd) {
+        Some(crate::forge::ForgeKind::Github) if has_remote => return ProjectForge::Github,
+        Some(crate::forge::ForgeKind::Gitlab) if has_remote => return match gitlab() {
+            GitlabLookup::SignedIn => ProjectForge::Gitlab,
+            GitlabLookup::Unavailable => ProjectForge::GitlabUnavailable,
+            GitlabLookup::Off => ProjectForge::LocalOnly,
+        },
+        _ => {}
+    }
     detect_forge_with(origin.as_deref(), has_remote, gitlab, || {
         let Ok(mut command) = gh() else { return ForgeLookup::MissingCli; };
         command.current_dir(cwd).args(["repo", "view", "--json", "name"])
@@ -2669,6 +2679,15 @@ mod tests {
             assert_eq!(detect_forge_with(Some(remote), true, || panic!("only a GitLab remote reads the switch"), || panic!("a known host needs no gh check")), expected, "{remote}");
         }
         assert_eq!(detect_forge_with(Some("https://code.example.com/acme/app"), true, || panic!("only a GitLab remote reads the switch"), || ForgeLookup::Github), ProjectForge::Github);
+    }
+
+    #[test]
+    fn a_forge_set_for_the_project_wins_over_its_hosts_name_and_gh() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::git::run(dir.path(), &["init", "-q"]).unwrap();
+        crate::git::run(dir.path(), &["remote", "add", "origin", "https://code.example.com/acme/app"]).unwrap();
+        crate::git::run(dir.path(), &["config", "terminalx.forge", "github"]).unwrap();
+        assert_eq!(project_forge(dir.path()), ProjectForge::Github);
     }
 
     #[test]

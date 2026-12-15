@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Archive, Check, Clock, GitBranch, Loader2, Pause, Trash2 } from "@/icons";
+import { AlertTriangle, Archive, Check, Clock, GitBranch, Pause, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/controls";
@@ -225,7 +226,7 @@ export function CloudWorkspaceLifecycleDialog({
           <section className="mt-3 flex flex-col gap-1.5 rounded-lg bg-well px-3 py-2 text-xs" aria-label="Before this action" data-testid="cloud-lifecycle-facts">
             {(server === undefined || (runtime === null && server !== undefined)) && (
               <span className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Checking for running and unpublished work…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Checking for running and unpublished work…
               </span>
             )}
             {serverError && <span className="text-destructive">{serverError}</span>}
@@ -247,7 +248,7 @@ export function CloudWorkspaceLifecycleDialog({
                   <span className="shrink-0 text-muted-foreground">Pushed</span>
                 ) : pushable(repo) && (
                   <Button size="xs" variant="outline" className="shrink-0" disabled={busy || pushing !== null} onClick={() => void pushNow(repo.path)} aria-label={`Push ${repositoryLabel(repo, workspace.name)}`}>
-                    {pushing === repo.path && <Loader2 className="animate-spin" />} Push
+                    {pushing === repo.path && <ProcessingMark size="icon" tone="current" decorative />} Push
                   </Button>
                 )}
               </div>
@@ -320,7 +321,7 @@ export function CloudWorkspaceLifecycleDialog({
             Cancel
           </Button>
           <Button variant={action === "delete" ? "destructive" : "default"} disabled={!ready} onClick={() => void run()}>
-            {busy ? <Loader2 className="animate-spin" /> : action === "stop" ? <Pause /> : action === "archive" ? <Archive /> : <Trash2 />}
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : action === "stop" ? <Pause /> : action === "archive" ? <Archive /> : <Trash2 />}
             {action === "stop" ? "Stop workspace" : action === "archive" ? "Archive workspace" : "Delete permanently"}
           </Button>
         </DialogFooter>
@@ -475,7 +476,7 @@ export function DeletionProgress({
       {failure?.retry && (
         <div className="flex items-center gap-2">
           <Button size="xs" variant="outline" disabled={busy} onClick={() => void retry()}>
-            {busy && <Loader2 className="animate-spin" />} {RETRY_DELETE}
+            {busy && <ProcessingMark size="icon" tone="current" decorative />} {RETRY_DELETE}
           </Button>
           <span className="text-muted-foreground">Resumes the same cleanup; nothing is created again.</span>
         </div>

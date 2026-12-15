@@ -18,6 +18,7 @@ import { getPrefs, setPrefs } from "@/lib/prefs";
 import { refreshHarnesses } from "@/lib/sessions";
 import { BypassDialog } from "@/components/session/BypassDialog";
 import type { HarnessInfo } from "@/types/session";
+import { openPickerSection } from "@/test/agentPicker";
 
 /** Settings → Experimental → Native Codex, as the dialog reads it for a new tab of an agent. */
 const nativeCodex = vi.hoisted(() => ({ on: false, asked: [] as string[] }));
@@ -158,6 +159,11 @@ async function fill() {
 
 /** Open one of the shared launch pickers by its title and choose an item. */
 async function choose(picker: string, name: string | RegExp, role: "menuitem" | "menuitemradio" = "menuitemradio") {
+  // Agent, model, effort and account are sections of the one shared picker (P8); the permission mode and project keep their own menus.
+  if (picker === "Agent" || picker === "Model" || picker === "Effort") {
+    fireEvent.click(within(await openPickerSection(picker)).getByRole(role, { name }));
+    return;
+  }
   fireEvent.click(screen.getByTitle(picker));
   fireEvent.click(await screen.findByRole(role, { name }));
 }
@@ -543,9 +549,9 @@ describe("CloudCreateWorkspace launch settings", () => {
 
   it("offers the agents New Session offers for a cloud project, installed on this computer or not", async () => {
     await fill();
-    fireEvent.click(screen.getByTitle("Agent"));
-    const agents = await screen.findAllByRole("menuitem");
-    expect(agents.map((item) => item.textContent)).toEqual(HARNESSES.map((h) => h.name));
+    const agents = within(await openPickerSection("Agent")).getAllByRole("menuitem");
+    // Each agent's row names it beside its logo; the one chosen now says so.
+    expect(agents.map((item) => item.querySelector("[data-agent-id] + span")?.textContent)).toEqual(HARNESSES.map((h) => h.name));
     // The agent runs on the workspace, so one missing here is still offered.
     expect(agents.map((item) => item.getAttribute("aria-disabled"))).toEqual([null, null]);
   });
@@ -555,8 +561,7 @@ describe("CloudCreateWorkspace launch settings", () => {
     await fill();
     expect(pill("Model")).toBe("Agent default");
     // This computer's list is still there to pick from.
-    fireEvent.click(screen.getByTitle("Model"));
-    const offered = await screen.findAllByRole("menuitemradio");
+    const offered = within(await openPickerSection("Model")).getAllByRole("menuitemradio");
     expect(offered.map((item) => item.firstChild?.textContent)).toContain("GPT-5.6 Sol");
     expect(offered.every((item) => item.getAttribute("aria-checked") === "false")).toBe(true);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
@@ -569,8 +574,7 @@ describe("CloudCreateWorkspace launch settings", () => {
   it("offers the cloud's aliases, never a version pinned on this computer", async () => {
     await fill();
     expect(pill("Model")).toBe("Sonnet");
-    fireEvent.click(screen.getByTitle("Model"));
-    const offered = await screen.findAllByRole("menuitemradio");
+    const offered = within(await openPickerSection("Model")).getAllByRole("menuitemradio");
     expect(offered.map((item) => item.firstChild?.textContent)).toEqual(["Sonnet", "Opus", "Haiku"]);
   });
 

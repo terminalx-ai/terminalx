@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, type AgentLoginProvider, type CloudWorkspace, type CloudWorkspaceProviderId } from "@/lib/api";
 import { refreshCloudWorkspaces, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -242,7 +242,7 @@ export function ConfigureEnvironmentWithAgent({
 
       {stage.kind === "offering" && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Checking the price and the running limit. Nothing is started yet.
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Checking the price and the running limit. Nothing is started yet.
         </div>
       )}
 
@@ -303,7 +303,7 @@ export function ConfigureEnvironmentWithAgent({
 
       {stage.kind === "running" && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline p-2" role="status">
-          <Loader2 className="size-3.5 shrink-0 animate-spin" />
+          <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
           <p className="min-w-0 flex-1 text-xs">{phaseText(stage.phase)}</p>
           <Button size="sm" variant="outline" disabled={stage.phase.step === "stopping"} onClick={cancelEnvironmentRun}>
             Cancel and stop the machine
@@ -327,7 +327,7 @@ export function ConfigureEnvironmentWithAgent({
           <RecipeDetails definition={stage.result.proposal.definition} observations={stage.result.observations} current={status.template?.definition ?? null} />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" className="h-7" disabled={saving} onClick={() => void save(stage.result, stage.baseRevision)}>
-              {saving ? <Loader2 className="animate-spin" /> : "Save as a recipe"}
+              {saving ? <ProcessingMark size="icon" tone="current" decorative /> : "Save as a recipe"}
             </Button>
             <Button size="sm" variant="ghost" className="h-7" disabled={saving} onClick={clearEnvironmentRun}>
               Discard
@@ -366,7 +366,7 @@ export function ConfigureEnvironmentWithAgent({
                   <span className="flex gap-2">
                     {workspace.state === "ready" && (
                       <Button size="sm" variant="outline" disabled={Boolean(machineBusy)} onClick={() => void machineAction(workspace, "stop")}>
-                        {machineBusy === `stop:${workspace.id}` ? <Loader2 className="animate-spin" /> : "Stop"}
+                        {machineBusy === `stop:${workspace.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Stop"}
                       </Button>
                     )}
                     {confirmDelete !== workspace.id && (
@@ -381,7 +381,7 @@ export function ConfigureEnvironmentWithAgent({
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <p className="min-w-0 flex-1">Delete this preparation machine and everything on it? Saved recipes are kept.</p>
                     <Button size="sm" disabled={Boolean(machineBusy)} onClick={() => void machineAction(workspace, "delete")}>
-                      {machineBusy === `delete:${workspace.id}` ? <Loader2 className="animate-spin" /> : "Delete"}
+                      {machineBusy === `delete:${workspace.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Delete"}
                     </Button>
                     <Button size="sm" variant="ghost" disabled={Boolean(machineBusy)} onClick={() => setConfirmDelete(null)}>
                       Cancel

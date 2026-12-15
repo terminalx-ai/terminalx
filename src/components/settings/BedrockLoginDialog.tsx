@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowLeft, Building, CircleAlert, Copy, ExternalLink, Loader2, Lock } from "@/icons";
+import { ArrowLeft, Building, CircleAlert, Copy, ExternalLink, Lock } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -185,7 +186,7 @@ export function BedrockLoginDialog({ organization, stored, busy, failure, error,
             </p>
             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button type="submit" size="sm" disabled={busy || !ready} data-testid="bedrock-save">
-              {busy && <Loader2 className="animate-spin" />}
+              {busy && <ProcessingMark size="icon" tone="current" decorative />}
               {failure ? "Test again" : "Test and save"}
             </Button>
           </div>
@@ -213,7 +214,7 @@ export function DisconnectBedrockDialog({ organization, busy, onClose, onConfirm
         <div className="mt-4 flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={onConfirm}>
-            {busy && <Loader2 className="animate-spin" />}
+            {busy && <ProcessingMark size="icon" tone="current" decorative />}
             Disconnect Bedrock
           </Button>
         </div>

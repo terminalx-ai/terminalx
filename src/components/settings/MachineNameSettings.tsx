@@ -2,7 +2,7 @@ import { useSettingsFile } from "@/lib/settingsFile";
 import { ThisComputer, profile, thisComputer } from "@/lib/platform";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage } from "@/lib/api";
 import type { MachineName } from "@/types/pairing";
@@ -100,7 +100,7 @@ export function MachineNameSettings() {
               }}
               className="h-8 w-full rounded-md border border-hairline bg-well px-2.5 pr-7 text-xs outline-none focus:border-ring disabled:opacity-60"
             />
-            {saving && <Loader2 className="absolute top-2 right-2 size-4 animate-spin text-faint" aria-label={`Saving ${thisComputer}’s name`} />}
+            {saving && <ProcessingMark label={`Saving ${thisComputer}’s name`} className="absolute top-2 right-2 size-4 text-faint" />}
           </div>
         </div>
         {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}

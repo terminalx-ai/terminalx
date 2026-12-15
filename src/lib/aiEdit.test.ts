@@ -21,6 +21,7 @@ describe("aiEdit", () => {
     expect(resolveEnglishVariant("system", "en-GB")).toBe("en-GB");
     expect(resolveEnglishVariant("system", "en-Latn-GB")).toBe("en-GB");
     expect(resolveEnglishVariant("system", "en-AU")).toBe("en-GB");
+    expect(resolveEnglishVariant("system", "en-IN")).toBe("en-GB");
     expect(resolveEnglishVariant("system", "en-US")).toBe("en-US");
     expect(resolveEnglishVariant("system", "fr-FR")).toBe("en-US");
   });

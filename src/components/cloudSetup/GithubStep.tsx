@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Github, Loader2, Lock, RefreshCw, Search } from "@/icons";
+import { ArrowUpRight, Check, Github, Lock, RefreshCw, Search } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { organizationMembers } from "@/lib/organizationMembers";
 import {
@@ -341,7 +342,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
   const waitingPanel = waiting && attempt && (
     <div className="rounded-lg bg-well p-3 text-xs" role="status">
       <div className="flex items-start gap-2 text-muted-foreground">
-        <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin" />
+        <ProcessingMark tone="current" decorative className="mt-0.5 size-3.5 shrink-0" />
         <span>
           {attempt.browserOpened
             ? "Finish in your browser: install the app on GitHub, then confirm the organization on the TerminalX page. This updates once you confirm."
@@ -355,7 +356,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
           </Button>
         )}
         <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void cancelAttempt()}>
-          {busy === "cancel" ? <Loader2 className="animate-spin" /> : "Cancel"}
+          {busy === "cancel" ? <ProcessingMark size="icon" tone="current" decorative /> : "Cancel"}
         </Button>
       </div>
     </div>
@@ -374,7 +375,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
       <div className="rounded-xl border border-hairline bg-card p-4 text-xs">
         {loading ? (
           <div className="flex items-center gap-2 text-muted-foreground" role="status">
-            <Loader2 className="size-3.5 animate-spin" /> Loading GitHub access…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading GitHub access…
           </div>
         ) : (
           <div className="flex items-center gap-2">
@@ -405,7 +406,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                   waitingPanel
                 ) : (
                   <Button size="sm" className="h-8" disabled={Boolean(busy)} onClick={() => void connect()}>
-                    {busy === "connect" ? <Loader2 className="animate-spin" /> : <Github />}
+                    {busy === "connect" ? <ProcessingMark size="icon" tone="current" decorative /> : <Github />}
                     Install the GitHub App
                   </Button>
                 )}
@@ -477,7 +478,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
               <span className="grid size-5 place-items-center rounded-full border border-hairline text-2xs">2</span>
               <span className="text-xs font-medium">Choose repositories</span>
               <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Refresh from GitHub" title="Read the installations and repositories from GitHub again" disabled={loading || Boolean(listing?.loading)} onClick={refreshAll}>
-                <RefreshCw className={loading || listing?.loading ? "animate-spin" : undefined} />
+                {loading || listing?.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
               </Button>
             </div>
             <div className="mt-2.5 overflow-hidden rounded-lg border border-hairline bg-raised sm:ml-8">
@@ -549,7 +550,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                     disabled={Boolean(busy) || waiting}
                     onClick={() => void connect()}
                   >
-                    {busy === "connect" ? <Loader2 className="size-3.5 animate-spin" /> : <Github className="size-3.5" />}
+                    {busy === "connect" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Github className="size-3.5" />}
                     Connect organization
                   </button>
                 </div>
@@ -575,7 +576,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                         {rows === null ? (
                           rowsLoading ? (
                             <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
-                              <Loader2 className="size-3.5 animate-spin" /> Loading repositories from GitHub…
+                              <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
                             </div>
                           ) : (
                             <div className="px-3 py-2 text-xs">
@@ -628,7 +629,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                         )}
                         {rows && rowsLoading && (
                           <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-faint" role="status">
-                            <Loader2 className="size-3 animate-spin" /> Reading GitHub…
+                            <ProcessingMark tone="current" decorative className="size-3" /> Reading GitHub…
                           </div>
                         )}
                         {rows && rowsError && <p className="px-3 py-1.5 text-xs text-destructive">{rowsError}</p>}

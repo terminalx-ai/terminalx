@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Check, CircleAlert, ExternalLink, Loader2, RefreshCw } from "@/icons";
+import { Check, CircleAlert, ExternalLink, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { errorMessage, issues, LINEAR_STATUS_EVENT, type LinearStatus } from "@/lib/api";
 import { forgetIssueViewers } from "@/lib/issueViewer";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { secretStoreThe } from "@/lib/platform";
+import { secretStoreThe, secretStoreShort, secretStoreWord } from "@/lib/platform";
 
 const LINEAR_KEYS_URL = "https://linear.app/settings/account/security";
 
@@ -157,7 +158,7 @@ export function LinearManageDialog({
               </>
             )}
             <dt className="text-faint">Method</dt>
-            <dd className="text-foreground">{isOAuth ? "OAuth (Keychain)" : "Personal API key"}</dd>
+            <dd className="text-foreground">{isOAuth ? `OAuth (${secretStoreWord})` : "Personal API key"}</dd>
             {isOAuth && status.scopes && status.scopes.length > 0 && (
               <>
                 <dt className="text-faint">Scopes</dt>
@@ -170,7 +171,7 @@ export function LinearManageDialog({
         {status.connecting && (
           <div className="mt-3 flex flex-col gap-2 rounded-lg bg-well px-3 py-2.5 text-xs text-muted-foreground">
             <div className="flex items-center gap-2">
-              <Loader2 className="size-3.5 animate-spin" />
+              <ProcessingMark tone="current" decorative className="size-3.5" />
               <span>Finish authorizing Linear in your browser, then return here.</span>
             </div>
             <form
@@ -197,9 +198,9 @@ export function LinearManageDialog({
 
         {isApiKey && (
           <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs">
-            <span className="text-muted-foreground">Switch to OAuth to replace the static API key with auto-refreshing Keychain tokens.</span>
+            <span className="text-muted-foreground">{`Switch to OAuth to replace the static API key with auto-refreshing tokens kept in ${secretStoreShort}.`}</span>
             <Button size="sm" variant="accent" className="shrink-0" disabled={busy !== null} onClick={() => void startOAuth()}>
-              {busy === "oauth" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy === "oauth" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
               Switch to OAuth
             </Button>
           </div>
@@ -232,7 +233,7 @@ export function LinearManageDialog({
                   className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:border-ring"
                 />
                 <Button size="sm" variant="outline" type="submit" disabled={busy !== null || !apiKey.trim()}>
-                  {busy === "key" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  {busy === "key" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
                   Save key
                 </Button>
               </div>
@@ -256,12 +257,12 @@ export function LinearManageDialog({
         <div className="mt-4 flex items-center justify-between gap-2">
           {status.connected ? (
             <Button size="sm" variant="outline" className="text-destructive" disabled={busy !== null} onClick={() => void disconnect()}>
-              {busy === "disconnect" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy === "disconnect" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
               Disconnect
             </Button>
           ) : (
             <Button size="sm" variant="accent" disabled={busy !== null} onClick={() => void startOAuth()}>
-              {busy === "oauth" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy === "oauth" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
               Connect Linear
             </Button>
           )}
@@ -371,13 +372,13 @@ export function LinearAccountRow({
             <>
               {isApiKey && (
                 <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void startOAuth()}>
-                  {busy === "oauth" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  {busy === "oauth" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
                   Switch to OAuth
                 </Button>
               )}
               {variant === "account" && (
                 <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void refresh()}>
-                  {busy === "refresh" ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                  {busy === "refresh" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <RefreshCw className="size-3.5" />}
                   Refresh
                 </Button>
               )}
@@ -387,7 +388,7 @@ export function LinearAccountRow({
             </>
           ) : (
             <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void startOAuth()}>
-              {busy === "oauth" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy === "oauth" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null}
               Connect Linear
             </Button>
           )}
@@ -397,7 +398,7 @@ export function LinearAccountRow({
       {linear.connecting && (
         <div className="mt-2 flex items-center justify-between gap-2 rounded-md bg-well px-2.5 py-2 text-xs text-muted-foreground">
           <span className="flex items-center gap-2">
-            <Loader2 className="size-3.5 animate-spin" /> Finish connecting Linear in your browser, then return here.
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Finish connecting Linear in your browser, then return here.
           </span>
           <Button size="xs" variant="ghost" onClick={() => void issues.linearOAuthCancel().then((next) => next && setStatus(next)).catch(() => {})}>
             Cancel
@@ -427,7 +428,7 @@ export function LinearAccountRow({
                 className="h-8 min-w-0 flex-1 rounded-md bg-well px-2 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
               />
               <Button size="sm" variant="outline" disabled={busy !== null || !key.trim()} onClick={() => void saveKey(key)}>
-                {busy === "key" ? <Loader2 className="size-3.5 animate-spin" /> : null} Save
+                {busy === "key" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : null} Save
               </Button>
             </div>
           )}

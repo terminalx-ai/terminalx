@@ -1,4 +1,5 @@
 import {
+  createElement,
   forwardRef,
   useEffect,
   useImperativeHandle,
@@ -16,6 +17,22 @@ import { PluginGlyph } from "@/components/skills/PluginLogo";
 import { findCatalogPluginForCommand } from "@/lib/pluginCatalog";
 import { deleteChipBeforeCaret, findComposerChips, type ChipParseContext, type ComposerChipToken, type PastedSnippetChip } from "@/lib/composerChips";
 import { cn } from "@/lib/cn";
+import { renderToStaticMarkup } from "react-dom/server";
+import { slashCommandIcon, type SlashIcon, type SlashIconSource } from "./slashCommands";
+
+/** The chips' parse context, and where each `/command` comes from for its icon (as `CommandChip` reads it). */
+type EditorChipContext = ChipParseContext & { commandSourceOf?: (name: string) => SlashIconSource | undefined };
+
+// A widget's DOM is built outside React: each icon is drawn once as static SVG markup and reused.
+const iconMarkup = new Map<SlashIcon, string>();
+function staticIcon(icon: SlashIcon): string {
+  let markup = iconMarkup.get(icon);
+  if (markup === undefined) {
+    markup = renderToStaticMarkup(createElement(icon, { className: "size-3.5 shrink-0 text-muted-foreground" }));
+    iconMarkup.set(icon, markup);
+  }
+  return markup;
+}
 
 /**
  * CodeMirror 6 widget rendering an inline atom chip for `@file`, `/cmd`,
@@ -28,7 +45,7 @@ import { cn } from "@/lib/cn";
 class ComposerChipWidget extends WidgetType {
   private iconRoot: Root | null = null;
 
-  constructor(private readonly chip: ComposerChipToken) {
+  constructor(private readonly chip: ComposerChipToken, private readonly icon: string | null = null) {
     super();
   }
 
@@ -37,7 +54,8 @@ class ComposerChipWidget extends WidgetType {
       other.chip.kind === this.chip.kind &&
       other.chip.raw === this.chip.raw &&
       other.chip.label === this.chip.label &&
-      other.chip.fullPath === this.chip.fullPath
+      other.chip.fullPath === this.chip.fullPath &&
+      other.icon === this.icon
     );
   }
 
@@ -85,7 +103,17 @@ class ComposerChipWidget extends WidgetType {
       "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1 truncate rounded-control px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none transition-colors",
       tone,
     );
-    span.textContent = this.chip.label;
+    if (this.icon) {
+      // Static markup from the app's own icon components; nothing from the draft goes into it.
+      const holder = document.createElement("span");
+      holder.innerHTML = this.icon;
+      const svg = holder.firstElementChild;
+      if (svg) {
+        svg.setAttribute("aria-hidden", "true");
+        span.appendChild(svg);
+      }
+    }
+    span.appendChild(document.createTextNode(this.chip.label));
     return span;
   }
 
@@ -102,7 +130,7 @@ class ComposerChipWidget extends WidgetType {
   }
 }
 
-function buildChipDecorations(docText: string, caret: number | null, context: ChipParseContext): DecorationSet {
+function buildChipDecorations(docText: string, caret: number | null, context: EditorChipContext): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const chips = findComposerChips(docText, context, caret);
   for (const chip of chips) {
@@ -110,7 +138,10 @@ function buildChipDecorations(docText: string, caret: number | null, context: Ch
       chip.from,
       chip.to,
       Decoration.replace({
-        widget: new ComposerChipWidget(chip),
+        widget: new ComposerChipWidget(
+          chip,
+          chip.kind === "command" ? staticIcon(slashCommandIcon(chip.raw.replace(/^\//, ""), context.commandSourceOf?.(chip.raw.replace(/^\//, "")))) : null,
+        ),
         inclusive: false,
       }),
     );
@@ -162,6 +193,8 @@ export interface RichComposerEditorProps {
   autoCorrect?: string;
   autoCapitalize?: string;
   commandNames?: ReadonlySet<string>;
+  /** Where a `/command` comes from, for its chip's icon (G9). */
+  commandSourceOf?: (name: string) => SlashIconSource | undefined;
   skillNames?: ReadonlySet<string>;
   linkedDirs?: readonly string[];
   threadLabels?: Readonly<Record<string, string>>;
@@ -191,6 +224,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     autoCorrect,
     autoCapitalize,
     commandNames,
+    commandSourceOf,
     skillNames,
     linkedDirs,
     threadLabels,
@@ -212,7 +246,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     onSelectCaret,
     onKeyDown,
     onPaste,
-    context: { commandNames, skillNames, linkedDirs, threadLabels, pasteChips } as ChipParseContext,
+    context: { commandNames, commandSourceOf, skillNames, linkedDirs, threadLabels, pasteChips } as EditorChipContext,
   });
   latestRef.current = {
     value,
@@ -221,7 +255,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     onSelectCaret,
     onKeyDown,
     onPaste,
-    context: { commandNames, skillNames, linkedDirs, threadLabels, pasteChips },
+    context: { commandNames, commandSourceOf, skillNames, linkedDirs, threadLabels, pasteChips },
   };
 
   const placeholderCompartment = useMemo(() => new Compartment(), []);
@@ -346,7 +380,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
   useImperativeHandle(forwardedRef, () => proxyHandle, [proxyHandle]);
 
   const makeDecoExtension = useMemo(
-    () => (ctx: ChipParseContext): Extension => {
+    () => (ctx: EditorChipContext): Extension => {
       const compute = (view: EditorView) => {
         const docText = view.state.doc.toString();
         const sel = view.state.selection.main;
@@ -536,7 +570,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: decoCompartment.reconfigure(makeDecoExtension({ commandNames, skillNames, linkedDirs, threadLabels, pasteChips })),
+      effects: decoCompartment.reconfigure(makeDecoExtension({ commandNames, commandSourceOf: latestRef.current.context.commandSourceOf, skillNames, linkedDirs, threadLabels, pasteChips })),
     });
   }, [commandNames, skillNames, linkedDirs, threadLabels, pasteChips, decoCompartment, makeDecoExtension]);
 

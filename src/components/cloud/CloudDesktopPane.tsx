@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Eye, Info, Loader2, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
+import { Eye, Info, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
+import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { VncView, type VncState } from "@/components/computer/VncView";
 import { CloudDesktopChannel } from "@/lib/cloudDesktopChannel";
 import { cn } from "@/lib/cn";
@@ -92,7 +93,7 @@ export function CloudDesktopPane({
     : failure === "access" ? "Cloud desktop access is unavailable." : online && !available ? "Cloud desktop is unavailable in this runtime."
     : !online || state === "disconnected" ? "Disconnected" : "Connecting…";
   const connecting = message === "Connecting…" || failure === "setup";
-  const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? Loader2 : Monitor;
+  const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
   const barLabel = `${state === "connected" ? "Live" : state === "connecting" ? "Connecting" : "Disconnected"} · ${workspaceName || "Cloud desktop"}`;
   const barHint = driving
     ? `${driving.agent} is driving`
@@ -131,7 +132,7 @@ export function CloudDesktopPane({
       )}
       {(asleep || !available || state !== "connected" || failure) &&
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
-          <Icon className={`size-5 ${connecting ? "animate-spin" : ""}`} aria-hidden />
+          <Icon className="size-5" aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
           {failure === "setup" && !asleep && <p className="max-w-sm text-xs">This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready.</p>}
           {!showBar && !asleep && (!online || (available && state === "disconnected" && failure !== "image" && failure !== "setup")) &&
@@ -150,7 +151,7 @@ export function CloudDesktopPane({
           data-testid="cloud-desktop-status-dot"
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info animate-pulse" : "bg-faint",
+            state === "connected" ? "bg-add" : state === "connecting" ? "bg-info" : "bg-faint",
           )}
           aria-hidden
         />

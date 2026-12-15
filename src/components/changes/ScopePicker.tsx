@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, ChevronsUpDown, CircleDot, GitBranch, GitCommitHorizontal, History, Layers, MessageSquare } from "@/icons";
 import { cn } from "@/lib/cn";
@@ -133,7 +134,7 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
       </button>
     </Popover.Trigger>
     <Popover.Portal>
-      <Popover.Content align="start" sideOffset={4} collisionPadding={12} sticky="always" className={cn(panelClass, "w-[min(380px,calc(100vw-16px))]")} aria-label="Scopes to review">
+      <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} align="start" sideOffset={4} collisionPadding={12} sticky="always" className={cn(panelClass, "w-[min(380px,calc(100vw-16px))]")} aria-label="Scopes to review">
         <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 px-2.5 py-2 text-xs">
           <span className="text-faint">Current branch</span>
           <span className="truncate font-mono" title={currentBranch ?? undefined}>{currentBranch ?? "—"}</span>
@@ -213,7 +214,7 @@ export function TargetPicker({ open, onOpenChange, label, value, branches, busy,
       </button>
     </Popover.Trigger>
     <Popover.Portal>
-      <Popover.Content align="start" sideOffset={4} collisionPadding={12} sticky="always" className="z-(--z-menu) flex max-h-[min(24rem,var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[min(300px,calc(100vw-16px))] flex-col overflow-hidden rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in" aria-label="Branches to compare against"
+      <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} align="start" sideOffset={4} collisionPadding={12} sticky="always" className="z-(--z-menu) flex max-h-[min(24rem,var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[min(300px,calc(100vw-16px))] flex-col overflow-hidden rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in" aria-label="Branches to compare against"
         onOpenAutoFocus={(event) => { event.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); }}>
         <form className="shrink-0 p-1" onSubmit={(event) => { event.preventDefault(); if (!busy) apply(query.trim() || null); }}>
           <input ref={inputRef} aria-label="Branch to compare against" placeholder="Branch or commit…" value={query} onChange={(event) => setQuery(event.target.value)}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { thisComputer } from "@/lib/platform";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
@@ -46,7 +46,7 @@ export function RemoveMachineDialog({ machine, onClose, onRemoved }: { machine: 
         <div className="flex justify-end gap-2">
           <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>
-            {busy ? <Loader2 className="animate-spin" /> : null} Remove
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Remove
           </Button>
         </div>
       </DialogContent>

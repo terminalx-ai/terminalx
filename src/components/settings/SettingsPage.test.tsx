@@ -318,6 +318,41 @@ describe("Settings search", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("closes on Escape when the only other menus or dialogs in the page are hidden or closed (G32)", () => {
+    const onBack = vi.fn();
+    const leftovers = [
+      Object.assign(document.createElement("div"), { hidden: true }),
+      document.createElement("div"),
+      document.createElement("div"),
+    ];
+    leftovers[0].setAttribute("role", "menu");
+    leftovers[1].setAttribute("role", "listbox");
+    leftovers[1].setAttribute("data-state", "closed");
+    leftovers[2].setAttribute("role", "dialog");
+    leftovers[2].style.display = "none";
+    for (const node of leftovers) document.body.appendChild(node);
+    try {
+      render(<SettingsPage initialTab="appearance" onBack={onBack} />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onBack).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const node of leftovers) node.remove();
+    }
+    // An open one still holds Escape for itself.
+    cleanup();
+    const open = document.createElement("div");
+    open.setAttribute("role", "menu");
+    document.body.appendChild(open);
+    try {
+      const held = vi.fn();
+      render(<SettingsPage initialTab="appearance" onBack={held} />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(held).not.toHaveBeenCalled();
+    } finally {
+      open.remove();
+    }
+  });
+
   it("clears a search with results on the first Escape, closes search on the second, and closes Settings on the third", () => {
     const onBack = vi.fn();
     render(<SettingsPage initialTab="appearance" onBack={onBack} />);
@@ -465,6 +500,14 @@ describe("Writing group (#525 / P9)", () => {
     fireEvent.click(variants[2]);
     expect(getPrefs().englishVariant).toBe("en-GB");
     setPrefs({ englishVariant: "system" });
+  });
+
+  it("uses the same writing labels on the Conversations page", () => {
+    render(<SettingsPage initialTab="conversations" onBack={vi.fn()} />);
+    const tab = screen.getByTestId("conversations-settings-tab");
+    expect(within(tab).getByRole("switch", { name: "Spell check while typing" })).toBeTruthy();
+    expect(within(tab).queryByText("Autocorrect")).toBeNull();
+    expect(within(tab).queryByText(/code editor views/)).toBeNull();
   });
 });
 

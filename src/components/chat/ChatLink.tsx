@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type MouseEvent } from "react";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import type { ExtraProps } from "streamdown";
 import { Popover } from "radix-ui";
 import {
@@ -264,7 +265,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
         </ContextMenu>
         <Popover.Portal>
           {confirmOpen ? (
-            <Popover.Content
+            <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
               aria-label="Confirm external open"
               sideOffset={4}
               align="start"
@@ -289,7 +290,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               </div>
             </Popover.Content>
           ) : (
-            <Popover.Content
+            <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
               aria-label="Open website link"
               sideOffset={4}
               align="start"

@@ -1,4 +1,5 @@
-import { CircleAlert, Loader2 } from "@/icons";
+import { CircleAlert } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { DropdownMenuItem } from "@/components/ui/menu";
 
 /**
@@ -19,7 +20,7 @@ export function ModelPickerEmpty({ agent, signIn, other, loading, retrying, onRe
   if (loading || retrying) {
     return (
       <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground" role="status" data-testid="model-picker-loading">
-        <Loader2 className="size-3.5 animate-spin" aria-hidden />
+        <ProcessingMark tone="current" decorative className="size-3.5" />
         Loading {agent} models…
       </div>
     );

@@ -49,6 +49,7 @@
     "test:webkit-chat-links": "node scripts/webkit/chat-links.mjs",
     "test:webkit-chat-tables": "node scripts/webkit/chat-tables.mjs",
     "test:webkit-chat-shell-usage": "node scripts/webkit/pr-chat-shell-usage.mjs",
+    "test:webkit-unified-status-picker": "node scripts/webkit/pr-unified-status-picker.mjs",
     "test:webkit-link-chat": "node scripts/webkit/link-chat.mjs",
     "test:webkit-dictation-edits": "node scripts/webkit/dictation-edits.mjs",
     "test:webkit-editor-toolbar": "node scripts/webkit/editor-toolbar.mjs",

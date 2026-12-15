@@ -4,6 +4,7 @@ import { agent, api } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
+import { refreshSessionRowSoon } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
 import { contextMaxForUsage, type AgentEvent, type BlockRef } from "@/types/events";
 import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
@@ -330,6 +331,7 @@ export function applyEvent(ev: AgentEvent) {
   const log = getLog(k);
   const p = ev.payload;
   noteProgress(log, ev.sessionId, ev.tabId, ev);
+  if (p.type === "background_tasks_changed") refreshSessionRowSoon(ev.sessionId);
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const hadVisibleStream = log.stream.some((s) => s.text.length > 0);

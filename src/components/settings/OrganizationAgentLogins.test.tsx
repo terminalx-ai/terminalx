@@ -660,7 +660,7 @@ describe("agent logins in Settings (PRO-79)", () => {
       expect(dialog.getByTestId("codex-sign-in-code").textContent).toBe("WXYZ-12345");
       expect(status()).toBe("Waiting for you to sign in to ChatGPT and enter the code…");
       fireEvent.click(dialog.getByRole("button", { name: "Open the ChatGPT page and copy the code" }));
-      expect(writeText).toHaveBeenCalledWith("WXYZ-12345");
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("WXYZ-12345"));
       expect(api.cloudAgentCodexLoginOpen).toHaveBeenCalledWith("codex-login-1");
       await check();
       expect(api.cloudAgentCodexLoginStatus).toHaveBeenCalledTimes(1);

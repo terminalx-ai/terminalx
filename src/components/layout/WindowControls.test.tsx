@@ -150,6 +150,48 @@ describe("WindowControls", () => {
     expect(screen.getByRole("button", { name: "Minimize" }).className).toContain("hover:bg-surface-hover");
   });
 
+  /**
+   * The right panel's header as the app draws it: a drag-region strip (padded) whose controls sit in a button group at
+   * its end, so the group itself stops short of the strip's right edge by the strip's padding. `inFrame` puts the panel
+   * inside the main area's inset frame; otherwise it is its own card beside it.
+   */
+  function panelStrip(right: number, top: number, inFrame: boolean) {
+    const panel = (
+      <aside data-right-panel="">
+        <div data-tauri-drag-region="deep" data-testid="panel-strip" style={{ paddingRight: "6px" }}>
+          <div data-testid="panel-group">
+            <button type="button">Close panel</button>
+            <WindowControls mac={false} />
+          </div>
+        </div>
+      </aside>
+    );
+    const view = render(inFrame ? <div data-inset-sheet-frame style={{ "--card-gap": "8px" } as React.CSSProperties}><div data-inset-sheet>{panel}</div></div> : panel);
+    const rect = (r: number) => () => ({ top, right: r, width: 360, left: r - 360, bottom: top + 40, height: 40, x: r - 360, y: top, toJSON: () => ({}) });
+    view.getByTestId("panel-strip").getBoundingClientRect = rect(right);
+    view.getByTestId("panel-group").getBoundingClientRect = rect(right - 6);
+    return view;
+  }
+
+  it("gives the corner to the right panel's header when the panel is the top right card, measured by its whole strip", async () => {
+    for (const inFrame of [true, false]) {
+      const view = panelStrip(992, 8, inFrame);
+      await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+      expect(view.getByTestId("window-controls").dataset.corner, inFrame ? "in the frame" : "its own card").toBe("true");
+      expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
+      cleanup();
+    }
+  });
+
+  it("keeps the right panel's controls hidden when its header is not at the top right", async () => {
+    for (const [right, top] of [[700, 8], [992, 48]] as const) {
+      const view = panelStrip(right, top, false);
+      await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+      expect(view.queryByRole("button", { name: "Close" })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("draws nothing on a Mac", () => {
     render(<header><WindowControls mac /></header>);
     expect(screen.queryByTestId("window-controls")).toBeNull();

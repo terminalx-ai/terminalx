@@ -59,6 +59,24 @@ describe("the right panel's terminal dock", () => {
     expect(pty.spawn).not.toHaveBeenCalled();
   });
 
+  it("moves between its tabs with Arrow, Home and End, one Tab stop for the strip (G33)", () => {
+    render(<TerminalDock sessionId="s1" cwd="/repo" />);
+    const tab = (name: RegExp) => screen.getByRole("tab", { name });
+    // One tab in the Tab order: the selected one, else the first.
+    expect(screen.getAllByRole("tab").filter((node) => node.tabIndex === 0)).toHaveLength(1);
+    tab(/^Setup/).focus();
+    fireEvent.keyDown(tab(/^Setup/), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tab(/^Run/));
+    fireEvent.keyDown(tab(/^Run/), { key: "End" });
+    expect(document.activeElement).toBe(tab(/^Device/));
+    fireEvent.keyDown(tab(/^Device/), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tab(/^Setup/));
+    fireEvent.keyDown(tab(/^Setup/), { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tab(/^Device/));
+    fireEvent.keyDown(tab(/^Device/), { key: "Home" });
+    expect(document.activeElement).toBe(tab(/^Setup/));
+  });
+
   it("shows the configured setup script before it has run", () => {
     store.sessions = [{ id: "s1", projectPath: "/repo", cwd: "/repo/.raccoon/worktrees/a", tabs: [] }];
     store.projects = [{ path: "/repo", name: "repo", scripts: { setup: "bun install", archive: "" } }];

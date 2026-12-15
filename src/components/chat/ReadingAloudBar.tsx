@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Loader2, Square, Unmute } from "@/icons";
+import { Square, Unmute } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { formatSpeechTime, stopReading, useReadAloudState } from "@/lib/readAloud";
 
@@ -43,7 +44,7 @@ export function ReadingAloudBar({ sessionId, tabId }: { sessionId: string; tabId
         className="flex items-center gap-2 rounded-panel border border-border-control bg-popover/95 px-3.5 py-2 text-xs text-foreground shadow-elevated"
       >
         {state.status === "loading" ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+          <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />
         ) : (
           <Unmute className="size-3.5 shrink-0 text-info" aria-hidden />
         )}

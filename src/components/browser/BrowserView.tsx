@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/clipboard";
 import {
   useCallback,
   useEffect,
@@ -731,7 +732,7 @@ export function BrowserView({
   const handleCopyUrl = async () => {
     if (!effectiveUrl) return;
     try {
-      await navigator.clipboard?.writeText(effectiveUrl);
+      await copyText(effectiveUrl);
       setCopiedUrl(true);
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1400);

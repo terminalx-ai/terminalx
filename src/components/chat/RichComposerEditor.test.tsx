@@ -125,7 +125,13 @@ describe("PRO-205 rich inline-chip composer", () => {
     }
 
     const { container } = render(<RichHarness />);
-    expect(container.querySelector('[data-composer-chip="command"]')?.getAttribute("data-chip-raw")).toBe("/review");
+    const commandChip = container.querySelector('[data-composer-chip="command"]');
+    expect(commandChip?.getAttribute("data-chip-raw")).toBe("/review");
+    // G9: the command chip shows its icon, as the plain composer's CommandChip does (a static SVG, hidden from readers).
+    const icon = commandChip?.querySelector("svg");
+    expect(icon).toBeTruthy();
+    expect(icon?.getAttribute("aria-hidden")).toBe("true");
+    expect(commandChip?.textContent).toBe("/review");
     expect(container.querySelector('[data-composer-chip="file"]')?.getAttribute("title")).toBe("src/components/chat/Composer.tsx");
     expect(container.querySelector('[data-composer-chip="skill"]')?.getAttribute("data-chip-raw")).toBe("$tdd");
     expect(container.querySelector('[data-composer-chip="dir"]')?.getAttribute("title")).toBe("~/code/server/");

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", async () => {
@@ -95,12 +95,52 @@ describe("the new-tab button", () => {
     const items = await screen.findAllByRole("menuitem");
     // PRO-381 (03.29): each agent's chat says where it opens; Terminal and Browser need no hint.
     expect(screen.getByText("New tab").textContent).toBe("New tab");
-    expect(items.map((item) => item.textContent)).toEqual(["Claude Code chatSame worktreeCtrlT", "Codex chatSame worktree", "Gemini chatNot installed", "Terminal", "BrowserCtrlShiftB"]);
+    expect(items.map((item) => item.textContent)).toEqual(["Claude Code chatSame worktreeCtrlT", "Codex chatSame worktree", "Gemini chatNot installed", "Chat with…", "Terminal", "BrowserCtrlShiftB"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
     await flush();
     expect(backend.callsOf("pty_spawn").at(-1)).toMatchObject({ cwd: FEATURE, title: "Terminal 2" });
     // A tab opened from here goes to the end of the row.
     expect(names().at(-1)).toBe("Terminal 2");
+  });
+});
+
+describe("the new-tab menu's shared picker (P8, new)", () => {
+  /** Opens a submenu from its trigger, as the keyboard does, and returns it. */
+  const openSub = async (testId: string) => {
+    const trigger = await screen.findByTestId(testId);
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    return waitFor(() => {
+      const menu = document.querySelector<HTMLElement>(`[role="menu"][aria-labelledby="${trigger.id}"]`);
+      if (!menu) throw new Error(`${testId} did not open`);
+      return menu;
+    });
+  };
+
+  it("opens a chat on a favourite's agent, model and effort, or on another agent", async () => {
+    setPrefs({ lastAgent: "claude", lastModel: { codex: "gpt-5.5" }, favourites: [{ provider: "codex", model: "gpt-5.4", effort: "high", fast: false }] });
+    render(<TabsHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    const picker = await openSub("new-tab-picker");
+    // A new tab offers no Fast of its own here: the chat's composer sets it once open.
+    expect(within(picker).queryByText("Fast")).toBeNull();
+    fireEvent.click(within(picker).getByTestId("model-picker-favorite-codex-gpt-5.4"));
+    await flush();
+    expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await openSub("new-tab-picker");
+    // Another agent starts on what its new chats start with: a pinned default when it is that
+    // agent's (Default models Slot 1), ahead of the agent's last pick.
+    setPrefs({ favouriteModelSlots: [{ agent: "codex", model: "gpt-5.4", effort: "high", fast: false }, null, null, null, null] });
+    fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
+    await flush();
+    expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
+    // Without one for it, the agent's last pick; a star alone does not pin it.
+    setPrefs({ favouriteModelSlots: [null, null, null, null, null] });
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await openSub("new-tab-picker");
+    fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
+    await flush();
+    expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.5" } });
   });
 });
 

@@ -60,7 +60,7 @@ impl Source for LiveSource {
     fn background(&self) -> HashSet<String> {
         let runtimes: Vec<_> = self.0.tabs.lock().unwrap().iter().map(|(key, rt)| (key.clone(), rt.clone())).collect();
         let jobs = runtimes.into_iter().filter_map(|(key, runtime)| {
-            let (watch, leader) = {
+            let (watch, leader, listed) = {
                 let rt = runtime.lock().unwrap();
                 if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) { return None; }
                 let leader = match &rt.engine {
@@ -68,10 +68,10 @@ impl Source for LiveSource {
                     Engine::None => None,
                     Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
                 };
-                (rt.background.clone(), leader)
+                (rt.background.clone(), leader, !rt.last_background_tasks.is_empty())
             };
             // Transcript work also runs outside the tab lock and request path.
-            let outstanding = watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
+            let outstanding = listed || watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
             Some((key, leader, outstanding))
         }).collect();
         background_jobs(jobs, crate::idle_agents::process_table)
@@ -109,6 +109,13 @@ fn parse_refs(text: &str) -> LocalRefs {
     }
     if refs.default.is_none() { refs.default = ["main", "master"].into_iter().find(|branch| refs.heads.contains_key(*branch)).map(str::to_string); }
     refs
+}
+
+/// A tab's row activity. Asks and setup states come first; then an idle tab
+/// with background tasks the chat lists (`listed`, read live on every listing)
+/// or that the off-path scan found (`scanned`) is working in the background.
+fn tab_activity(status: TabStatus, asked: Option<&'static str>, listed: bool, scanned: impl FnOnce() -> bool) -> Option<&'static str> {
+    asked.or_else(|| (!matches!(status, TabStatus::InProgress | TabStatus::Waiting) && (listed || scanned())).then_some("background"))
 }
 
 fn background_jobs(jobs: Vec<(String, Option<u32>, bool)>, scan: impl FnOnce() -> Option<String>) -> HashSet<String> {
@@ -154,11 +161,11 @@ impl SessionManager {
             let tabs: Vec<_> = session.tabs.iter().map(|tab| {
                 let key = key_of(&session.id, &tab.id);
                 let runtime = self.tabs.lock().unwrap().get(&key).cloned();
-                let (status, activity) = runtime.as_ref().map(|rt| {
+                let (status, activity, listed) = runtime.as_ref().map(|rt| {
                     let rt = rt.lock().unwrap();
-                    (rt.status, activity(&rt))
-                }).unwrap_or((tab.status, None));
-                let activity = activity.or_else(|| (!matches!(status, TabStatus::InProgress | TabStatus::Waiting) && self.row_prs.background(&key)).then_some("background"));
+                    (rt.status, activity(&rt), !rt.last_background_tasks.is_empty())
+                }).unwrap_or((tab.status, None, false));
+                let activity = tab_activity(status, activity, listed, || self.row_prs.background(&key));
                 json!({"status":status,"activity":activity})
             }).collect();
             let carries = eligible(session, key) && !shared.contains(&session.id);
@@ -564,6 +571,22 @@ mod tests {
         assert_eq!(found.len(), 100);
         assert!(background_jobs(jobs, || None).is_empty());
         assert_eq!(background_jobs(vec![("watch".into(), None, true)], || panic!("no live process needs scanning")), ["watch".into()].into());
+    }
+    #[test]
+    fn listed_background_tasks_make_an_idle_tab_work_in_the_background() {
+        for status in [TabStatus::Idle, TabStatus::Completed] {
+            assert_eq!(tab_activity(status, None, true, || false), Some("background"));
+        }
+        assert_eq!(tab_activity(TabStatus::Idle, None, false, || false), None);
+        assert_eq!(tab_activity(TabStatus::Idle, None, false, || true), Some("background"));
+        assert_eq!(tab_activity(TabStatus::InProgress, None, true, || true), None);
+        assert_eq!(tab_activity(TabStatus::Idle, Some("needs_answer"), true, || true), Some("needs_answer"));
+        // The listed tasks need no process scan.
+        assert_eq!(background_jobs(vec![("listed".into(), Some(7), true)], || panic!("listed tasks need no scan")), ["listed".into()].into());
+        let input = json!({"tabs":[{"status":TabStatus::Completed,"activity":tab_activity(TabStatus::Completed, None, true, || false)}],"branch":null,"branchStatus":null});
+        let row = select(&input);
+        assert_eq!(row["id"], "background");
+        assert_eq!(row["label"], "Working");
     }
     #[test]
     fn local_changes_update_before_remote_poll_and_a_shared_branch_reads_one_pr() {

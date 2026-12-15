@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { FolderGit2, Loader2, Lock } from "@/icons";
+import { FolderGit2, Lock } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { normalizeRepositoryIdentity } from "@terminalx/portable/repositoryIdentity";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -97,7 +98,7 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
           <p className="text-sm text-destructive">The repositories could not be read ({error}).</p>
         ) : !result ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" /> Reading repositories…
+            <ProcessingMark tone="current" decorative className="size-4" /> Reading repositories…
           </p>
         ) : result.repositories.length === 0 ? (
           <div className="flex flex-col gap-3" data-testid="cloud-no-repositories">

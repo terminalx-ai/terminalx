@@ -43,6 +43,28 @@ pub fn same(a: &Path, b: &Path) -> bool {
     simplified(a) == simplified(b)
 }
 
+/// Whether `a` and `b` name the same program file, as a person and a
+/// process command line may spell it. [`same`], and on Windows also with
+/// either slash, in any letter case, and with or without `.exe`, since
+/// Windows reads all of those as one file.
+pub fn same_program(a: &str, b: &str) -> bool {
+    if same(Path::new(a), Path::new(b)) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let key = |path: &str| {
+            let path = simplified(Path::new(path)).to_string_lossy().replace('/', "\\").to_lowercase();
+            path.strip_suffix(".exe").map(str::to_owned).unwrap_or(path)
+        };
+        key(a) == key(b)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// [`canonicalize`] as a method of a path, where `Path::canonicalize` would
 /// be called.
 pub trait Canonical {
@@ -67,5 +89,21 @@ mod tests {
         assert!(!resolved.to_string_lossy().starts_with(r"\\?\"), "{}", resolved.display());
         assert_eq!(dir.path().canonical().unwrap(), resolved);
         assert_eq!(canonicalize(resolved.join("..").join(dir.path().file_name().unwrap())).unwrap(), resolved);
+    }
+
+    #[test]
+    fn a_program_is_the_same_program_however_windows_lets_it_be_spelled() {
+        assert!(same_program("/opt/tools/claude-dev", "/opt/tools/claude-dev"));
+        assert!(!same_program("/opt/tools/claude-dev", "/opt/tools/claude"));
+        #[cfg(windows)]
+        {
+            let chosen = r"C:\Users\sample\tools\claude-dev.exe";
+            assert!(same_program(chosen, "C:/Users/sample/tools/claude-dev.exe"), "either slash");
+            assert!(same_program(chosen, r"c:\users\sample\Tools\CLAUDE-DEV.EXE"), "any case");
+            assert!(same_program(chosen, r"C:\Users\sample\tools\claude-dev"), "with or without .exe");
+            assert!(same_program(chosen, r"\\?\C:\Users\sample\tools\claude-dev.exe"), "the verbatim prefix");
+            assert!(!same_program(chosen, r"C:\Users\sample\tools\claude-dev.cmd"));
+            assert!(!same_program(chosen, r"C:\Users\sample\other\claude-dev.exe"));
+        }
     }
 }

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Check, Copy, Globe, Loader2, Square, SquareArrowOutUpRight } from "@/icons";
+import { Check, Copy, Globe, Square, SquareArrowOutUpRight } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { forwardAddress } from "@/lib/portForwards";
@@ -54,7 +55,7 @@ function TextAction({ children, onClick, disabled, busy }: { children: string; o
       onClick={onClick}
       className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline-strong px-3 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
     >
-      {busy && <Loader2 className="size-3 animate-spin" aria-hidden />}
+      {busy && <ProcessingMark tone="current" decorative className="size-3" />}
       {children}
     </button>
   );

@@ -9,7 +9,6 @@ import {
   Github,
   Hash,
   Home,
-  Loader2,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -21,13 +20,13 @@ import {
   X,
 } from "@/icons";
 import { BotDuties } from "@/components/bots/BotDuties";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { BotRoleMemory } from "@/components/bots/BotRoleMemory";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { SessionView } from "@/components/session/SessionView";
 import { Button } from "@/components/ui/button";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -312,7 +311,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
             <p className="px-6 py-8 text-sm text-muted-foreground">The home chat could not be opened. Start a new chat, or open the bot again.</p>
           ) : (
             <p className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin text-info" /> Opening the home chat…
+              <ProcessingMark tone="current" decorative className="size-4" /> Opening the home chat…
             </p>
           )}
         </section>
@@ -570,7 +569,7 @@ function NeedsYouTopBar({
             onClick={() => answerRecommended(entry)}
             data-testid="bot-needs-you-quick-answer"
           >
-            {busyKey === key && <Loader2 className="animate-spin" />}
+            {busyKey === key && <ProcessingMark size="icon" tone="current" decorative />}
             <span className="max-w-[180px] truncate">{recLabel}</span>
           </Button>
         )}
@@ -680,7 +679,7 @@ function NewChatIn({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPlac
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel>New chat, working in</DropdownMenuLabel>
+        <DropdownMenuLabel>New session, working in</DropdownMenuLabel>
         {places.map((place) => (
           <DropdownMenuItem key={place.key} onSelect={() => onNewChat(place.key)} data-testid="bot-new-chat-in">
             <span className="truncate" title={place.name}>{place.name}</span>

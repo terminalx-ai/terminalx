@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleStop, Github, Handshake, Inbox, ListChecks, Loader2, MessageSquare, MessageSquareReply, Pause, Play, Receipt, Timer } from "@/icons";
+import { CircleStop, Github, Handshake, Inbox, ListChecks, MessageSquare, MessageSquareReply, Pause, Play, Receipt, Timer } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/lib/account";
 import { botsApi, errorMessage } from "@/lib/api";
@@ -142,7 +143,7 @@ export function BotsPaused({
             <ListChecks /> Resume one by one
           </Button>
           <Button variant="accent" size="sm" disabled={busy} onClick={onResumeAll} data-testid="bots-paused-resume-all">
-            {busy ? <Loader2 className="animate-spin" /> : <Play />} Resume all
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume all
           </Button>
         </div>
       </section>
@@ -324,7 +325,7 @@ function PausedCard({
           <MessageSquare /> Open chat
         </Button>
         <Button variant="outline" size="xs" disabled={busy} onClick={resume} aria-label={`Resume ${bot.name}`} data-testid="bots-paused-resume">
-          {busy ? <Loader2 className="animate-spin" /> : <Play />} Resume
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume
         </Button>
       </div>
     </article>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ThisComputer } from "@/lib/platform";
-import { BookOpen, Check, CheckCircle2, Copy, LoaderCircle, Terminal } from "@/icons";
+import { BookOpen, Check, CheckCircle2, Copy, Terminal } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { minutesSeconds } from "@/components/pairing/pairingText";
 import { api } from "@/lib/api";
@@ -180,7 +181,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
               <Button size="sm" onClick={ask}>Try again</Button>
             ) : (
               <Button size="sm" disabled={!canContinue} onClick={ask}>
-                {step.kind === "waiting" && <LoaderCircle className="animate-spin" aria-hidden />} Continue
+                {step.kind === "waiting" && <ProcessingMark size="icon" tone="current" decorative />} Continue
               </Button>
             )}
           </>
@@ -195,7 +196,7 @@ function CodeStatus({ pairing, name, failure }: { pairing: MachinePairing; name:
   const { step, inspected, remaining } = pairing;
   if (step.kind === "empty") return null;
   if (step.kind === "inspecting") {
-    return <div className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Reading the code…</div>;
+    return <div className="flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the code…</div>;
   }
   if (step.kind === "invalid") {
     return (
@@ -224,7 +225,7 @@ function CodeStatus({ pairing, name, failure }: { pairing: MachinePairing; name:
       {step.kind === "ready" && remaining > 0 && <p className={soft}>Continue, then compare the fingerprint on the server and answer y there.</p>}
       {step.kind === "waiting" && (
         <div className="flex items-center gap-2 text-xs text-info" role="status">
-          <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden /> Waiting for approval on {name}…
+          <ProcessingMark tone="current" decorative className="size-4 shrink-0" /> Waiting for approval on {name}…
         </div>
       )}
       {step.kind === "paired" && (

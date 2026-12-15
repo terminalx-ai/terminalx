@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Download, KeyRound, Loader2, RotateCw, UserRound, X } from "@/icons";
+import { Download, KeyRound, RotateCw, UserRound, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { dismissAgentLoginNotice, restartAgentTabs, useAgentLoginNotices, type AgentLoginNotice } from "@/lib/agentLogins";
@@ -33,7 +34,7 @@ function AgentLoginToast({ notice }: { notice: AgentLoginNotice }) {
       <div className="mt-0.5 text-xs text-muted-foreground">{notice.body}</div>
       {count > 0 && <div className="mt-2.5 flex gap-2">
         <Button size="xs" variant="outline" className="shrink-0 whitespace-nowrap" disabled={restarting} onClick={() => void restart()}>
-          {restarting ? <Loader2 className="animate-spin" /> : <RotateCw />} Restart {count} {count === 1 ? "tab" : "tabs"}
+          {restarting ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />} Restart {count} {count === 1 ? "tab" : "tabs"}
         </Button>
       </div>}
       {error && <p role="alert" className="mt-1.5 text-xs text-destructive">{error}</p>}

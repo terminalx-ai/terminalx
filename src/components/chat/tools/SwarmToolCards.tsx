@@ -1,4 +1,5 @@
 import { Check, ChevronRight, CircleAlert, Clock, MessageSquare, Users } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { useDisclosure } from "../disclosures";
 import { LinkedText } from "../LinkedText";
@@ -155,12 +156,14 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
           aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? null : failed ? (
+          {!done ? (
+            <StatusPinwheel state="working" decorative />
+          ) : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <Users className="size-3.5 shrink-0 text-thinking/80" />
           )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
+          <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
             {verb}
           </span>
         </button>
@@ -238,12 +241,14 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
           aria-label={`${open ? "Collapse" : "Expand"} swarm board message`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? null : failed ? (
+          {!done ? (
+            <StatusPinwheel state="working" decorative />
+          ) : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <MessageSquare className="size-3.5 shrink-0 text-info/80" />
           )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
+          <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
             {done ? "Posted to board" : "Posting to board"}
           </span>
         </button>
@@ -351,12 +356,14 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           aria-label={`${open ? "Collapse" : "Expand"} swarm board read`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? null : failed ? (
+          {!done ? (
+            <StatusPinwheel state="working" decorative />
+          ) : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <MessageSquare className="size-3.5 shrink-0 text-thinking/80" />
           )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
+          <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
             {done ? "Read swarm board" : "Reading swarm board"}
           </span>
         </button>
@@ -423,12 +430,14 @@ export function SwarmWaitCard({ call }: ToolCardProps) {
 
   return (
     <div className="flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs" data-testid="swarm-wait-tool-card">
-      {!done ? null : failed ? (
+      {!done ? (
+        <StatusPinwheel state="working" decorative />
+      ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
         <Clock className="size-3.5 shrink-0 text-faint" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground")}>
+      <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground")}>
         {done ? "Waited on swarm board" : "Waiting on swarm board"}
       </span>
       {details && <span className="min-w-0 truncate text-xs text-faint">· {details}</span>}

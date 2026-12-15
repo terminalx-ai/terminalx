@@ -486,7 +486,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
             if (!cancelled && (!Array.isArray(ext) || ext.length > 0)) {
               view.dispatch({ effects: langSlot.reconfigure(ext) });
             }
-          }).catch(() => {});
+          }).catch(() => { /* loadLanguageFor logs the failure; the file stays plain text. */ });
         }
         unregister = registerLiveEditor(abs, { view, isDirty: () => !docEqualsString(view.state.doc, savedDoc.current), save });
         setStatus("ready");

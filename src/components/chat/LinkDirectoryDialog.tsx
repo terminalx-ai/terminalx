@@ -1,3 +1,5 @@
+import { bindingText } from "@/lib/shortcuts";
+import { isAbsolute } from "@/lib/paths";
 import { useEffect, useMemo, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, FolderPlus, GitBranch, X } from "@/icons";
@@ -116,7 +118,7 @@ export function LinkDirectoryDialog({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && query.trim().startsWith("/")) {
+            if (e.key === "Enter" && isAbsolute(query.trim())) {
               e.preventDefault();
               void choose(query.trim());
             }
@@ -198,13 +200,13 @@ export function LinkDirectoryDialog({
               <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="font-medium text-foreground">Browse…</span>
               <span className="text-muted-foreground">Pick any folder on this computer</span>
-              <span className="ml-auto font-mono text-2xs text-faint">⌘O</span>
+              <span className="ml-auto font-mono text-2xs text-faint">{bindingText("mod+o")}</span>
             </button>
           </div>
         </div>
 
         <div className="flex justify-end gap-2 pt-1">
-          {query.trim().startsWith("/") && (
+          {isAbsolute(query.trim()) && (
             <Button size="sm" disabled={busy} onClick={() => void choose(query.trim())}>
               Link path
             </Button>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Loader2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { closePasteLink, pasteSignInLink, useAccount } from "@/lib/account";
@@ -40,7 +40,7 @@ export function PasteSignInLink({ autoFocus = false, hint = "Button didn't open 
           className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-2 font-mono text-2xs outline-none focus:border-ring"
         />
         <Button type="submit" size="sm" disabled={sending || !link.trim()}>
-          {sending ? <Loader2 className="animate-spin" /> : null} Finish sign-in
+          {sending ? <ProcessingMark size="icon" tone="current" decorative /> : null} Finish sign-in
         </Button>
       </div>
       {problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}

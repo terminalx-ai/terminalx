@@ -467,3 +467,26 @@ not the end
 ````
 `````");
 }
+
+#[test]
+fn a_stored_token_that_cannot_be_read_is_said_so_never_shown_as_not_connected() {
+    // The secret store refuses the read.
+    let secrets = MemorySecrets::default();
+    save_credentials_to(&secrets, &creds()).unwrap();
+    secrets.fail_reads(true);
+    let refused = read_credentials_from(&secrets).unwrap_err().to_string();
+    let status = status_of(Err(anyhow::anyhow!(refused.clone())));
+    assert!(!status.connected);
+    let said = status.last_error.expect("the reason is shown");
+    assert!(said.contains("can't read the stored Jira token"), "{said}");
+    assert!(said.contains(&refused), "the real error is kept: {said}");
+    assert!(!said.contains("fixture-token"));
+
+    // A record that is not well formed is not the same as none kept.
+    let garbled = MemorySecrets::default();
+    crate::keychain::SecretStore::set(&garbled, SECRET_SERVICE, SECRET_ACCOUNT, b"{not json").unwrap();
+    assert!(read_credentials_from(&garbled).is_err());
+    // Nothing kept is not connected, with no error.
+    assert_eq!(read_credentials_from(&MemorySecrets::default()).unwrap(), None);
+    assert_eq!(status_of(Ok(None)), JiraStatus::default());
+}

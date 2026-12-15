@@ -1,3 +1,5 @@
+import { basename, dirName, fileName } from "@/lib/paths";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -29,6 +31,7 @@ import {
   SquareTerminal,
   Target,
 } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { isDrawableImage } from "@/components/chat/AttachmentPreview";
@@ -234,7 +237,7 @@ export function extractOverviewUploads(events: readonly AgentEvent[]): OverviewU
     if (event.payload.type !== "user_message") continue;
     const sentAt = event.messageTs ?? event.ts;
     for (const img of event.payload.images ?? []) {
-      const name = img.name?.trim() || img.url.split("/").pop() || "Image";
+      const name = img.name?.trim() || basename(img.url) || "Image";
       const key = `img:${img.url || name}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -247,7 +250,7 @@ export function extractOverviewUploads(events: readonly AgentEvent[]): OverviewU
       });
     }
     for (const file of event.payload.files ?? []) {
-      const name = file.name?.trim() || file.path.split("/").pop() || "File";
+      const name = file.name?.trim() || basename(file.path) || "File";
       const key = `file:${file.path || name}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -408,23 +411,9 @@ export function extractOverviewBackgroundTasks(
 }
 
 /** 2x2 dot indicator matching active subagent rows in the overview card. */
+/** A subagent still open: the subagent wave while it works, still and set back while it waits. */
 function SubagentActiveDots({ pulsing }: { pulsing: boolean }) {
-  return (
-    <svg
-      aria-hidden
-      viewBox="0 0 14 14"
-      className={cn(
-        "size-3.5 shrink-0 text-muted-foreground",
-        pulsing && "motion-safe:animate-pulse text-foreground/85",
-      )}
-      fill="currentColor"
-    >
-      <circle cx="4.5" cy="4.5" r="1.5" />
-      <circle cx="9.5" cy="4.5" r="1.5" />
-      <circle cx="4.5" cy="9.5" r="1.5" />
-      <circle cx="9.5" cy="9.5" r="1.5" />
-    </svg>
-  );
+  return <StatusPinwheel state={pulsing ? "subagent" : "queued"} decorative />;
 }
 
 function PrStateIcon({ state }: { state?: OverviewPullRequest["state"] }) {
@@ -1155,7 +1144,7 @@ export function SessionOverviewMenu({
       </WithTooltip>
 
       <Popover.Portal>
-        <Popover.Content
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           ref={contentRef}
           align="end"
           side="bottom"
@@ -1531,9 +1520,8 @@ export function SessionOverviewMenu({
               onToggle={() => toggleSection("modifiedFiles")}
             >
               {displayedModifiedFiles.map((file) => {
-                const slash = file.path.lastIndexOf("/");
-                const name = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-                const dir = slash >= 0 ? file.path.slice(0, slash) : "";
+                const name = fileName(file.path);
+                const dir = dirName(file.path);
                 return (
                   <button
                     key={file.path}

@@ -1,10 +1,10 @@
+import { basename } from "@/lib/paths";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
   ArrowLeft,
   Camera,
   Circle,
   ExternalLink,
-  Loader2,
   Moon,
   PanelRight,
   PictureInPicture2,
@@ -14,6 +14,7 @@ import {
   Sun,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import {
   captureSimulatorScreenshot,
@@ -247,7 +248,7 @@ export function SimulatorScreen({
 
   const handleScreenshot = () => {
     void captureSimulatorScreenshot(target.platform, target.deviceId)
-      .then((res) => setNotice(`Saved ${res.path.split("/").pop()}`))
+      .then((res) => setNotice(`Saved ${basename(res.path)}`))
       .catch((err) => setInputError(String(err)));
   };
 
@@ -318,7 +319,7 @@ export function SimulatorScreen({
 
         {isConnecting && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/90 px-4 text-center text-xs text-muted-foreground">
-            <Loader2 className="size-5 animate-spin text-accent" />
+            <ProcessingMark decorative className="size-5" />
             <span className="font-medium text-foreground/90">{target.name}</span>
             <span className="text-2xs text-muted-foreground">Connecting live display…</span>
           </div>
@@ -402,25 +403,23 @@ export function SimulatorScreen({
         className="mb-1.5 flex w-full shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/85 px-2.5 py-0.5 text-2xs text-white shadow-lg backdrop-blur-md"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span
+          {streamState?.state === "live" || streamState?.state === "error" ? <span
             className={cn(
               "size-1.5 shrink-0 rounded-full",
-              streamState?.state === "live"
+              streamState.state === "live"
                 ? streamState.idle
                   ? "bg-add/60"
                   : "bg-add"
-                : streamState?.state === "error"
-                  ? "bg-destructive"
-                  : "bg-warning animate-pulse",
+                : "bg-destructive",
             )}
             title={
-              streamState?.state === "live"
+              streamState.state === "live"
                 ? streamState.idle
                   ? "Idle (low-CPU standby)"
                   : "Live"
-                : streamState?.state ?? "Connecting"
+                : streamState.state
             }
-          />
+          /> : <ProcessingMark tone="current" label={streamState?.state ?? "Connecting"} className="-m-[3px] size-3" />}
           <span className="truncate font-medium text-white/95" title={target.name}>
             {target.name}
           </span>

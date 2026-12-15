@@ -56,7 +56,7 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
   };
 
   const shown = shortPath(path);
-  const slash = shown.lastIndexOf("/") + 1;
+  const slash = Math.max(shown.lastIndexOf("/"), shown.lastIndexOf("\\")) + 1;
   const sent = attachmentSentLabel(sentAt);
 
   const copy = async () => {

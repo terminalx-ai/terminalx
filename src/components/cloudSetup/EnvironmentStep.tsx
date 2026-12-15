@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { Bot, Check, Circle, CircleCheck, CircleX, Copy, FolderGit2, Loader2, Pencil, RotateCcw, Square } from "@/icons";
+import { Bot, Check, Circle, CircleCheck, CircleX, Copy, FolderGit2, Pencil, RotateCcw, Square } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { api, type CloudWorkspaceProviderId, type CloudWorkspaceSetup } from "@/lib/api";
 import { listedProviders } from "@/lib/hiddenProviders";
@@ -37,6 +38,7 @@ import { cn } from "@/lib/cn";
 import { FieldLabel, PrimaryButton, StepActions, StepError, StepPage, useLeaveGuard } from "./FlowLayout";
 import { LeaveWithoutBuildingDialog } from "./LeaveWithoutBuildingDialog";
 import type { StepProps } from "./stepProps";
+import { copyText } from "@/lib/clipboard";
 
 const BUILD_POLL_MS = 5000;
 const STAGES = BUILD_STAGES;
@@ -157,7 +159,7 @@ function StateChip({ version }: { version: EnvironmentVersion }) {
   const label = version.state === "running" ? "Building" : version.state === "queued" ? "Waiting" : version.state === "succeeded" ? (version.publication === "published" ? "Active" : "Built") : version.state === "failed" ? "Failed" : version.state === "canceled" ? "Canceled" : version.state;
   return (
     <span className={cn("inline-flex h-5 items-center gap-1 rounded-[5px] border px-1.5 text-xs", tone)}>
-      {isBuilding(version) && <Loader2 className="size-3 animate-spin" aria-hidden />}
+      {isBuilding(version) && <ProcessingMark tone="current" decorative className="size-3" />}
       {label}
     </span>
   );
@@ -214,7 +216,7 @@ function BuildPanel({
     );
   }
 
-  const copy = () => void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => undefined);
+  const copy = () => void copyText(text).then(() => setCopied(true), () => undefined);
   const failed = version.state === "failed";
   const lines = shown?.logs ?? [];
   const logBody = !canManage ? null : shown === null ? (
@@ -222,7 +224,7 @@ function BuildPanel({
       <p className="px-4 py-3 text-xs text-destructive">{detailError}</p>
     ) : (
       <p className="flex items-center gap-2 px-4 py-3 text-xs text-muted-foreground">
-        <Loader2 className="size-3.5 animate-spin" /> Loading the log…
+        <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…
       </p>
     )
   ) : lines.length ? (
@@ -299,7 +301,7 @@ function BuildPanel({
                   {mark === "done" ? (
                     <CircleCheck className="size-4 text-add" aria-label="done" />
                   ) : mark === "current" ? (
-                    <Loader2 className="size-4 animate-spin text-warning" aria-label="running" />
+                    <ProcessingMark state="processing" tone="info" label="running" className="size-4" />
                   ) : mark === "canceled" ? (
                     <Square className="size-3.5 text-muted-foreground" aria-label="canceled" />
                   ) : (
@@ -326,7 +328,7 @@ function BuildPanel({
             )}
             {building && (
               <Button size="xs" variant="ghost" className={cn("text-xs text-destructive hover:text-destructive", failed && "ml-auto")} disabled={Boolean(busy)} onClick={() => onCancel(version)}>
-                {busy === `cancel:${version.id}` ? <Loader2 className="animate-spin" /> : <Square />} Cancel build
+                {busy === `cancel:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} Cancel build
               </Button>
             )}
           </div>
@@ -444,7 +446,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
       {!view ? (
         loading ? (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading the shared variables…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the shared variables…
           </p>
         ) : (
           <div className="flex items-center gap-2">
@@ -467,7 +469,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={saving || !parsed || "error" in parsed} onClick={() => void save()}>
-              {saving && <Loader2 className="animate-spin" />} Save variables
+              {saving && <ProcessingMark size="icon" tone="current" decorative />} Save variables
             </Button>
             <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(null)}>
               Cancel
@@ -811,7 +813,7 @@ export function EnvironmentStep(props: StepProps) {
   if (provider === undefined || (provider && !status && loading)) {
     body = (
       <p className="flex items-center gap-2 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" /> Loading the environment…
+        <ProcessingMark tone="current" decorative className="size-4" /> Loading the environment…
       </p>
     );
     actions = null;
@@ -912,7 +914,7 @@ export function EnvironmentStep(props: StepProps) {
           </div>
         ) : !chosen ? (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Reading the chosen repositories…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the chosen repositories…
           </p>
         ) : draft.repositories.length === 0 && dropped.length === 0 ? (
           <p className="text-xs text-muted-foreground">No repository is chosen in the GitHub step, so none is cloned into the image. Choose repositories there to build them in.</p>

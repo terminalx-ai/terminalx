@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { thisComputer } from "@/lib/platform";
-import { ChevronDown, ChevronUp, LoaderCircle, MessageSquare, PanelBottomClose, Plus, RotateCw, SquareTerminal, Unplug, X } from "@/icons";
+import { ChevronDown, ChevronUp, MessageSquare, PanelBottomClose, Plus, RotateCw, SquareTerminal, Unplug, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { setPrefs, usePrefs } from "@/lib/prefs";
 import { selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
 import { selectCloudWorkspace } from "@/lib/sessions";
 import { TAB_STATUS_LABEL, type SessionEntry, type TabStatus } from "@/types/session";
+import { TabStatusMark } from "@/components/layout/SidebarRows";
 import { machineSectionKey, parseMachineKey } from "@/types/target";
 import type { MachineConnectionState } from "@/types/machines";
 import { DockDot, dockTabClass, runDot, setupDot } from "@/components/terminal/TerminalDock";
@@ -38,11 +40,8 @@ export function MachineSessionChip({ cloud }: { cloud: CloudSessionModel }) {
   return <MachineChip machine={machine.record} name={machine.name} state={view.shownState} />;
 }
 
-const STATUS_DOT: Partial<Record<TabStatus, string>> = {
-  waiting: "bg-warning",
-  completed: "bg-add",
-  in_progress: "bg-info animate-pulse-soft",
-};
+/** Tab states read out beside the tab's title; working and waiting also show the status pinwheel. */
+const SPOKEN_STATUS: ReadonlySet<TabStatus> = new Set(["waiting", "completed", "in_progress"]);
 
 /**
  * Whether a machine session's tab strip row is shown: hidden for a single
@@ -112,7 +111,6 @@ export function MachineSessionStrips({
           <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
             {session.tabs.map((tab) => {
               const on = selected?.kind === "agent" && selected.id === tab.id;
-              const dot = tab.status ? STATUS_DOT[tab.status] : undefined;
               return (
                 <div key={tab.id} className={cn("group relative flex min-w-[4.75rem] max-w-56 shrink items-center", on && "after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground")}>
                   <button
@@ -123,11 +121,13 @@ export function MachineSessionStrips({
                     className={cn("flex h-full min-w-0 items-center gap-1.5 pr-6 pl-2 text-xs", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
                     title={tab.title ?? undefined}
                   >
-                    <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative />
+                    <TabStatusMark status={tab.status}>
+                      <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative />
+                    </TabStatusMark>
                     <span className="truncate">{tab.title || tab.harness}</span>
                     {/* Which of the machine's accounts its agent runs on, when it has several there (PRO-408). */}
                     <TabAccountMark tab={tab} />
-                    {dot && <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-label={TAB_STATUS_LABEL[tab.status!]} />}
+                    {tab.status && SPOKEN_STATUS.has(tab.status) && <span role="img" aria-label={TAB_STATUS_LABEL[tab.status]} className="sr-only" />}
                   </button>
                   {cloud.manage && (
                     <button
@@ -191,7 +191,7 @@ export function MachineConnectionNotice({ machineId, name, state }: { machineId:
     const detail = [trying, "The agent keeps working there."].filter(Boolean).join(" ");
     return (
       <div className="flex shrink-0 items-start gap-2.5 border-b border-hairline px-4 py-2.5 text-xs" role="status" data-testid="machine-session-reconnecting">
-        <LoaderCircle className="mt-0.5 size-3.5 shrink-0 animate-spin text-warning" aria-hidden />
+        <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-warning" />
         <div className="min-w-0">
           <div className="text-foreground">{title}</div>
           <div className="text-muted-foreground">{detail}</div>

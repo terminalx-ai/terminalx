@@ -1,3 +1,4 @@
+import { ariaKeyShortcut, bindingText } from "@/lib/shortcuts";
 import { useId, useState } from "react";
 import { thisComputer } from "@/lib/platform";
 import { ChevronsRight, Plug, PlugZap, Plus } from "@/icons";
@@ -35,8 +36,8 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
         <span className="text-xs text-faint">to {thisComputer}</span>
         {switches && (
           <span className="ml-auto flex items-center gap-2">
-            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-2xs text-muted-foreground" aria-hidden>⌘Y</kbd>}
-            <Switch aria-label="Forwarding" aria-keyshortcuts={props.shortcut ? "Meta+Y" : undefined} checked={model.settings.enabled} onCheckedChange={setForwarding} />
+            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-2xs text-muted-foreground" aria-hidden>{bindingText("mod+y")}</kbd>}
+            <Switch aria-label="Forwarding" aria-keyshortcuts={props.shortcut ? ariaKeyShortcut("mod+y") : undefined} checked={model.settings.enabled} onCheckedChange={setForwarding} />
           </span>
         )}
       </div>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, KeyRound, Loader2, Plus, RefreshCw, Trash2 } from "@/icons";
+import { Check, KeyRound, Plus, RefreshCw, Trash2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { BrowserImportDialog } from "@/components/browser/BrowserImportDialog";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
@@ -117,12 +118,12 @@ export function BrowserSettingsTab({
           control={
             status?.binary && !status.browser ? (
               <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void install()}>
-                {busy === "install" ? <Loader2 className="animate-spin" /> : null}
+                {busy === "install" ? <ProcessingMark size="icon" tone="current" decorative /> : null}
                 Install Chromium
               </Button>
             ) : (
               <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void refresh()}>
-                {busy === "check" ? <Loader2 className="animate-spin" /> : status?.browser ? <Check /> : <RefreshCw />}
+                {busy === "check" ? <ProcessingMark size="icon" tone="current" decorative /> : status?.browser ? <Check /> : <RefreshCw />}
                 {status?.browser ? "Ready" : "Re-check"}
               </Button>
             )
@@ -217,7 +218,7 @@ export function BrowserSettingsTab({
                   className="h-8 min-w-40 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 />
                 <Button size="xs" className="rounded-full" disabled={!newProfileLabel.trim() || profileBusy} onClick={() => void handleCreateProfile()}>
-                  {profileBusy ? <Loader2 className="size-3 animate-spin" /> : "Create"}
+                  {profileBusy ? <ProcessingMark tone="current" decorative className="size-3" /> : "Create"}
                 </Button>
                 <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { setAddingProfile(false); setNewProfileLabel(""); }}>
                   Cancel

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Loader2, RefreshCw } from "@/icons";
+import { ExternalLink, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { organizationMembers } from "@/lib/organizationMembers";
 import {
@@ -229,7 +230,7 @@ export function OrganizationGithubApp({
       <div className="text-sm font-medium">GitHub repositories</div>
       {summary && (
         <Button variant="ghost" size="icon-xs" aria-label="Refresh GitHub access" disabled={loading} onClick={() => void load()}>
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       )}
     </div>
@@ -252,7 +253,7 @@ export function OrganizationGithubApp({
         {header}
         {loading ? (
           <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading GitHub access…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading GitHub access…
           </div>
         ) : (
           <div className="mt-2 flex items-center gap-2">
@@ -331,7 +332,7 @@ export function OrganizationGithubApp({
           {waiting && attempt ? (
             <div className="rounded-md bg-well p-2 text-2xs" role="status">
               <div className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" />
+                <ProcessingMark tone="current" decorative className="size-3.5" />
                 {attempt.browserOpened
                   ? "Finish in your browser: install the app on GitHub, then confirm the organization on the TerminalX page. This updates once you confirm."
                   : "Your browser did not open. Open the install page to continue."}
@@ -343,14 +344,14 @@ export function OrganizationGithubApp({
                   </Button>
                 )}
                 <Button variant="ghost" size="xs" disabled={Boolean(busy)} onClick={() => void cancelAttempt()}>
-                  {busy === "cancel" ? <Loader2 className="animate-spin" /> : "Cancel"}
+                  {busy === "cancel" ? <ProcessingMark size="icon" tone="current" decorative /> : "Cancel"}
                 </Button>
               </div>
             </div>
           ) : (
             <div>
               <Button size="sm" className="h-8" disabled={Boolean(busy)} onClick={() => void connect()}>
-                {busy === "connect" ? <Loader2 className="animate-spin" /> : summary.installations.length ? "Connect another installation" : "Connect GitHub"}
+                {busy === "connect" ? <ProcessingMark size="icon" tone="current" decorative /> : summary.installations.length ? "Connect another installation" : "Connect GitHub"}
               </Button>
             </div>
           )}
@@ -411,7 +412,7 @@ function InstallationRow({
             {state} · {installation.repositorySelection === "all" ? "All repositories" : "Selected repositories"}
           </div>
         </div>
-        {busy === `disconnect:${installation.id}` && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+        {busy === `disconnect:${installation.id}` && <ProcessingMark decorative className="size-3.5 text-muted-foreground" />}
         <ManageLink url={installation.manageUrl} onOpen={onOpen} />
         {manage && (
           <>
@@ -537,12 +538,12 @@ function RepositoryChooser({
           Search
         </Button>
         <Button size="icon-xs" type="button" variant="ghost" aria-label="Refresh from GitHub" disabled={chooser.loading} onClick={onRefresh}>
-          <RefreshCw className={chooser.loading ? "animate-spin" : undefined} />
+          {chooser.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </form>
       {chooser.loading && !live && (
         <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> Loading repositories from GitHub…
+          <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
         </div>
       )}
       {chooser.error && <p className="mt-2 text-xs text-destructive">{chooser.error}</p>}
@@ -589,7 +590,7 @@ function RepositoryChooser({
           {tooMany && <p className="mt-1 text-2xs text-destructive">Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</p>}
           <div className="mt-2 flex items-center gap-2">
             <Button size="xs" disabled={Boolean(busy) || tooMany || !chooser.draft} onClick={onSave}>
-              {busy === "save" ? <Loader2 className="animate-spin" /> : "Save selection"}
+              {busy === "save" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save selection"}
             </Button>
             <span className="text-2xs text-faint">{draft.size} selected</span>
           </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Atom, Bot, CircleAlert, File, Folder, FolderPlus, Loader2 } from "@/icons";
+import { Atom, Bot, CircleAlert, File, Folder, FolderPlus } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { chooseTemplateFolder, projectStart, startFailure, type ProjectTemplate } from "@/lib/projectStart";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -75,7 +76,7 @@ export function ProjectTemplatesSettings() {
             </p>
           </div>
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void add()}>
-            {busy === "add" ? <Loader2 className="animate-spin" /> : <FolderPlus />}
+            {busy === "add" ? <ProcessingMark size="icon" tone="current" decorative /> : <FolderPlus />}
             Add a template from a folder…
           </Button>
         </div>
@@ -93,7 +94,7 @@ export function ProjectTemplatesSettings() {
 
         {templates === null && !error ? (
           <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading templates…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading templates…
           </p>
         ) : (
           <>
@@ -111,7 +112,7 @@ export function ProjectTemplatesSettings() {
                         </div>
                       </div>
                       <Button size="xs" variant="ghost" aria-label={`Remove ${template.name}`} disabled={busy !== null} onClick={() => void remove(template)}>
-                        {busy === template.id ? <Loader2 className="animate-spin" /> : null}
+                        {busy === template.id ? <ProcessingMark size="icon" tone="current" decorative /> : null}
                         Remove
                       </Button>
                     </li>

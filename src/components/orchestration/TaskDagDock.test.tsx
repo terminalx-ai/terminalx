@@ -234,4 +234,23 @@ describe("TaskDagDock (PRO-616)", () => {
     expect(gateIcon.getAttribute("class")).not.toContain("text-destructive");
     expect(screen.queryByTestId("dag-gate-approve-gate-prod")).toBeNull();
   });
+
+  it("marks running nodes and gates waiting on the person with the shared status pinwheel, not pulsing dots or spinners", () => {
+    const glyph = (el: Element) => el.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel");
+    const { container, unmount } = render(<TaskDagDock dag={makeDag()} />);
+    expect(glyph(screen.getByTestId("dag-node-gate-prod"))).toBe("needs-you");
+    expect(glyph(screen.getByTestId("dag-status-pills"))).toBe("needs-you");
+    expect(container.querySelector(".animate-pulse-soft, .animate-spin")).toBeNull();
+    unmount();
+
+    const runningDag: TaskDag = {
+      ...makeDag(),
+      nodes: makeDag().nodes.map((node) => (node.id === "build" ? { ...node, status: "running" } : node)),
+    };
+    const running = render(<TaskDagDock dag={runningDag} />);
+    expect(glyph(screen.getByTestId("dag-node-build"))).toBe("working");
+    // A gate still waiting on upstream work is not the person's turn yet.
+    expect(glyph(screen.getByTestId("dag-node-gate-prod"))).not.toBe("needs-you");
+    expect(running.container.querySelector(".animate-pulse-soft, .animate-spin")).toBeNull();
+  });
 });

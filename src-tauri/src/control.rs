@@ -537,9 +537,14 @@ impl ControlService {
         let window_proc = self.local_lifetime.as_ref().and_then(|lifetime| self.window_process(lifetime));
         let caller = Caller::of(&self.manager, &params);
         caller.gate_with_window(command, &params, window_proc)?;
-        if command == "send" {
+        let agent = caller_agent_session(&caller);
+        let sender = Sender::of(agent.as_deref());
+        let prompt_sent = if command == "send" {
             refuse_prompting_itself(&caller, &params)?;
-        }
+            refuse_prompting_loops(agent.as_deref(), &params)?
+        } else {
+            None
+        };
         #[cfg(unix)]
         if command == "local_vm.request" {
             if !self.local_vm_available { return Err(ControlError::new("unsupported","This owner has no Local VM controller; no operation was sent.",None::<String>)); }
@@ -563,14 +568,27 @@ impl ControlService {
         // Work in a cloud workspace is held to the bot's access here, before the window hears of it (PRO-514).
         if let Some(action) = command.strip_prefix("cloud.") {
             if matches!(command, "cloud.sessions.create" | "cloud.send" | "cloud.resume") {
-                return caller.cloud(action, params, |params| self.execute_gated(command, params, request_id));
+                return caller.cloud(action, params, |params| self.execute_gated_by(command, params, request_id, sender));
             }
         }
-        self.execute_gated(command, params, request_id)
+        let result = self.execute_gated_by(command, params, request_id, sender);
+        // Only a prompt that was sent counts toward the loop limits.
+        if let (Ok(_), Some((from, to))) = (&result, prompt_sent) {
+            PROMPT_LOOPS.lock().unwrap_or_else(|e| e.into_inner()).record(&from, &to, Instant::now());
+        }
+        result
     }
 
-    /// [`Self::execute`] once who sent the command has been settled.
+    /// [`Self::execute`] once who sent the command has been settled, for a
+    /// caller known only by its tab token, if it has one.
     fn execute_gated(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let agent = crate::hooks::caller_capability().map(|cap| cap.session_id);
+        self.execute_gated_by(command, params, request_id, Sender::of(agent.as_deref()))
+    }
+
+    /// [`Self::execute`] once who sent the command has been settled
+    /// ([`Sender`]): a person, or the agent of a session.
+    fn execute_gated_by(&self, command: &str, params: Value, request_id: &str, sender: Sender<'_>) -> Result<Value, ControlError> {
         // Local-first Artifacts (PRO-245): `terminalx artifact publish <file> [--title]`
         // without team-specific flags (--org/--template/--new-version/--note) publishes
         // directly into `$TERMINALX_HOME/artifacts/<session>/` on any owner.
@@ -718,6 +736,8 @@ impl ControlService {
                     // its writes go through the commands that hold it to its bot (PRO-468).
                     // Where the window proves itself, only it writes here (PRO-489).
                     refuse_bot_runtime_call(&self.manager, command, &params, self.window_process(lifetime), current_window().keyed())?;
+                    // What stops, closes, removes or deletes a session is held to who sent it.
+                    refuse_runtime_sender(&self.manager, command, &params, sender)?;
                 }
                 if matches!(command, "runtime.session.workspace" | "runtime.session.pipeline" | "runtime.session.create" | "runtime.session.rowStatuses" | "runtime.session.workspaceSetup" | "runtime.pty.githubLogin") {
                     // Missing/expired origin stamps still permit local facts,
@@ -880,6 +900,14 @@ impl ControlService {
         }
         // The Local VM (`container_vm.rs`): its runtime's CLI does the work, so any TerminalX process can.
         if let Some(action) = command.strip_prefix("vm.") {
+            // Stopping the Local VM ends whatever runs in it, an agent's work included.
+            if action == "stop" && matches!(sender, Sender::Agent(_)) {
+                return Err(ControlError::new(
+                    "person_required",
+                    "Only a person may stop the Local VM: it ends whatever runs in it, and this command came from an agent.",
+                    Some("Ask the person to stop it in TerminalX.".into()),
+                ));
+            }
             let vm_error = |error: anyhow::Error| ControlError::new("vm_failed", format!("{error:#}"), Some("See `terminalx skills get local-vm`.".to_string()));
             // `--target` names one exact computer from `vm inventory`; without
             // it, the Local VM's own container, as before targets existed.
@@ -1005,8 +1033,10 @@ impl ControlService {
                     .filter(|session| !session.archived && session.project() == Some(project.path.as_str()))
                     .map(|session| session.id)
                     .collect();
+                // An agent removing a project archives as an agent, and never its own session.
+                let by = archive_actor(sender.agent(), &open, true)?;
                 if !open.is_empty() {
-                    crate::session_archive::set_archived(self.sink.as_ref(), &open, true, crate::session_archive::By::Person)
+                    crate::session_archive::set_archived(self.sink.as_ref(), &open, true, by)
                         .map_err(ControlError::internal)?;
                 }
                 projects::remove(&project.path).map_err(ControlError::internal)?;
@@ -1029,7 +1059,7 @@ impl ControlService {
             // runtime that does not know them refuses, where one handed an
             // unknown switch would answer with every session there is.
             "sessions.children" => self.sessions_children(params),
-            "sessions.stop" => self.sessions_stop(params),
+            "sessions.stop" => self.sessions_stop(params, sender),
             // The floating window is the desktop app's; the request is handed
             // to it as an event, so this service needs no window of its own.
             "floating.show" | "floating.hide" | "floating.toggle" => {
@@ -1082,7 +1112,8 @@ impl ControlService {
                 // matches nothing, or more than one session, changes nothing.
                 let ids = selectors.iter().map(|selector| resolve_session(selector).map(|session| session.id)).collect::<Result<Vec<_>, _>>()?;
                 let archived = command == "sessions.archive";
-                let sessions = crate::session_archive::set_archived(self.sink.as_ref(), &ids, archived, crate::session_archive::By::Person)
+                let by = archive_actor(sender.agent(), &ids, archived)?;
+                let sessions = crate::session_archive::set_archived(self.sink.as_ref(), &ids, archived, by)
                     .map_err(ControlError::internal)?;
                 Ok(json!({"sessions": sessions}))
             }
@@ -1118,7 +1149,7 @@ impl ControlService {
                 crate::session_ops::notify_workspace_settled(&*self.sink, &project.path, &renamed.sessions);
                 serde_json::to_value(renamed).map_err(ControlError::internal)
             }
-            "worktrees.delete" => self.worktree_delete(params),
+            "worktrees.delete" => self.worktree_delete(params, sender),
             "review.comment" | "review.comments" => self.review_comments(command, params),
             cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
@@ -1135,7 +1166,7 @@ impl ControlService {
             "pipelines.start" | "pipelines.list" | "pipelines.show" | "pipelines.autoMerge" | "pipelines.resolveConflicts" | "pipelines.act" if cfg!(feature = "desktop") || self.local_lifetime.is_some() => self.pipelines(command, params),
             // A run's workers are sessions of a project on this computer, each in a worktree of its own:
             // the desktop's runtime has those. A cloud workspace's runtime has one checkout, and says so.
-            "runs.create" | "runs.start" | "runs.show" | "runs.list" | "runs.stop" | "runs.checkFailed" | "runs.merge" | "runs.sendBack" | "runs.takeOver" | "runs.finish" | "runs.widen" | "runs.note" | "runs.skip" | "runs.cleanup" if cfg!(feature = "desktop") || self.local_lifetime.is_some() => self.runs(command, params),
+            "runs.create" | "runs.start" | "runs.show" | "runs.list" | "runs.stop" | "runs.checkFailed" | "runs.merge" | "runs.sendBack" | "runs.takeOver" | "runs.finish" | "runs.widen" | "runs.note" | "runs.skip" | "runs.cleanup" if cfg!(feature = "desktop") || self.local_lifetime.is_some() => self.runs(command, params, sender),
             "runs.create" | "runs.start" | "runs.show" | "runs.list" | "runs.stop" | "runs.checkFailed" | "runs.merge" | "runs.sendBack" | "runs.takeOver" | "runs.finish" | "runs.widen" | "runs.note" | "runs.skip" | "runs.cleanup" => Err(ControlError::new("unsupported", "Orchestration runs need projects on this computer: this runtime serves one cloud workspace.", None::<String>)),
             "bots.list" | "bots.show" | "bots.create" | "bots.rename" | "bots.pause" | "bots.resume" | "bots.delete" | "bots.pauseAll" | "bots.resumeAll" => self.bots(command, params),
             "bots.memory.list" | "bots.memory.add" | "bots.memory.forget" | "bots.memory.tidy" => self.bot_memory(command, params),
@@ -1592,7 +1623,7 @@ impl ControlService {
     /// Orchestration runs (`orchestration`): a lead's plan of pieces, and the
     /// workers started for them. There is no command to approve a run: the
     /// lead runs this CLI, and a person approves its plan in the app.
-    fn runs(&self, command: &str, params: Value) -> Result<Value, ControlError> {
+    fn runs(&self, command: &str, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
         use crate::orchestration::{engine, host::ManagerHost, plan::Plan, store};
         let host = ManagerHost::new(self.sink.clone(), self.manager.clone());
         // The session the command runs in, resolved unconditionally from the
@@ -1646,6 +1677,10 @@ impl ControlService {
         // A bot's session steers only the runs led for the same bot.
         if matches!(command, "runs.start" | "runs.note" | "runs.sendBack" | "runs.widen" | "runs.takeOver" | "runs.merge" | "runs.checkFailed" | "runs.stop" | "runs.finish" | "runs.skip" | "runs.cleanup") {
             placement.may_steer(&run)?;
+        }
+        // Stopping, skipping, merging, finishing, taking over or cleaning up stops workers or removes their worktrees.
+        if matches!(command, "runs.stop" | "runs.skip" | "runs.merge" | "runs.finish" | "runs.takeOver" | "runs.cleanup") {
+            refuse_sender_on(sender, &run_workers(&run), &format!("{} run {}", command.trim_start_matches("runs."), run.id))?;
         }
         // PRO-476: a run a bot asked its owner about starts only on their answer, and with "Start, but ask before
         // merging" merges only once they said Merge. Judged by the run, whoever calls: a process a bot starts outside
@@ -1990,9 +2025,16 @@ impl ControlService {
     /// agent and keeps the conversation, which its next prompt resumes. A
     /// terminal, and an agent a person started by hand in one, are theirs
     /// and are left running. The lead itself is not touched.
-    fn sessions_stop(&self, params: Value) -> Result<Value, ControlError> {
+    fn sessions_stop(&self, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
         let sessions = index::load().map_err(ControlError::internal)?;
         let lead = resolve_lead(&sessions, &required_string(&params, "childrenOf")?)?;
+        let stopping: Vec<String> = sessions
+            .iter()
+            .filter(|session| session.started_by(&lead.session_id))
+            .filter(|session| session.tabs.iter().any(|tab| !tab.is_terminal() && !tab.by_hand() && self.manager.is_running(&session.id, &tab.id)))
+            .map(|session| session.id.clone())
+            .collect();
+        refuse_sender_on(sender, &stopping, "stop these sessions' agents")?;
         let (mut stopped, mut failed, mut workers) = (Vec::new(), Vec::new(), 0);
         for session in sessions.iter().filter(|session| session.started_by(&lead.session_id)) {
             workers += 1;
@@ -2649,7 +2691,10 @@ impl ControlService {
     /// would go and removes nothing. `--sessions` names the sessions the
     /// caller was shown; as with the desktop dialog, nothing is removed
     /// unless they are exactly the ones there (#719).
-    fn worktree_delete(&self, params: Value) -> Result<Value, ControlError> {
+    ///
+    /// An agent never deletes the worktree its own session works in, which
+    /// would stop and delete the session working on the call ([`Sender`]).
+    fn worktree_delete(&self, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
         let confirmed = params.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
         let dry_run = params.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
         if confirmed && dry_run {
@@ -2666,6 +2711,19 @@ impl ControlService {
         let check_named = |named: &[String], held: &[SessionEntry]| {
             crate::worktree_control::named_sessions(named, held, &project.path).map_err(|error| sessions_changed(error, &worktree.path))
         };
+        let refuse_sender = |held: &[SessionEntry]| match sender {
+            Sender::Person => Ok(()),
+            Sender::Agent(own) if held.iter().any(|session| session.id == own) => Err(ControlError::new(
+                "forbidden",
+                "An agent cannot delete the worktree its own session works in: that would stop and delete its own session while it is working in it.",
+                Some("Leave it to the person, or delete another worktree.".into()),
+            )),
+            Sender::Agent(_) => Ok(()),
+        };
+        // A preview removes nothing; anything else is refused before it is even described.
+        if !dry_run {
+            refuse_sender(&held_now()?)?;
+        }
         if !confirmed {
             let held = held_now()?;
             if let Some(named) = &named {
@@ -2692,6 +2750,7 @@ impl ControlService {
         // the worktree again behind that fence, after the stop. A failed stop
         // cannot be discarded by a CLI caller either.
         self.manager.accepting_work().map_err(ControlError::internal)?;
+        refuse_sender(&held_now()?)?;
         let expected = match &named {
             Some(named) => Some(check_named(named, &held_now()?)?),
             None => None,
@@ -3953,6 +4012,10 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
     "bots.pauseAll",
 ];
 
+/// The commands behind the MCP session tools (`mcp_server::SESSION_TOOLS`):
+/// only a tab in auto or bypass-permissions mode runs them.
+const SESSION_TOOL_COMMANDS: &[&str] = &["sessions.create", "send", "sessions.rename", "sessions.archive"];
+
 fn permission_mode_rank(mode: &str) -> u8 {
     match mode {
         "plan" => 0,
@@ -4471,6 +4534,12 @@ impl Caller {
                     return Ok(());
                 }
             }
+            if !is_verifier && SESSION_TOOL_COMMANDS.contains(&command) {
+                return Err(deny(format!(
+                    "Tab {} in `{}` mode cannot invoke `{command}`: starting, prompting, renaming and archiving sessions need the tab in auto or bypass-permissions mode.",
+                    cap.tab_id, cap.permission_mode
+                )));
+            }
             return Err(deny(format!(
                 "Tab {} in `{}` mode cannot invoke `{command}` (default-deny for restricted tabs).",
                 cap.tab_id,
@@ -4839,6 +4908,171 @@ fn refuse_unapproved_custom_agent(agent: &str) -> Result<(), ControlError> {
     })
 }
 
+/// The session whose agent sent a command: the one its tab token names, or
+/// the one whose agent tab the kernel placed the sending process in. Never
+/// what the request says. A session's own terminal is not its agent.
+fn caller_agent_session(caller: &Caller) -> Option<String> {
+    caller.cap.as_ref().map(|cap| cap.session_id.clone()).or_else(|| {
+        let placed = caller.placed.as_ref()?;
+        placed.tab.as_ref()?;
+        placed.session.clone()
+    })
+}
+
+/// Who sent a command, as far as the runtime can tell: never what the request says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sender<'a> {
+    /// A person: a call inside the app, or a process with no tab's token
+    /// that is not placed in an agent tab, a person's own terminal included.
+    Person,
+    /// The agent of this session: its tab token says so, or the kernel placed it in the tab.
+    Agent(&'a str),
+}
+
+impl<'a> Sender<'a> {
+    fn of(agent: Option<&'a str>) -> Self {
+        agent.map_or(Self::Person, Self::Agent)
+    }
+
+    /// The session whose agent sent it, if an agent did.
+    fn agent(self) -> Option<&'a str> {
+        match self {
+            Self::Person => None,
+            Self::Agent(own) => Some(own),
+        }
+    }
+}
+
+/// The [`Sender`] check for a call that would stop, close, remove or delete
+/// `ids`: a person may; an agent, never its own session.
+fn refuse_sender_on(sender: Sender<'_>, ids: &[String], what: &str) -> Result<(), ControlError> {
+    match sender {
+        Sender::Agent(own) if ids.iter().any(|id| id == own) => Err(ControlError::new(
+            "forbidden",
+            format!("An agent cannot {what}: one of them is its own session, which it is working in."),
+            Some("Leave it to the person, or name other sessions only.".into()),
+        )),
+        Sender::Person | Sender::Agent(_) => Ok(()),
+    }
+}
+
+/// The worker sessions of a run.
+fn run_workers(run: &crate::orchestration::Run) -> Vec<String> {
+    run.pieces.iter().filter_map(|piece| piece.worker.as_ref().map(|worker| worker.session_id.clone())).collect()
+}
+
+/// What a runtime call stops, closes, removes or deletes.
+enum Reach {
+    /// No session: the call is a read, or changes nothing of that kind.
+    Nothing,
+    /// These sessions.
+    Sessions(Vec<String>),
+    /// Sessions that cannot be told before it runs.
+    Unknown,
+}
+
+/// What `command` (a `runtime.session.*` or `runtime.pty.*` call) would
+/// stop, close, remove or delete.
+fn runtime_reach(manager: &SessionManager, command: &str, params: &Value) -> Reach {
+    let named = |params: &Value| params["sessionId"].as_str().map_or(Reach::Unknown, |id| Reach::Sessions(vec![id.to_owned()]));
+    let operation = params["operation"].as_str().unwrap_or_default();
+    let inner = &params["params"];
+    if let Some(method) = command.strip_prefix("runtime.session.") {
+        return match method {
+            "deleteSession" | "closeTab" | "stop" | "interrupt" | "removeDirectory" | "resetChat" | "cancelQueued" => named(params),
+            "workspaceSetup" if operation == "stop" => named(params),
+            "resourceKill" => pane_reach(params["paneId"].as_str()),
+            // An automation's runs are its own sessions: which ones run cannot be told here.
+            "automationDelete" => Reach::Unknown,
+            "swarm" if operation == "killWorker" => swarm_worker_reach(manager, inner),
+            "orchestration" if matches!(operation, "stop" | "skip" | "merge" | "finish" | "takeOver") => {
+                match inner["id"].as_str().map(crate::orchestration::store::get) {
+                    Some(Ok(run)) => Reach::Sessions(run_workers(&run)),
+                    _ => Reach::Unknown,
+                }
+            }
+            // Only `refresh` moves no pipeline on; any other action may stop or merge its session's work.
+            "pipeline" if operation == "act" && inner["action"].as_str() != Some("refresh") => Reach::Unknown,
+            "workspace" => match operation {
+                "removeWorkspace" => match inner["path"].as_str().map(|path| crate::session_ops::sessions_in_workspace(Path::new(path))) {
+                    Some(Ok(held)) => Reach::Sessions(held.into_iter().map(|session| session.id).collect()),
+                    _ => Reach::Unknown,
+                },
+                "restoreWorkspace" | "quickCwd" | "quickMove" | "relocate" => named(inner),
+                "remove" | "removeLeftovers" | "mergedSweep" => Reach::Unknown,
+                _ => Reach::Nothing,
+            },
+            _ => Reach::Nothing,
+        };
+    }
+    match command.strip_prefix("runtime.pty.") {
+        Some("kill") => pane_reach(params["id"].as_str()),
+        _ => Reach::Nothing,
+    }
+}
+
+/// The session a pane belongs to: a session's shell, or one of its tabs'.
+fn pane_reach(pane: Option<&str>) -> Reach {
+    let Some(pane) = pane else { return Reach::Unknown };
+    if let Some(session) = crate::pty::shell_session(pane) {
+        return Reach::Sessions(vec![session.to_owned()]);
+    }
+    match index::load() {
+        Ok(sessions) => sessions
+            .iter()
+            .find(|session| session.tabs.iter().any(|tab| tab.pane_id() == pane))
+            .map_or(Reach::Unknown, |session| Reach::Sessions(vec![session.id.clone()])),
+        Err(_) => Reach::Unknown,
+    }
+}
+
+/// The session of the swarm worker a `killWorker` names. One bound to no tab runs nothing.
+fn swarm_worker_reach(manager: &SessionManager, params: &Value) -> Reach {
+    let (Some(swarm), Some(name)) = (params["swarmId"].as_str(), params["name"].as_str()) else { return Reach::Unknown };
+    let handle = crate::swarm_board::normalize_handle(name);
+    match manager.swarm_host().manager().get_swarm_snapshot(swarm) {
+        Ok(snapshot) => match snapshot.workers.iter().find(|member| member.name == handle) {
+            Some(member) => Reach::Sessions(member.session_id.iter().cloned().collect()),
+            None => Reach::Nothing,
+        },
+        Err(_) => Reach::Nothing,
+    }
+}
+
+/// A `runtime.session.*` or `runtime.pty.*` call that stops, closes, removes
+/// or deletes a session, held to who sent it ([`refuse_sender_on`]). One
+/// whose sessions cannot be told is a person's alone: an agent may not.
+fn refuse_runtime_sender(manager: &SessionManager, command: &str, params: &Value, sender: Sender<'_>) -> Result<(), ControlError> {
+    if sender == Sender::Person {
+        return Ok(());
+    }
+    let what = format!("run `{command}` on these sessions");
+    match runtime_reach(manager, command, params) {
+        Reach::Nothing => Ok(()),
+        Reach::Sessions(ids) => refuse_sender_on(sender, &ids, &what),
+        Reach::Unknown => Err(ControlError::new(
+            "person_required",
+            format!("Only a person may run `{command}` here: which sessions it would stop or remove cannot be told before it runs, and this call came from an agent."),
+            Some("Leave it to the person.".into()),
+        )),
+    }
+}
+
+/// Who archives (or brings back) `ids`: an agent is not a person, so what it
+/// archives is not set aside on purpose, and its own session, which is
+/// working on the call, is never archived by it.
+fn archive_actor(agent: Option<&str>, ids: &[String], archived: bool) -> Result<crate::session_archive::By, ControlError> {
+    let Some(own) = agent else { return Ok(crate::session_archive::By::Person) };
+    if archived && ids.iter().any(|id| id == own) {
+        return Err(ControlError::new(
+            "forbidden",
+            "An agent cannot archive its own session while it is working in it.",
+            Some("Leave it to the person, or archive the other sessions only.".into()),
+        ));
+    }
+    Ok(crate::session_archive::By::Agent)
+}
+
 /// `send` from a tab's agent to that same tab is refused: the prompt would
 /// wait behind the turn that sent it. Who asks is the authenticated tab token,
 /// or where the kernel placed the process, never what the request says. A
@@ -4859,6 +5093,74 @@ fn refuse_prompting_itself(caller: &Caller, params: &Value) -> Result<(), Contro
         )),
         _ => Ok(()),
     }
+}
+
+/// How many prompts two sessions may send each other, both ways, within
+/// [`PROMPT_LOOP_WINDOW`] before the next is refused as a loop.
+const PROMPT_LOOP_LIMIT: usize = 10;
+const PROMPT_LOOP_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How many prompts one session's agent may send to other sessions, to any
+/// of them, within [`PROMPT_LOOP_WINDOW`]. A ring (A to B to C to A) is one
+/// way between each pair, so only this stops it; a lead fanning work out to
+/// its helpers stays far below it.
+const PROMPT_RATE_LIMIT: usize = 60;
+
+/// Prompts sessions' agents sent each other lately, to stop two sessions
+/// prompting each other back and forth without end. Prompts that only go
+/// one way (a lead and its helpers) are never a loop.
+#[derive(Default)]
+struct PromptLoops {
+    sent: Vec<(String, String, Instant)>,
+}
+
+impl PromptLoops {
+    #[cfg(test)]
+    fn admit(&mut self, from: &str, to: &str, now: Instant) -> Result<(), ControlError> {
+        self.check(from, to, now)?;
+        self.record(from, to, now);
+        Ok(())
+    }
+
+    fn record(&mut self, from: &str, to: &str, now: Instant) {
+        self.sent.push((from.to_string(), to.to_string(), now));
+    }
+
+    fn check(&mut self, from: &str, to: &str, now: Instant) -> Result<(), ControlError> {
+        self.sent.retain(|(_, _, at)| now.saturating_duration_since(*at) < PROMPT_LOOP_WINDOW);
+        let pair = |a: &str, b: &str| (a == from && b == to) || (a == to && b == from);
+        let between: Vec<&(String, String, Instant)> = self.sent.iter().filter(|(a, b, _)| pair(a.as_str(), b.as_str())).collect();
+        let back = between.iter().any(|(a, _, _)| a.as_str() == to);
+        if back && between.len() >= PROMPT_LOOP_LIMIT {
+            return Err(ControlError::new(
+                "prompt_loop",
+                format!("These two sessions prompted each other {} times in the last {} minutes; this prompt is not sent.", between.len(), PROMPT_LOOP_WINDOW.as_secs() / 60),
+                Some("Stop the back-and-forth: finish the work in one session, or ask the person.".into()),
+            ));
+        }
+        let own = self.sent.iter().filter(|(a, _, _)| a.as_str() == from).count();
+        if own >= PROMPT_RATE_LIMIT {
+            return Err(ControlError::new(
+                "prompt_rate",
+                format!("This session's agent sent {own} prompts to other sessions in the last {} minutes; this prompt is not sent.", PROMPT_LOOP_WINDOW.as_secs() / 60),
+                Some("Wait for the replies, or ask the person.".into()),
+            ));
+        }
+        Ok(())
+    }
+}
+
+static PROMPT_LOOPS: std::sync::LazyLock<std::sync::Mutex<PromptLoops>> = std::sync::LazyLock::new(Default::default);
+
+/// `send` from one session's agent to another's is refused once the two keep
+/// prompting each other, or the sender keeps prompting others
+/// ([`PromptLoops`]); what it returns is counted once the prompt was sent.
+/// Who asks is [`caller_agent_session`], never what the request says.
+fn refuse_prompting_loops(agent: Option<&str>, params: &Value) -> Result<Option<(String, String)>, ControlError> {
+    let Some(from) = agent else { return Ok(None) };
+    let Some(selector) = optional_string(params, "target") else { return Ok(None) };
+    let Ok(target) = resolve_target(&selector) else { return Ok(None) };
+    PROMPT_LOOPS.lock().unwrap_or_else(|e| e.into_inner()).check(from, &target.session.id, Instant::now())?;
+    Ok(Some((from.to_string(), target.session.id)))
 }
 
 fn resolve_target(selector: &str) -> Result<Target, ControlError> {
@@ -7307,6 +7609,363 @@ mod tests {
         // Outside any tab (the window, a person's terminal) nothing is refused for this.
         let anyone = Caller::of(&service.manager, &json!({}));
         assert!(refuse_prompting_itself(&anyone, &json!({"target": own.id, "text": "hi"})).is_ok());
+    }
+
+    fn agent_cap(session: &SessionEntry, mode: &str) -> crate::hooks::TabCapability {
+        crate::hooks::TabCapability {
+            session_id: session.id.clone(),
+            tab_id: session.tabs[0].id.clone(),
+            launch_id: "l1".into(),
+            permission_mode: mode.into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: "standard".into(),
+        }
+    }
+
+    fn two_sessions() -> (SessionEntry, SessionEntry, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let new = || crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "test", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        (new(), new(), dir)
+    }
+
+    #[test]
+    fn a_restricted_tab_is_told_which_modes_may_use_the_session_tools() {
+        let _home = crate::store::temp_home();
+        let (own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        for mode in ["plan", "manual", "acceptEdits"] {
+            crate::hooks::with_caller_capability(Some(agent_cap(&own, mode)), || {
+                for (command, params) in [
+                    ("send", json!({"target": other.id, "text": "hi"})),
+                    ("sessions.archive", json!({"sessions": [other.id]})),
+                    ("sessions.rename", json!({"session": other.id, "title": "x"})),
+                    ("sessions.create", json!({"quick": true, "agent": "codex", "prompt": "hi"})),
+                ] {
+                    let refused = service.execute(command, params, "r").unwrap_err();
+                    assert_eq!(refused.code, "forbidden", "{refused:?}");
+                    assert!(refused.message.contains("auto or bypass-permissions mode"), "{command} in {mode}: {refused:?}");
+                }
+            });
+        }
+        assert!(!index::get(&other.id).unwrap().archived);
+    }
+
+    #[test]
+    fn an_agents_archive_is_recorded_as_the_agents_and_never_takes_its_own_session() {
+        let _home = crate::store::temp_home();
+        let (own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            let refused = service.execute("sessions.archive", json!({"sessions": [other.id, own.id]}), "r1").unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{refused:?}");
+            assert!(refused.message.contains("its own session"), "{refused:?}");
+            assert!(!index::get(&own.id).unwrap().archived && !index::get(&other.id).unwrap().archived, "nothing changes");
+
+            service.execute("sessions.archive", json!({"sessions": [other.id]}), "r2").unwrap();
+        });
+        let archived = index::get(&other.id).unwrap();
+        // Not set aside by a person: retention may still let it go.
+        assert!(archived.archived && archived.archive.auto_archived, "{:?}", archived.archive);
+
+        // A person's archive (no tab token) is set aside on purpose, as before.
+        service.execute("sessions.archive", json!({"sessions": [own.id]}), "r3").unwrap();
+        let by_person = index::get(&own.id).unwrap();
+        assert!(by_person.archived && !by_person.archive.auto_archived);
+    }
+
+    /// A process that sends a command without a tab's token is a person's on
+    /// every platform: what it archives is set aside on purpose.
+    #[cfg(windows)]
+    #[test]
+    fn a_tokenless_caller_archives_as_a_person() {
+        let _home = crate::store::temp_home();
+        let (_own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let archived = service.execute("sessions.archive", json!({"sessions": [other.id]}), "r1");
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        archived.unwrap();
+        let entry = index::get(&other.id).unwrap();
+        assert!(entry.archived && !entry.archive.auto_archived, "recorded as a person's: {:?}", entry.archive);
+    }
+
+    /// A process with no tab's token is not refused what only a person does
+    /// because the platform cannot place it among the panes.
+    #[cfg(windows)]
+    #[test]
+    fn a_tokenless_caller_is_a_person_for_person_only_commands() {
+        let caller = Caller {
+            bot: None,
+            name: String::new(),
+            paused: false,
+            access: crate::bots::BotAccess::Full,
+            verified: false,
+            session: None,
+            resolved_entry: None,
+            placed: None,
+            peer: Some(4242),
+            cap: None,
+            gone: false,
+            incomplete: false,
+        };
+        assert!(caller.person_only("hire bots").is_ok(), "a person's own process");
+        assert_eq!(Sender::of(caller_agent_session(&caller).as_deref()), Sender::Person);
+    }
+
+    /// The app is never locked out: a process with no tab's token, as the
+    /// window and a person's own CLI are on Windows, stops, closes and
+    /// deletes sessions whose agent runs through the runtime.
+    #[cfg(windows)]
+    #[test]
+    fn a_tokenless_caller_stops_and_deletes_a_running_session_through_the_runtime() {
+        let _home = crate::store::temp_home();
+        let (_own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        let tab = other.tabs[0].id.clone();
+        service.manager.pretend_running_for_tests(&other.id, &tab);
+        // Every destructive runtime call passes the sender check for this caller.
+        for (command, params) in [
+            ("runtime.session.stop", json!({"sessionId": other.id, "tabId": tab})),
+            ("runtime.session.interrupt", json!({"sessionId": other.id, "tabId": tab})),
+            ("runtime.session.closeTab", json!({"sessionId": other.id, "tabId": tab})),
+            ("runtime.session.deleteSession", json!({"sessionId": other.id})),
+            ("runtime.session.automationDelete", json!({"id": "a"})),
+        ] {
+            assert!(refuse_runtime_sender(&service.manager, command, &params, Sender::Person).is_ok(), "{command}");
+        }
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let stopped = service.execute("runtime.session.stop", json!({"sessionId": other.id, "tabId": tab}), "r1");
+        let deleted = service.execute("runtime.session.deleteSession", json!({"sessionId": other.id}), "r2");
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        assert!(stopped.as_ref().err().is_none_or(|error| error.code != "person_required" && error.code != "forbidden"), "{stopped:?}");
+        deleted.unwrap();
+        assert!(index::get(&other.id).is_err(), "deleted");
+    }
+
+    /// `sessions stop --children-of` from a process with no tab's token stops
+    /// children whose agent runs: it is a person's.
+    #[cfg(windows)]
+    #[test]
+    fn a_tokenless_caller_stops_running_child_sessions() {
+        let _home = crate::store::temp_home();
+        let (lead, child, _dir) = two_sessions();
+        index::update_session(&child.id, |entry| {
+            entry.parent = Some(index::ParentRef { session_id: lead.id.clone(), tab_id: None });
+            Ok(())
+        })
+        .unwrap();
+        let (service, _sink) = headless_service();
+        service.manager.pretend_running_for_tests(&child.id, &child.tabs[0].id);
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(std::process::id() as i32 + 100_000)));
+        let stopped = service.execute("sessions.stop", json!({"childrenOf": lead.id}), "r");
+        crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        let stopped = stopped.unwrap();
+        assert_eq!(stopped["workers"], json!(1), "{stopped}");
+        let tried = stopped["stopped"].as_array().unwrap().len() + stopped["failed"].as_array().unwrap().len();
+        assert_eq!(tried, 1, "its running agent is stopped: {stopped}");
+    }
+
+    /// What stops, closes, removes or deletes sessions: an agent never its
+    /// own session, a person any.
+    #[test]
+    fn the_sender_check_holds_agents_to_other_sessions() {
+        let _home = crate::store::temp_home();
+        let (own, other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let ids = [own.id.clone(), other.id.clone()];
+        assert_eq!(refuse_sender_on(Sender::Agent(&own.id), &ids, "x").unwrap_err().code, "forbidden");
+        assert!(refuse_sender_on(Sender::Agent(&own.id), &ids[1..], "x").is_ok());
+        service.manager.pretend_running_for_tests(&other.id, &other.tabs[0].id);
+        assert!(refuse_sender_on(Sender::Person, &ids, "x").is_ok(), "a person, whatever runs");
+        // One whose sessions cannot be told is a person's alone.
+        assert_eq!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Agent(&own.id)).unwrap_err().code, "person_required");
+        assert!(refuse_runtime_sender(&service.manager, "runtime.session.automationDelete", &json!({"id": "a"}), Sender::Person).is_ok());
+        assert!(refuse_runtime_sender(&service.manager, "runtime.session.list", &json!({}), Sender::Agent(&own.id)).is_ok(), "a read");
+        // Writing to a terminal stops nothing.
+        assert!(refuse_runtime_sender(&service.manager, "runtime.pty.write", &json!({"id": "p", "data": "x"}), Sender::Agent(&own.id)).is_ok());
+    }
+
+    /// An agent known by its tab's token deletes, stops, closes or interrupts
+    /// no runtime session of its own, and stops not its own through `sessions stop`.
+    #[test]
+    fn a_tab_token_agent_cannot_stop_close_or_delete_its_own_session() {
+        let _home = crate::store::temp_home();
+        let (lead, own, _dir) = two_sessions();
+        index::update_session(&own.id, |entry| {
+            entry.parent = Some(index::ParentRef { session_id: lead.id.clone(), tab_id: None });
+            Ok(())
+        })
+        .unwrap();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        let tab = own.tabs[0].id.clone();
+        service.manager.pretend_running_for_tests(&own.id, &tab);
+        let calls = [
+            ("runtime.session.stop", json!({"sessionId": own.id, "tabId": tab})),
+            ("runtime.session.interrupt", json!({"sessionId": own.id, "tabId": tab})),
+            ("runtime.session.closeTab", json!({"sessionId": own.id, "tabId": tab})),
+            ("runtime.session.deleteSession", json!({"sessionId": own.id})),
+            ("runtime.pty.kill", json!({"id": own.tabs[0].pane_id()})),
+        ];
+        // The sender check itself, whoever routes the call here.
+        for (command, params) in &calls {
+            assert_eq!(refuse_runtime_sender(&service.manager, command, params, Sender::Agent(&own.id)).unwrap_err().code, "forbidden", "{command}");
+        }
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            for (command, params) in &calls {
+                assert!(service.execute(command, params.clone(), "r").is_err(), "{command}");
+            }
+            let stopped = service.execute("sessions.stop", json!({"childrenOf": lead.id}), "r").unwrap_err();
+            assert_eq!(stopped.code, "forbidden", "{stopped:?}");
+        });
+        assert!(index::get(&own.id).unwrap().tab(&tab).is_some(), "the session and its tab are kept");
+        assert!(service.manager.is_running(&own.id, &tab));
+    }
+
+    /// An agent known by its tab's token runs no command only a person may.
+    #[test]
+    fn a_tab_token_agent_cannot_run_person_only_commands() {
+        let _home = crate::store::temp_home();
+        let (own, _other, _dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+        assert_eq!(
+            service.execute_gated_by("vm.stop", json!({}), "r", Sender::Agent(&own.id)).unwrap_err().code,
+            "person_required"
+        );
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            for (command, params) in [("vm.stop", json!({})), ("runtime.session.automationDelete", json!({"id": "a"}))] {
+                assert!(service.execute(command, params, "r").is_err(), "{command}");
+            }
+            let caller = Caller::of(&service.manager, &json!({}));
+            assert_eq!(caller.person_only("hire bots").unwrap_err().code, "forbidden");
+        });
+    }
+
+    #[test]
+    fn an_agent_never_deletes_the_worktree_its_own_session_works_in() {
+        let _home = crate::store::temp_home();
+        let repo = git_repo();
+        let project = projects::add(repo.path().to_str().unwrap()).unwrap();
+        let own = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "title": "own", "useWorktree": true, "tab": {"harness": "claude"},
+        })).unwrap()).unwrap();
+        let (cwd, name) = (own.cwd.clone(), own.worktree_name.clone().unwrap());
+        let (service, _sink) = headless_service();
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            let refused = service.execute("worktrees.delete", json!({
+                "project": project.path, "worktree": name, "confirmed": true, "force": true, "sessions": [own.id],
+            }), "r1").unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{refused:?}");
+            assert!(refused.message.contains("its own session"), "{refused:?}");
+        });
+        assert!(Path::new(&cwd).is_dir(), "the worktree stays");
+        assert!(index::get(&own.id).is_ok(), "the session stays");
+    }
+
+    #[test]
+    fn sessions_prompting_each_other_back_and_forth_are_stopped() {
+        let start = Instant::now();
+        let mut loops = PromptLoops::default();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        // One way, as a lead prompts its helper, is never a loop.
+        for i in 0..PROMPT_LOOP_LIMIT * 2 {
+            assert!(loops.admit("lead", "helper", at(i as u64)).is_ok());
+        }
+        let mut loops = PromptLoops::default();
+        let mut refused = None;
+        for i in 0..PROMPT_LOOP_LIMIT * 2 {
+            let (from, to) = if i % 2 == 0 { ("a", "b") } else { ("b", "a") };
+            if let Err(error) = loops.admit(from, to, at(i as u64)) {
+                refused = Some((i, error));
+                break;
+            }
+        }
+        let (at_send, error) = refused.expect("a back-and-forth must be stopped");
+        assert_eq!(at_send, PROMPT_LOOP_LIMIT);
+        assert_eq!(error.code, "prompt_loop");
+        assert!(error.message.contains("prompted each other"), "{error:?}");
+        // Other pairs are not held up, and the pair may go on once the window has passed.
+        assert!(loops.admit("a", "c", at(30)).is_ok());
+        assert!(loops.admit("a", "b", at(30) + PROMPT_LOOP_WINDOW).is_ok());
+    }
+
+    #[test]
+    fn only_prompts_that_were_sent_count_and_a_ring_of_sessions_is_stopped() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        // Looking (a send refused later, or one that failed) counts nothing.
+        let mut loops = PromptLoops::default();
+        for i in 0..PROMPT_LOOP_LIMIT * 3 {
+            let (from, to) = if i % 2 == 0 { ("a", "b") } else { ("b", "a") };
+            assert!(loops.check(from, to, at(i as u64)).is_ok(), "send {i} was never sent before it");
+        }
+        // A ring is one way between each pair; each member's own sends are capped.
+        let mut loops = PromptLoops::default();
+        let ring = ["a", "b", "c"];
+        let mut refused = None;
+        for i in 0..PROMPT_RATE_LIMIT * 3 + 3 {
+            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64)) {
+                refused = Some((i, error));
+                break;
+            }
+        }
+        let (at_send, error) = refused.expect("a ring must be stopped");
+        assert_eq!(at_send, PROMPT_RATE_LIMIT * 3);
+        assert_eq!(error.code, "prompt_rate");
+    }
+
+    #[test]
+    fn a_caller_placed_in_an_agents_tab_acts_as_that_sessions_agent() {
+        let placed = |session: Option<&str>, tab: Option<&str>| Caller {
+            bot: None,
+            name: String::new(),
+            paused: false,
+            access: crate::bots::BotAccess::Full,
+            verified: false,
+            session: None,
+            resolved_entry: None,
+            placed: Some(crate::session::Placed { session: session.map(String::from), tab: tab.map(String::from) }),
+            peer: Some(4242),
+            cap: None,
+            gone: false,
+            incomplete: false,
+        };
+        let agent = caller_agent_session(&placed(Some("s1"), Some("t1")));
+        assert_eq!(agent.as_deref(), Some("s1"));
+        assert_eq!(caller_agent_session(&placed(Some("s1"), None)), None, "a session's own terminal is not its agent");
+        assert_eq!(caller_agent_session(&placed(None, None)), None);
+        // So it never archives its own session, and what it archives is recorded as an agent's.
+        let own = archive_actor(agent.as_deref(), &["s1".to_string()], true).unwrap_err();
+        assert_eq!(own.code, "forbidden");
+        assert_eq!(archive_actor(agent.as_deref(), &["s2".to_string()], true).unwrap(), crate::session_archive::By::Agent);
+        assert_eq!(archive_actor(None, &["s1".to_string()], true).unwrap(), crate::session_archive::By::Person);
+    }
+
+    #[test]
+    fn an_agent_removing_a_project_is_recorded_as_the_agent_and_never_takes_its_own_session() {
+        let _home = crate::store::temp_home();
+        let (own, _, _dir) = two_sessions();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let theirs_project = projects::add(elsewhere.path().to_str().unwrap()).unwrap();
+        let theirs = crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": theirs_project.path, "useWorktree": false, "title": "test", "tab": {"harness": "codex"},
+        })).unwrap()).unwrap();
+        let (service, _sink) = headless_service();
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || {
+            let own_project = own.project().unwrap().to_string();
+            let refused = service.execute("projects.remove", json!({"project": own_project}), "r1").unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{refused:?}");
+            assert!(!index::get(&own.id).unwrap().archived);
+            service.execute("projects.remove", json!({"project": theirs_project.path}), "r2").unwrap();
+        });
+        let archived = index::get(&theirs.id).unwrap();
+        assert!(archived.archived && archived.archive.auto_archived, "{:?}", archived.archive);
     }
 
     #[test]

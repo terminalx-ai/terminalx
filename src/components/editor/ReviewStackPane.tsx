@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, FileCode2, RefreshCw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { ReviewCommentsProvider } from "@/components/changes/ReviewComments";
@@ -220,7 +221,7 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
   return <div tabIndex={-1} onKeyDown={onStackKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="review-stack">
     <div className="flex h-[34px] shrink-0 items-center gap-1 border-b border-hairline px-3">
       <DiffViewToggles />
-      {live && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label="Refresh review" disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={cn(refreshing && "animate-spin")} /></Button>}
+      {live && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label="Refresh review" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}</Button>}
     </div>
     {error && <div role="alert" className="shrink-0 px-3 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => void refresh()}>Retry</Button></div>}
     <div ref={scroller} className="min-h-0 flex-1 overflow-auto scrollbar-thin">

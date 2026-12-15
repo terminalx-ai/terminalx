@@ -111,10 +111,16 @@ describe("one list of sessions (View → Group by Sections)", () => {
     // A mark, not a label: its name is the label.
     expect(within(asks!).getByRole("button", { description: /^Needs you/ })).toBeTruthy();
     expect(asks!.querySelector("[title]")?.getAttribute("title")).toBe("web · raccoon/fix-login · Talk asks");
-    expect(within(said!).getByRole("img", { name: "Unread" })).toBeTruthy();
+    // Unread is the title in bold, not a dot; it is still read out with the row's description.
+    expect(within(said!).getByRole("button", { name: "Talk said", description: /^Unread\./ })).toBeTruthy();
+    const saidTitle = said!.querySelector<HTMLElement>("[data-row-title]")!;
+    expect(saidTitle.dataset.unread).toBe("true");
+    expect(saidTitle.className).toContain("font-semibold");
+    expect(within(said!).queryByRole("img", { name: "Unread" })).toBeNull();
     expect(said!.querySelector("[title]")?.getAttribute("title")).toBe("Talk said");
     // Nothing unread, nothing waiting.
     expect(within(quiet!).queryAllByRole("img")).toEqual([]);
+    expect(quiet!.querySelector<HTMLElement>("[data-row-title]")!.dataset.unread).toBeUndefined();
   });
 
   it("opens a chat on click, and switches back to the project view from the View menu", async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LoaderCircle } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
@@ -120,7 +120,7 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
           </DialogDescription>
         </DialogHeader>
         {loading ? (
-          <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><LoaderCircle className="size-3 animate-spin" />Preparing context on {name}…</p>
+          <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context on {name}…</p>
         ) : context && (
           <>
             <div role="group" aria-label="New tab settings" className="mt-5 flex flex-col gap-2">
@@ -150,7 +150,7 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
           <Button variant="ghost" disabled={starting} onClick={() => { if (made) selectSessionTab(cloud.backend.key, { kind: "agent", id: made }); close(); }}>{made ? "Open New Tab" : "Cancel"}</Button>
           {!loading && !context && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
           <Button disabled={loading || starting || !context || !selection.harness || !cloud.connected} onClick={() => void start()}>
-            {starting && <LoaderCircle className="size-3.5 animate-spin" />}
+            {starting && <ProcessingMark tone="current" decorative className="size-3.5" />}
             {made ? "Send Handoff" : "Continue"}
           </Button>
         </DialogFooter>

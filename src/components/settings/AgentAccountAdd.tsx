@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ThisComputer, secretStoreShort } from "@/lib/platform";
-import { Eye, EyeOff, KeyRound, Loader2, SquareTerminal } from "@/icons";
+import { Eye, EyeOff, KeyRound, SquareTerminal } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { agentAccounts, type AgentAccount, type AgentAccountAgent, type AgentAccounts } from "@/lib/agentAccounts";
 import { errorMessage } from "@/lib/api";
@@ -105,7 +106,7 @@ function KeyForm({ harness, agentName, onAdded, onClose }: { harness: AgentAccou
     <p className="text-xs text-faint">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
     <div className="flex gap-1.5">
       <Button size="sm" variant="outline" className="whitespace-nowrap" disabled={saving || !key.trim()} onClick={() => void save()}>
-        {saving ? <Loader2 className="animate-spin" /> : null} Add key
+        {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Add key
       </Button>
       <Button size="sm" variant="ghost" className="whitespace-nowrap" disabled={saving} onClick={onClose}>Cancel</Button>
     </div>

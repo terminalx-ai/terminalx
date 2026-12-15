@@ -1,6 +1,7 @@
 import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BYPASS_MODE, PERMISSION_MODES } from "@/lib/models";
 import { ComposerPermissionMenu } from "./ComposerPermissionMenu";
 
 afterEach(cleanup);
@@ -35,7 +36,7 @@ describe("ComposerPermissionMenu Plan Mode pill", () => {
     expect(askTrigger.getAttribute("data-plan-active")).toBe("false");
     expect(askTrigger.className).toContain("border-transparent");
     expect(askTrigger.className).not.toContain("bg-info/10");
-    expect(screen.getByTestId("permission-mode-label").textContent).toBe("Ask");
+    expect(screen.getByTestId("permission-mode-label").textContent).toBe("Ask every time");
 
     rerender(<ComposerPermissionMenu picked="auto" label="Auto" onChoose={vi.fn()} />);
     const autoTrigger = screen.getByTestId("permission-mode");
@@ -65,5 +66,14 @@ describe("ComposerPermissionMenu Plan Mode pill", () => {
 
     fireEvent.click(planOption);
     expect(onChoose).toHaveBeenCalledWith("plan");
+  });
+
+  it("names each mode once: the pill and the menu use the shared label and hint", () => {
+    render(<ComposerPermissionMenu picked={BYPASS_MODE} label="Bypass permissions" onChoose={vi.fn()} />);
+    expect(screen.getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
+    fireEvent.click(screen.getByTestId("permission-mode"));
+    for (const mode of PERMISSION_MODES) {
+      expect(screen.getByTestId(`permission-option-${mode.id}`).textContent).toBe(`${mode.label}${mode.hint}`);
+    }
   });
 });

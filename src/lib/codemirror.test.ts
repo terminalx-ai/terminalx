@@ -53,6 +53,10 @@ describe("P-10 lazy CodeMirror language packs", () => {
     { paths: ["index.php"], sample: '<?php\nfunction hi() { echo "hi"; }\n', token: "tok-keyword" },
     { paths: ["App.swift"], sample: 'func hi() -> String { return "hi" }\n', token: "tok-keyword" },
     { paths: ["Main.kt", "build.gradle.kts"], sample: 'fun main() { val s = "hi" }\n', token: "tok-keyword" },
+    { paths: ["build.ps1", "Tools.psm1", "Tools.psd1"], sample: 'function Get-Hi { Write-Output "hi" }\n', token: "tok-keyword" },
+    { paths: ["Program.cs"], sample: 'class Program { static void Main() { var s = "hi"; } }\n', token: "tok-keyword" },
+    { paths: ["Dockerfile", "dockerfile", "web.dockerfile"], sample: "FROM node:22\nRUN npm ci\n", token: "tok-keyword" },
+    { paths: ["settings.ini", ".env", ".env.local", "app.properties"], sample: "# local only\nPORT=8080\n", token: "tok-comment" },
   ];
 
   it("maps each added language's extensions and file names to one grammar that highlights its code", async () => {
@@ -77,6 +81,7 @@ describe("P-10 lazy CodeMirror language packs", () => {
     expect(await loadLanguageFor("MAIN.GO")).toBe(await loadLanguageFor("main.go"));
     expect(await loadLanguageFor("gemfile")).toBe(await loadLanguageFor("app.rb"));
     expect(await loadLanguageFor("Gemfile.lock")).toEqual([]);
-    expect(await loadLanguageFor("Dockerfile")).toEqual([]);
+    expect(await loadLanguageFor("Procfile")).toEqual([]);
+    expect(await loadLanguageFor("environment.txt")).toEqual([]);
   });
 });

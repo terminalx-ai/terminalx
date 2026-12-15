@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Loader2 } from "@/icons";
+import { ArrowLeft } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useAutomationStore } from "@/lib/automations";
 import { relativeNext } from "@/lib/automationSchedule";
@@ -232,7 +233,7 @@ function AllDuties({ bots, onOpen }: { bots: readonly Bot[]; onOpen: (bot: Bot, 
   const rows = useMemo(() => bots.flatMap((bot) => dutiesOf(automations.automations, bot.id).map((duty) => ({ bot, duty }))), [bots, automations.automations]);
   const runs = useDutyRuns(rows.map(({ duty }) => duty));
   const lead = (id: string) => bots.find((bot) => bot.id === id)?.name ?? null;
-  if (!automations.loaded) return <p className="flex items-center gap-2 px-6 py-6 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the duties…</p>;
+  if (!automations.loaded) return <p className="flex items-center gap-2 px-6 py-6 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>;
   if (!rows.length) return <p className="mx-6 mt-6 rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-xs text-muted-foreground">No bot has a duty yet.</p>;
   return (
     <div className="min-h-0 flex-1 overflow-auto px-6 py-4 scrollbar-thin">

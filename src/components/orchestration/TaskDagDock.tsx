@@ -18,7 +18,6 @@ import {
   Cloud,
   GitBranch,
   Laptop,
-  LoaderCircle,
   Play,
   Server,
   ShieldAlert,
@@ -28,8 +27,8 @@ import {
 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
+import { WorkingIcon, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import {
   formatDagMachineTarget,
   getDagProgressSummary,
@@ -65,8 +64,6 @@ const NODE_STATUS_STYLE: Record<
     icon: typeof CircleCheck;
     badgeClass: string;
     dotClass: string;
-    spin?: boolean;
-    pulse?: boolean;
   }
 > = {
   pending: {
@@ -83,18 +80,15 @@ const NODE_STATUS_STYLE: Record<
   },
   running: {
     label: "Running",
-    icon: LoaderCircle,
+    icon: WorkingIcon,
     badgeClass: "border-accent/35 bg-accent/10 text-accent",
     dotClass: "bg-accent",
-    spin: true,
-    pulse: true,
   },
   awaiting_approval: {
     label: "Awaiting Approval",
     icon: ShieldAlert,
     badgeClass: "border-warning/40 bg-warning/15 text-warning",
     dotClass: "bg-warning",
-    pulse: true,
   },
   approved: {
     label: "Approved",
@@ -163,7 +157,6 @@ export function TaskDagDock({
   onSelectNode,
   className,
 }: TaskDagDockProps) {
-  const reduced = useReducedMotion();
   const [machineFilter, setMachineFilter] = useState<DagMachineTargetKind | "all">("all");
   const [highlightCriticalOnly, setHighlightCriticalOnly] = useState(false);
   const [gateReasons, setGateReasons] = useState<Record<string, string>>({});
@@ -261,19 +254,13 @@ export function TaskDagDock({
           </Chip>
           {summary.running > 0 && (
             <Chip className="border-accent/30 bg-accent/10 tabular-nums text-accent">
-              <span
-                aria-hidden
-                className={cn("size-1.5 rounded-full bg-accent", !reduced && "animate-pulse-soft")}
-              />
+              <StatusPinwheel state="working" decorative className="size-3" />
               {summary.running} running
             </Chip>
           )}
           {summary.awaitingApproval > 0 && (
             <Chip className="border-warning/40 bg-warning/15 tabular-nums text-warning">
-              <span
-                aria-hidden
-                className={cn("size-1.5 rounded-full bg-warning", !reduced && "animate-pulse-soft")}
-              />
+              <StatusPinwheel state="needs-you" decorative className="size-3" />
               {summary.awaitingApproval} {summary.awaitingApproval === 1 ? "gate" : "gates"} waiting
             </Chip>
           )}
@@ -475,20 +462,13 @@ export function TaskDagDock({
                             statusMeta.badgeClass,
                           )}
                         >
-                          {statusMeta.pulse ? (
-                            <span
-                              aria-hidden
-                              className={cn(
-                                "size-1.5 rounded-full",
-                                statusMeta.dotClass,
-                                !reduced && "animate-pulse-soft",
-                              )}
-                            />
+                          {/* Busy turns; a gate holds the needs-you mark only once it is the person's turn. */}
+                          {effectiveStatus === "running" ? (
+                            <StatusPinwheel state="working" decorative className="size-3" />
+                          ) : effectiveStatus === "awaiting_approval" && isActionableGate ? (
+                            <StatusPinwheel state="needs-you" decorative className="size-3" />
                           ) : (
-                            <StatusIcon
-                              aria-hidden
-                              className={cn("size-2.5", statusMeta.spin && !reduced && "animate-spin")}
-                            />
+                            <StatusIcon aria-hidden className="size-2.5" />
                           )}
                           {statusMeta.label}
                         </span>

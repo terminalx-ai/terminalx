@@ -1,3 +1,4 @@
+import { secretStoreShort } from "@/lib/platform";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { closeWorkspaceConnection, errorMessage, workspaceConnection, workspaceTargetKey, type CloudWorkspaceConnection, type MachineWorkspaceTarget } from "@/lib/api";
@@ -98,13 +99,13 @@ export function formatMachineAttachError(error: string, machine?: PairedMachine 
   if (lower.includes("machine_token_missing")) {
     if (machine?.ssh) {
       return {
-        message: "SSH credentials missing from Keychain.",
+        message: `SSH credentials missing from ${secretStoreShort}.`,
         action: "reconnect-ssh",
         actionLabel: "Reconnect",
       };
     }
     return {
-      message: "Credentials missing from Keychain. Pair again to reconnect.",
+      message: `Credentials missing from ${secretStoreShort}. Pair again to reconnect.`,
       action: "pair-again",
       actionLabel: "Pair again",
     };
