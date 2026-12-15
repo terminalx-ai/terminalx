@@ -1729,6 +1729,49 @@ impl std::fmt::Debug for SwarmManager {
     }
 }
 
+/// Resolve a `root_dir` path against `base_cwd`, rejecting relative paths when no
+/// non-empty `base_cwd` is available so callers never accidentally bind to the host process CWD.
+pub(crate) fn resolve_root_dir(raw: &str, base_cwd: Option<&str>) -> Result<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("target swarm root_dir cannot be empty");
+    }
+    let candidate = std::path::PathBuf::from(trimmed);
+    let resolved = if candidate.is_relative() {
+        let base = base_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow!("relative root_dir '{trimmed}' requires a non-empty workspace base directory")
+            })?;
+        std::path::Path::new(base).join(candidate)
+    } else {
+        candidate
+    };
+    Ok(canonical_or_lexical_path(&resolved))
+}
+
+fn canonical_or_lexical_path(resolved: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canon) = crate::paths::canonicalize(resolved) {
+        return canon;
+    }
+    let mut normalized = std::path::PathBuf::new();
+    for comp in resolved.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let popped = matches!(normalized.components().next_back(), Some(std::path::Component::Normal(_)))
+                    && normalized.pop();
+                if !popped {
+                    normalized.push(comp);
+                }
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
 /// Normalize a swarm root path for equality checks across symlinks, relative segments,
 /// and platform path separators. Falls back to lexical normalization when a synthetic
 /// path (e.g. in unit tests) does not exist on disk.
@@ -1744,20 +1787,7 @@ pub(crate) fn canonical_or_lexical_root(raw: &str, base_cwd: Option<&str>) -> st
     } else {
         candidate
     };
-    if let Ok(canon) = crate::paths::canonicalize(&resolved) {
-        return canon;
-    }
-    let mut normalized = std::path::PathBuf::new();
-    for comp in resolved.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
-        }
-    }
-    normalized
+    canonical_or_lexical_path(&resolved)
 }
 
 /// Compare two swarm root paths after resolving and canonicalizing them.

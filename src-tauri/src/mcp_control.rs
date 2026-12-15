@@ -808,23 +808,142 @@ impl ControlService {
                     })?),
                     None => None,
                 };
+                let base_role = params.get("role").and_then(Value::as_str).map(str::to_owned);
+                let base_model = params.get("model").and_then(Value::as_str).map(str::to_owned);
+                let base_owned_slice = params
+                    .get("owned_slice")
+                    .or_else(|| params.get("ownedSlice"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let base_thread_id = params
+                    .get("thread_id")
+                    .or_else(|| params.get("threadId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+
+                let n_raw = params.get("n").filter(|v| !v.is_null());
+                let tasks_raw = params.get("tasks").filter(|v| !v.is_null());
+                if n_raw.is_some() && tasks_raw.is_some() {
+                    let msg = "Specify either 'n' or 'tasks' for manage_swarm(action='add'), not both (mutually exclusive).";
+                    let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
+                    return Err(ControlError::invalid(msg));
+                }
+
+                let sharded_inputs = if let Some(n_val) = n_raw {
+                    let count = n_val
+                        .as_u64()
+                        .filter(|&k| k >= 1 && k <= u64::from(crate::store::settings::MAX_SWARM_MAX_MEMBERS))
+                        .ok_or_else(|| {
+                            let msg = format!(
+                                "n must be an integer between 1 and {}.",
+                                crate::store::settings::MAX_SWARM_MAX_MEMBERS
+                            );
+                            let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                            ControlError::invalid(msg)
+                        })?;
+                    Some(
+                        (1..=count)
+                            .map(|idx| crate::swarm_host::SpawnWorkerInput {
+                                name: format!("{name}-{idx}"),
+                                role: base_role.clone(),
+                                model: base_model.clone(),
+                                workspace_mode,
+                                brief: brief.clone(),
+                                machine_target: None,
+                                owned_slice: base_owned_slice.clone(),
+                                thread_id: base_thread_id.clone(),
+                                max_members: None,
+                                session_id: None,
+                                tab_id: None,
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                } else if let Some(tasks_val) = tasks_raw {
+                    let arr = tasks_val.as_array().ok_or_else(|| {
+                        let msg = "tasks must be a non-empty array of strings.";
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
+                        ControlError::invalid(msg)
+                    })?;
+                    if arr.is_empty() || arr.len() > crate::store::settings::MAX_SWARM_MAX_MEMBERS as usize {
+                        let msg = format!(
+                            "tasks must contain between 1 and {} items.",
+                            crate::store::settings::MAX_SWARM_MAX_MEMBERS
+                        );
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        return Err(ControlError::invalid(msg));
+                    }
+                    let mut slices = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let slice = item
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                let msg = "every entry in tasks must be a non-empty string.";
+                                let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
+                                ControlError::invalid(msg)
+                            })?;
+                        slices.push(slice.to_string());
+                    }
+                    let total = slices.len();
+                    Some(
+                        slices
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, slice)| {
+                                let combined_slice = match &base_owned_slice {
+                                    Some(base) => format!("{base}: {slice}"),
+                                    None => slice.clone(),
+                                };
+                                crate::swarm_host::SpawnWorkerInput {
+                                    name: format!("{name}-{}", idx + 1),
+                                    role: base_role.clone(),
+                                    model: base_model.clone(),
+                                    workspace_mode,
+                                    brief: format!("{brief}\n\nAssigned target slice ({} of {total}): {slice}", idx + 1),
+                                    machine_target: None,
+                                    owned_slice: Some(combined_slice),
+                                    thread_id: base_thread_id.clone(),
+                                    max_members: None,
+                                    session_id: None,
+                                    tab_id: None,
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    None
+                };
+
+                if let Some(inputs) = sharded_inputs {
+                    return match host.spawn_sharded_workers(&swarm_id, inputs) {
+                        Ok(members) => {
+                            let _ = mgr.record_host_tool_event(&swarm_id, false, None);
+                            Ok(json!({
+                                "swarmId": swarm_id,
+                                "members": members,
+                                "swarmUrl": url,
+                            }))
+                        }
+                        Err(err) => {
+                            let msg = format!("{err:#}");
+                            let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                            Err(ControlError::invalid(msg))
+                        }
+                    };
+                }
+
                 let input = crate::swarm_host::SpawnWorkerInput {
                     name,
-                    role: params.get("role").and_then(Value::as_str).map(str::to_owned),
-                    model: params.get("model").and_then(Value::as_str).map(str::to_owned),
+                    role: base_role,
+                    model: base_model,
                     workspace_mode,
                     brief,
                     machine_target: None,
-                    owned_slice: params
-                        .get("owned_slice")
-                        .or_else(|| params.get("ownedSlice"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    thread_id: params
-                        .get("thread_id")
-                        .or_else(|| params.get("threadId"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    owned_slice: base_owned_slice,
+                    thread_id: base_thread_id,
                     max_members: None,
                     session_id: None,
                     tab_id: None,
@@ -1918,5 +2037,97 @@ mod swarm_mcp_tests {
             )
             .unwrap_err();
         assert_eq!(forbidden_model.code, "forbidden");
+    }
+
+    #[test]
+    fn mcp_manage_swarm_add_supports_sharded_n_and_tasks_and_validates_conflicts() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-shard".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = Arc::new(SwarmHost::new(mgr, driver.clone()));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // 1. Passing both n and tasks is rejected cleanly before spawning.
+        let both_err = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "audit",
+                    "brief": "Audit modules",
+                    "n": 2,
+                    "tasks": ["src/a.ts", "src/b.ts"],
+                    "caller": {"session": "sess-shard", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert!(both_err.message.contains("both") || both_err.message.contains("mutually exclusive"), "{both_err:?}");
+
+        // 2. Homogeneous copies with n=2 spawns audit-1 and audit-2.
+        let homogeneous = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "audit",
+                    "brief": "Check runtime edge cases",
+                    "n": 2,
+                    "caller": {"session": "sess-shard", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let members = homogeneous["members"].as_array().expect("members array");
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0]["name"], "audit-1");
+        assert_eq!(members[1]["name"], "audit-2");
+
+        // 3. Sharded tasks[] spawns fix-1 and fix-2 with slice-specific ownedSlice and prompt.
+        let sharded = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "fix",
+                    "brief": "Fix TS warnings",
+                    "tasks": ["src/lib/a.ts", "src/lib/b.ts"],
+                    "caller": {"session": "sess-shard", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let sharded_members = sharded["members"].as_array().expect("sharded members array");
+        assert_eq!(sharded_members.len(), 2);
+        assert_eq!(sharded_members[0]["name"], "fix-1");
+        assert_eq!(sharded_members[1]["name"], "fix-2");
+        assert_eq!(sharded_members[0]["ownedSlice"], "src/lib/a.ts");
+        assert_eq!(sharded_members[1]["ownedSlice"], "src/lib/b.ts");
+
+        let dispatched = driver.dispatched.lock().unwrap();
+        assert_eq!(dispatched.len(), 4);
+        assert!(dispatched[2].2.contains("src/lib/a.ts"));
+        assert!(dispatched[3].2.contains("src/lib/b.ts"));
     }
 }

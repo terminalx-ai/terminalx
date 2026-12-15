@@ -266,10 +266,7 @@ impl SwarmHost {
                     .tab_meta(session_id, tab_id)
                     .ok()
                     .map(|m| m.cwd);
-                let resolved = crate::swarm_board::canonical_or_lexical_root(
-                    raw,
-                    base_cwd.as_deref(),
-                );
+                let resolved = crate::swarm_board::resolve_root_dir(raw, base_cwd.as_deref())?;
                 if !resolved.is_dir() {
                     bail!(
                         "target swarm root_dir '{}' does not exist or is not a directory",
@@ -296,10 +293,10 @@ impl SwarmHost {
         let meta = self.driver.tab_meta(session_id, tab_id)?;
         let resolved_root_dir = match root_dir.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => {
-                let resolved = crate::swarm_board::canonical_or_lexical_root(
+                let resolved = crate::swarm_board::resolve_root_dir(
                     raw,
                     (!meta.cwd.trim().is_empty()).then_some(meta.cwd.as_str()),
-                );
+                )?;
                 if !resolved.is_dir() {
                     bail!(
                         "target swarm root_dir '{}' does not exist or is not a directory",
@@ -542,6 +539,74 @@ impl SwarmHost {
         self.pump(swarm_id);
 
         Ok(member)
+    }
+
+    /// Atomically validate and spawn a batch of sharded workers (`n` homogeneous copies or
+    /// `tasks[]` slices), enforcing handle validity, non-collision, and the active member cap
+    /// before launching tabs, and cleaning up partial spawns on failure.
+    pub fn spawn_sharded_workers(
+        &self,
+        swarm_id: &str,
+        inputs: Vec<SpawnWorkerInput>,
+    ) -> Result<Vec<SwarmMember>> {
+        if inputs.is_empty() {
+            bail!("sharded worker spawn requires at least one worker");
+        }
+        let settings = crate::store::settings::load().orchestrator;
+        let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
+        let max_members = requested_cap
+            .unwrap_or(settings.swarm_max_members)
+            .clamp(
+                crate::store::settings::MIN_SWARM_MAX_MEMBERS,
+                crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+            );
+
+        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let live_count = snap
+            .workers
+            .iter()
+            .filter(|m| {
+                m.is_live() && (m.name == "coordinator" || m.state == SwarmMemberState::Working)
+            })
+            .count();
+        if live_count + inputs.len() > max_members as usize {
+            bail!(
+                "Swarm member limit reached ({live_count} active + {} requested > {max_members}). Wait for workers to finish, kill one, or raise orchestrator.swarmMaxMembers.",
+                inputs.len()
+            );
+        }
+
+        let mut seen = HashSet::new();
+        for input in &inputs {
+            let handle = crate::swarm_board::validate_handle(&input.name)?;
+            if !seen.insert(handle.clone()) {
+                bail!("duplicate worker name '@{handle}' in sharded spawn");
+            }
+            if snap
+                .workers
+                .iter()
+                .any(|m| m.name == handle && m.is_live())
+            {
+                bail!("worker '@{handle}' already exists in swarm '{swarm_id}'");
+            }
+            if input.brief.trim().is_empty() {
+                bail!("worker '@{handle}' brief cannot be empty");
+            }
+        }
+
+        let mut spawned = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            match self.spawn_worker(swarm_id, input) {
+                Ok(member) => spawned.push(member),
+                Err(err) => {
+                    for prior in &spawned {
+                        let _ = self.kill_worker(swarm_id, &prior.name);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(spawned)
     }
 
     /// Permanently kill a worker, cancel any active turn on its bound tab, and clean up its worktree.
@@ -1727,6 +1792,39 @@ mod tests {
         assert!(
             mgr_err.to_string().contains("conflicts with requested root_dir"),
             "unexpected manager error: {mgr_err}"
+        );
+    }
+
+    #[test]
+    fn ensure_coordinator_with_root_rejects_relative_root_when_cwd_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s-rel".into(),
+                tab_id: "t-coord".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: String::new(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver);
+
+        let err = host
+            .ensure_coordinator_with_root(
+                "s-rel",
+                "t-coord",
+                Some("Relative"),
+                Some("Goal"),
+                Some("."),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("relative root_dir"),
+            "expected explicit relative root rejection when base cwd is empty, got: {err}"
         );
     }
 }

@@ -614,7 +614,20 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "name": {
                         "type": "string",
-                        "description": "Worker handle (lowercase alphanumeric, '-', '_'; required for `add` and `kill`, optional target for `model` defaulting to caller)."
+                        "description": "Worker handle (or base name prefix when `n` or `tasks` is set; lowercase alphanumeric, '-', '_'; required for `add` and `kill`, optional target for `model` defaulting to caller)."
+                    },
+                    "n": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16,
+                        "description": "Optional number of homogeneous worker copies to spawn (`<name>-1` through `<name>-<n>`) for `add`. Mutually exclusive with `tasks`."
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 16,
+                        "items": { "type": "string" },
+                        "description": "Optional per-worker target slices (`<name>-1` through `<name>-<len(tasks)>`) for `add`, each combined with `brief`. Mutually exclusive with `n`."
                     },
                     "brief": {
                         "type": "string",
@@ -1739,5 +1752,18 @@ mod tests {
             .expect("action enum");
         assert!(actions.iter().any(|v| v == "title"));
         assert!(actions.iter().any(|v| v == "model"));
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_sharded_n_and_tasks() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let props = &manage["inputSchema"]["properties"];
+        assert_eq!(props["n"]["type"], "integer");
+        assert_eq!(props["tasks"]["type"], "array");
+        assert_eq!(props["tasks"]["items"]["type"], "string");
     }
 }
