@@ -304,7 +304,7 @@ fn new_tab(bot: &Bot) -> crate::session_ops::NewTab {
         permission_mode: Some(permission_mode(&bot.access).into()),
     };
     // A person's own conversation, as any chat they start.
-    crate::session_ops::prefer_native_codex(&mut tab, false);
+    crate::session_ops::select_non_pty_structured_or_native_codex(&mut tab, false);
     tab
 }
 

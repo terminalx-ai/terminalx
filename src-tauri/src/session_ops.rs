@@ -147,16 +147,6 @@ pub(crate) fn validate_session_target(req: &NewSession) -> Result<()> {
     Ok(())
 }
 
-/// Settings → Experimental → Native Codex (#644): a Codex conversation a
-/// person starts goes through Codex's app server instead of its terminal,
-/// where the app server can serve it. Issues and automations select their own
-/// transport. This experimental transport cannot represent Ask every time.
-/// A Codex older than its minimum is caught at the
-/// tab's first launch (`SessionManager::codex_stdio_falls_back`).
-pub(crate) fn prefer_native_codex(tab: &mut NewTab, background: bool) {
-    if crate::store::settings::load_arc().experimental.native_codex { native_codex(tab, background) }
-}
-
 /// The rules alone, for a request that carries the preference itself: a cloud
 /// workspace's `session.create` / `session.addTab` from the desktop.
 pub(crate) fn native_codex(tab: &mut NewTab, background: bool) {
@@ -164,12 +154,6 @@ pub(crate) fn native_codex(tab: &mut NewTab, background: bool) {
     if tab.harness == "codex" && !background && crate::harness::codex::stdio::Stdio::validate_mode(&mode).is_ok() {
         tab.transport = index::AgentTransport::ExperimentalCodexStdio;
     }
-}
-
-/// [`prefer_native_codex`] for a session's first tab.
-pub(crate) fn prefer_native_codex_session(req: &mut NewSession) {
-    let background = req.issue.is_some() || req.automation.is_some();
-    if let Some(tab) = &mut req.tab { prefer_native_codex(tab, background) }
 }
 
 /// Phase 1 structured-default transport selector (PRO-606): new user Chat tabs
@@ -195,6 +179,46 @@ pub(crate) fn select_default_chat_transport_session(req: &mut NewSession) {
     if let Some(tab) = &mut req.tab {
         select_default_chat_transport(tab, background);
     }
+}
+
+/// Route non-PTY offered agents (such as Antigravity and other ACP providers)
+/// through `AgentTransport::StructuredStdio` on entry points that otherwise
+/// keep PTY defaults for Claude/Codex (`mobile`, `control`, `bots`, transfer),
+/// falling back to [`native_codex`] when Settings → Experimental → Native Codex
+/// is enabled.
+pub(crate) fn select_non_pty_structured_or_native_codex(tab: &mut NewTab, background: bool) {
+    let experimental = &crate::store::settings::load_arc().experimental;
+    if tab.transport == index::AgentTransport::Pty
+        && crate::session::pty_first(&tab.harness).is_none()
+        && !crate::harness::custom::is_custom(&tab.harness)
+        && crate::structured_chat::should_use_structured_default(&tab.harness, experimental)
+    {
+        tab.transport = index::AgentTransport::StructuredStdio;
+        return;
+    }
+    if experimental.native_codex {
+        native_codex(tab, background);
+    }
+}
+
+/// [`select_non_pty_structured_or_native_codex`] for a session's first tab.
+pub(crate) fn select_non_pty_structured_or_native_codex_session(req: &mut NewSession) {
+    let background = req.issue.is_some() || req.automation.is_some();
+    if let Some(tab) = &mut req.tab {
+        select_non_pty_structured_or_native_codex(tab, background);
+    }
+}
+
+/// Upgrade already-persisted legacy `antigravity` tabs (created before mobile,
+/// CLI, or bot entry points selected `StructuredStdio`) when idle so they use
+/// the dialect-aware structured ACP driver with steering, elicitation forms,
+/// and `ask_question` recovery instead of legacy `Engine::Acp`.
+pub(crate) fn should_upgrade_legacy_antigravity_tab(harness: &str) -> bool {
+    harness == "antigravity"
+        && crate::structured_chat::should_use_structured_default(
+            harness,
+            &crate::store::settings::load_arc().experimental,
+        )
 }
 
 fn validate_transport(tab: &NewTab) -> Result<()> {
@@ -2002,18 +2026,39 @@ mod tests {
 
         let _home = store::temp_home();
         let mut off = tab("codex", None);
-        prefer_native_codex(&mut off, false);
+        select_non_pty_structured_or_native_codex(&mut off, false);
         assert_eq!(off.transport, index::AgentTransport::Pty, "off unless turned on");
         let mut settings = store::settings::load();
         settings.experimental.native_codex = true;
         store::settings::save(&settings).unwrap();
         let mut issue = NewSession { parent: None, section_id: None, project_path: "/p".into(), title: None, use_worktree: false, worktree_name: None, base_ref: None, checkout_branch: None, checkout_pr: None, on_main: true, issue: None, automation: None, cwd: None, tab: Some(tab("codex", None)), orchestrate: false };
-        prefer_native_codex_session(&mut issue);
+        select_non_pty_structured_or_native_codex_session(&mut issue);
         assert_eq!(issue.tab.as_ref().unwrap().transport, index::AgentTransport::ExperimentalCodexStdio);
         issue.tab = Some(tab("codex", None));
         issue.issue = Some(IssueRef { provider: "github".into(), id: "1".into(), identifier: "#1".into(), title: "t".into(), url: "u".into() });
-        prefer_native_codex_session(&mut issue);
+        select_non_pty_structured_or_native_codex_session(&mut issue);
         assert_eq!(issue.tab.unwrap().transport, index::AgentTransport::Pty);
+
+        // Non-PTY offered agents (like Antigravity) always route to StructuredStdio
+        // on mobile/CLI/transfer/bot paths while preserving PTY defaults for Claude/Codex.
+        let mut agy = tab("antigravity", None);
+        select_non_pty_structured_or_native_codex(&mut agy, false);
+        assert_eq!(agy.transport, index::AgentTransport::StructuredStdio);
+        assert!(should_upgrade_legacy_antigravity_tab("antigravity"));
+        assert!(!should_upgrade_legacy_antigravity_tab("opencode"));
+        let mut claude = tab("claude", None);
+        select_non_pty_structured_or_native_codex(&mut claude, false);
+        assert_eq!(claude.transport, index::AgentTransport::Pty);
+        let mut codex = tab("codex", None);
+        select_non_pty_structured_or_native_codex(&mut codex, false);
+        assert_eq!(codex.transport, index::AgentTransport::ExperimentalCodexStdio);
+
+        settings.experimental.experimental_legacy_pty_agent = true;
+        store::settings::save(&settings).unwrap();
+        let mut agy_legacy = tab("antigravity", None);
+        select_non_pty_structured_or_native_codex(&mut agy_legacy, false);
+        assert_eq!(agy_legacy.transport, index::AgentTransport::Pty);
+        assert!(!should_upgrade_legacy_antigravity_tab("antigravity"));
     }
 
     /// A quick chat is kept while the reader has a shell open in it. The

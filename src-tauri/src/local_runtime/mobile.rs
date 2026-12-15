@@ -1320,7 +1320,8 @@ fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Gra
                 let prompt = string("prompt")?;
                 anyhow::ensure!(prompt.len() <= MAX_PROMPT_BYTES, "The mobile prompt is too large.");
                 let agent = attributed(actor, grant, prompt)?;
-                let settings: crate::session_ops::NewTab = serde_json::from_value(params["tab"].clone()).context("Invalid new tab settings.")?;
+                let mut settings: crate::session_ops::NewTab = serde_json::from_value(params["tab"].clone()).context("Invalid new tab settings.")?;
+                crate::session_ops::select_non_pty_structured_or_native_codex(&mut settings, false);
                 let started = manager.add_tab(session, &settings)?;
                 let delivered = manager.ensure_started(session, &started.id)
                     .and_then(|()| manager.mobile.permit(actor, string("connection")?, session, &started.id))
@@ -1488,7 +1489,7 @@ fn lifecycle_and_tools(
                     effort,
                     permission_mode: mode,
                 };
-                crate::session_ops::prefer_native_codex(&mut new_tab, false);
+                crate::session_ops::select_non_pty_structured_or_native_codex(&mut new_tab, false);
                 let created = manager.add_tab_on(session, &new_tab, account.as_deref())?;
                 Ok(serde_json::json!({ "sessionId": session, "tab": sanitized_tab(&created) }))
             }
@@ -2131,7 +2132,7 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
         if !matches!(mode, "plan" | "manual" | "auto" | "acceptEdits" | "bypassPermissions") { bail!("Unknown permission mode {mode}."); }
     }
     let mut tab = NewTab { harness: agent.id, transport: Default::default(), model: p.model, effort: p.effort.filter(|effort| !effort.trim().is_empty()), permission_mode: mode };
-    crate::session_ops::prefer_native_codex(&mut tab, false);
+    crate::session_ops::select_non_pty_structured_or_native_codex(&mut tab, false);
     // The title a session started from the window gets: the prompt's first line.
     let title = p.title.filter(|title| !title.trim().is_empty())
         .or_else(|| crate::store::conversation_titles::initial_title(&p.prompt));

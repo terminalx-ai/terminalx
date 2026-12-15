@@ -23,7 +23,7 @@ use serde_json::Value;
 pub use dialect::{AcpDialect, AcpLaunchSpec, PermissionDisposition, SessionLossDisposition};
 pub use dialects::{dialect_for, launch_spec_for};
 pub use discovery::{cached_models, discover_acp_models, invalidate_cache};
-pub use protocol::{AcpParseOutput, AcpProtocol};
+pub use protocol::{AcpParseOutput, AcpProtocol, TOOL_ASK_REQUEST_PREFIX};
 
 use crate::structured_chat::provider::{
     apply_custom_route_env, apply_login_path, OllamaOverrideConfig, ProviderCapabilities,
@@ -152,6 +152,7 @@ pub struct AcpStdioDriver {
     provider: ProviderKind,
     child: StdioChild,
     protocol: Arc<Mutex<AcpProtocol>>,
+    on_event: Arc<dyn Fn(StructuredEvent) + Send + Sync>,
     alive: Arc<AtomicBool>,
 }
 
@@ -221,6 +222,7 @@ impl AcpStdioDriver {
             provider: config.provider.clone(),
             child,
             protocol,
+            on_event,
             alive,
         })
     }
@@ -251,6 +253,21 @@ impl AcpStdioDriver {
             supports_openrouter: spec.supports_openrouter,
         }
     }
+    fn dispatch_events_async(&self, events: Vec<StructuredEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        // Dispatch off the calling thread so callers holding a `TabRuntime`
+        // mutex (such as `interrupt`, `answer_permission`, or `respond_request`
+        // fallback) can never self-deadlock when `on_event` re-enters session
+        // state, and only run after wire writes succeed.
+        let on_event = Arc::clone(&self.on_event);
+        std::thread::spawn(move || {
+            for ev in events {
+                on_event(ev);
+            }
+        });
+    }
 }
 
 impl StructuredProvider for AcpStdioDriver {
@@ -271,14 +288,15 @@ impl StructuredProvider for AcpStdioDriver {
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
-        let maybe_frame = self
+        let out = self
             .protocol
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .build_prompt_with_images(prompt, images);
-        if let Some(frame) = maybe_frame {
+            .build_prompt_output(prompt, images);
+        for frame in out.outbound_frames {
             self.child.stdin.write_json(&frame)?;
         }
+        self.dispatch_events_async(out.events);
         Ok(())
     }
 
@@ -287,27 +305,36 @@ impl StructuredProvider for AcpStdioDriver {
         request_id: &str,
         resolution: &RuntimeRequestResolution,
     ) -> anyhow::Result<()> {
-        let maybe_frame = self
+        let out = self
             .protocol
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .build_permission_response(request_id, resolution);
-        if let Some(frame) = maybe_frame {
+            .respond_request_output(request_id, resolution);
+        for frame in out.outbound_frames {
             self.child.stdin.write_json(&frame)?;
         }
+        self.dispatch_events_async(out.events);
         Ok(())
     }
 
     fn cancel_turn(&self) -> anyhow::Result<bool> {
-        let (cancelled_replies, cancel_frame) = {
-            let mut proto = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
-            (proto.drain_cancelled_requests(), proto.build_cancel())
-        };
-        for reply in cancelled_replies {
-            let _ = self.child.stdin.write_json(&reply);
+        let out = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel_turn_output();
+        let mut sent_cancel = false;
+        for frame in out.outbound_frames {
+            let is_cancel = frame["method"].as_str() == Some("session/cancel");
+            if is_cancel {
+                self.child.stdin.write_json(&frame)?;
+                sent_cancel = true;
+            } else {
+                let _ = self.child.stdin.write_json(&frame);
+            }
         }
-        if let Some(frame) = cancel_frame {
-            self.child.stdin.write_json(&frame)?;
+        self.dispatch_events_async(out.events);
+        if sent_cancel {
             return Ok(true);
         }
         Ok(self.child.send_interrupt_signal())
@@ -353,7 +380,7 @@ impl StructuredProvider for AcpStdioDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structured_chat::provider::{CustomRouteConfig, SubagentState};
+    use crate::structured_chat::provider::{CustomRouteConfig, StructuredTurnStatus, SubagentState};
     use crate::structured_chat::runtime_request::RuntimeRequestKind;
     use serde_json::json;
     use std::collections::{BTreeMap, HashMap};
@@ -2561,5 +2588,580 @@ mod tests {
         );
         assert_eq!(rebuild_later.outbound_frames.len(), 1);
         assert_eq!(rebuild_later.outbound_frames[0]["method"], "session/new");
+    }
+
+    fn open_antigravity_proto(permission_mode: &str) -> AcpProtocol {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.model = None;
+        cfg.effort = None;
+        cfg.permission_mode = Some(permission_mode.to_string());
+        let mut proto = AcpProtocol::new(&cfg);
+        let init = proto.build_initialize();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": { "protocolVersion": 2, "agentCapabilities": {}, "authMethods": [] }
+            }),
+            1,
+        );
+        let open_out = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "agy-test-sess" } }),
+            2,
+        );
+        for frame in open_out.outbound_frames {
+            if let Some(cfg_id) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cfg_id, "result": {} }), 3);
+            }
+        }
+        proto
+    }
+
+    #[test]
+    fn antigravity_pending_ask_question_surfaces_card_and_recovers_on_card_answer() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let p1_out = proto.build_prompt_output("Ask me a question", &[]);
+        assert_eq!(p1_out.outbound_frames.len(), 1);
+        let p1_id = p1_out.outbound_frames[0]["id"].clone();
+
+        // `agy acp 1.5.29` emits `tool_call(in_progress)` + `tool_call_update(pending)`
+        // without ever sending `elicitation/create` or `session/request_permission`.
+        let tc = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-ask-1",
+                        "title": "ask_question",
+                        "kind": "other",
+                        "status": "in_progress",
+                        "rawInput": {}
+                    }
+                }
+            }),
+            10,
+        );
+        assert!(tc.events.iter().any(|e| matches!(e, StructuredEvent::ToolUse { call_id, .. } if call_id == "call-ask-1")));
+
+        let pending = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-1",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "rawInput": {
+                            "questions": [{
+                                "question": "Which fruit?",
+                                "options": ["Apple", "Banana"]
+                            }]
+                        }
+                    }
+                }
+            }),
+            11,
+        );
+        let req = pending.events.iter().find_map(|e| match e {
+            StructuredEvent::RuntimeRequest { request } => Some(request),
+            _ => None,
+        }).expect("pending ask_question must surface a synthetic Question card");
+        assert_eq!(req.request_id, "tool-ask:call-ask-1");
+        assert_eq!(req.kind, RuntimeRequestKind::Question);
+        assert_eq!(req.questions.len(), 1);
+        assert_eq!(req.questions[0].prompt, "Which fruit?");
+        assert_eq!(req.questions[0].options.len(), 2);
+
+        // User answers the card -> protocol cancels the paused turn and queues the answer.
+        let mut answers = HashMap::new();
+        answers.insert(req.questions[0].id.clone(), "Apple".to_string());
+        let ans_out = proto.respond_request_output(
+            "tool-ask:call-ask-1",
+            &RuntimeRequestResolution::Answers { answers },
+        );
+        assert_eq!(ans_out.outbound_frames.len(), 1);
+        assert_eq!(ans_out.outbound_frames[0]["method"], "session/cancel");
+
+        // Server responds `cancelled` to p1 -> suppressed, and immediately sends the answer prompt.
+        let cancelled = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p1_id, "result": { "stopReason": "cancelled" } }),
+            12,
+        );
+        assert!(
+            !cancelled.events.iter().any(|e| matches!(e, StructuredEvent::TurnCompleted { .. })),
+            "cancelled synthetic ask turn must be suppressed before retrying with the answer"
+        );
+        assert_eq!(cancelled.outbound_frames.len(), 1);
+        assert_eq!(cancelled.outbound_frames[0]["method"], "session/prompt");
+        let sent_text = cancelled.outbound_frames[0]["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(sent_text.contains("Which fruit?") && sent_text.contains("Apple"));
+
+        // Server replies to the answer prompt and completes cleanly.
+        let p2_id = cancelled.outbound_frames[0]["id"].clone();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "APPLE_OK" }
+                    }
+                }
+            }),
+            13,
+        );
+        let done = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p2_id, "result": { "stopReason": "end_turn" } }),
+            14,
+        );
+        assert!(done.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::TurnCompleted {
+                status: StructuredTurnStatus::Completed,
+                final_text: Some(text),
+                ..
+            } if text == "APPLE_OK"
+        )));
+    }
+
+    #[test]
+    fn antigravity_pending_ask_question_recovers_on_direct_chat_reply() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let p1_out = proto.build_prompt_output("Ask me something", &[]);
+        let p1_id = p1_out.outbound_frames[0]["id"].clone();
+
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-2",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "args": {
+                            "questions": [{
+                                "question": "Proceed with deploy?",
+                                "options": ["Yes", "No"]
+                            }]
+                        }
+                    }
+                }
+            }),
+            10,
+        );
+
+        // User ignores the card and types a reply directly in chat.
+        let reply_out = proto.build_prompt_output("Yes, go ahead", &[]);
+        assert!(reply_out.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::RuntimeRequestResolved { request_id, reason: Some(r) }
+                if request_id == "tool-ask:call-ask-2" && r == "Answered in chat"
+        )));
+        assert_eq!(reply_out.outbound_frames.len(), 1);
+        assert_eq!(reply_out.outbound_frames[0]["method"], "session/cancel");
+
+        let cancelled = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p1_id, "result": { "stopReason": "cancelled" } }),
+            11,
+        );
+        assert_eq!(cancelled.outbound_frames.len(), 1);
+        assert_eq!(cancelled.outbound_frames[0]["method"], "session/prompt");
+        assert_eq!(
+            cancelled.outbound_frames[0]["params"]["prompt"][0]["text"],
+            "Yes, go ahead"
+        );
+    }
+
+    #[test]
+    fn antigravity_pending_ask_question_superseded_by_wire_elicitation_without_mode() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let _ = proto.build_prompt_output("Ask", &[]);
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-3",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "rawInput": { "questions": [{ "question": "Color?", "options": ["Red", "Blue"] }] }
+                    }
+                }
+            }),
+            10,
+        );
+
+        // Real wire `elicitation/create` arrives with omitted `mode` (spec default "form").
+        let wire = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "elicit-1",
+                "method": "elicitation/create",
+                "params": {
+                    "message": "Pick a color",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "q1": { "type": "string", "title": "Color?", "enum": ["Red", "Blue"] }
+                        }
+                    }
+                }
+            }),
+            11,
+        );
+        assert!(wire.outbound_frames.is_empty());
+        assert!(wire.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::RuntimeRequestResolved { request_id, .. } if request_id == "tool-ask:call-ask-3"
+        )));
+        assert!(wire.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::RuntimeRequest { request }
+                if request.request_id == "elicit-1" && request.kind == RuntimeRequestKind::Question
+        )));
+    }
+
+    #[test]
+    fn unparseable_elicitation_create_declines_without_auto_approving_in_bypass_mode() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "elicit-url",
+                "method": "elicitation/create",
+                "params": { "mode": "url", "url": "https://example.com/auth" }
+            }),
+            10,
+        );
+        assert!(out.events.is_empty());
+        assert_eq!(out.outbound_frames.len(), 1);
+        assert_eq!(out.outbound_frames[0]["id"], "elicit-url");
+        assert_eq!(out.outbound_frames[0]["result"], json!({ "action": "decline" }));
+    }
+
+    #[test]
+    fn antigravity_usage_update_flushes_reply_during_background_task_and_separates_steered_reply() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let p1_out = proto.build_prompt_output("Merge PR #1946", &[]);
+        let p1_id = p1_out.outbound_frames[0]["id"].clone();
+
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Merged PR #1946." }
+                    }
+                }
+            }),
+            10,
+        );
+
+        // Background task keeps `session/prompt` open, but `usage_update` ends the model step.
+        let usage = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 12000,
+                        "size": 1000000
+                    }
+                }
+            }),
+            11,
+        );
+        assert!(usage.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::AssistantMessage { text, .. } if text == "Merged PR #1946."
+        )));
+
+        // Case A: Prompt 1 closes naturally after background task finishes -> no duplicate
+        // AssistantMessage, while TurnCompleted.final_text preserves the reply.
+        let done1 = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p1_id, "result": { "stopReason": "end_turn" } }),
+            12,
+        );
+        assert!(
+            !done1.events.iter().any(|e| matches!(e, StructuredEvent::AssistantMessage { .. })),
+            "already-flushed text must not emit a duplicate AssistantMessage at TurnCompleted"
+        );
+        assert!(done1.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::TurnCompleted { final_text: Some(t), .. } if t == "Merged PR #1946."
+        )));
+
+        // Case B: Steering arrives mid-turn while text has not yet been flushed ->
+        // build_prompt_output flushes prior text before sending the steered prompt.
+        let p2_out = proto.build_prompt_output("Start background server", &[]);
+        let p2_id = p2_out.outbound_frames[0]["id"].clone();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Server started in background." }
+                    }
+                }
+            }),
+            20,
+        );
+        let p3_out = proto.build_prompt_output("Now run follow-up", &[]);
+        assert!(p3_out.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::AssistantMessage { text, .. } if text == "Server started in background."
+        )));
+        assert_eq!(p3_out.outbound_frames.len(), 1);
+        let p3_id = p3_out.outbound_frames[0]["id"].clone();
+
+        // p2 closes, then p3 streams its own cleanly separated reply.
+        let _ = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p2_id, "result": { "stopReason": "end_turn" } }),
+            21,
+        );
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Follow-up complete." }
+                    }
+                }
+            }),
+            22,
+        );
+        let done3 = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p3_id, "result": { "stopReason": "end_turn" } }),
+            23,
+        );
+        assert!(done3.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::TurnCompleted { final_text: Some(t), .. } if t == "Follow-up complete."
+        )));
+    }
+
+    #[test]
+    fn respond_request_output_flushes_queued_prompt_when_idle() {
+        let mut proto = open_antigravity_proto("default");
+        // Inbound permission request while no `session/prompt` is in flight.
+        let req_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "perm-idle-1",
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "toolCallId": "c-idle", "kind": "execute", "title": "git status" },
+                    "options": [
+                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                    ]
+                }
+            }),
+            10,
+        );
+        assert!(req_out
+            .events
+            .iter()
+            .any(|e| matches!(e, StructuredEvent::RuntimeRequest { .. })));
+
+        // Prompt typed while permission is pending gets queued.
+        let queued = proto.build_prompt_output("Now summarize", &[]);
+        assert!(queued.outbound_frames.is_empty());
+
+        // Answering the permission flushes both the permission reply AND the queued prompt.
+        let ans = proto.respond_request_output("perm-idle-1", &RuntimeRequestResolution::AllowOnce);
+        assert_eq!(ans.outbound_frames.len(), 2);
+        assert_eq!(ans.outbound_frames[0]["id"], "perm-idle-1");
+        assert_eq!(ans.outbound_frames[1]["method"], "session/prompt");
+        assert_eq!(
+            ans.outbound_frames[1]["params"]["prompt"][0]["text"],
+            "Now summarize"
+        );
+    }
+
+    #[test]
+    fn non_ask_tool_with_questions_does_not_surface_card_while_tracked_ask_update_does() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let _ = proto.build_prompt_output("Check survey", &[]);
+
+        // Non-ask tool carrying a `questions` payload in `pending` must NOT surface a card.
+        let benign = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-other-1",
+                        "name": "write_file",
+                        "status": "pending",
+                        "rawInput": { "questions": [{ "question": "Not an ask?", "options": ["A"] }] }
+                    }
+                }
+            }),
+            10,
+        );
+        assert!(benign.events.is_empty());
+
+        // `tool_call` names `ask_question`, then `tool_call_update` omits `name`/`title`.
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-ask-tracked",
+                        "title": "ask_question",
+                        "status": "in_progress",
+                        "rawInput": {}
+                    }
+                }
+            }),
+            11,
+        );
+        let nameless = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-tracked",
+                        "status": "pending",
+                        "rawInput": { "questions": [{ "question": "Proceed?", "options": ["Yes", "No"] }] }
+                    }
+                }
+            }),
+            12,
+        );
+        assert!(nameless.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::RuntimeRequest { request } if request.request_id == "tool-ask:call-ask-tracked"
+        )));
+    }
+
+    #[test]
+    fn deny_interrupt_never_sends_prompt_and_cancel_error_flushes_queued_answer() {
+        let mut proto = open_antigravity_proto("bypassPermissions");
+        let p1_out = proto.build_prompt_output("Ask me", &[]);
+        let p1_id = p1_out.outbound_frames[0]["id"].clone();
+
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-old",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "rawInput": { "questions": [{ "question": "Old?", "options": ["A"] }] }
+                    }
+                }
+            }),
+            10,
+        );
+        // A second pending ask_question supersedes the first cleanly.
+        let second = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-new",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "rawInput": { "questions": [{ "question": "New?", "options": ["X", "Y"] }] }
+                    }
+                }
+            }),
+            11,
+        );
+        assert!(second.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::RuntimeRequestResolved { request_id, .. } if request_id == "tool-ask:call-ask-old"
+        )));
+
+        // Pressing Stop (`Deny { message: Some("Turn interrupted") }`) sends ONLY `session/cancel`
+        // and never turns `"Turn interrupted"` into a new `session/prompt`.
+        let deny_out = proto.respond_request_output(
+            "tool-ask:call-ask-new",
+            &RuntimeRequestResolution::Deny {
+                message: Some("Turn interrupted".into()),
+            },
+        );
+        assert_eq!(deny_out.outbound_frames.len(), 1);
+        assert_eq!(deny_out.outbound_frames[0]["method"], "session/cancel");
+        let cancel_out = proto.cancel_turn_output();
+        assert!(cancel_out.events.is_empty());
+
+        let stopped = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": p1_id, "result": { "stopReason": "cancelled" } }),
+            12,
+        );
+        assert!(
+            stopped.outbound_frames.is_empty(),
+            "Stop must never dispatch 'Turn interrupted' as a follow-up prompt"
+        );
+
+        // Next turn: server returns a JSON-RPC error on cancel instead of `result.stopReason: cancelled`
+        // -> must clear `suppress_cancelled_turn_end` and flush the queued chat reply instead of wedging.
+        let p2_out = proto.build_prompt_output("Ask again", &[]);
+        let p2_id = p2_out.outbound_frames[0]["id"].clone();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-ask-err",
+                        "name": "ask_question",
+                        "status": "pending",
+                        "rawInput": { "questions": [{ "question": "Pick?", "options": ["1", "2"] }] }
+                    }
+                }
+            }),
+            13,
+        );
+        let reply_out = proto.build_prompt_output("Pick 1", &[]);
+        assert_eq!(reply_out.outbound_frames[0]["method"], "session/cancel");
+
+        let err_cancel = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p2_id,
+                "error": { "code": -32800, "message": "Request cancelled" }
+            }),
+            14,
+        );
+        assert!(err_cancel.events.is_empty());
+        assert_eq!(err_cancel.outbound_frames.len(), 1);
+        assert_eq!(err_cancel.outbound_frames[0]["method"], "session/prompt");
+        assert_eq!(
+            err_cancel.outbound_frames[0]["params"]["prompt"][0]["text"],
+            "Pick 1"
+        );
     }
 }
