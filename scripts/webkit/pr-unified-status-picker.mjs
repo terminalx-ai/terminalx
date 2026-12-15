@@ -51,6 +51,8 @@ const FAVOURITES = [
   { provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false },
   { provider: "codex", model: "gpt-5.4", effort: "medium", fast: false },
 ];
+/** Saved prefs holding exactly those favourites (already in the Favourites store, so nothing is migrated over them). */
+const FAVOURITE_PREFS = { favourites: FAVOURITES, favouritesMigrated: true };
 
 // ---------------------------------------------------------------------------------------------------------------
 // Assertions that stand down in capture-only mode, and a skip that is never a failure.
@@ -256,7 +258,7 @@ export function mount(root) {
 import React, { useState } from 'react';
 import { Composer } from '/src/components/chat/Composer.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
-import { buildUnifiedModelChoices } from '/src/lib/unifiedModels.ts';
+import { buildUnifiedModelChoices } from '/src/lib/modelLoadouts.ts';
 import { composerProps } from '/proof-shared.tsx';
 const MODELS = ${JSON.stringify(MODELS)};
 const HARNESSES = ${JSON.stringify(HARNESSES)};
@@ -269,7 +271,7 @@ export function mount(root, { variant = 'idle' }) {
     const [draft, setDraft] = useState(busy ? 'Then run the unit tests for the parser.' : '');
     return <div className="flex h-dvh flex-col justify-end bg-background text-foreground">
       <Composer {...composerProps} tab={tab} busy={busy} hasConversation draft={draft} onDraftChange={setDraft} unifiedModels={unifiedModels}
-        followUps="hold" onTurnTrackChange={() => {}} onApplyFavourite={(fav) => window.__proofPicked.push(fav)} />
+        followUps="hold" onTurnTrackChange={() => {}} onSwitchModel={(req) => window.__proofPicked.push(req)} />
     </div>;
   }
   root.render(<TooltipProvider><App /></TooltipProvider>);
@@ -278,21 +280,22 @@ export function mount(root, { variant = 'idle' }) {
   // 06: the shared picker where a new session starts (P8 "new"). A tree without it fails this module alone.
   pickernew: String.raw`
 import React from 'react';
-import { AgentModelMenu } from '/src/components/chat/AgentModelMenu.tsx';
-import { useAgentModelPicker } from '/src/components/chat/useAgentModelPicker.ts';
+import { AgentModelMenu } from '/src/components/models/AgentModelMenu.tsx';
+import { buildUnifiedModelChoices } from '/src/lib/modelLoadouts.ts';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '/src/components/ui/menu.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 const MODELS = ${JSON.stringify(MODELS)};
-const CATALOG = MODELS.map((m) => ({ provider: m.harness, model: m.id, label: m.label, defaultEffort: m.defaultEffort }));
+const HARNESSES = ${JSON.stringify(HARNESSES)};
+const CHOICES = buildUnifiedModelChoices(MODELS, { currentHarness: 'claude', currentModel: 'claude-opus-5-5' });
+const push = (kind) => (value) => { window.__proofPicked.push({ kind, value }); };
 function Menu() {
-  const picker = useAgentModelPicker({ context: 'new', agentId: 'claude', modelId: 'claude-opus-5-5', effort: 'high', catalog: CATALOG, onPick: (t) => { window.__proofPicked.push(t); } });
   return <DropdownMenu open>
     <DropdownMenuTrigger className="rounded-full px-3 py-1 text-xs hairline">Opus 5.5 · High</DropdownMenuTrigger>
-    <DropdownMenuContent align="start">
-      <AgentModelMenu picker={picker}
-        agent={{ name: 'Claude Code', options: [{ id: 'claude', name: 'Claude Code', hint: 'current', onSelect: () => {} }, { id: 'codex', name: 'Codex', onSelect: () => {} }] }}
-        model={{ label: 'Opus 5.5', models: MODELS.filter((m) => m.harness === 'claude'), value: 'claude-opus-5-5', onSelect: () => {} }}
-        effort={{ label: 'High', options: ['low', 'medium', 'high', 'xhigh', 'max'], value: 'high', onSelect: () => {} }} />
+    <DropdownMenuContent align="start" className="min-w-[15rem] max-w-[20rem]">
+      <AgentModelMenu context="new" current={{ provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false }}
+        agents={HARNESSES} models={MODELS.filter((m) => m.harness === 'claude')} allChoices={CHOICES}
+        efforts={['low', 'medium', 'high', 'xhigh', 'max']} defaultEffort="high"
+        onPickAgent={push('agent')} onPickModel={push('model')} onPickEffort={push('effort')} onSwitch={push('switch')} />
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -301,23 +304,30 @@ export function mount(root) {
   root.render(<TooltipProvider><div className="h-dvh bg-background p-10 text-foreground"><Menu /></div></TooltipProvider>);
 }
 `,
-  // 08: Settings › General, where the Writing group is.
+  // 08: Settings › General, where the Writing group is. The tab is long, so it scrolls in a box of the window's height.
   writing: String.raw`
 import { GeneralTab } from '/src/components/settings/SettingsSections.tsx';
 import { Frame } from '/proof-shared.tsx';
 export function mount(root) {
-  root.render(<Frame width={760}><GeneralTab /></Frame>);
+  root.render(<div data-proof-scroll style={{ height: '100vh', overflowY: 'auto' }}><Frame width={760}><GeneralTab /></Frame></div>);
 }
 `,
-  // 08: the AI Editor with a draft that has two typos; the check answers after a moment.
+  // 08: the AI Editor with a draft that has two typos. It checks only when asked; the check answers after a moment,
+  // or, once window.__proofHold is set, when window.__proofRelease() is called.
   aieditor: String.raw`
 import React, { useEffect, useState } from 'react';
 import * as E from '/src/components/chat/ComposerAiEditor.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 const DRAFT = 'Teh build fails becuase the cache is stale.';
 const backend = {
-  run: (edit, text) => new Promise((resolve) => setTimeout(() => resolve(text.replace('Teh', 'The').replace('becuase', 'because')), 400)),
+  run: (edit, text) => new Promise((resolve) => {
+    const answer = () => resolve(text.replace('Teh', 'The').replace('becuase', 'because'));
+    if (window.__proofHold) window.__proofRelease = answer;
+    else setTimeout(answer, 400);
+  }),
   cancel: () => {},
+  modelLabel: 'Claude Haiku',
+  providerName: 'Anthropic (via Claude Code)',
 };
 function App() {
   const [open, setOpen] = useState(false);
@@ -514,7 +524,7 @@ function sidebarSetup() {
  */
 function sessionSetup({ running = false, tabs = false, panelOpen = false, models = null, harnesses = null, favourites = null } = {}) {
   const { answers } = window.__PW_STUB__;
-  localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarOpen: true, panelOpen, tabStrip: true, lastAgent: "claude", ...(favourites ? { favourites } : {}) }));
+  localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarOpen: true, panelOpen, tabStrip: true, lastAgent: "claude", ...(favourites ? { favourites, favouritesMigrated: true } : {}) }));
   const at = "2026-12-01T09:00:00Z";
   const ts = (s) => new Date(Date.parse(at) + s * 1000).toISOString();
   const first = { id: "first", title: "Project scripts", harness: "claude", model: "claude-opus-5-5", effort: "high", permissionMode: "default", status: running ? "in_progress" : "idle", created: at, modified: at };
@@ -806,10 +816,10 @@ try {
     }
   });
 
-  // 06 (P7, P8): one Favourites list with official logos and no text chips; Agent, Model, Effort; a new session's
-  // picker and a running chat's ("Continue in…").
+  // 06 (P7, P8): one picker: Favourites (official logos, no text chips), search, then Agent, Model, Effort; F stars the
+  // focused row; another agent's rows in a running chat say they open elsewhere; a new session's picker just selects.
   await scene("06", "picker", async (theme) => {
-    const page = await mountScene(browser, "composer", theme, { viewport: { width: 1280, height: 860 }, prefs: { favourites: FAVOURITES }, stub: MODEL_STUB });
+    const page = await mountScene(browser, "composer", theme, { viewport: { width: 1280, height: 860 }, prefs: FAVOURITE_PREFS, stub: MODEL_STUB });
     try {
       const trigger = page.getByTestId("model-picker");
       await need(trigger, "model picker");
@@ -817,52 +827,100 @@ try {
       await trigger.click();
       await page.waitForTimeout(400);
       await shot(page, "06", "picker-running", theme);
-      const favourites = page.getByTestId("favourites-section");
+      const favourites = page.getByTestId("model-picker-favourites");
       if (await need(favourites, "Favourites section", 8_000)) {
+        check(await page.getByRole("menu").count() === 1, "one picker menu");
         check(await favourites.getByText("Favourites", { exact: true }).count() === 1, "one Favourites heading");
         check(await page.getByText(/Favorites/).count() === 0, "no second spelling");
-        const rows = favourites.locator('[data-testid^="favourite-row-"]');
+        const rows = favourites.locator("[data-favourite-row]");
         check(await rows.count() === 2, `two favourites (${await rows.count()})`);
         for (const [i, provider] of [[0, "claude"], [1, "codex"]]) {
-          const row = page.getByTestId(`favourite-row-${i}`);
+          const row = page.getByTestId(`favourite-menu-slot-${i}`);
           check(await row.locator(`[data-agent-id="${provider}"][data-agent-icon="brand"]`).count() === 1, `favourite ${i}: ${provider}'s own logo`);
           check(!/Claude Code|Codex|Anthropic|OpenAI/.test(await row.innerText()), `favourite ${i}: no provider text chip`);
         }
-        check(await page.getByTestId("favourite-new-tab-1").count() === 1, "another agent's favourite says it opens a choice");
+        check(await page.getByTestId("favourite-menu-slot-0").locator("[data-opens-new-tab]").count() === 0, "the running agent's favourite stays in this tab");
+        check(await page.getByTestId("favourite-menu-slot-1").locator("[data-opens-new-tab]").count() === 1, "another agent's favourite says it opens elsewhere");
+        check(await page.getByTestId("model-picker-search").count() === 1, "one search box");
         check(await page.getByTestId("model-picker-account").count() === 0, "no Account row in a running chat");
         for (const part of ["agent", "model", "effort"]) check(await page.getByTestId(`model-picker-${part}`).count() === 1, `${part} row`);
-        await page.getByTestId("favourite-row-1").hover();
+        const order = await page.locator("[data-picker-section]").evaluateAll((els) => els.map((el) => el.getAttribute("data-picker-section")));
+        check(["search", "favourites", "agent", "model", "effort"].every((s, i, all) => order.indexOf(s) !== -1 && (i === 0 || order.indexOf(all[i - 1]) < order.indexOf(s))), `search, Favourites, Agent, Model, Effort in order: ${JSON.stringify(order)}`);
+        check(/High/.test(await page.getByTestId("model-picker-effort").innerText()), "the Effort row shows the tab's effort");
+        await page.getByTestId("favourite-menu-slot-1").hover();
         await page.waitForTimeout(200);
         await shot(page, "06", "picker-running-favourite-hover", theme);
+
+        // Search across agents: another agent's model is found, and says it opens elsewhere.
+        await page.getByTestId("model-picker-search").fill("gpt");
+        await page.waitForTimeout(250);
+        const found = page.getByTestId("unified-model-codex-gpt-5.4");
+        await need(found, "GPT-5.4 in the search results", 5_000);
+        check(await found.locator("[data-opens-new-tab]").count() === 1, "a found model of another agent says it opens elsewhere");
+        await shot(page, "06", "picker-running-search", theme);
+        await page.getByTestId("model-picker-search").fill("");
+        await page.waitForTimeout(200);
+
         await page.getByTestId("model-picker-agent").hover();
         await page.keyboard.press("ArrowRight");
         await page.waitForTimeout(300);
         await shot(page, "06", "picker-running-agent", theme);
-        check(await page.getByText("Continue in Codex…", { exact: true }).count() === 1, "running chat offers Continue in Codex…");
+        const codexAgent = page.getByTestId("model-picker-agent-codex");
+        check(await codexAgent.count() === 1 && await codexAgent.locator("[data-opens-new-tab]").count() === 1, "running chat: Codex in the Agent list opens elsewhere");
         await page.keyboard.press("ArrowDown");
         await page.waitForTimeout(150);
         await shot(page, "06", "picker-running-agent-focus", theme);
+        await page.keyboard.press("ArrowLeft");
+        await page.waitForTimeout(150);
+
+        // F stars the focused row, and again unstars it.
+        await optional("F stars the focused row", async () => {
+          await page.getByTestId("model-picker-model").hover();
+          await page.keyboard.press("ArrowRight");
+          await page.waitForTimeout(300);
+          const sonnet = page.getByRole("menuitemradio", { name: /Sonnet 5\.5/ });
+          await sonnet.focus();
+          await page.waitForTimeout(100);
+          const star = page.getByTestId("favorite-toggle-claude-claude-sonnet-5-5");
+          check(await star.getAttribute("aria-pressed") === "false", "Sonnet 5.5 starts unstarred");
+          await page.keyboard.press("f");
+          await page.waitForTimeout(200);
+          check(await star.getAttribute("aria-pressed") === "true", "F starred the focused row");
+          check(await favourites.locator("[data-favourite-row]").count() === 3, "it joins Favourites");
+          check(await page.evaluate(() => document.activeElement?.textContent?.includes("Sonnet 5.5")), "focus stays on the row");
+          await shot(page, "06", "picker-running-f-starred", theme);
+          await page.keyboard.press("f");
+          await page.waitForTimeout(200);
+          check(await star.getAttribute("aria-pressed") === "false" && await favourites.locator("[data-favourite-row]").count() === 2, "F again unstars it");
+        });
       }
       noErrors(page);
     } finally { await page.close(); }
 
     await optional("new-session picker", async () => {
-      const fresh = await mountScene(browser, "pickernew", theme, { viewport: { width: 1000, height: 760 }, prefs: { favourites: FAVOURITES } });
+      const fresh = await mountScene(browser, "pickernew", theme, { viewport: { width: 1000, height: 760 }, prefs: FAVOURITE_PREFS });
       try {
-        const favourites = fresh.getByTestId("favourites-section");
+        const favourites = fresh.getByTestId("model-picker-favourites");
         await need(favourites, "Favourites section (new session)");
         await fresh.waitForTimeout(300);
         await shot(fresh, "06", "picker-new", theme);
-        check(await fresh.getByTestId("favourite-new-tab-1").count() === 0, "a new session just changes the selection: no choice mark");
-        check(await fresh.getByTestId("favourite-row-1").locator('[data-agent-id="codex"][data-agent-icon="brand"]').count() === 1, "Codex favourite with its logo");
-        await fresh.getByTestId("favourite-row-0").focus();
+        check(await fresh.locator("[data-opens-new-tab]").count() === 0, "a new session just changes the selection: nothing opens elsewhere");
+        check(await fresh.getByTestId("favourite-menu-slot-1").locator('[data-agent-id="codex"][data-agent-icon="brand"]').count() === 1, "Codex favourite with its logo");
+        check(await fresh.getByTestId("model-picker-search").count() === 1, "search in the new-session picker");
+        for (const part of ["agent", "model", "effort"]) check(await fresh.getByTestId(`model-picker-${part}`).count() === 1, `new session: ${part} row`);
+        await fresh.keyboard.press("Shift");
+        await fresh.getByTestId("model-picker-favorite-claude-claude-opus-5-5").focus();
         await shot(fresh, "06", "picker-new-favourite-focus", theme);
+        await fresh.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
+        const picked = await fresh.evaluate(() => window.__proofPicked);
+        check(picked.length === 1 && picked[0].kind === "switch" && picked[0].value.provider === "codex" && picked[0].value.model === "gpt-5.4", `picking the Codex favourite selects it: ${JSON.stringify(picked)}`);
         noErrors(fresh);
       } finally { await fresh.close(); }
     });
   });
 
-  // 07 (P6): another agent's model in a running chat with history asks: Continue there, a new empty tab, or Cancel.
+  // 07 (P6): another agent's model in a chat with history asks first: continue this chat there, a new empty tab of
+  // that agent, or Cancel, which changes nothing.
   await scene("07", "other-agent-choice", async (theme) => {
     const extra = setupScript(sessionSetup, { running: false, models: MODELS, harnesses: HARNESSES, favourites: FAVOURITES });
     const page = await openApp(browser, theme, { width: 1440, height: 900 }, SESSION_FIXTURE, extra);
@@ -870,50 +928,60 @@ try {
       await openConversation(page, CHAT_TITLE);
       const trigger = page.getByTestId("model-picker");
       if (!(await need(trigger, "model picker"))) { await shot(page, "07", "other-agent-choice", theme); return; }
+      const before = (await trigger.innerText()).trim();
       await trigger.click();
-      const codexRow = page.getByTestId("favourite-row-1");
-      if (await need(codexRow, "Codex favourite", 6_000)) {
-        await codexRow.click();
-      } else {
-        await page.getByText(/^Continue in Codex/).first().click().catch(() => {});
-      }
-      const dialog = page.getByRole("alertdialog");
+      const codexRow = page.getByTestId("model-picker-favorite-codex-gpt-5.4");
+      if (await need(codexRow, "Codex favourite", 6_000)) await codexRow.click();
+      const dialog = page.getByTestId("cross-agent-switch-dialog");
       await need(dialog, "the choice dialog", 8_000);
       await page.waitForTimeout(300);
       await shot(page, "07", "other-agent-choice", theme);
       if (await dialog.count()) {
+        check(await page.getByRole("dialog").count() === 1, "the choice is a dialog");
         const names = (await dialog.getByRole("button").allInnerTexts()).map((t) => t.trim());
-        check(names.some((n) => /^Continue this chat in Codex/.test(n)), `Continue offered: ${JSON.stringify(names)}`);
+        check(names.some((n) => /^Continue this chat in Codex · GPT-5\.4$/.test(n)), `Continue offered: ${JSON.stringify(names)}`);
         check(names.some((n) => /^New empty Codex tab$/.test(n)), `New empty tab offered: ${JSON.stringify(names)}`);
         check(names.includes("Cancel"), `Cancel offered: ${JSON.stringify(names)}`);
-        check(/runs in Codex/.test(await dialog.innerText()), "the title says where the model runs");
-        const cont = dialog.getByRole("button", { name: /^Continue this chat in Codex/ });
+        const text = await dialog.innerText();
+        check(/Switch to Codex · GPT-5\.4\?/.test(text), `the title names the agent and model: ${text.replace(/\s+/g, " ")}`);
+        check(/This tab runs Claude Code\./.test(text), `it says what this tab runs: ${text.replace(/\s+/g, " ")}`);
+        check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-continue", "focus starts on Continue");
+        const cont = dialog.getByTestId("cross-agent-continue");
         await cont.hover();
         await shot(page, "07", "other-agent-choice-hover", theme, { clip: await around(page, dialog, 24) });
+        await page.mouse.move(5, 5);
         await page.keyboard.press("Tab");
+        check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-new-tab", "Tab moves to New empty tab");
         await shot(page, "07", "other-agent-choice-focus", theme, { clip: await around(page, dialog, 24) });
-        await dialog.getByRole("button", { name: "Cancel" }).click();
-        check(await dialog.count() === 0, "Cancel closes the choice and changes nothing");
+        await dialog.getByTestId("cross-agent-cancel").click();
+        await page.waitForTimeout(300);
+        check(await dialog.count() === 0, "Cancel closes the choice");
+        check((await trigger.innerText()).trim() === before, `Cancel changes nothing: ${before} -> ${(await trigger.innerText()).trim()}`);
+        await shot(page, "07", "other-agent-choice-cancelled", theme);
       }
       noErrors(page);
     } finally { await page.close(); }
   });
 
-  // 08 (P9): the Writing group in Settings; the AI Editor: focus on its main action, a per-change accept/reject
-  // list, and "Checked with … · your draft is sent to …".
+  // 08 (P9): the Writing group in Settings (spell check, AI Editor, its model and English variant); the AI Editor checks
+  // when asked, shows the status mark (no spinner) while it runs, then each change with Accept and Reject, focus on Apply,
+  // and "Checked with … · Your draft is sent to …".
   await scene("08", "writing-ai-editor", async (theme) => {
-    const settings = await mountScene(browser, "writing", theme, { viewport: { width: 900, height: 900 } });
+    const settings = await mountScene(browser, "writing", theme, { viewport: { width: 900, height: 900 }, prefs: { aiEditor: true } });
     try {
-      const heading = settings.getByText("Writing", { exact: true });
-      if (await need(heading, "Writing group")) {
-        await heading.first().scrollIntoViewIfNeeded();
+      const group = settings.getByRole("region", { name: "Writing" });
+      if (await need(group, "Writing group")) {
+        await group.evaluate((el) => el.scrollIntoView({ block: "start" }));
         await settings.waitForTimeout(300);
         await shot(settings, "08", "settings-writing", theme);
-        check(await settings.getByRole("switch", { name: "AI Editor" }).count() === 1, "AI Editor switch in Writing");
-        check(await settings.getByRole("switch", { name: "Spell check while typing" }).count() === 1, "spell check switch in Writing");
-        const ai = settings.getByRole("switch", { name: "AI Editor" });
+        check(await group.getByRole("switch", { name: "Spell check while typing" }).count() === 1, "spell check switch in Writing");
+        check(await group.getByRole("switch", { name: "AI Editor" }).count() === 1, "AI Editor switch in Writing");
+        check(await group.getByRole("combobox", { name: "AI Editor model" }).count() === 1, "AI Editor model in Writing");
+        check(await group.getByRole("radiogroup", { name: "English variant" }).count() === 1, "English variant in Writing");
+        const ai = group.getByRole("switch", { name: "AI Editor" });
         await ai.hover();
         await shot(settings, "08", "settings-writing-switch-hover", theme, { clip: await around(settings, ai, 160) });
+        await settings.mouse.move(5, 5);
         await settings.keyboard.press("Shift");
         await ai.focus();
         await shot(settings, "08", "settings-writing-switch-focus", theme, { clip: await around(settings, ai, 160) });
@@ -925,23 +993,41 @@ try {
     try {
       const panel = page.getByTestId("ai-editor-panel");
       await need(panel, "AI Editor panel");
+      check(await page.getByTestId("ai-editor-diff").count() === 0, "nothing is checked on open");
+      const run = page.getByTestId("ai-editor-run");
+      await need(run, "Check my text");
+      await page.evaluate(() => { window.__proofHold = true; });
+      await run.click();
+      const running = panel.getByRole("status").filter({ hasText: /^Checking with Claude Haiku/ });
+      await need(running, "the running check");
+      await page.waitForTimeout(400);
+      await shot(page, "08", "ai-editor-running", theme);
+      const marks = await markFacts(page, '[data-testid="ai-editor-panel"] [role="status"] [data-status-pinwheel]');
+      check(marks.length === 1 && marks[0].dots === 4 && !marks[0].turning, `the running check shows the four-dot mark: ${JSON.stringify(marks)}`);
+      check(await panel.locator(".animate-spin, [class*='animate-spin']").count() === 0, "no spinner while it runs");
+      await page.evaluate(() => window.__proofRelease?.());
+
       const apply = page.getByTestId("ai-editor-apply");
       await need(apply, "the checked draft", 10_000);
       await page.waitForTimeout(300);
       await shot(page, "08", "ai-editor-result", theme);
       check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "ai-editor-apply", "focus is on the main action (Apply)");
-      const changes = page.getByTestId("ai-editor-changes");
-      const items = changes.getByRole("listitem");
+      check(await running.count() === 0, "the running mark is gone once it answers");
+      const changes = page.getByTestId("ai-editor-diff");
+      const items = changes.locator('[data-testid^="ai-editor-change-"]');
       check(await items.count() === 2, `two suggested changes (${await items.count()})`);
       check(await changes.getByRole("button", { name: /^Accept / }).count() === 2 && await changes.getByRole("button", { name: /^Reject / }).count() === 2, "each change has Accept and Reject");
-      const provider = (await page.getByTestId("ai-editor-provider").innerText()).trim();
-      check(/^Checked with .+ · your draft is sent to .+/.test(provider), `says what checked it and where it went: ${provider}`);
+      check(/2 suggestions · 2 accepted/.test(await panel.innerText()), "it counts the suggestions");
+      const provider = (await panel.getByText(/^Checked with /).innerText()).trim();
+      check(/^Checked with .+ · Your draft is sent to .+/.test(provider), `says what checked it and where it went: ${provider}`);
       const reject = changes.getByRole("button", { name: /^Reject / }).first();
       await reject.hover();
       await shot(page, "08", "ai-editor-reject-hover", theme);
       await reject.click();
       await page.waitForTimeout(200);
+      check(/2 suggestions · 1 accepted/.test(await panel.innerText()), "one rejected");
       await shot(page, "08", "ai-editor-one-rejected", theme);
+      await page.mouse.move(5, 5);
       await page.keyboard.press("Shift");
       await apply.focus();
       await shot(page, "08", "ai-editor-apply-focus", theme);
