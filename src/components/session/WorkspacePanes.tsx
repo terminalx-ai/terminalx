@@ -37,6 +37,7 @@ import {
 } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
+import { runTerminalOpen } from "@/lib/errorToasts";
 import { openTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { setActiveTab } from "@/lib/sessions";
 import { appendToDraftAndFocus } from "@/lib/drafts";
@@ -429,15 +430,14 @@ function SplitTerminalPaneBody({
           data-testid={`split-open-terminal-${leaf.id}`}
           onClick={() => {
             setOpening(true);
-            void openTerminal(session.id, session.cwd)
-              .then((pane) => {
-                updateWorkspaceSplitLeaf(workspace, leaf.id, {
-                  title: pane.title ?? "Terminal",
-                  payload: { terminalId: pane.id },
-                });
-              })
-              .catch(() => {})
-              .finally(() => setOpening(false));
+            void runTerminalOpen(session.id, async () => {
+              const pane = await openTerminal(session.id, session.cwd);
+              updateWorkspaceSplitLeaf(workspace, leaf.id, {
+                title: pane.title ?? "Terminal",
+                payload: { terminalId: pane.id },
+              });
+              return pane;
+            }).finally(() => setOpening(false));
           }}
         >
           <Plus className="size-3" aria-hidden />

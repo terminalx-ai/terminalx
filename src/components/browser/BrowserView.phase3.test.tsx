@@ -44,6 +44,9 @@ vi.mock("@/lib/browser", async (importOriginal) => {
   const { useBrowser, setPreviewSettings } = await importOriginal<typeof import("@/lib/browser")>();
   return {
     useBrowser: () => ({ ...useBrowser(), ...browserStoreState }),
+    useBrowserSelector: <T,>(selector: (state: ReturnType<typeof useBrowser>) => T) =>
+      selector({ ...useBrowser(), ...browserStoreState }),
+    ackBrowserFrame: vi.fn(),
     setPreviewSettings,
     watchScreencast: (...args: unknown[]) => watchScreencast(...(args as [])),
     subscribeFrames: () => () => {},
@@ -532,6 +535,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     const img = surface.querySelector("img");
     expect(surface.className).toContain("overflow-auto");
     expect(surface.className).not.toContain("justify-center");
+    expect(img?.getAttribute("decoding")).toBe("async");
     expect(img?.className).toContain("max-w-none");
     expect(img?.className).toContain("mx-auto");
     mockLastFrame.value = null;

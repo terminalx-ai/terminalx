@@ -479,6 +479,7 @@ pub fn run() {
     logger.target(env_logger::Target::Pipe(Box::new(local_runtime::log_file::Tee::new(&DESKTOP_LOG))))
         .write_style(env_logger::WriteStyle::Never);
     logger.init();
+    local_runtime::fd_limit::raise_nofile_limit();
     let host = Arc::new(harness::host::Host::new());
     let codex_models = Arc::new(harness::codex::models::Cache::default());
     let terminals = Arc::new(pty::Terminals::new());
@@ -1707,6 +1708,9 @@ pub fn run() {
             browser::ui::browser_activate_page,
             browser::ui::browser_navigate,
             browser::ui::browser_screencast,
+            browser::ui::browser_screencast_attach,
+            browser::ui::browser_screencast_ack,
+            browser::ui::browser_screencast_detach,
             browser::ui::browser_input,
             browser::ui::browser_runtime_status,
             browser::ui::browser_install_browser,

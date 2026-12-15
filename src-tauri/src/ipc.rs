@@ -35,6 +35,36 @@ pub(crate) fn shutdown(stream: &Stream) -> io::Result<()> {
     }
 }
 
+/// Whether a socket `accept()` error means the listener itself is closed or
+/// invalid and can never accept again. Transient resource or peer errors such
+/// as `EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EINTR`, `ECONNABORTED`, and
+/// `ECONNRESET` are not fatal: sleeping briefly and retrying lets the listener
+/// recover once descriptors or buffers free up instead of dying permanently.
+pub(crate) fn is_fatal_accept_error(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(error.raw_os_error(), Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EOPNOTSUPP))
+    }
+    #[cfg(not(unix))]
+    {
+        // On non-Unix platforms (e.g. Windows TcpListener), treat only known
+        // transient resource/peer errors as retryable so a closed or invalid
+        // listener still exits its accept loop cleanly.
+        let transient_kind = matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::OutOfMemory
+        );
+        // WSAEINTR (10004), WSAEMFILE (10024), WSAEWOULDBLOCK (10035),
+        // WSAECONNABORTED (10053), WSAECONNRESET (10054), WSAENOBUFS (10055).
+        let transient_wsa = matches!(error.raw_os_error(), Some(10004 | 10024 | 10035 | 10053 | 10054 | 10055));
+        !(transient_kind || transient_wsa)
+    }
+}
+
 /// The home's published control endpoint: whichever process holds the home
 /// answers there.
 pub(crate) fn published(root: &Path) -> PathBuf {
@@ -140,6 +170,18 @@ mod unix_tests {
         let link = run.join("sneaky.sock");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         assert!(!in_home(home.path(), &link));
+    }
+
+    #[test]
+    fn transient_accept_errors_are_not_fatal() {
+        for transient in [libc::EMFILE, libc::ENFILE, libc::EINTR, libc::ECONNABORTED, libc::ECONNRESET, libc::ENOBUFS, libc::ENOMEM] {
+            let error = io::Error::from_raw_os_error(transient);
+            assert!(!is_fatal_accept_error(&error), "errno {transient} should be retried");
+        }
+        for fatal in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
+            let error = io::Error::from_raw_os_error(fatal);
+            assert!(is_fatal_accept_error(&error), "errno {fatal} should stop the accept loop");
+        }
     }
 }
 

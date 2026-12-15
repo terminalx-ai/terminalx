@@ -1177,8 +1177,7 @@ fn refuser() -> std::io::Result<std::sync::mpsc::SyncSender<std::os::unix::net::
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
             let mut line = String::new();
-            let Ok(reader) = stream.try_clone() else { continue };
-            if BufReader::new(reader).take(1024 * 1024).read_line(&mut line).is_err() || line.trim().is_empty() {
+            if BufReader::new(&stream).take(1024 * 1024).read_line(&mut line).is_err() || line.trim().is_empty() {
                 continue;
             }
             if let Ok(mut bytes) = serde_json::to_vec(&busy_reply(&line)) {
@@ -1261,14 +1260,12 @@ fn accept(listener: std::os::unix::net::UnixListener, dispatch: DispatchValue, f
             // Dispatch onto the reusable worker pool instead of spawning a new OS thread per frame (P-53).
             frames.pool.submit(crate::github_process::queued(move || {
                 with_active_slot(slot, move || {
-                    // A hook writes its frame as soon as it connects.
+                    // A hook writes its frame as soon as it connects. Read directly
+                    // through `&stream` instead of `try_clone()` so low FD headroom
+                    // never silently drops an accepted request with `EMFILE`.
                     let _ = stream.set_read_timeout(Some(FRAME_READ));
-                    let mut reader = BufReader::new(match stream.try_clone() {
-                        Ok(s) => s,
-                        Err(_) => return,
-                    });
                     let mut line = String::new();
-                    if reader.by_ref().take(MAX_FRAME_BYTES + 1).read_line(&mut line).is_err() || line.trim().is_empty() {
+                    if BufReader::new(&stream).take(MAX_FRAME_BYTES + 1).read_line(&mut line).is_err() || line.trim().is_empty() {
                         return;
                     }
                     if line.len() as u64 > MAX_FRAME_BYTES {
@@ -1458,16 +1455,15 @@ fn answer_frame(stream: std::os::unix::net::UnixStream, busy: Busy, answer: impl
             return;
         }
     }
-    let Ok(connection) = stream.try_clone() else { return };
+    let stream = std::sync::Arc::new(stream);
     let line_for_panic = line.clone();
-    CALLER.with(|caller| *caller.borrow_mut() = Some(std::sync::Arc::new(connection)));
+    CALLER.with(|caller| *caller.borrow_mut() = Some(stream.clone()));
     FRAME.with(|frame| *frame.borrow_mut() = Some(Answering { gate: busy.gate.clone(), line, id: busy.id }));
     let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&stream)));
     CALLER.with(|caller| *caller.borrow_mut() = None);
     FRAME.with(|frame| *frame.borrow_mut() = None);
     let then = AFTER_REPLY.with(|after| after.borrow_mut().take());
     let mobile = MOBILE_REPLY.with(|guard| guard.borrow_mut().take());
-    let mut stream = stream;
     let reply = match answered {
         Ok(reply) => reply,
         Err(_) => {
@@ -1482,7 +1478,7 @@ fn answer_frame(stream: std::os::unix::net::UnixStream, busy: Busy, answer: impl
                     refused: Some("internal hook handler error".into()),
                 };
                 if let Ok(val) = serde_json::to_value(fail_closed) {
-                    write_frame_reply(&mut stream, &val, true);
+                    write_frame_reply(&stream, &val, true);
                 }
             }
             drop(busy);
@@ -1490,11 +1486,11 @@ fn answer_frame(stream: std::os::unix::net::UnixStream, busy: Busy, answer: impl
         }
     };
     if let Some(MobileReply { denied, deliver }) = mobile {
-        deliver(&mut |authorized| write_frame_reply(&mut stream, if authorized { &reply } else { &denied }, true));
+        deliver(&mut |authorized| write_frame_reply(&stream, if authorized { &reply } else { &denied }, true));
         drop(busy);
     } else {
         drop(busy);
-        write_frame_reply(&mut stream, &reply, false);
+        write_frame_reply(&stream, &reply, false);
     }
     if let Some(then) = then {
         then();
@@ -1502,11 +1498,12 @@ fn answer_frame(stream: std::os::unix::net::UnixStream, busy: Busy, answer: impl
 }
 
 #[cfg(unix)]
-fn write_frame_reply(stream: &mut std::os::unix::net::UnixStream, reply: &Value, bounded: bool) -> bool {
+fn write_frame_reply(stream: &std::os::unix::net::UnixStream, reply: &Value, bounded: bool) -> bool {
     let Ok(mut bytes) = serde_json::to_vec(reply) else { return false };
     bytes.push(b'\n');
+    let mut writer = stream;
     if !bounded {
-        return stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok();
+        return writer.write_all(&bytes).and_then(|()| writer.flush()).is_ok();
     }
     // Use one deadline across partial writes while revocation waits for the
     // grant, including when a hook caller keeps draining only a few bytes.
@@ -1515,14 +1512,14 @@ fn write_frame_reply(stream: &mut std::os::unix::net::UnixStream, reply: &Value,
     while !remaining.is_empty() {
         let budget = deadline.saturating_duration_since(std::time::Instant::now());
         if budget.is_zero() || stream.set_write_timeout(Some(budget)).is_err() { return false; }
-        match stream.write(remaining) {
+        match writer.write(remaining) {
             Ok(0) => return false,
             Ok(written) => remaining = &remaining[written..],
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
     }
-    stream.flush().is_ok()
+    writer.flush().is_ok()
 }
 
 #[cfg(unix)]

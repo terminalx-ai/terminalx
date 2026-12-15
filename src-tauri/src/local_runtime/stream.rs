@@ -460,7 +460,19 @@ pub fn start(endpoint: &ControlEndpoint, sink: Arc<BroadcastSink>, terminals: Ar
         let listener = tokio::net::UnixListener::bind(&path).context("bind local event socket")?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
+            loop {
+                let socket = match listener.accept().await {
+                    Ok((socket, _)) => socket,
+                    Err(error) if crate::ipc::is_fatal_accept_error(&error) => {
+                        log::warn!("local event endpoint stopped listening: {error}");
+                        break;
+                    }
+                    Err(error) => {
+                        log::warn!("accept on the local event socket: {error}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let Ok(slot) = clients.clone().try_acquire_owned() else {
                     log::warn!("a local client was turned away: {} are already connected", super::MAX_CLIENTS);
                     continue;

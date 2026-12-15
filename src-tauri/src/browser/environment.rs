@@ -61,6 +61,17 @@ pub fn create(inherited: &HashMap<String, String>, home: &Path) -> ProcessEnviro
     {
         vars.push(("AGENT_BROWSER_IDLE_TIMEOUT_MS".into(), IDLE_TIMEOUT_MS.to_string()));
     }
+    if cfg!(target_os = "macos")
+        && inherited
+            .get("AGENT_BROWSER_ARGS")
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+    {
+        vars.push((
+            "AGENT_BROWSER_ARGS".into(),
+            "--force-device-scale-factor=2,--force-color-profile=srgb".into(),
+        ));
+    }
     if let Some(dir) = inherited.get("AGENT_BROWSER_SOCKET_DIR").filter(|v| !v.trim().is_empty()) {
         return ProcessEnvironment { vars, socket_dir: Some(PathBuf::from(dir)), owns_socket_directory: false };
     }
@@ -188,5 +199,24 @@ mod tests {
         // The operator's own bound is respected.
         assert_eq!(env.get("AGENT_BROWSER_IDLE_TIMEOUT_MS"), None);
         assert_eq!(env.get("AGENT_BROWSER_SOCKET_DIR"), None);
+    }
+
+    #[test]
+    fn macos_injects_retina_srgb_agent_browser_args_by_default_and_respects_override() {
+        let mut base = HashMap::new();
+        base.insert("AGENT_BROWSER_SOCKET_DIR".to_string(), "/tmp/elsewhere".to_string());
+
+        let default_env = create(&base, Path::new("/nowhere"));
+        let expected = cfg!(target_os = "macos")
+            .then_some("--force-device-scale-factor=2,--force-color-profile=srgb");
+        assert_eq!(default_env.get("AGENT_BROWSER_ARGS"), expected);
+
+        let mut blank = base.clone();
+        blank.insert("AGENT_BROWSER_ARGS".to_string(), "   ".to_string());
+        assert_eq!(create(&blank, Path::new("/nowhere")).get("AGENT_BROWSER_ARGS"), expected);
+
+        let mut overridden = base;
+        overridden.insert("AGENT_BROWSER_ARGS".to_string(), "--disable-gpu".to_string());
+        assert_eq!(create(&overridden, Path::new("/nowhere")).get("AGENT_BROWSER_ARGS"), None);
     }
 }

@@ -145,3 +145,29 @@ export function useErrorToasts(): ErrorToast[] {
 
 /** A promise's failure as an error toast: `void work().catch(reportError("Couldn't pin “web”"))`. */
 export const reportError = (action: string) => (cause: unknown) => { showError(action, cause); };
+
+/**
+ * Run a local terminal-opening action, dismissing any prior terminal-open
+ * error toast for `sessionId` on success or surfacing a retryable error toast
+ * on failure (e.g. when the OS PTY limit is exhausted).
+ */
+export function runTerminalOpen<T>(
+  sessionId: string,
+  open: () => Promise<T>,
+  action = "Couldn't open a new terminal",
+): Promise<T | null> {
+  const key = `open:${sessionId}:terminal`;
+  return open().then(
+    (result) => {
+      dismissErrorKey(key);
+      return result;
+    },
+    (error: unknown) => {
+      showError(action, error, {
+        key,
+        actions: [{ label: "Try again", icon: "retry", run: () => runTerminalOpen(sessionId, open, action).then((r) => r !== null) }],
+      });
+      return null;
+    },
+  );
+}

@@ -15,6 +15,7 @@ export function VncView({
   password,
   openChannel,
   control,
+  resizeSession = false,
   attempt = 0,
   onState,
   className,
@@ -23,6 +24,8 @@ export function VncView({
   password?: string;
   openChannel?: () => RawChannel;
   control: boolean;
+  /** Resize the remote session to fit this viewport when the server supports ExtendedDesktopSize. */
+  resizeSession?: boolean;
   /** Bumped to connect again after a drop. */
   attempt?: number;
   onState?: (state: VncState) => void;
@@ -56,12 +59,12 @@ export function VncView({
         channel = openChannel?.();
         const client = new Client(target, channel ?? `ws://127.0.0.1:${port}/websockify`, { credentials: { password }, shared: true });
         if (channel) {
-          client.qualityLevel = 4;
-          client.compressionLevel = 6;
+          client.qualityLevel = 7;
+          client.compressionLevel = 2;
         }
         client.scaleViewport = true;
         client.resizeSession = false;
-        client.background = "transparent";
+        client.background = channel ? "#0f1117" : "transparent";
         client.viewOnly = true;
         client.addEventListener("connect", () => set("connected"));
         client.addEventListener("disconnect", () => set("disconnected"));
@@ -82,8 +85,9 @@ export function VncView({
     const client = rfb.current;
     if (!client) return;
     client.viewOnly = !control;
+    client.resizeSession = Boolean(openChannel && control && resizeSession);
     if (control) client.focus();
-  }, [control, state]);
+  }, [control, openChannel, resizeSession, state]);
 
   return <div ref={host} data-testid="vnc-view" data-state={state} className={cn("h-full w-full overflow-hidden", !control && "cursor-default", className)} />;
 }

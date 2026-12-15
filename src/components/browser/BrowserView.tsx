@@ -1,10 +1,10 @@
-import { PrivacyImage } from "@/components/ui/privacy-image";
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -43,6 +43,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { BrowserPage } from "@/lib/api";
 import {
+  ackBrowserFrame,
   captureFullPageScreenshot,
   clearBrowserConsole,
   clearBrowserSiteData,
@@ -55,12 +56,12 @@ import {
   setPreviewSettings,
   setScreencast,
   subscribeFrames,
-  useBrowser,
+  useBrowserSelector,
   watchScreencast,
   type BrowserConsoleEntry,
-  type ScreencastFormat,
   type ScreencastOptions,
 } from "@/lib/browser";
+import { createBrowserFramePainter, frameToDataUrl } from "@/lib/browserFrameProtocol";
 import {
   sendBrowserNotesToComposer,
   sendBrowserScreenshotToComposer,
@@ -89,6 +90,7 @@ import {
   wheelEvent,
   wheelPixels,
   type PageInputEvent,
+  type RectBox,
   type ViewportPresetId,
   type ZoomMode,
 } from "@/lib/browserInput";
@@ -134,10 +136,7 @@ function useDevicePixelRatio(): number {
   return dpr;
 }
 
-function frameDataUrl(frame: { data: string; format?: ScreencastFormat }): string {
-  const mime = frame.format === "png" ? "image/png" : "image/jpeg";
-  return `data:${mime};base64,${frame.data}`;
-}
+const EMPTY_CONSOLE: BrowserConsoleEntry[] = [];
 
 /**
  * One browser page: a toolbar, and the page itself. The page runs in a
@@ -165,10 +164,10 @@ export function BrowserView({
   /** Optional custom React-Fiber point inspector passed to `VisualAnnotatorOverlay`. */
   inspectPoint?: VisualAnnotatorOverlayProps["inspectPoint"];
 }) {
-  const browser = useBrowser();
-  const cast = browser.screencast[page.id];
-  const pageState = browser.pageState?.[page.id];
-  const consoleEntries = browser.consoleEntries?.[page.id] ?? [];
+  const cast = useBrowserSelector((s) => s.screencast[page.id]);
+  const pageState = useBrowserSelector((s) => s.pageState?.[page.id]);
+  const consoleEntries = useBrowserSelector((s) => s.consoleEntries?.[page.id] ?? EMPTY_CONSOLE);
+  const settings = useBrowserSelector((s) => s.previewSettings?.[page.id]);
   const dpr = useDevicePixelRatio();
   const [paused, setPaused] = useState(false);
   const [annotating, setAnnotating] = useState(false);
@@ -202,15 +201,19 @@ export function BrowserView({
   const [customWidth, setCustomWidth] = useState("1280");
   const [customHeight, setCustomHeight] = useState("800");
   const [zoom, setZoom] = useState<ZoomMode>("fit");
-  const settings = browser.previewSettings[page.id];
   const streamFormat = settings?.format ?? "png";
   const [viewportOpen, setViewportOpen] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement>(null);
+  const frameBoxRef = useRef<HTMLDivElement>(null);
+  const imgARef = useRef<HTMLImageElement>(null);
+  const imgBRef = useRef<HTMLImageElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const justFocusedAddressRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const hasFrameRef = useRef(hasFrame);
+  const mediaRectRef = useRef<RectBox | null>(null);
+  const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   /** The page's size in CSS pixels, from the last frame: what preview points scale to. */
   const pageSize = useRef(frameDims);
   const effectiveUrl = artifactUrl ?? page.url;
@@ -251,11 +254,14 @@ export function BrowserView({
   // Reset transient view state if this view switches to a different page id in place.
   useEffect(() => {
     const cached = lastFrame(page.id);
-    setHasFrame(Boolean(cached));
+    const nextHasFrame = Boolean(cached);
+    hasFrameRef.current = nextHasFrame;
+    setHasFrame(nextHasFrame);
     const dims = cached && cached.width && cached.height ? { width: cached.width, height: cached.height } : { width: 0, height: 0 };
     pageSize.current = dims;
     setFrameDims(dims);
     setError(null);
+    mediaRectRef.current = null;
   }, [page.id]);
 
   // The address bar follows the page unless the reader is typing in it.
@@ -296,55 +302,133 @@ export function BrowserView({
     return () => window.clearTimeout(id);
   }, [live, cast?.state, page.id, buildScreencastOptions]);
 
+  const refreshMediaRect = useCallback((): RectBox | null => {
+    const box = frameBoxRef.current;
+    if (box) {
+      const rect = box.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const cached: RectBox = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        mediaRectRef.current = cached;
+        return cached;
+      }
+    }
+    const img = imgARef.current;
+    if (img) {
+      const rect = img.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const cached: RectBox = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        mediaRectRef.current = cached;
+        return cached;
+      }
+    }
+    mediaRectRef.current = null;
+    return null;
+  }, []);
+
+  // Keep `mediaRectRef` and `surfaceSize` current without forcing reflows on pointermove/wheel.
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    const frameTarget = frameBoxRef.current ?? imgARef.current;
+    const updateGeometry = () => {
+      if (surface) {
+        const w = Math.floor(surface.clientWidth);
+        const h = Math.floor(surface.clientHeight);
+        setSurfaceSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+      refreshMediaRect();
+    };
+    updateGeometry();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateGeometry);
+    if (observer) {
+      if (surface) observer.observe(surface);
+      if (frameTarget) observer.observe(frameTarget);
+    }
+    window.addEventListener("resize", updateGeometry, { passive: true });
+    window.addEventListener("scroll", refreshMediaRect, { capture: true, passive: true });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateGeometry);
+      window.removeEventListener("scroll", refreshMediaRect, { capture: true });
+    };
+  }, [refreshMediaRect, frameDims.width, frameDims.height, zoom, hasFrame, isArtifact, page.id]);
+
   useEffect(() => {
     if (!live) return;
-    return subscribeFrames(page.id, (frame) => {
-      const img = imgRef.current;
-      if (!img) return;
-      img.src = frameDataUrl(frame);
-      if (frame.width && frame.height) {
-        pageSize.current = { width: frame.width, height: frame.height };
-        setFrameDims((prev) =>
-          prev.width === frame.width && prev.height === frame.height ? prev : { width: frame.width, height: frame.height },
-        );
-      }
-      setHasFrame(true);
+    const imgA = imgARef.current;
+    const imgB = imgBRef.current;
+    if (!imgA || !imgB) return;
+    const painter = createBrowserFramePainter([imgA, imgB], {
+      onAck: (seq) => ackBrowserFrame(page.id, seq),
+      onPainted: (paintedFrame) => {
+        if (paintedFrame.width && paintedFrame.height) {
+          const prev = pageSize.current;
+          if (prev.width !== paintedFrame.width || prev.height !== paintedFrame.height) {
+            pageSize.current = { width: paintedFrame.width, height: paintedFrame.height };
+            setFrameDims({ width: paintedFrame.width, height: paintedFrame.height });
+          }
+        }
+        if (!hasFrameRef.current) {
+          hasFrameRef.current = true;
+          setHasFrame(true);
+        }
+      },
     });
+    const unsub = subscribeFrames(page.id, (incomingFrame) => {
+      painter.enqueue(incomingFrame);
+    });
+    return () => {
+      unsub();
+      painter.dispose();
+    };
   }, [live, page.id]);
 
-  // Input goes out once a frame: moves and wheel turns between two frames merge into one.
-  const queue = useRef<PageInputEvent[]>([]);
+  // Continuous motion (pointermove, wheel) coalesces per animation frame;
+  // discrete actions (clicks, keystrokes, paste) flush pending motion and dispatch immediately (0ms rAF delay).
   const pendingMove = useRef<PageInputEvent | null>(null);
   const pendingWheel = useRef<{ x: number; y: number; dx: number; dy: number; modifiers: number } | null>(null);
   const frame = useRef(0);
-  const flush = () => {
-    frame.current = 0;
-    const events = queue.current;
-    queue.current = [];
-    if (pendingMove.current) events.push(pendingMove.current);
-    pendingMove.current = null;
+  const drainContinuous = (): PageInputEvent[] => {
+    if (frame.current) {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    }
+    const events: PageInputEvent[] = [];
+    if (pendingMove.current) {
+      events.push(pendingMove.current);
+      pendingMove.current = null;
+    }
     const wheel = pendingWheel.current;
-    pendingWheel.current = null;
-    if (wheel) events.push(wheelEvent({ x: wheel.x, y: wheel.y }, wheel.dx, wheel.dy, wheel.modifiers));
+    if (wheel) {
+      pendingWheel.current = null;
+      events.push(wheelEvent({ x: wheel.x, y: wheel.y }, wheel.dx, wheel.dy, wheel.modifiers));
+    }
+    return events;
+  };
+  const flushContinuous = () => {
+    frame.current = 0;
+    const events = drainContinuous();
     if (events.length) void sendPageInput(page.id, events).catch((e) => setError(errorMessage(e)));
   };
-  const schedule = () => {
-    if (!frame.current) frame.current = requestAnimationFrame(flush);
+  const scheduleContinuous = () => {
+    if (!frame.current) frame.current = requestAnimationFrame(flushContinuous);
   };
-  const send = (event: PageInputEvent) => {
+  const sendImmediate = (event: PageInputEvent) => {
     // What came before it (a move, a wheel turn) goes first: order is the page's sense of the gesture.
-    if (pendingMove.current) queue.current.push(pendingMove.current);
-    pendingMove.current = null;
-    queue.current.push(event);
-    schedule();
+    const events = drainContinuous();
+    events.push(event);
+    void sendPageInput(page.id, events).catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   const pointAt = (clientX: number, clientY: number, clamp = false) => {
-    const img = imgRef.current;
     const size = pageSize.current;
-    if (!img || !size.width) return null;
-    return toPagePoint(clientX, clientY, img.getBoundingClientRect(), size, { clamp });
+    if ((!frameBoxRef.current && !imgARef.current) || !size.width) return null;
+    let rect = mediaRectRef.current;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      rect = refreshMediaRect();
+    }
+    if (!rect) return null;
+    return toPagePoint(clientX, clientY, rect, size, { clamp });
   };
   const interactive = streaming && hasFrame && !annotating && !inspecting;
 
@@ -407,6 +491,8 @@ export function BrowserView({
     if (annotating) return;
     setCaptureKeys(true);
     surfaceRef.current?.focus({ preventScroll: true });
+    // Safety refresh in case an ancestor splitter shifted without firing a resize event.
+    refreshMediaRect();
     const point = pointAt(e.clientX, e.clientY, false);
     if (!interactive || !point) return;
     e.preventDefault();
@@ -415,13 +501,13 @@ export function BrowserView({
     const count = nextClickCount(lastPress.current, press);
     lastPress.current = { ...press, count };
     held.current = { point, button: e.button, count };
-    send(mouseEvent("mousePressed", point, { ...modifiersFrom(e), button: e.button, buttons: e.buttons, detail: count }));
+    sendImmediate(mouseEvent("mousePressed", point, { ...modifiersFrom(e), button: e.button, buttons: e.buttons, detail: count }));
   };
   const release = (e: PointerEvent<HTMLDivElement>, at?: { x: number; y: number } | null) => {
     const press = held.current;
     if (!press) return;
     held.current = null;
-    send(mouseEvent("mouseReleased", at ?? press.point, { ...modifiersFrom(e), button: press.button, buttons: 0, detail: press.count }));
+    sendImmediate(mouseEvent("mouseReleased", at ?? press.point, { ...modifiersFrom(e), button: press.button, buttons: 0, detail: press.count }));
   };
   // The page always hears the button go up, even when the gesture ends off the preview or is cancelled.
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => release(e, pointAt(e.clientX, e.clientY, true));
@@ -430,7 +516,7 @@ export function BrowserView({
     const point = pointAt(e.clientX, e.clientY, held.current != null);
     if (!interactive || !point) return;
     pendingMove.current = mouseEvent("mouseMoved", point, e);
-    schedule();
+    scheduleContinuous();
   };
 
   // The wheel scrolls the page, not the panel: a listener that may prevent the default.
@@ -440,12 +526,15 @@ export function BrowserView({
     if (!interactive || !point) return;
     e.preventDefault();
     const height = pageSize.current.height;
+    const dx = wheelPixels(e.deltaX, e.deltaMode, height);
+    const dy = wheelPixels(e.deltaY, e.deltaMode, height);
+    if (dx === 0 && dy === 0) return;
     const wheel = (pendingWheel.current ??= { ...point, dx: 0, dy: 0, modifiers: modifiersOf(e) });
     wheel.x = point.x;
     wheel.y = point.y;
-    wheel.dx += wheelPixels(e.deltaX, e.deltaMode, height);
-    wheel.dy += wheelPixels(e.deltaY, e.deltaMode, height);
-    schedule();
+    wheel.dx += dx;
+    wheel.dy += dy;
+    scheduleContinuous();
   };
   useEffect(() => {
     const el = surfaceRef.current;
@@ -566,18 +655,18 @@ export function BrowserView({
     if (!keyForPage(e, isMac, { captureTab: captureKeys })) return;
     e.preventDefault();
     e.stopPropagation();
-    send(keyEvents("down", e, isMac));
+    sendImmediate(keyEvents("down", e, isMac));
   };
   const onKeyUp = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!interactive || !keyForPage(e, isMac, { captureTab: captureKeys })) return;
     e.preventDefault();
-    send(keyEvents("up", e, isMac));
+    sendImmediate(keyEvents("up", e, isMac));
   };
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
     const text = e.clipboardData.getData("text/plain");
     if (!interactive || !text) return;
     e.preventDefault();
-    send(insertText(text));
+    sendImmediate(insertText(text));
   };
 
   const submit = (event: FormEvent) => {
@@ -613,7 +702,11 @@ export function BrowserView({
 
   const captureCurrentSrc = () => {
     const cached = lastFrame(page.id);
-    return imgRef.current?.src || (cached ? frameDataUrl(cached) : "");
+    if (cached) return frameToDataUrl(cached);
+    const imgA = imgARef.current;
+    const imgB = imgBRef.current;
+    if (imgB && imgB.style.opacity === "1" && imgB.src) return imgB.src;
+    return imgA?.src || imgB?.src || "";
   };
 
   const toggleAnnotate = () => {
@@ -715,10 +808,10 @@ export function BrowserView({
 
   const defaultScreencastInspect = useCallback(
     async (clientX: number, clientY: number): Promise<ElementAnnotationTarget | null> => {
-      const img = imgRef.current;
+      const target = frameBoxRef.current ?? imgARef.current;
       const size = pageSize.current;
-      if (!img || !size.width) return null;
-      const imgRect = img.getBoundingClientRect();
+      if (!target || !size.width) return null;
+      const imgRect = refreshMediaRect() ?? target.getBoundingClientRect();
       const point = toPagePoint(clientX, clientY, imgRect, size, { clamp: false });
       if (!point) return null;
       const info = await elementInfoAtPagePoint(page.id, point.x, point.y, false);
@@ -755,7 +848,7 @@ export function BrowserView({
         },
       };
     },
-    [page.id],
+    [page.id, refreshMediaRect],
   );
 
   const handleEmitVisualAnnotations = useCallback(
@@ -821,6 +914,24 @@ export function BrowserView({
     zoom !== "fit" && frameDims.width > 0 && frameDims.height > 0
       ? { width: Math.round(frameDims.width * zoom), height: Math.round(frameDims.height * zoom) }
       : null;
+  // In fit mode, give the preview exact integer CSS dimensions matching the frame when it fits
+  // the pane so 2x HiDPI Retina pixels map 1:1 to display pixels with zero fractional softening.
+  const frameStyle = useMemo<CSSProperties | undefined>(() => {
+    if (explicitZoomSize) return explicitZoomSize;
+    if (frameDims.width <= 0 || frameDims.height <= 0) return undefined;
+    if (surfaceSize.width > 0 && surfaceSize.height > 0) {
+      if (frameDims.width <= surfaceSize.width && frameDims.height <= surfaceSize.height) {
+        return { width: frameDims.width, height: frameDims.height };
+      }
+      const scale = Math.min(surfaceSize.width / frameDims.width, surfaceSize.height / frameDims.height);
+      return {
+        width: Math.max(1, Math.floor(frameDims.width * scale)),
+        height: Math.max(1, Math.floor(frameDims.height * scale)),
+      };
+    }
+    return { aspectRatio: `${frameDims.width} / ${frameDims.height}` };
+  }, [explicitZoomSize, frameDims.width, frameDims.height, surfaceSize.width, surfaceSize.height]);
+  const hasExplicitFitRect = !explicitZoomSize && surfaceSize.width > 0 && surfaceSize.height > 0 && frameDims.width > 0 && frameDims.height > 0;
   const pageError = error ?? pageState?.error ?? null;
 
   return (
@@ -1490,19 +1601,46 @@ export function BrowserView({
             </div>
           </div>
         ) : (
-          <PrivacyImage
-            ref={imgRef}
-            decoding="sync"
-            alt={page.title ? `Preview of ${page.title}` : "Page preview"}
-            style={explicitZoomSize ?? undefined}
+          <div
+            ref={frameBoxRef}
+            data-testid="browser-frame-box"
+            style={frameStyle}
             className={cn(
-              // Laid out at this view's size, the page fills it cleanly without stretching.
-              explicitZoomSize ? "mx-auto max-w-none shrink-0 select-none" : "h-full w-full select-none object-contain object-top",
+              "relative select-none",
+              // Laid out at exact integer CSS pixels when fitting the pane (1:1 HiDPI physical alignment),
+              // or explicitly zoomed / aspect-fitted without stretching.
+              explicitZoomSize
+                ? "mx-auto max-w-none shrink-0"
+                : hasExplicitFitRect
+                  ? "shrink-0"
+                  : "h-full w-full",
               interactive ? "cursor-default" : "",
               !hasFrame && "hidden",
             )}
-            draggable={false}
-          />
+          >
+            {/* Double-buffered ping-pong surfaces: opacity/zIndex are controlled imperatively by createBrowserFramePainter so React re-renders never flip buffers. */}
+            <img
+              ref={imgARef}
+              decoding="async"
+              alt={page.title ? `Preview of ${page.title}` : "Page preview"}
+              className={cn(
+                "absolute inset-0 block h-full w-full select-none object-contain object-top will-change-transform",
+                explicitZoomSize && "mx-auto max-w-none",
+              )}
+              draggable={false}
+            />
+            <img
+              ref={imgBRef}
+              decoding="async"
+              alt=""
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute inset-0 block h-full w-full select-none object-contain object-top will-change-transform",
+                explicitZoomSize && "mx-auto max-w-none",
+              )}
+              draggable={false}
+            />
+          </div>
         )}
 
         {status && !annotating && !inspecting && (
