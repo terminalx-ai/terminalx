@@ -350,7 +350,15 @@ impl PairingManager {
                 }
             };
             loop {
-                let Ok((stream, _)) = listener.accept().await else { return };
+                let stream = match listener.accept().await {
+                    Ok((stream, _)) => stream,
+                    Err(error) if crate::ipc::is_fatal_accept_error(&error) => return,
+                    Err(error) => {
+                        log::warn!("accept on the phone route socket: {error}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let manager = manager.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = manager.routed_phone(stream).await {

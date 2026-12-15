@@ -2,7 +2,7 @@ import { revealInFileManager } from "@/lib/platform";
 import { defaultLaunchForAgent } from "@/lib/useSessionAgent";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { archiveWithUndo } from "@/lib/archiveNotices";
-import { reportError } from "@/lib/errorToasts";
+import { reportError, runTerminalOpen } from "@/lib/errorToasts";
 import { MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { openSessionShare } from "@/lib/localSharing";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -482,7 +482,7 @@ function NewTabButton({ session }: { session: SessionEntry }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuLabel>New tab with</DropdownMenuLabel>
-        <DropdownMenuItem onSelect={() => { selectSession(session.id); void openTerminal(session.id, session.cwd); }}><Terminal /> Shell terminal</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => { selectSession(session.id); void runTerminalOpen(session.id, () => openTerminal(session.id, session.cwd)); }}><Terminal /> Shell terminal</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => { selectSession(session.id); void openBrowserTab(session.id, session.cwd).catch((error) => console.error("browser open failed", error)); }}><Globe /> Browser tab</DropdownMenuItem>
         {store.harnesses.map((harness) => (
           <DropdownMenuItem key={harness.id} disabled={!harness.available} onSelect={() => void add(harness.id)}>

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { dismissError, dismissErrorKey, errorToastText, getErrorToasts, reportError, runErrorAction, showError, subscribeErrorToasts } from "./errorToasts";
+import { dismissError, dismissErrorKey, errorToastText, getErrorToasts, reportError, runErrorAction, runTerminalOpen, showError, subscribeErrorToasts } from "./errorToasts";
 
 afterEach(() => { for (const toast of getErrorToasts()) dismissError(toast.id); });
 
@@ -90,4 +90,41 @@ it("counts a retry that threw on the toast it came from", async () => {
   const id = showError("Couldn't pin “web”", "locked", { key: "pin:web", actions: [retry] });
   await runErrorAction(id, retry);
   expect(getErrorToasts()).toEqual([expect.objectContaining({ id, cause: "still locked", count: 2 })]);
+});
+
+it("surfaces a retryable error toast when opening a terminal fails and clears it when retry succeeds", async () => {
+  let attempts = 0;
+  const open = async () => {
+    attempts += 1;
+    if (attempts < 3) {
+      throw new Error("Your system cannot allocate any more terminal (PTY) devices. (openpty: Device not configured)");
+    }
+    return { id: "term-1" };
+  };
+
+  expect(await runTerminalOpen("sess-1", open)).toBeNull();
+  expect(getErrorToasts()).toEqual([
+    expect.objectContaining({
+      key: "open:sess-1:terminal",
+      action: "Couldn't open a new terminal",
+      cause: expect.stringContaining("cannot allocate any more terminal (PTY) devices"),
+      count: 1,
+    }),
+  ]);
+
+  // Clicking Try again while still failing updates the same toast in place without stacking.
+  const [toast] = getErrorToasts();
+  await runErrorAction(toast.id, toast.actions![0]);
+  expect(getErrorToasts()).toEqual([
+    expect.objectContaining({
+      id: toast.id,
+      key: "open:sess-1:terminal",
+      count: 2,
+    }),
+  ]);
+
+  // Once a PTY frees up, Try again succeeds and dismisses the toast.
+  await runErrorAction(toast.id, getErrorToasts()[0].actions![0]);
+  expect(getErrorToasts()).toEqual([]);
+  expect(attempts).toBe(3);
 });
