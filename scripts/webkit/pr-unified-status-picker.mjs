@@ -958,6 +958,47 @@ try {
         check(await dialog.count() === 0, "Cancel closes the choice");
         check((await trigger.innerText()).trim() === before, `Cancel changes nothing: ${before} -> ${(await trigger.innerText()).trim()}`);
         await shot(page, "07", "other-agent-choice-cancelled", theme);
+
+        // Continue: the continuation opens with the other agent and its model already chosen.
+        await page.evaluate(() => {
+          window.__PW_STUB__.answers.prepare_continuation = (args) => ({
+            sessionId: args.sessionId, tabId: args.tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample",
+            sourceActive: false, transcriptPath: null, fullUnavailableReason: null, lastPrompt: "Tidy the build scripts", lastUpdate: null, partialCapture: null,
+          });
+        });
+        await trigger.click();
+        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
+        if (await need(dialog, "the choice dialog again", 8_000)) {
+          await dialog.getByTestId("cross-agent-continue").click();
+          const handoff = page.getByRole("dialog").filter({ hasText: "Continue in New Session" });
+          if (await need(handoff, "the continuation dialog", 8_000)) {
+            await page.waitForTimeout(500);
+            const text = (await handoff.innerText()).replace(/\s+/g, " ");
+            check(/Codex/.test(text) && /GPT-5\.4/.test(text), `Continue carries Codex · GPT-5.4 into the continuation: ${text.slice(0, 240)}`);
+            await shot(page, "07", "other-agent-continue", theme);
+            await page.keyboard.press("Escape");
+            await page.waitForTimeout(300);
+          }
+        }
+
+        // New empty tab: the app asks for a new Codex tab on GPT-5.4, and this tab's chat stays as it was.
+        await page.evaluate(() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const original = bridge.invoke;
+          window.__proofCalls = [];
+          bridge.invoke = (cmd, args) => { window.__proofCalls.push({ cmd, args }); return original(cmd, args); };
+        });
+        await trigger.click();
+        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
+        if (await need(dialog, "the choice dialog a third time", 8_000)) {
+          await dialog.getByTestId("cross-agent-new-tab").click();
+          await page.waitForTimeout(600);
+          const added = await page.evaluate(() => window.__proofCalls.filter((call) => call.cmd === "add_tab"));
+          check(added.length === 1 && added[0].args?.tab?.harness === "codex" && added[0].args?.tab?.model === "gpt-5.4",
+            `New empty tab asks for one Codex tab on GPT-5.4: ${JSON.stringify(added)}`);
+          check(await dialog.count() === 0, "the choice closes after New empty tab");
+          check((await trigger.innerText()).trim() === before, `this tab keeps its own model: ${before} -> ${(await trigger.innerText()).trim()}`);
+        }
       }
       noErrors(page);
     } finally { await page.close(); }
