@@ -500,7 +500,10 @@ describe("SessionOverviewMenu data extractors", () => {
         ts: "2026-12-05T10:03:00Z",
         payload: {
           type: "background_tasks_changed",
-          tasks: [{ id: "bg-1", label: "pnpm test:watch" }],
+          tasks: [
+            { id: "bg-1", label: "pnpm test:watch" },
+            { id: "conv/task-2\\nTask Description: pnpm dev", label: "Background task", kind: "background" },
+          ],
         },
       },
     ];

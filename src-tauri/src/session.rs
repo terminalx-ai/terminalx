@@ -1327,7 +1327,7 @@ struct RouteStandIn {
 }
 
 enum StructuredTaskCall {
-    Launch { label: Option<String> },
+    Launch { label: Option<String>, command: Option<String>, explicit: bool },
     Poll { task_id: String },
 }
 
@@ -2865,14 +2865,18 @@ impl SessionManager {
             }
             if let StructuredEvent::ToolUse { call_id, name, input, .. } = event {
                 let provisional = input["run_in_background"].as_bool() == Some(true) || name == "Monitor";
-                let tool = name.rsplit("__").next().unwrap_or(name);
+                let tool = name.rsplit("__").next().unwrap_or(name).trim();
+                let tool = tool.strip_prefix("Run ").unwrap_or(tool);
                 let label = ["toolSummary", "description", "command", "CommandLine", "Prompt"]
                     .iter()
                     .find_map(|key| input[*key].as_str().and_then(task_label));
                 if let Some(task_id) = input["TaskId"].as_str() {
                     rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Poll { task_id: task_id.into() });
                 } else if provisional || matches!(tool, "execute" | "run_command" | "Bash" | "bash" | "execute_command" | "shell" | "schedule") {
-                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone() });
+                    let explicit = provisional || tool == "schedule" || ["IsDaemon", "isDaemon", "background"]
+                        .iter().any(|key| input[*key] == true);
+                    let command = input["command"].as_str().or_else(|| input["CommandLine"].as_str()).and_then(task_label);
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, explicit });
                 }
                 let mut bg_changed = false;
                 if provisional {
@@ -2903,13 +2907,20 @@ impl SessionManager {
                     self.publish_structured_background_tasks(&mut rt);
                 }
             }
-            if let StructuredEvent::ToolResult { call_id, output, is_error, .. } = event {
+            if let StructuredEvent::ToolResult { call_id, output, is_error, exit_code } = event {
                 let call = rt.structured_task_calls.remove(call_id);
                 let mut bg_changed = false;
                 if *is_error {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
-                } else if let Some(StructuredTaskCall::Launch { label }) = call {
-                    if let Some((tid, description)) = background_report(output) {
+                } else if let Some(StructuredTaskCall::Launch { label, command, explicit }) = call {
+                    // Raw stdout can itself start with a past launch report. An implicit
+                    // background launch has no exit code and describes this command.
+                    let report = background_report(output).filter(|(_, description)| {
+                        explicit || (exit_code.is_none() && description.and_then(task_label).is_some_and(|text| {
+                            command.as_ref() == Some(&text) || label.as_ref() == Some(&text)
+                        }))
+                    });
+                    if let Some((tid, description)) = report {
                         rt.structured_bg_tasks.remove(call_id);
                         let label = label.or_else(|| description.and_then(task_label)).unwrap_or_else(|| tid.to_string());
                         rt.structured_bg_tasks.insert(

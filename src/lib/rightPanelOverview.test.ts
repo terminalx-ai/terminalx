@@ -16,7 +16,7 @@ describe("rightPanelOverview extractors", () => {
   it("ignores background task messages quoted in shell output", () => {
     const report = "Tool is running as a background task with task id: conv/task-1";
     const base = { sessionId: "s", tabId: "t", harness: "antigravity", ts: "2026-12-08T15:54:00Z" };
-    for (const text of [`Command output:\n${report}`, `${report}\\nTask Description: pnpm dev`]) {
+    for (const text of [`Command output:\n${report}`, `${report}\\nTask Description: pnpm dev`, report, `${report}\nTask Description: pnpm dev`]) {
       const events: AgentEvent[] = [
         { ...base, id: "1", seq: 1, payload: {
           type: "tool_call_started", callId: "read", name: "execute", toolType: "shell", input: { command: "cat log" },

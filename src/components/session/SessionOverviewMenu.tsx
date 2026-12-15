@@ -56,6 +56,7 @@ import { getSwarmSnapshot, listSwarms, type SwarmSnapshot } from "@/lib/swarmCli
 import { useActiveSwarmId } from "@/lib/swarmCommand";
 import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
+import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent, Goal } from "@/types/events";
 import type { Run } from "@/types/orchestration";
 import type { ChangedFile, SessionEntry } from "@/types/session";
@@ -392,9 +393,13 @@ export function extractOverviewBackgroundTasks(
 
   let latestBgTasks: { id: string; label?: string; kind?: string }[] = [];
   for (const event of events) {
-    if (event.payload.type === "background_tasks_changed") {
-      latestBgTasks = event.payload.tasks;
-    }
+    if (event.payload.type === "background_tasks_changed") latestBgTasks = event.payload.tasks;
+  }
+  // Only structured tasks may need the same replay corrections as chat.
+  if (latestBgTasks.some(task => task.kind === "background")) {
+    latestBgTasks = buildTranscript(events.filter(({ payload }) =>
+      payload.type === "background_tasks_changed" || payload.type === "tool_call_started" || payload.type === "tool_call_completed"
+    ), false).tasks;
   }
   for (const bg of latestBgTasks) {
     const id = `bg:${bg.id}`;

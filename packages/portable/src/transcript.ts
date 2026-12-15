@@ -2,7 +2,9 @@ import type { AgentEvent, BackgroundTask, BotMessage, FileEdit, FileRef, Goal, H
 import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
+import { BackgroundTaskReplay } from "./backgroundTasks";
 
+export { backgroundTaskReport } from "./backgroundTasks";
 export * from "./swarmLinks";
 
 /** Turns an event log into the platform-neutral transcript model. */
@@ -449,6 +451,7 @@ export class TranscriptReducer {
   private readonly rowTurn = new Map<CompactionRow, Turn>();
   private readonly resolutions = new WeakMap<CompactionLifecycle, CompactionLifecycle>();
   private tasks: BackgroundTask[] = [];
+  private readonly taskReplay = new BackgroundTaskReplay();
   private goal: Goal | undefined;
   private contextUsed: number | undefined;
   private contextMax: number | undefined;
@@ -834,6 +837,7 @@ export class TranscriptReducer {
         const call = this.calls.get(lookupId) ?? this.calls.get(payload.callId);
         if (call) {
           call.result = payload.result;
+          this.tasks = this.taskReplay.completed(this.tasks, call);
           call.abandoned = false;
           call.endedTs = event.ts;
           if (call.result) this.unresolved.delete(call);
@@ -990,9 +994,7 @@ export class TranscriptReducer {
         break;
       }
       case "background_tasks_changed":
-        // Older runtimes captured the rest of a JSONL record as the task ID
-        // when a tool read an Antigravity transcript. Ignore those on replay.
-        this.tasks = payload.tasks.filter(task => !/\\(?:r\\)?nTask Description:/.test(task.id));
+        this.tasks = this.taskReplay.snapshot(payload.tasks, event.seq);
         break;
       case "model_request_started":
         // A provider continuation can precede its prompt echo. Keep the

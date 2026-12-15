@@ -5063,11 +5063,12 @@ fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
     let report = "Tool is running as a background task with task id: conv/task-1\nTask Description: pnpm dev";
     run("File transcript.jsonl", json!({ "Path": "transcript.jsonl" }), &json!({"output": report}).to_string());
     run("Read", json!({ "description": "Inspect logs" }), report);
+    run("execute", json!({ "command": "cat log" }), report);
     run("execute", json!({ "command": "cat log" }), &format!("Command output:\n{report}"));
     run("execute", json!({ "command": "cat log" }), &report.replace('\n', "\\n"));
     assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
 
-    run("execute", json!({ "command": "pnpm dev --host", "description": "  " }), report);
+    run("execute", json!({ "command": "pnpm dev --host", "description": "  ", "isDaemon": true }), report);
     assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-1"].label.as_deref(), Some("pnpm dev --host"));
     run("Read", json!({}), "Task: conv/task-1\nStatus: DONE");
     run("manage_task", json!({ "TaskId": "other" }), "Task: conv/task-1\nStatus: DONE");
@@ -5076,8 +5077,12 @@ fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
     run("manage_task", json!({ "TaskId": "conv/task-1" }), "Task: conv/task-1\nStatus: DONE");
     assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
 
-    run("execute", json!({}), report);
+    run("execute", json!({ "isDaemon": true }), report);
     assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-1"].label.as_deref(), Some("pnpm dev"));
+    run("Run schedule", json!({ "Prompt": "Check CI" }), "Tool is running as a background task with task id: conv/task-2");
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-2"].label.as_deref(), Some("Check CI"));
+    run("execute", json!({ "command": "pnpm dev" }), &report.replace("task-1", "task-3"));
+    assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-3"].label.as_deref(), Some("pnpm dev"));
 }
 
 #[cfg(unix)]
