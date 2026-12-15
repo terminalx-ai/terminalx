@@ -801,15 +801,23 @@ impl StructuredChatEngine {
         self.requests.register(request);
     }
 
-    /// Check whether a structured session driver is currently alive.
-    pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
+    fn driver(&self, session_id: &str, tab_id: &str) -> Option<Arc<dyn StructuredProvider>> {
         let key = tab_key(session_id, tab_id);
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
             .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
-            .is_some_and(|d| d.is_alive())
+    }
+
+    /// Check whether a structured session driver is currently alive.
+    pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
+        self.driver(session_id, tab_id).is_some_and(|d| d.is_alive())
+    }
+
+    pub(crate) fn has_confirmed_live_turn(&self, session_id: &str, tab_id: &str) -> bool {
+        self.driver(session_id, tab_id)
+            .is_some_and(|d| d.is_alive() && d.has_confirmed_turn())
     }
 
     /// Last instant a live structured event (including unpersisted

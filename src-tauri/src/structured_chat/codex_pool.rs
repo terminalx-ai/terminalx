@@ -1636,6 +1636,11 @@ impl StructuredProvider for PooledCodexDriver {
     fn is_alive(&self) -> bool {
         !self.closed.load(Ordering::SeqCst) && self.lease.server.is_alive()
     }
+
+    fn has_confirmed_turn(&self) -> bool {
+        let protocol = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
+        protocol.awaiting_completion && protocol.active_turn_id().is_some()
+    }
 }
 
 impl Drop for PooledCodexDriver {
