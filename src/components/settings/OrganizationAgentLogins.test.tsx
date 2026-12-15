@@ -2,8 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type AccountStatus, type AgentLogin, type AgentLoginAffectedWorkspaces } from "@/lib/api";
 
-// These cover the forms as a Mac runs them, where the secure system dialog exists.
-vi.mock("@/lib/platform", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/platform")>()), hasSecureDialog: true }));
+// These cover the forms as macOS and Windows run them, where the secure system dialog exists.
+const platformState = vi.hoisted(() => ({ secureDialog: true }));
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  get hasSecureDialog() { return platformState.secureDialog; },
+}));
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { openAgentLogins } from "@/lib/settingsLinks";
 import { agentLoginConfigurerLeft, agentLoginMessage, agentLoginReach, agentLoginStatus, agentLoginUsable, codexSignInLine, connectedNotice, lentUntil, OrganizationAgentLogins, signInOutcome } from "./OrganizationAgentLogins";
@@ -861,5 +865,20 @@ describe("an organization's own agent logins", () => {
     render(<OrganizationAgentLogins contextRevision="org-revision" organizationId="org-b" />);
     await screen.findAllByTestId("agent-login");
     expect(scrolled).toHaveBeenCalled();
+  });
+
+  it("offers an Open web console button when no native secure dialog exists", async () => {
+    platformState.secureDialog = false;
+    try {
+      await show();
+      fireEvent.click(within(row("claude")).getByRole("button", { name: "Log in with Claude" }));
+      const panel = within(row("claude")).getByTestId("agent-login-consent");
+      expect(within(panel).getByRole("note").textContent).toContain("macOS and Windows only");
+      expect(within(panel).getByRole("button", { name: "Open web console" })).toBeTruthy();
+      consent(panel);
+      expect((within(panel).getByRole("button", { name: "Open Claude to sign in" }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      platformState.secureDialog = true;
+    }
   });
 });

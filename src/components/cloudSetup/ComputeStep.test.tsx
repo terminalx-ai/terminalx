@@ -238,7 +238,7 @@ describe("a provider key on a computer with no secure system dialog", () => {
       vi.mocked(api.cloudProvider).mockImplementation(async (provider) => connection(provider, { state: "not-connected", credentialFingerprint: null, connectedAt: null, lastValidatedAt: null }));
       mount();
       const connect = await screen.findByTestId("cloud-setup-provider-connect");
-      expect(within(connect).getByRole("note").textContent).toContain("macOS only");
+      expect(within(connect).getByRole("note").textContent).toContain("macOS and Windows only");
       const consoleButton = within(connect).getByRole("button", { name: "Open web console" });
       fireEvent.click(consoleButton);
       await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://console.terminalx.ai/"));

@@ -10,6 +10,7 @@ import { DisconnectCloudLoginDialog } from "./DisconnectCloudLoginDialog";
 import { BedrockLoginDialog, DisconnectBedrockDialog } from "./BedrockLoginDialog";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { onOpenOrganizationSettings, takeAgentLoginsRequest, takeAgentLoginsSignIn } from "@/lib/settingsLinks";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { api, type AgentLogin, type AgentLoginConsent, type AgentLoginProvider, type AgentLoginSource, type BedrockSettings, type BedrockTestFailure, type ClaudeLoginOutcome, type CodexLoginStatus } from "@/lib/api";
 
 /**
@@ -946,7 +947,19 @@ export function OrganizationAgentLogins({
                         you out at the provider.
                       </p>
                       {/* Only Codex's sign-in needs no secure system dialog: a key, a lent sign-in and Claude's code all go through one. */}
-                      {!hasSecureDialog && !(open.source === "sign-in" && agent.id === "codex") && <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>}
+                      {!hasSecureDialog && !(open.source === "sign-in" && agent.id === "codex") && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => void openExternalWebUrl("https://console.terminalx.ai").catch(() => undefined)}
+                          >
+                            Open web console
+                          </Button>
+                        </div>
+                      )}
                       <div className="flex gap-1.5">
                         <Button
                           size="xs"
