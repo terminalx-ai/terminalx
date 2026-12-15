@@ -689,7 +689,39 @@ impl SessionManager {
         rt.reported_mode_to_judge = record.reported_mode_to_judge;
         rt.message_times = record.message_times;
         rt.left_at = record.left_at;
-        let Some(cli) = record.cli else { return Ok(Vec::new()) };
+        let Some(cli) = record.cli else {
+            // A CLI started by hand hands over with `cli: None` and `left_at: Some(...)`;
+            // its terminal stays live and is followed again on the next poll.
+            if rt.left_at.is_none() {
+                // No live agent process was handed over: never leave the tab wedged
+                // as open/in-progress with `Engine::None`, or future prompts will
+                // queue behind a nonexistent turn and `Send now` will fail.
+                self.clear_pending_asks(&mut rt, "Lapsed");
+                let already_withdrawn: HashSet<u64> = store::read_lines::<AgentEvent>(&rt.log_path)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|ev| ev.subagent.is_none())
+                    .filter_map(|ev| match ev.payload {
+                        Payload::PromptWithdrawn { prompt_seq, .. } => Some(prompt_seq),
+                        _ => None,
+                    })
+                    .collect();
+                for pending in std::mem::take(&mut rt.queued) {
+                    self.with_provider_state(&rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
+                    rt.stdio_followups.authorities.remove(&pending.seq);
+                    // Avoid emitting a duplicate `PromptWithdrawn` if `runtime_loading`
+                    // already withdrew this seq when loading the log.
+                    if !already_withdrawn.contains(&pending.seq) {
+                        self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
+                    }
+                }
+                self.abort_open_turn_directly(&mut rt);
+                if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
+                    self.set_status(&mut rt, TabStatus::Idle);
+                }
+            }
+            return Ok(Vec::new());
+        };
         let kind = cli_kind(&cli.kind).with_context(|| format!("no CLI called {}", cli.kind))?;
         anyhow::ensure!(self.terminals.is_live(&cli.pane_id), "its terminal {} was not handed over", cli.pane_id);
         let (decode, marker) = follow::decoders(kind);

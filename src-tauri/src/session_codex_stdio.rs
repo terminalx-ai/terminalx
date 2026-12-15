@@ -248,22 +248,7 @@ impl SessionManager {
     /// A recreated runtime has no writer or queue. Preserve pending text but
     /// retire its queued claim; a crash cannot tell us whether bytes arrived.
     pub(super) fn reconcile_codex_followups_from(&self, rt: &mut TabRuntime, events: &[AgentEvent]) -> Vec<AgentEvent> {
-        let mut pending = Vec::new();
-        for event in events.iter().filter(|event| event.subagent.is_none()) {
-            match &event.payload {
-                Payload::Conversation { .. } => pending.clear(),
-                Payload::UserMessage { queued: true, .. } => pending.push(event.seq),
-                Payload::PromptAbsorbed { prompt_seq }
-                | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. }
-                | Payload::PromptWithdrawn { prompt_seq, .. } => pending.retain(|seq| seq != prompt_seq),
-                _ => {}
-            }
-        }
-        let mut published = Vec::with_capacity(pending.len());
-        for prompt_seq in pending {
-            published.push(self.publish(rt, Payload::PromptWithdrawn { prompt_seq, unconfirmed: true }, None));
-        }
-        published
+        self.reconcile_queued_followups_from(rt, events, true)
     }
 
     /// Native Codex is tried, not required (#644): a tab that has not started

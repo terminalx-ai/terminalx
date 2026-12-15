@@ -3041,26 +3041,7 @@ impl SessionManager {
                     }
                     self.clear_asks_cancelling_mcp_questions(&mut rt);
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
-                        let next = rt.queued.remove(0);
-                        let provider_session_id = match &rt.engine {
-                            Engine::StructuredStdio(state) => state.provider_session_id.clone(),
-                            _ => None,
-                        };
-                        self.publish(
-                            &mut rt,
-                            Payload::TurnStarted {
-                                model: None,
-                                provider_session_id,
-                                prompt_seq: Some(next.seq),
-                                started_by: None,
-                                initiating_prompt: None,
-                            },
-                            None,
-                        );
-                        rt.open_turn();
-                        rt.turn_started_at = Some(Instant::now());
-                        self.set_status(&mut rt, TabStatus::InProgress);
-                        next_queued = Some(next);
+                        next_queued = self.claim_next_structured_queued(&mut rt);
                     } else {
                         self.set_status(&mut rt, TabStatus::Completed);
                         if turn_was_open {
@@ -3079,44 +3060,9 @@ impl SessionManager {
                 }
             }
         }
-        let mut queued_send_error: Option<String> = None;
-        if let Some(next) = next_queued {
-            let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
-                .message
-                .images
-                .into_iter()
-                .map(|(media_type, data)| crate::structured_chat::provider::PromptImage {
-                    media_type,
-                    data,
-                    path: None,
-                })
-                .collect();
-            if let Err(err) = self.structured_chat.send_prompt_with_images(
-                session_id,
-                tab_id,
-                &next.message.text,
-                &prompt_images,
-            ) {
-                let message = err.to_string();
-                let mut rt = rt_arc.lock().unwrap();
-                self.publish(
-                    &mut rt,
-                    Payload::TurnCompleted {
-                        status: TurnStatus::Error,
-                        final_text: Some(message.clone()),
-                        detail: None,
-                        duration_ms: None,
-                        usage: None,
-                        auth_failed: false,
-                        head: None,
-                    },
-                    None,
-                );
-                rt.turn_open = false;
-                self.set_status(&mut rt, TabStatus::Completed);
-                queued_send_error = Some(message);
-            }
-        }
+        let queued_send_error = next_queued.and_then(|next| {
+            self.dispatch_structured_queued(rt_arc, session_id, tab_id, next).err()
+        });
         if let Some(message) = queued_send_error {
             self.observer.automation_failed(session_id, tab_id, &message);
         } else if let Some((status, final_text, detail, generation)) = automation_turn_done {
@@ -4401,6 +4347,9 @@ impl SessionManager {
             guard.me = Arc::downgrade(&rt);
             if codex_stdio::selected(tab) {
                 let withdrawn = self.reconcile_codex_followups_from(&mut guard, &events);
+                events.extend(withdrawn);
+            } else if tab.transport == index::AgentTransport::StructuredStdio || pty_first(&tab.harness).is_none() {
+                let withdrawn = self.reconcile_queued_followups_from(&mut guard, &events, false);
                 events.extend(withdrawn);
             }
             guard.seq
@@ -7278,46 +7227,345 @@ impl SessionManager {
         }
     }
 
-    /// Ask the provider to deliver its pending input with its native Escape.
-    /// The provider owns the queue: neither the selected prompt nor any other
-    /// held prompt is pasted again. Acceptance, not the interrupt, removes it.
-    pub fn send_queued_now(&self, session_id: &str, tab_id: &str, seq: u64) -> Result<()> {
-        let rt_arc = self.runtime(session_id, tab_id)?;
-        {
-            let mut rt = rt_arc.lock().unwrap();
-            if matches!(rt.engine, Engine::StructuredStdio(_)) {
-                let Some(pos) = rt.queued.iter().position(|q| q.seq == seq) else { return Ok(()); };
-                if !rt.turn_open { return Ok(()); }
-                if pos > 0 {
-                    let item = rt.queued.remove(pos);
-                    rt.queued.insert(0, item);
+    /// Promote the queued follow-up matching `seq` to index 0, returning false
+    /// if `seq` is no longer present in `queued`.
+    fn promote_queued(queued: &mut [PendingMessage], seq: u64) -> bool {
+        let Some(pos) = queued.iter().position(|q| q.seq == seq) else {
+            return false;
+        };
+        if pos > 0 {
+            queued[..=pos].rotate_right(1);
+        }
+        true
+    }
+
+    /// Clear every pending ask and MCP question on `rt`, publishing a
+    /// `PermissionDecided` event for each so no stale ask card remains open.
+    fn clear_pending_asks(&self, rt: &mut TabRuntime, label: &str) {
+        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+        for request_id in asks {
+            rt.mcp_questions.remove(&request_id);
+            self.publish(
+                rt,
+                Payload::PermissionDecided {
+                    request_id,
+                    tool_use_id: None,
+                    allowed: false,
+                    label: label.into(),
+                    automatic: true,
+                },
+                None,
+            );
+        }
+        rt.mcp_questions.clear();
+    }
+
+    /// Withdraw every item remaining in `rt.queued` and clear associated
+    /// provider queue / stdio authority tracking without running `drain_provider_queue`.
+    fn withdraw_all_queued(&self, rt: &mut TabRuntime) {
+        for pending in std::mem::take(&mut rt.queued) {
+            self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
+            rt.stdio_followups.authorities.remove(&pending.seq);
+            self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
+        }
+    }
+
+    /// Close an open turn directly with `TurnStatus::Aborted` without invoking
+    /// `apply` / `drain_provider_queue` / `schedule_held`.
+    fn abort_open_turn_directly(&self, rt: &mut TabRuntime) {
+        if !rt.turn_open {
+            return;
+        }
+        let duration_ms = rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64);
+        self.publish(
+            rt,
+            Payload::TurnCompleted {
+                status: TurnStatus::Aborted,
+                final_text: None,
+                detail: None,
+                duration_ms,
+                usage: None,
+                auth_failed: false,
+                head: None,
+            },
+            None,
+        );
+        rt.turn_open = false;
+        rt.open_tool_calls.clear();
+        rt.structured_active_subagents.clear();
+    }
+
+    /// Pop the next `StructuredStdio` queued message and mark its turn started.
+    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<PendingMessage> {
+        if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
+            return None;
+        }
+        let next = rt.queued.remove(0);
+        let provider_session_id = match &rt.engine {
+            Engine::StructuredStdio(state) => state.provider_session_id.clone(),
+            _ => None,
+        };
+        self.publish(
+            rt,
+            Payload::TurnStarted {
+                model: None,
+                provider_session_id,
+                prompt_seq: Some(next.seq),
+                started_by: None,
+                initiating_prompt: None,
+            },
+            None,
+        );
+        rt.open_turn();
+        rt.turn_started_at = Some(Instant::now());
+        self.set_status(rt, TabStatus::InProgress);
+        Some(next)
+    }
+
+    /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
+    /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
+    /// entry is missing and the tab exists in `index`.
+    fn dispatch_structured_queued(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        next: PendingMessage,
+    ) -> std::result::Result<(), String> {
+        if !self.structured_chat.is_alive(session_id, tab_id) {
+            if let Ok(entry) = index::get(session_id) {
+                if let Some(tab) = entry.tab(tab_id).cloned() {
+                    let (provider, session_key, config, on_event) =
+                        self.prepare_structured_stdio_launch(rt_arc, &entry, &tab);
+                    match self.structured_chat.start_session(config, Some(on_event)) {
+                        Ok(info) => {
+                            let mut rt = rt_arc.lock().unwrap();
+                            let provider_session_id = info.provider_session_id.or_else(|| {
+                                if let Engine::StructuredStdio(state) = &rt.engine {
+                                    state.provider_session_id.clone()
+                                } else {
+                                    None
+                                }
+                            });
+                            rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+                                session_key,
+                                provider,
+                                provider_session_id,
+                            });
+                        }
+                        Err(err) => {
+                            let message = err.to_string();
+                            let mut rt = rt_arc.lock().unwrap();
+                            self.publish(
+                                &mut rt,
+                                Payload::TurnCompleted {
+                                    status: TurnStatus::Error,
+                                    final_text: Some(message.clone()),
+                                    detail: None,
+                                    duration_ms: None,
+                                    usage: None,
+                                    auth_failed: false,
+                                    head: None,
+                                },
+                                None,
+                            );
+                            rt.turn_open = false;
+                            self.set_status(&mut rt, TabStatus::Completed);
+                            return Err(message);
+                        }
+                    }
                 }
-                self.cancel_asks(&mut rt);
-                let key = rt.key();
-                drop(rt);
-                let _ = self.structured_chat.cancel_turn(session_id, tab_id);
-                self.observer.interrupted(&key);
-                return Ok(());
-            }
-            if matches!(rt.engine, Engine::CodexStdio(_)) {
-                if !rt.turn_open || !rt.queued.iter().any(|q| q.seq == seq) { return Ok(()); }
-                if !matches!(&rt.engine, Engine::CodexStdio(engine) if engine.can_interrupt()) { return Ok(()); }
-                self.cancel_asks(&mut rt);
-                let Engine::CodexStdio(engine) = &mut rt.engine else { unreachable!() };
-                let actions = engine.interrupt()?;
-                self.apply_codex_actions(&mut rt, actions)?;
-                self.observer.interrupted(&rt.key());
-                return Ok(());
             }
         }
-        let tail = match &rt_arc.lock().unwrap().engine {
-            Engine::Cli(p) => p.tail.clone(),
-            _ => bail!("Only a Claude Code or Codex tab holds messages this way."),
+        let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
+            .message
+            .images
+            .into_iter()
+            .map(|(media_type, data)| crate::structured_chat::provider::PromptImage {
+                media_type,
+                data,
+                path: None,
+            })
+            .collect();
+        if let Err(err) = self.structured_chat.send_prompt_with_images(
+            session_id,
+            tab_id,
+            &next.message.text,
+            &prompt_images,
+        ) {
+            let message = err.to_string();
+            let mut rt = rt_arc.lock().unwrap();
+            self.publish(
+                &mut rt,
+                Payload::TurnCompleted {
+                    status: TurnStatus::Error,
+                    final_text: Some(message.clone()),
+                    detail: None,
+                    duration_ms: None,
+                    usage: None,
+                    auth_failed: false,
+                    head: None,
+                },
+                None,
+            );
+            rt.turn_open = false;
+            self.set_status(&mut rt, TabStatus::Completed);
+            return Err(message);
+        }
+        Ok(())
+    }
+
+    /// Sequences of `UserMessage { queued: true }` entries in `events` that
+    /// were never absorbed, started, or withdrawn.
+    pub(super) fn unwithdrawn_queued_seqs(events: &[AgentEvent]) -> Vec<u64> {
+        let mut pending = Vec::new();
+        for event in events.iter().filter(|event| event.subagent.is_none()) {
+            match &event.payload {
+                Payload::Conversation { .. } => pending.clear(),
+                Payload::UserMessage { queued: true, .. } => pending.push(event.seq),
+                Payload::PromptAbsorbed { prompt_seq }
+                | Payload::TurnStarted { prompt_seq: Some(prompt_seq), .. }
+                | Payload::PromptWithdrawn { prompt_seq, .. } => pending.retain(|seq| seq != prompt_seq),
+                _ => {}
+            }
+        }
+        pending
+    }
+
+    /// Withdraw any `UserMessage { queued: true }` entries left open in `events`
+    /// after a runtime restart where the in-memory queue no longer exists.
+    pub(super) fn reconcile_queued_followups_from(&self, rt: &mut TabRuntime, events: &[AgentEvent], unconfirmed: bool) -> Vec<AgentEvent> {
+        let pending = Self::unwithdrawn_queued_seqs(events);
+        let mut published = Vec::with_capacity(pending.len());
+        for prompt_seq in pending {
+            published.push(self.publish(rt, Payload::PromptWithdrawn { prompt_seq, unconfirmed }, None));
+        }
+        published
+    }
+
+    /// Ask the provider to deliver its pending input immediately.
+    /// - StructuredStdio / ACP / OpenCode: promote `seq` to the front of
+    ///   `rt.queued` and interrupt the active turn (or dispatch directly if no
+    ///   live provider process/turn remains).
+    /// - CodexStdio: interrupt the active turn so Codex advances its queue.
+    /// - Cli (PTY): the provider owns the queue; send native Escape and wait
+    ///   for acceptance to remove the pending entry.
+    pub fn send_queued_now(&self, session_id: &str, tab_id: &str, seq: u64) -> Result<()> {
+        let policy = collaboration_v2::current();
+        let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let tail = {
+            let mut rt = rt_arc.lock().unwrap();
+            if let Some(permit) = &policy {
+                Self::check_collaboration_permit(permit, &rt)?;
+            }
+            match &rt.engine {
+                Engine::StructuredStdio(_) => {
+                    if !Self::promote_queued(&mut rt.queued, seq) {
+                        return Ok(());
+                    }
+                    if !rt.turn_open {
+                        let next = self.claim_next_structured_queued(&mut rt);
+                        drop(rt);
+                        if let Some(next) = next {
+                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                                self.observer.automation_failed(session_id, tab_id, &message);
+                            }
+                        }
+                        return Ok(());
+                    }
+                    // Clear UI asks under lock without calling structured_chat.respond_request
+                    // (cancel_turn below cancels provider-side requests outside TabRuntime).
+                    self.clear_pending_asks(&mut rt, "Cancelled");
+                    let key = rt.key();
+                    drop(rt);
+                    let cancelled = self.structured_chat.cancel_turn(session_id, tab_id);
+                    self.observer.interrupted(&key);
+                    // Only treat the turn as orphaned when the driver is dead/missing:
+                    // a live driver (e.g. pooled Codex between turn/start and turn/started)
+                    // can return Ok(false) while still running its turn.
+                    if !matches!(cancelled, Ok(true)) && !self.structured_chat.is_alive(session_id, tab_id) {
+                        let next = {
+                            let mut rt = rt_arc.lock().unwrap();
+                            if matches!(rt.engine, Engine::StructuredStdio(_))
+                                && rt.turn_open
+                                && rt.queued.first().is_some_and(|q| q.seq == seq)
+                            {
+                                self.abort_open_turn_directly(&mut rt);
+                                self.clear_pending_asks(&mut rt, "Cancelled");
+                                self.claim_next_structured_queued(&mut rt)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(next) = next {
+                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                                self.observer.automation_failed(session_id, tab_id, &message);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Engine::CodexStdio(engine) => {
+                    let can_interrupt = engine.can_interrupt();
+                    if !rt.turn_open || !can_interrupt {
+                        return Ok(());
+                    }
+                    if !Self::promote_queued(&mut rt.queued, seq) {
+                        return Ok(());
+                    }
+                    self.cancel_asks(&mut rt);
+                    let Engine::CodexStdio(engine) = &mut rt.engine else { unreachable!() };
+                    let actions = engine.interrupt()?;
+                    self.apply_codex_actions(&mut rt, actions)?;
+                    self.observer.interrupted(&rt.key());
+                    return Ok(());
+                }
+                Engine::Acp(_) | Engine::OpenCode(_) => {
+                    if !Self::promote_queued(&mut rt.queued, seq) {
+                        return Ok(());
+                    }
+                    let active = rt.turn_open
+                        || matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session())
+                        || self.opencode_opening(&rt);
+                    if !active {
+                        self.drain_provider_queue(&mut rt);
+                        return Ok(());
+                    }
+                    drop(rt);
+                    let interrupted = self.interrupt(session_id, tab_id)?;
+                    if !interrupted {
+                        let mut rt = rt_arc.lock().unwrap();
+                        if matches!(rt.engine, Engine::Acp(_) | Engine::OpenCode(_)) && rt.child.is_none() {
+                            self.clear_pending_asks(&mut rt, "Cancelled");
+                            self.withdraw_all_queued(&mut rt);
+                            self.abort_open_turn_directly(&mut rt);
+                            if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
+                                self.set_status(&mut rt, TabStatus::Idle);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Engine::None => {
+                    if rt.stopping {
+                        return Ok(());
+                    }
+                    self.clear_pending_asks(&mut rt, "Cancelled");
+                    self.withdraw_all_queued(&mut rt);
+                    self.abort_open_turn_directly(&mut rt);
+                    if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
+                    return Ok(());
+                }
+                Engine::Cli(p) => p.tail.clone(),
+            }
         };
         // Reconcile an acceptance already on disk before sending any key.
         self.pump(&rt_arc, &tail);
         let mut rt = rt_arc.lock().unwrap();
-        let Engine::Cli(p) = &rt.engine else { bail!("The agent is no longer running.") };
+        let Engine::Cli(p) = &rt.engine else { return Ok(()) };
         if !p.held.contains(&seq) || p.resend_after_abort.is_some() || !rt.turn_open {
             return Ok(());
         }
@@ -7639,25 +7887,34 @@ impl SessionManager {
         if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
             return self.stop_codex_stdio(&rt_arc, keep_unread);
         }
-        if matches!(&rt_arc.lock().unwrap().engine, Engine::StructuredStdio(_)) {
-            let _ = self.structured_chat.stop_session(session_id, tab_id);
+        {
             let mut rt = rt_arc.lock().unwrap();
-            rt.engine = Engine::None;
-            rt.turn_open = false;
-            rt.open_tool_calls.clear();
-            self.clear_asks_cancelling_mcp_questions(&mut rt);
-            rt.structured_active_subagents.clear();
-            rt.structured_bg_tasks.clear();
-            rt.structured_task_calls.clear();
-            if !rt.last_background_tasks.is_empty() {
-                rt.last_background_tasks.clear();
-                self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+            if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                if rt.stop_in_flight {
+                    bail!("Stop is already in progress.");
+                }
+                rt.stop_in_flight = true;
+                rt.stopping = true;
+                self.clear_pending_asks(&mut rt, "Cancelled");
+                self.withdraw_all_queued(&mut rt);
+                self.abort_open_turn_directly(&mut rt);
+                rt.engine = Engine::None;
+                rt.structured_bg_tasks.clear();
+                rt.structured_task_calls.clear();
+                if !rt.last_background_tasks.is_empty() {
+                    rt.last_background_tasks.clear();
+                    self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+                }
+                if !(keep_unread && rt.status == TabStatus::Completed) {
+                    self.set_stopped_status(&mut rt);
+                }
+                drop(rt);
+                let _ = self.structured_chat.stop_session(session_id, tab_id);
+                let mut rt = rt_arc.lock().unwrap();
+                rt.stopping = false;
+                rt.stop_in_flight = false;
+                return Ok(());
             }
-            rt.queued.clear();
-            if !keep_unread {
-                self.set_status(&mut rt, TabStatus::Idle);
-            }
-            return Ok(());
         }
         if matches!(&rt_arc.lock().unwrap().engine, Engine::Cli(p) if p.by_hand.is_some()) {
             return self.stop_by_hand(&rt_arc);
@@ -13166,7 +13423,7 @@ impl SessionManager {
             std::thread::spawn(move || { if let Some(runtime) = runtime.upgrade() { manager.drain_carried_acp_queue(&runtime); } });
             return !rt.queued.is_empty();
         }
-        while !matches!(rt.engine, Engine::CodexStdio(_)) && !rt.stopping && rt.recovery.is_none() && !rt.queued.is_empty() {
+        while !matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_)) && !rt.stopping && rt.recovery.is_none() && !rt.queued.is_empty() {
             let pending = rt.queued.remove(0);
             let Some(binding) = self.provider_binding(rt) else {
                 self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
