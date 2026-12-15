@@ -136,6 +136,9 @@ try {
     // The running turn: folds behind a calm Working row by default; expanded, shows git steps by name, the running row in amber, Ran with its exit status.
     const liveFold = chat.getByTestId('turn-fold').last();
     if (await liveFold.getAttribute('aria-expanded') === 'false') await liveFold.click();
+    for (const toggle of await chat.getByTestId('turn-fold-body').last().getByTestId('activity-group-toggle').all()) {
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    }
     assert.match(await chat.innerText(), /Committed\s+ede0b4d Make slugify collapse punctuation and trim dashes/);
     const pushing = chat.getByTestId('tool-row').filter({ hasText: 'Pushing' });
     assert.ok(await pushing.getByText('Pushing').evaluate((el) => el.classList.contains('text-warning')), 'running verb stays amber');
@@ -151,6 +154,9 @@ try {
     // Opened: the intro sentence first, then the steps in order; targets plain, chevrons beside the text.
     await fold.click();
     const body = chat.getByTestId('turn-fold-body').first();
+    for (const toggle of await body.getByTestId('activity-group-toggle').all()) {
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    }
     const order = await body.innerText();
     const at = (s) => { const i = order.indexOf(s); assert.ok(i >= 0, `${s} in the fold`); return i; };
     assert.ok(at("I'll read the card list") < at('Read') && at('Read') < at('Searched') && at('Searched') < at('Thought for 9s') && at('Thought for 9s') < at('Edited') && at('Edited') < at('Ran'), order);

@@ -2627,6 +2627,19 @@ impl SessionManager {
                 extra_args = route_args;
             }
         }
+        if provider == ProviderKind::Codex
+            && entry.automation.is_some()
+            && entry.tabs.first().is_some_and(|first| first.id == tab.id)
+            && !store::configuration::is_agent_trusted(Path::new(tab_cwd))
+        {
+            // With no explicit trust level, Codex can persist trust on thread/start.
+            // Scope the restriction to this launch. A dotted -c key would split
+            // worktree paths such as .raccoon/worktrees into multiple TOML keys.
+            let cwd = crate::paths::canonicalize(tab_cwd).unwrap_or_else(|_| PathBuf::from(tab_cwd));
+            let key = toml::Value::String(cwd.to_string_lossy().into_owned());
+            extra_args.push("-c".into());
+            extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
+        }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
             match crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
             {

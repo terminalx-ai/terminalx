@@ -1,5 +1,5 @@
 import { CircleAlert, Clock, ShieldAlert } from "@/icons";
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { joinKeycaps, useShortcutKeys } from "@/lib/hotkeys";
 import { resetClock } from "@/lib/orchestration";
@@ -40,7 +40,9 @@ export function RunPill({ run, onOpen }: { run: Run | null | undefined; onOpen: 
           : "border-transparent bg-accent text-accent-foreground shadow-surface hover:bg-accent/90",
       )}
     >
-      {pill.kind === "running" ? <StatusPinwheel state="working" decorative /> : <Icon aria-hidden className="size-3.5" />}
+      {pill.kind === "running"
+        ? <WorkingIndicator decorative className="text-current" />
+        : <Icon aria-hidden className="size-3.5" />}
       {pill.text}
     </div>
   );

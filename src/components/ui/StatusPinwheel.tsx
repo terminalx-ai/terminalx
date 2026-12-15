@@ -1,7 +1,9 @@
 import { forwardRef, type CSSProperties, type Ref } from "react";
 import type { IconProps } from "@/icons";
 import { cn } from "@/lib/cn";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useReducedMotion } from "@/lib/reducedMotion";
+import { MatrixWorkingIndicator } from "./MatrixWorkingIndicator";
 
 /**
  * The one status mark: four dots in a "+". Every state keeps the same shape; the dots light up one after another
@@ -170,6 +172,33 @@ export const LoadingIcon = markIcon("loading", "LoadingIcon");
 // A tab waiting on the reader with nothing more specific ("needs_attention") is a "Needs you" row, not a failure.
 const NEEDS_YOU_IDS = new Set(["needs_permission", "needs_answer", "review_plan", "needs_attention"]);
 const FAILED_IDS = new Set(["setup_failed"]);
+
+/**
+ * The canonical processing / working indicator across sessions, bots, duties,
+ * hand-offs, orchestration, and running steps: shows the experimental 3x3
+ * matrix grid when enabled, otherwise the four-dot StatusPinwheel.
+ */
+export function WorkingIndicator({
+  label = "Working",
+  decorative = false,
+  active = true,
+  state = "working",
+  className,
+  ...data
+}: {
+  label?: string;
+  decorative?: boolean;
+  active?: boolean;
+  /** The pinwheel's state: `queued` for a step set back once its turn is history. The matrix grid has one look. */
+  state?: Extract<PinwheelState, "working" | "queued">;
+  className?: string;
+} & { [key: `data-${string}`]: string | undefined }) {
+  const matrix = useExperimentalSettings()?.matrixWorkingIndicator === true;
+  if (matrix) {
+    return <MatrixWorkingIndicator label={label} decorative={decorative} active={active} className={className} {...data} />;
+  }
+  return <StatusPinwheel state={state} label={label} decorative={decorative} active={active} className={className} {...data} />;
+}
 
 /**
  * The mark a session row's status shows, or null for a row that is calm (a PR, a branch, no changes). Busy rows wave,

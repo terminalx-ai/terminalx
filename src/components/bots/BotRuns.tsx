@@ -1,5 +1,5 @@
 import { Clock, GitMerge, Split, SquareTerminal } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Chip } from "@/components/ui/chip";
 import { useBotItems } from "@/lib/botItems";
 import { cn } from "@/lib/cn";
@@ -137,7 +137,7 @@ export function HandoffRow({ handoff }: { handoff: WorkerHandoff }) {
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-foreground">
           <span className="break-words">Handed {piece.title} to a worker</span>
-          {running && <Chip className="text-warning"><ProcessingMark tone="current" decorative className="size-3" /> running</Chip>}
+          {running && <Chip className="text-warning"><WorkingIndicator decorative className="size-3 text-current" /> running</Chip>}
           {attempt.costUsd != null && <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{usd(attempt.costUsd)}</span>}
         </p>
         <p className="mt-0.5 truncate text-xs text-muted-foreground" title={meta}>{meta}</p>

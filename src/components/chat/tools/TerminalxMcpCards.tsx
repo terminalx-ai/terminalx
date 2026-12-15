@@ -10,7 +10,7 @@ import {
   MessageSquare,
   Terminal,
 } from "@/icons";
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { openBrowserTab } from "@/lib/browser";
 import { McpServerBadge } from "../mcp/mcpIcons";
@@ -121,7 +121,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
         ) : isDone ? (
           <Check className="size-3.5 shrink-0 text-add" aria-label="Completed" />
         ) : (
-          <StatusPinwheel state="working" label="In progress" />
+          <WorkingIndicator className="text-accent" label="In progress" />
         )}
         <span className="min-w-0 truncate text-xs font-medium text-foreground" data-testid="progress-title">
           {title}

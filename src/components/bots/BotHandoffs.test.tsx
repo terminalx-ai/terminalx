@@ -98,7 +98,7 @@ describe("the strip of open hand-offs above a bot's chat (PRO-520)", () => {
     expect(title.className).toContain("truncate");
     expect(within(open).getAllByTestId("bot-avatar").map((avatar) => avatar.dataset.role)).toEqual(["cto", "security-auditor"]);
     expect(within(open).getByTestId("bot-handoff-state").textContent).toMatch(/^Working · 4\ds$/);
-    expect(within(open).getByTestId("bot-handoff-state").querySelector("[data-status-pinwheel]")).toBeTruthy();
+    expect(within(open).getByTestId("bot-handoff-state").querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
     // The line is the avatars, the title, the state and Stop, and nothing else: no scope, no "#N · asked · due" line.
     expect(open.textContent).toMatch(/^Check the runner's secretsWorking · 4\ds\s*Stop Sentry$/);
     const strip = screen.getByTestId("bot-handoff-cards");
@@ -146,8 +146,8 @@ describe("the strip of open hand-offs above a bot's chat (PRO-520)", () => {
     const states = (await screen.findAllByTestId("bot-handoff-state")).map((state) => state.textContent);
     expect(states).toEqual(["Waiting · Iris is paused", "escalated"]);
     expect(screen.getAllByTestId("bot-handoff-stop")).toHaveLength(2);
-    // Only a working one spins.
-    expect(screen.getByTestId("bot-handoff-cards").querySelector("[data-testid=bot-handoff-state] .animate-spin")).toBeNull();
+    // Only a working one shows the working pinwheel.
+    expect(screen.getByTestId("bot-handoff-cards").querySelector('[data-testid=bot-handoff-state] [data-status-pinwheel="working"]')).toBeNull();
     expect(screen.queryByTestId("bot-handoff-waiting")).toBeNull();
   });
 

@@ -25,7 +25,7 @@ import {
   Users,
   X,
 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -172,7 +172,7 @@ export function BotInspectorPanel({
     {
       id: "duties",
       label: "Duties",
-      badge: anyDutyRunning ? <ProcessingMark state="working" tone="info" label="Duty running" className="size-3" /> : undefined,
+      badge: anyDutyRunning ? <WorkingIndicator label="Duty running" className="size-3 text-info" /> : undefined,
     },
     { id: "setup", label: "Setup" },
   ];
@@ -686,7 +686,7 @@ function DutiesTab({
                   <div className="flex flex-wrap items-center gap-1">
                     {running && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-info/15 px-1.5 py-0.5 text-2xs font-medium text-info" data-testid="inspector-duty-running">
-                        <ProcessingMark tone="current" decorative className="size-2.5" /> Running
+                        <WorkingIndicator decorative className="size-2.5 text-current" /> Running
                       </span>
                     )}
                     {quarantined && (

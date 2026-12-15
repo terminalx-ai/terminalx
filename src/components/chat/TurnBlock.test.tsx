@@ -18,6 +18,7 @@ const { copyText } = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
 import { QueuedCard, SendingMessage, TurnBlock, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
+import { SearchDisclosures } from "./disclosures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Turn } from "@/lib/transcript";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -540,6 +541,9 @@ describe("a turn's order and its failure", () => {
     const { container } = render(<TurnBlock turn={ordered()} sessionId="s" stream={[]} working={false} />);
     fireEvent.click(screen.getByTestId("turn-fold"));
     const body = screen.getByTestId("turn-fold-body");
+    const groupToggle = within(body).getByTestId("activity-group-toggle");
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(groupToggle);
     const inside = body.textContent ?? "";
     expect(inside.indexOf("I'll read the card list first.")).toBeLessThan(inside.indexOf("Read"));
     expect(inside.indexOf("Thought for 9s")).toBeLessThan(inside.indexOf("Ran"));
@@ -686,10 +690,15 @@ describe("a turn's order and its failure", () => {
     expect(screen.queryByTestId("swarm-manage-tool-card")).toBeNull();
     expect(screen.queryByTestId("streaming-tool")).toBeNull();
 
-    // Expanding reveals humanized tool rows cleanly.
+    // Expanding Level 1 reveals collapsed Level 2 activity group; clicking Level 2 reveals humanized Level 3 tool rows cleanly.
     fireEvent.click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     const body = screen.getByTestId("turn-fold-body");
+    const groupToggle = within(body).getByTestId("activity-group-toggle");
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(body).queryByTestId("activity-group-body")).toBeNull();
+    fireEvent.click(groupToggle);
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
     expect(body.textContent).toContain("Loaded swarm tools");
     expect(body.textContent).toContain("list directory");
     expect(body.textContent).not.toContain("/Users/developer/code/project");
@@ -970,16 +979,20 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(screen.queryByTestId("turn-fold-body")).toBeNull();
     expect(screen.getByText("Progress update — BTC and ETH spot are live.")).toBeDefined();
 
-    // Expanding shows nested Explored, edited file group + trailing collapsible Thought for 7s.
+    // Expanding Level 1 shows nested Level 2 Explored, edited file group (collapsed by default) + trailing collapsible Thought for 7s.
     fireEvent.click(fold);
     const body = screen.getByTestId("turn-fold-body");
     const groupToggle = within(body).getByTestId("activity-group-toggle");
     expect(groupToggle.textContent).toBe("Explored, edited file");
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(body).queryByTestId("activity-group-body")).toBeNull();
+
+    // Expanding Level 2 reveals its Level 3 children; collapsing hides them again while keeping Thought for 7s visible.
+    fireEvent.click(groupToggle);
     expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
     expect(within(body).getByTestId("activity-group-body").textContent).toContain("src/spot.ts");
     expect(within(body).getByTestId("activity-group-body").textContent).toContain("Thought for 28s");
 
-    // Collapsing the nested activity group hides its children while keeping Thought for 7s visible.
     fireEvent.click(groupToggle);
     expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(body).queryByTestId("activity-group-body")).toBeNull();
@@ -1184,7 +1197,11 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(foldBtn.querySelectorAll("svg.animate-spin")).toHaveLength(0);
     expect(foldBtn.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
     const body = screen.getByTestId("turn-fold-body");
-    expect(within(body).getByTestId("activity-group-toggle").textContent).toBe("Ran commands");
+    const liveGroupToggle = within(body).getByTestId("activity-group-toggle");
+    expect(liveGroupToggle.textContent).toBe("Ran commands");
+    expect(liveGroupToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(body).queryByTestId("tool-row")).toBeNull();
+    fireEvent.click(liveGroupToggle);
     const rows = within(body).getAllByTestId("tool-row");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Ran");
@@ -1238,9 +1255,13 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(screen.queryByTestId("tool-row")).toBeNull();
     expect(screen.getByText(/detached HEAD state/)).toBeDefined();
 
-    // Expanding "Worked for 11s >" reveals the child command rows, and clicking a child opens its scrollable leaf card.
+    // Expanding "Worked for 11s >" reveals the collapsed "Ran commands >" group; clicking it opens the child command rows and leaf card.
     fireEvent.click(doneFold);
-    const doneRows = within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row");
+    const doneBody = screen.getByTestId("turn-fold-body");
+    const doneGroup = within(doneBody).getByTestId("activity-group-toggle");
+    expect(doneGroup.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(doneGroup);
+    const doneRows = within(doneBody).getAllByTestId("tool-row");
     expect(doneRows).toHaveLength(2);
     expect(doneRows[0].textContent).toContain("· Exited with code 1");
     fireEvent.click(doneRows[0]);
@@ -1358,7 +1379,9 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     setPrefs({ foldToolCalls: true });
     const folded = render(<TurnBlock turn={outOfOrderTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={Date.now() - 5_000} />);
     fireEvent.click(screen.getByTestId("turn-fold"));
-    const foldedRows = within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row");
+    const foldedBody = screen.getByTestId("turn-fold-body");
+    fireEvent.click(within(foldedBody).getByTestId("activity-group-toggle"));
+    const foldedRows = within(foldedBody).getAllByTestId("tool-row");
     expect(foldedRows).toHaveLength(4);
     expect(foldedRows[0].textContent).toContain("backend-ci.yml");
     expect(foldedRows[1].textContent).toContain("dotnet");
@@ -1401,6 +1424,9 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     const body = screen.getByTestId("turn-fold-body");
     expect(body.classList.contains("pl-4")).toBe(true);
     const group = within(body).getByRole("button", { name: "Ran commands" });
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(within(body).queryByTestId("activity-group-body")).toBeNull();
+    fireEvent.click(group);
     const children = within(body).getByTestId("activity-group-body");
     expect(children.classList.contains("pl-4")).toBe(true);
     const rows = within(children).getAllByTestId("tool-row");
@@ -1534,7 +1560,9 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(fold.textContent).toBe("Background activity · 11 tool calls");
     fireEvent.click(fold);
-    expect(within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row")).toHaveLength(11);
+    const watcherBody = screen.getByTestId("turn-fold-body");
+    fireEvent.click(within(watcherBody).getByTestId("activity-group-toggle"));
+    expect(within(watcherBody).getAllByTestId("tool-row")).toHaveLength(11);
     view.unmount();
 
     // 2. Single tool call uses singular wording and includes duration when completed with durationMs.
@@ -1740,5 +1768,36 @@ describe("the status pinwheel in a turn", () => {
     cleanup();
     render(<TurnBlock turn={settled("ok")} sessionId="s" stream={[]} working={false} />);
     expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBeNull();
+  });
+
+  it("reveals a collapsed Level 2 activity group while chat find highlights a tool call inside it", () => {
+    setPrefs({ foldToolCalls: true });
+    const value: Turn = {
+      ...turn([]),
+      key: "find-turn",
+      live: false,
+      toolCount: 2,
+      completed: { status: "ok", ts: "2026-10-03T00:01:00Z", durationMs: 12_000 },
+      work: [
+        { kind: "tool", key: "c1", call: { callId: "cmd-1", name: "Bash", toolType: "shell", seq: 2, input: { command: "git status" }, result: { text: "clean", isError: false } } },
+        { kind: "tool", key: "c2", call: { callId: "cmd-2", name: "Bash", toolType: "shell", seq: 3, input: { command: "pnpm test" }, result: { text: "needle-match", isError: false } } },
+      ],
+    } as unknown as Turn;
+    const { rerender } = render(
+      <SearchDisclosures value={new Set()}>
+        <TurnBlock turn={value} sessionId="s" cwd="/repo" stream={[]} working={false} />
+      </SearchDisclosures>,
+    );
+    fireEvent.click(screen.getByTestId("turn-fold"));
+    expect(screen.getByTestId("activity-group-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("activity-group-body")).toBeNull();
+
+    rerender(
+      <SearchDisclosures value={new Set(["find-turn/fold", "find-turn/call:cmd-2"])}>
+        <TurnBlock turn={value} sessionId="s" cwd="/repo" stream={[]} working={false} />
+      </SearchDisclosures>,
+    );
+    expect(screen.getByTestId("activity-group-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("activity-group-body").textContent).toContain("needle-match");
   });
 });

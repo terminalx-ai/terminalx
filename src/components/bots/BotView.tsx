@@ -20,7 +20,7 @@ import {
   X,
 } from "@/icons";
 import { BotDuties } from "@/components/bots/BotDuties";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { BotRoleMemory } from "@/components/bots/BotRoleMemory";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { WindowControls } from "@/components/layout/WindowControls";
@@ -449,7 +449,7 @@ function BotHeader({
             <span>{sourceMeta.label}</span>
           </Chip>
           {working && !bot.paused && (
-            <ProcessingMark state="working" tone="info" label="Working" className="size-3.5 shrink-0" data-testid="bot-header-working" />
+            <WorkingIndicator label="Working" data-testid="bot-header-working" />
           )}
         </div>
 

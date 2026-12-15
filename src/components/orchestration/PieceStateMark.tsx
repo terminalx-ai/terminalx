@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Hourglass, ScanSearch, SkipForward, Sparkles, Square } from "@/icons";
-import { WorkingIcon, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
+import { WorkingIcon, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { PIECE_STATE_LABEL, type ShownPieceState } from "@/lib/orchestration";
 import type { PieceState } from "@/types/orchestration";
@@ -45,6 +45,7 @@ function pieceGlyph(state: ShownPieceState, toLead: boolean): { pinwheel: Pinwhe
 
 function Glyph({ state, toLead }: { state: ShownPieceState; toLead: boolean }) {
   const glyph = pieceGlyph(state, toLead);
+  if (glyph?.pinwheel === "working") return <WorkingIndicator decorative className="text-current" />;
   if (glyph) return <StatusPinwheel state={glyph.pinwheel} decorative />;
   const { icon: Icon } = PIECE_STATE_STYLE[state];
   return <Icon aria-hidden className="size-3.5 shrink-0" />;

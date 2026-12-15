@@ -1,9 +1,9 @@
 import { createContext, useContext, useMemo, useRef, useState, type ReactElement } from "react";
 import { ChevronRight, CircleAlert, GitFork, Network, ShieldAlert } from "@/icons";
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PieceStateIcon, PIECE_STATE_STYLE } from "@/components/orchestration/PieceStateMark";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
+import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { formatCost } from "@/components/session/SessionCost";
 import { cn } from "@/lib/cn";
 import { isUnread } from "@/lib/dashboard";
@@ -157,7 +157,7 @@ export function LeadTrailing({ family, folded, summary, fallback }: { family: Le
     <NeedsBadge needs={summary.needs} />
     {summary.running > 0 && (
       <span role="img" aria-label={`${summary.running} running`} data-testid="lead-running" className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums text-muted-foreground">
-        <StatusPinwheel state="working" decorative className="size-3" />{summary.running}
+        <WorkingIndicator decorative className="size-3 text-accent" />{summary.running}
       </span>
     )}
     {summary.progress

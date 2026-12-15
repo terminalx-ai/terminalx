@@ -17,7 +17,7 @@ import {
   Settings,
   Users,
 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import {
   AsyncContextMenu,
   ContextMenu,
@@ -412,7 +412,7 @@ function BotSessionStatusIcon({ status }: { status: SidebarStatusGroup }) {
     case "needs_attention":
       return <CircleAlert aria-label="Needs attention" className="size-3.5 shrink-0 text-warning" />;
     case "running":
-      return <ProcessingMark state="working" tone="info" label="Running" className="size-3.5 shrink-0" />;
+      return <WorkingIndicator label="Running" className="text-info" />;
     case "unread":
       return (
         <span className="flex size-3.5 shrink-0 items-center justify-center">

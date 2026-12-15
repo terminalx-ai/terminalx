@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Moon, Plus, Send, ShieldAlert, Users, Zap } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { OnyxTimePicker } from "@/components/ui/select";
 import { MachineHostError } from "@/components/machines/MachineHostError";
@@ -227,7 +227,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
                       <td className="px-2 py-2.5 align-top text-muted-foreground"><span className="block truncate" title={reportsToLabel(duty.bot?.reportsTo, bot, bots.bots)}><AppWindow className="mr-1.5 inline size-3.5 align-[-2px]" />{reportsToLabel(duty.bot?.reportsTo, bot, bots.bots)}</span></td>
                       <td className="px-2 py-2.5 align-top">
                         <span className={cn("flex items-center gap-1 truncate", running ? "text-info" : failed ? "text-destructive" : "text-foreground")}>
-                          {running && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
+                          {running && <WorkingIndicator decorative className="size-3 text-current" />}
                           <span className="truncate">{last ? `${runOutcome(last, leadName)} · ${clockOf(runAt(last))}` : "Never ran"}</span>
                         </span>
                         <span className={cn("block truncate text-xs", !duty.enabled ? "text-faint" : bot.paused ? "text-muted-foreground" : "text-faint")}>{duty.enabled ? (bot.paused ? (wakeOf(duty) ? "Paused: events wait" : "Paused with its bot") : wakeOf(duty) ? "Next: on event" : `Next: ${relativeNext(duty.nextRunAt) || "soon"}`) : "Off"}</span>

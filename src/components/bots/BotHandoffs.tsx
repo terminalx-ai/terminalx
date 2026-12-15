@@ -1,7 +1,7 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, BookOpen, FileText, Hourglass, Square, TriangleAlert } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
@@ -164,7 +164,7 @@ function HandoffLine({ handoff, now, busy, onStop }: { handoff: Handoff; now: nu
       </span>
       <span className="min-w-[2.5rem] flex-1 basis-[7rem] truncate text-xs font-medium text-foreground @max-[26rem]/handoffs:basis-0" title={handoff.title}>{handoff.title}</span>
       <Chip className={cn("min-w-0 shrink whitespace-nowrap", handoff.state === "working" ? "text-warning" : "text-muted-foreground")} data-testid="bot-handoff-state" title={waits ? `${state} · ${waits}` : state}>
-        {handoff.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
+        {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
         <span className="truncate">{state}</span>
       </Chip>
       {waits && (

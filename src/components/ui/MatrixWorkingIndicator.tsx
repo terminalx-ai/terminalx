@@ -21,21 +21,26 @@ export function MatrixWorkingIndicator({
   className,
   label = "Working",
   decorative = false,
+  active = true,
+  ...data
 }: {
   className?: string;
   label?: string;
   decorative?: boolean;
-}) {
-  const animated = !useReducedMotion();
+  active?: boolean;
+} & { [key: `data-${string}`]: string | undefined }) {
+  const animated = active && !useReducedMotion();
   const a11y = decorative ? { "aria-hidden": true as const } : { role: "img" as const, "aria-label": label };
   return (
     <svg
       {...a11y}
+      data-testid="matrix-working-indicator"
+      {...data}
       viewBox="0 0 16 16"
       className={cn("size-3.5 shrink-0 text-info", className)}
       fill="currentColor"
-      data-testid="matrix-working-indicator"
       data-animated={animated || undefined}
+      data-motion={animated ? "live" : "still"}
     >
       {CELLS.map((cell, index) => (
         <rect

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { ArrowLeft, ArrowLeftRight, Calendar, CircleAlert, FileText, MessageSquare, Moon, Pause, Play, Plus, RotateCw, Settings2, X } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -251,7 +251,7 @@ function FleetStatusStrip({
       <span aria-hidden className="text-hairline-strong">·</span>
       {working > 0 ? (
         <span className="inline-flex items-center gap-1.5 text-info">
-          <ProcessingMark tone="current" decorative className="size-3" />
+          <WorkingIndicator decorative className="size-3 text-current" />
           {working} working
         </span>
       ) : (
@@ -551,7 +551,7 @@ function BotCard({
 /**
  * Canonical 5-state Onyx status pill:
  * - Needs you / waiting = warning amber
- * - Working = info blue + the working status mark
+ * - Working = info blue + WorkingIndicator
  * - Failed / error = destructive red
  * - Paused = muted
  * - Quiet = faint
@@ -597,7 +597,7 @@ function StatusPill({
           data-testid="bot-doing-now"
           data-doing="working"
         >
-          <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
+          <WorkingIndicator decorative className="size-3 text-current" />
           <span className="truncate">{statusLine(bot, doing)}</span>
         </span>
       ) : doing?.state === "waiting" ? (

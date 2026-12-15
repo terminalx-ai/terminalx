@@ -1,6 +1,6 @@
 import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
-import { pinwheelForStatus, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
+import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
 import { botChatTitle } from "@/components/bots/BotChatRow";
 import { thisComputer, fileManager, isMac } from "@/lib/platform";
@@ -2690,17 +2690,22 @@ export function ConversationRow({
                   {statusPill.label}
                 </span>
               )}
-              {calmMark && quietSignal?.state !== "offline" && (
-                <span
-                  aria-hidden
-                  title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
-                  data-testid="row-status-dot"
-                  data-status-tone={calmMark.tone}
-                  className={cn("inline-flex shrink-0", yieldsToRowActions)}
-                >
-                  <StatusPinwheel state={pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone]} decorative />
-                </span>
-              )}
+              {calmMark && quietSignal?.state !== "offline" && (() => {
+                const pinwheelState = pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone];
+                return (
+                  <span
+                    aria-hidden
+                    title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
+                    data-testid="row-status-dot"
+                    data-status-tone={calmMark.tone}
+                    className={cn("inline-flex shrink-0", yieldsToRowActions)}
+                  >
+                    {pinwheelState === "working"
+                      ? <WorkingIndicator decorative />
+                      : <StatusPinwheel state={pinwheelState} decorative />}
+                  </span>
+                );
+              })()}
               {quietSignal && (quietSignal.state === "offline" || !calmMark) && (
                 <span data-testid="row-status-signal" data-signal={quietSignal.state} className={cn("inline-flex shrink-0 items-center gap-1.5", yieldsToRowActions)}>
                   <RowSignal signal={quietSignal} />

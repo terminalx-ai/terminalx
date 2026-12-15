@@ -385,7 +385,7 @@ async function botHandoffs() {
         "what did not reach its chat shows, each with a Resend": (await strip.getByTestId("bot-handoff-undelivered-message").count()) === 2 && (await strip.getByTestId("bot-handoff-resend").count()) === 2,
         "the undelivered answer about the answered hand-off is among them": stripText.includes("An answer from Sentry to Atlas is not delivered"),
         "the states read Working… and Waiting · … is paused": states.length === 2 && states[0]?.startsWith("Working") && states[1] === "Waiting · Argus with a rather long name is paused",
-        "only the working one spins": (await lines.nth(0).getByTestId("bot-handoff-state").locator(".animate-spin").count()) === 1 && (await lines.nth(1).getByTestId("bot-handoff-state").locator(".animate-spin").count()) === 0,
+        "only the working one spins": (await lines.nth(0).getByTestId("bot-handoff-state").locator('[data-status-pinwheel="working"]').count()) === 1 && (await lines.nth(1).getByTestId("bot-handoff-state").locator('[data-status-pinwheel="working"]').count()) === 0,
         "the message waiting for the paused bot's chat is counted on its line": (await waiting.count()) === 1 && (await lines.nth(1).getByTestId("bot-handoff-waiting").textContent())?.trim() === "1" && (await waiting.getAttribute("aria-label")) === "1 message waits for its chat to start",
         "no page errors": errors.length === 0,
       }, { stripProblems, stripBox, panel, share: stripBox.height / panel.height, visibleTranscript, lineBoxes, titles, states, reach, errors });

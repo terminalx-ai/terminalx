@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, CornerDownRight, RotateCw, Square } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
@@ -319,7 +319,7 @@ function ChainList({ chains, bots, selected, folded, onPick }: { chains: readonl
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <BotPath ids={chain.bots} bots={bots} />
                       <Chip className={cn("ml-auto min-w-0 whitespace-nowrap", stateTone(chain.lead, !!bots.find((bot) => bot.id === chain.lead.to)?.paused))} title={state} data-testid="bots-handoffs-chain-state">
-                        {chain.lead.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
+                        {chain.lead.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
                         <span className="truncate">{state}</span>
                       </Chip>
                     </span>
@@ -488,7 +488,7 @@ function Step({ step, bots, list, now, last, current, folded, busy, stopError, o
           {/* Folded, the state, Stop and the time take their own line under the names. */}
           <span className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1", folded ? "basis-full" : "ml-auto justify-end")} data-testid="bots-handoffs-step-status">
             <Chip className={cn("min-w-0 whitespace-nowrap", stateTone(handoff, !!to?.paused))} title={state} data-testid="bots-handoffs-step-state">
-              {handoff.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
+              {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
               <span className="truncate">{state}</span>
             </Chip>
             {handoffOpen(handoff) && (

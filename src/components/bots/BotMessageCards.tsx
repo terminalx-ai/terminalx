@@ -6,7 +6,7 @@ import {
   AppWindow, ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, Eye, GitCommitVertical, GitPullRequest, Github, Hash,
   ListTodo, MessageSquare, RotateCw, Send, ShieldOff, Square, SquareKanban, TriangleAlert, UserCheck,
 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { useDisclosure } from "@/components/chat/disclosures";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
@@ -102,7 +102,7 @@ function StateChip({ handoff, toName, toPaused, className }: { handoff: Handoff;
   const now = useNow(handoff.state === "working");
   return (
     <Chip className={cn("shrink-0 @max-[28rem]/botcard:shrink", stateTone(handoff), className)} data-testid="bot-card-state" data-state={handoff.state}>
-      {handoff.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
+      {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
       {handoffStateLabel(handoff, toName, now, toPaused)}
     </Chip>
   );

@@ -152,6 +152,46 @@ fn is_placeholder_model_error(text: &str) -> bool {
     text.contains("MODEL_PLACEHOLDER_") || text.contains("unknown placeholder model")
 }
 
+fn is_entity_not_found_error(text: &str) -> bool {
+    text.contains("Requested entity was not found")
+        || (text.contains("NOT_FOUND")
+            && (text.contains("code 404") || text.contains("Error 404")))
+}
+
+const API_ERROR_STATUS_CODES: &[&str] = &[
+    "NOT_FOUND",
+    "INVALID_ARGUMENT",
+    "PERMISSION_DENIED",
+    "RESOURCE_EXHAUSTED",
+    "INTERNAL",
+    "UNAVAILABLE",
+    "DEADLINE_EXCEEDED",
+    "FAILED_PRECONDITION",
+    "UNAUTHENTICATED",
+    "ABORTED",
+];
+
+/// Detect `agy acp` API status error warnings emitted as assistant text chunks
+/// (e.g. `NOT_FOUND (code 404): Requested entity was not found.`,
+/// `INVALID_ARGUMENT (code 400): ...`, `INTERNAL (code 500): ...`).
+fn is_api_error_warning_line(warning: &str) -> bool {
+    if is_corrupted_thought_signature(warning)
+        || is_placeholder_model_error(warning)
+        || is_entity_not_found_error(warning)
+    {
+        return true;
+    }
+    let Some((status, rest)) = warning.split_once(" (code ") else {
+        return false;
+    };
+    API_ERROR_STATUS_CODES.contains(&status)
+        && rest.split_once("):").is_some_and(|(code_str, _)| {
+            code_str
+                .parse::<u16>()
+                .is_ok_and(|code| (400..=599).contains(&code))
+        })
+}
+
 pub struct AntigravityDialect;
 
 impl AcpDialect for AntigravityDialect {
@@ -686,6 +726,15 @@ impl AcpDialect for AntigravityDialect {
         }
     }
 
+    fn is_standalone_failure_warning(&self, chunk_text: &str) -> bool {
+        let trimmed = chunk_text.trim();
+        !trimmed.contains('\n')
+            && trimmed
+                .strip_prefix('⚠')
+                .map(str::trim)
+                .is_some_and(is_api_error_warning_line)
+    }
+
     fn detect_turn_failure_notice(
         &self,
         last_assistant_text: &str,
@@ -710,8 +759,12 @@ impl AcpDialect for AntigravityDialect {
                 return Some(line.to_string());
             }
         }
-        if trimmed.starts_with('⚠') && is_corrupted_thought_signature(trimmed) {
-            return Some(trimmed.trim_start_matches('⚠').trim().to_string());
+        if let Some(last_line) = trimmed.lines().rev().find(|l| !l.trim().is_empty()) {
+            if let Some(warning) = last_line.trim().strip_prefix('⚠').map(str::trim) {
+                if is_api_error_warning_line(warning) {
+                    return Some(warning.to_string());
+                }
+            }
         }
         None
     }
@@ -734,6 +787,7 @@ impl AcpDialect for AntigravityDialect {
             || combined.contains("Failed to rebuild agent:")
             || is_corrupted_thought_signature(&combined)
             || is_placeholder_model_error(&combined)
+            || is_entity_not_found_error(&combined)
         {
             SessionLossDisposition::RebuildSession
         } else {
