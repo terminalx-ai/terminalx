@@ -8,7 +8,7 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -510,12 +510,14 @@ function OpenWorkspaceItem({ node }: { node: CloudWorkspaceNode }) {
  * empty workspaces retain their actions; in a personal section the workspace keeps its named row,
  * because a section holds and moves workspaces.
  */
-export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, flat = false }: { node: CloudWorkspaceNode; named: boolean; open: boolean; onLifecycle: OnLifecycle; extraActions?: ReactNode; flat?: boolean }) {
+export function WorkspaceRows({ node, projectKey, named, open, onLifecycle, extraActions, flat = false }: { node: CloudWorkspaceNode; projectKey?: string; named: boolean; open: boolean; onLifecycle: OnLifecycle; extraActions?: ReactNode; flat?: boolean }) {
   const store = useSessionStore();
+  const { status: accountStatus } = useAccount();
   const filter = useSidebarFilter();
   const menu = useRowMenu();
   const [error, run] = useRowError();
   const { sidebarSort, sidebarLayout } = usePrefs();
+  const mayStart = projectKey ? mayStartCloudSessions(accountStatus, node.item.workspace.orgId) === true : false;
   const { sessions: every, capabilities, manage: manages, known } = useCloudWorkspaceSessions(node, { load: open, showArchived: store.showArchived, selectedKey: store.selectedSessionId });
   const sessions = useMemo(() => {
     const sorted = sidebarSort === "created" ? [...every].sort((a, b) => Number(b.pinned) - Number(a.pinned) || (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || a.key.localeCompare(b.key)) : every;
@@ -610,7 +612,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
     <li data-testid="cloud-workspace-group" data-workspace={workspace.id}>
       <div
         data-row-selected={selected ? "true" : undefined}
-        className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-2 rounded-lg pl-3.5 pr-1 text-muted-foreground transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}
+        className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-1 text-muted-foreground transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}
         title={[workspaceCard(node.item, activity), extra?.card].filter(Boolean).join("\n")}
         {...menu.surface}
       >
@@ -619,23 +621,40 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           data-row-trigger
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur();
-            selectCloudWorkspace(node.key);
+            const latest = [...every]
+              .filter((row) => !row.archived)
+              .sort((a, b) => (Date.parse(b.modified ?? "") || 0) - (Date.parse(a.modified ?? "") || 0))[0];
+            if (latest) selectCloudSession(latest.key);
+            else selectCloudWorkspace(node.key);
           }}
           aria-current={selected ? "true" : undefined}
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
-          <GitBranch className="size-3.5 shrink-0 text-faint" />
-          <span className={cn("min-w-0 flex-1 truncate text-sm font-normal transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{workspaceLabel(workspace)}</span>
-          {workspaceOwner(workspace) && <span className={cn("max-w-16 shrink truncate text-xs text-faint", yieldsToRowActions)}>{workspaceOwner(workspace)}</span>}
+          <FolderGit2 className="size-4 shrink-0 text-faint" />
+          <span className={cn("min-w-0 flex-1 truncate text-sm font-normal transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{workspace.name}</span>
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
-          <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
-            <RowToneMark tone={activity.tone} />
-            {NAMED_TONES.has(activity.tone) ? activity.label : every.length > 0 && <span className="tabular-nums">{every.length}</span>}
-          </span>
+          {NAMED_TONES.has(activity.tone) && (
+            <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+              <RowToneMark tone={activity.tone} />
+              {activity.label}
+            </span>
+          )}
         </button>
         <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
-        <RowActions persistent open={menu.open}>
+        <RowActions open={menu.open}>
+          {mayStart && projectKey && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={`New session in ${workspace.name}`}
+              aria-label={`New session in ${workspace.name}`}
+              data-testid="cloud-workspace-new-session"
+              onClick={() => startNewCloudSession(projectKey)}
+            >
+              <Plus />
+            </Button>
+          )}
           {running && (
             <Button
               variant="ghost"
@@ -655,6 +674,11 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[17rem]">
+              {mayStart && projectKey && (
+                <DropdownMenuItem onSelect={() => startNewCloudSession(projectKey)}>
+                  <Plus /> New session
+                </DropdownMenuItem>
+              )}
               {extraActions}
               <OpenDesktopItem node={node} onOpen={openDesktop} />
               <WorkspaceActionItems item={node.item} onLifecycle={onLifecycle} run={run} />
@@ -669,7 +693,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           {deletionLine(node.item)}
         </p>
       )}
-      <ul className="flex flex-col [--indent:24px]">{rows}</ul>
+      <ul className="flex flex-col [--indent:10px]">{rows}</ul>
     </li>
   );
 }
@@ -756,14 +780,15 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
       if (getSessionStore().selectedSessionId === row.key) openWelcome();
     });
   };
+  const highlightRow = selected && tabRows.length === 0;
   return (
     <li>
       <div
-        data-row-selected={selected ? "true" : undefined}
+        data-row-selected={highlightRow ? "true" : undefined}
         className={cn(
           actionRow,
           "relative flex min-h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] py-1 pr-2 transition-colors duration-150",
-          selected ? "bg-selected text-foreground" : activity.tone === "stopped" ? "text-muted-foreground hover:bg-surface-hover" : "text-foreground/90 hover:bg-surface-hover",
+          highlightRow ? "bg-selected text-foreground" : activity.tone === "stopped" ? "text-muted-foreground hover:bg-surface-hover" : "text-foreground/85 hover:bg-surface-hover",
         )}
         title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
         data-testid="cloud-session-row"
@@ -844,7 +869,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
         <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
         <CloudSessionOwner node={node} />
         {manage && !renaming && (
-          <RowActions persistent open={menu.open}>
+          <RowActions open={menu.open}>
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>

@@ -256,12 +256,12 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
 
 const TAB_ROW = {
   agent: {
-    row: "group/tab relative flex h-7 min-w-0 cursor-default items-center gap-1.5 rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-    idle: "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+    row: "group/tab relative flex min-h-8 min-w-0 cursor-default items-center gap-2 rounded-lg px-2 py-1 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+    idle: "text-foreground/85 hover:bg-surface-hover hover:text-foreground",
     close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
   peer: {
-    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
     idle: "text-muted-foreground hover:bg-surface-hover",
     close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
@@ -319,7 +319,7 @@ export function TabRow({ tone, nodeId, panelId, label, title, selected, closeLab
           onOpen();
         }
       }}
-      className={cn(style.row, selected ? "bg-(--surface-thumb) text-foreground shadow-button" : style.idle)}
+      className={cn(style.row, selected ? "bg-selected text-foreground" : style.idle)}
     >
       {children}
       {pinned ? <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned tab" /> : null}
@@ -363,7 +363,7 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
       <TabStatusMark status={status}>
         <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
       </TabStatusMark>
-      <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
       {terminalView ? <Terminal className="size-3 shrink-0 text-faint" aria-label="In terminal view" /> : null}
     </TabRow>

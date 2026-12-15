@@ -264,6 +264,7 @@ export const RightPanel = memo(function RightPanel({
   cloudDesktop,
   browser = false,
   dock,
+  onOpenExternalTerminal,
   onClose,
 }: {
   cwd: string;
@@ -318,6 +319,8 @@ export const RightPanel = memo(function RightPanel({
   browser?: boolean;
   /** Terminals that are not this computer's, docked below the tabs whenever the bottom dock is shown (PRO-347). */
   dock?: ReactNode;
+  /** Open a new terminal in an external dock (e.g. Cloud VM or Paired Machine) from the Right Panel Hub. */
+  onOpenExternalTerminal?: () => void;
   /** Override for closing the panel when its open state is view-local rather than `prefs.panelOpen`. */
   onClose?: () => void;
 }) {
@@ -1994,13 +1997,13 @@ export const RightPanel = memo(function RightPanel({
               checksFailing={checksMark === "failed"}
               activeSwarmId={effectiveSwarmId}
               hasArtifacts={hasArtifactsTab}
-              hasBrowser={browser && !!sessionId}
+              hasBrowser={(browser && !!sessionId) || !!cloudDesktop}
               hasPorts={!!ports}
               portsCount={portsCount}
               hasComputer={computer || !!cloudDesktop}
               isCloudDesktop={!!cloudDesktop}
               hasTerminals={Boolean(terminals || dock)}
-              canOpenLocalShell={canOpenLocalShell}
+              canOpenLocalShell={canOpenLocalShell || Boolean(onOpenExternalTerminal)}
               showLegacyBottomDock={showBottomDock}
               onToggleLegacyBottomDock={() => {
                 if (showBottomDock) {
@@ -2022,7 +2025,7 @@ export const RightPanel = memo(function RightPanel({
               uploads={overviewUploads}
               onOpenCoreTab={(next) => openCoreTab(next)}
               onOpenHubTab={(next) => openHubTab(next)}
-              onOpenTerminal={handleOpenPanelTerminal}
+              onOpenTerminal={canOpenLocalShell ? handleOpenPanelTerminal : onOpenExternalTerminal}
               onFocusBackgroundTask={(paneId) => {
                 if (visibleOpenTerminals.some((pane) => pane.id === paneId)) {
                   setActiveAuxTab(`terminal:${paneId}`);

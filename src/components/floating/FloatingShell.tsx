@@ -152,7 +152,7 @@ export function FloatingShell() {
 
   const chrome: SessionChrome = {
     compact: true,
-    tabStrip: true,
+    tabStrip: false,
     leading: <QuickChatSwitcher current={selected} onNew={newChat} />,
     trailing: selected ? <WindowActions session={selected} /> : null,
   };

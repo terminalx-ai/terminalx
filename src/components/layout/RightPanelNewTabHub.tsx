@@ -434,8 +434,8 @@ export function RightPanelNewTabHub({
           label: "Browser",
           keywords: "browser preview web url localhost",
           icon: Globe,
-          disabled: !hasBrowser,
-          onSelect: () => onOpenCoreTab("browser"),
+          disabled: !hasBrowser && !isCloudDesktop,
+          onSelect: () => onOpenCoreTab(isCloudDesktop ? "computer" : "browser"),
         },
         {
           id: "simulator",
@@ -443,7 +443,7 @@ export function RightPanelNewTabHub({
           label: "Simulator",
           keywords: "simulator emulator ios iphone ipad android mobile device phone",
           icon: Smartphone,
-          disabled: !hasBrowser,
+          disabled: !hasBrowser || isCloudDesktop,
           onSelect: () => onOpenCoreTab("simulator"),
         },
         {

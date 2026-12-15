@@ -66,7 +66,11 @@ import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout"
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
-import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, forkTab, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, removeTab, selectSession, setActiveTab, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { AgentTabRow } from "./SidebarRows";
+import { tabNodeId, tabPanelId } from "@/lib/sessionTabIds";
+import { selectSessionTab } from "@/lib/terminal";
+import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import { ROW_ATTRIBUTE, clearPicked, isPickingSessions, isPicked, pickOnClick, togglePicked, usePickedSessions, usePickingSessions, usePickingBusy } from "@/lib/rowSelection";
 import { SidebarBulkBar } from "./SidebarBulkBar";
@@ -2283,12 +2287,6 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
           >
             <GitFork /> Fork to New Session
           </Item>
-          <Item
-            disabled={!activeTabId}
-            onSelect={() => activeTabId && void forkTab(session.id, activeTabId).catch(reportError(`Couldn't fork “${title}” into a new tab`))}
-          >
-            <SquarePen /> Fork to New Tab
-          </Item>
         </SubContent>
       </Sub>
 
@@ -2601,6 +2599,15 @@ export function ConversationRow({
     ? (quickJump.slots.get(session.id) ?? peers.map((peer) => quickJump.slots.get(peer.id)).find((slot) => slot !== undefined))
     : undefined;
   const showJumpBadge = quickJump.held && jumpSlot != null;
+  // Multi-tab local sessions list each conversation tab under the session row identically to CloudSessionTabRows.
+  const visibleTab = useVisibleSessionTab(session.id);
+  const showLocalTabs = !worker && !inArchive && !picking && session.tabs.length > 1;
+  const frontLocalTabId =
+    (visibleTab?.kind === "agent" && session.tabs.some((tab) => tab.id === visibleTab.id) ? visibleTab.id : null) ??
+    (session.activeTab && session.tabs.some((tab) => tab.id === session.activeTab) ? session.activeTab : null) ??
+    session.tabs[0]?.id ??
+    null;
+  const highlightRow = selected && !showLocalTabs;
   return (
     <li ref={sort.ref} style={sort.style} className={family ? "[--own-indent:var(--indent,0px)]" : undefined} data-lead={family ? session.id : undefined} data-worker={worker ? session.id : undefined}
       data-try={worker && found ? found.number : undefined} data-earlier-try={earlierTry ? "" : undefined}>
@@ -2613,13 +2620,13 @@ export function ConversationRow({
             // Clean single-line session row indented under its project folder, with soft rounded selection fill.
             "relative flex items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 transition-colors duration-150",
             worker ? "min-h-8 py-1" : "min-h-8 py-1",
-            selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
+            highlightRow ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
             picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",
           )}
           // A folded lead's hover card says more than a title would.
           title={folded ? undefined : [location ?? (branchName ? `${branchName} · ${title}` : title), helper].filter(Boolean).join("\n")}
           data-folded-lead={folded ? "" : undefined}
-          data-row-selected={selected ? "true" : undefined}
+          data-row-selected={highlightRow ? "true" : undefined}
           data-row-picked={picked ? "true" : undefined}
           {...{ [ROW_ATTRIBUTE]: ids.length ? ids.join(" ") : undefined }}
         >
@@ -2777,6 +2784,36 @@ export function ConversationRow({
           <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>
+      {showLocalTabs && (
+        <div
+          role="tree"
+          aria-label={`Conversations of ${title}`}
+          data-testid="local-session-tabs"
+          className="flex flex-col pl-[min(2.25rem,calc(1.5rem+var(--indent,0px)))] pr-1"
+        >
+          {session.tabs.map((tab) => (
+            <AgentTabRow
+              key={tab.id}
+              nodeId={tabNodeId({ kind: "agent", id: tab.id })}
+              panelId={tabPanelId({ kind: "agent", id: tab.id })}
+              harness={tab.harness}
+              label={tab.title?.trim() || tab.harness}
+              status={tab.status}
+              mobileDriven={false}
+              terminalView={false}
+              selected={selected && tab.id === frontLocalTabId}
+              onOpen={() => {
+                selectSession(session.id);
+                selectSessionTab(session.id, { kind: "agent", id: tab.id });
+                if (session.activeTab !== tab.id) void setActiveTab(session.id, tab.id);
+              }}
+              onClose={() => void removeTab(session.id, tab.id).catch(reportError(`Couldn't close "${tab.title || tab.harness}"`))}
+              data-testid="local-session-tab-row"
+              data-tab={tab.id}
+            />
+          ))}
+        </div>
+      )}
       {family && leadExpanded && family.rows.length > 0 && (
         <ul aria-label={`Workers of ${title}`} data-testid="lead-workers" className="flex flex-col [--lead-indent:var(--own-indent,0px)] [--indent:calc(var(--own-indent,0px)+16px)]">
           {family.rows.map((row) => row.kind === "worker"

@@ -210,23 +210,6 @@ export function GeneralTab() {
           control={<Switch aria-label="Custom order" checked={order.custom} disabled={!order.loaded || order.pending} onCheckedChange={(custom) => void saveSidebarOrder({ custom })} />}
         />
         <SidebarOrderError />
-        <RegisteredSetting setting="general.tabBar"
-          control={<Switch aria-label="Tab bar" checked={prefs.tabStrip} onCheckedChange={(v) => setPrefs({ tabStrip: v })} />}
-        />
-        <RegisteredSetting setting="general.branchSessions"
-          control={
-            <Segmented<"tabs" | "sidebar">
-              aria-label="Sessions on a branch"
-              value={prefs.tabStrip ? prefs.branchSessions : "sidebar"}
-              disabled={!prefs.tabStrip}
-              onChange={(v) => setPrefs({ branchSessions: v })}
-              options={[
-                { value: "tabs", label: "Tabs" },
-                { value: "sidebar", label: "Sidebar" },
-              ]}
-            />
-          }
-        />
         <RegisteredSetting setting="general.statusBar"
           control={<Switch checked={status.settings.visible} onCheckedChange={(visible) => void setStatusSettings({ visible })} />}
         />
@@ -852,13 +835,6 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
           />
 
           <div className="flex flex-col divide-y divide-hairline border-b border-hairline">
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">Tab bar</div>
-                <p className="mt-0.5 text-xs text-muted-foreground">Show open agent and terminal tabs along the top of the workspace.</p>
-              </div>
-              <Switch aria-label="Appearance tab bar" checked={prefs.tabStrip} onCheckedChange={(tabStrip) => setPrefs({ tabStrip })} />
-            </div>
             <div className="flex items-center justify-between gap-4 py-3.5">
               <div className="min-w-0">
                 <div className="text-sm font-medium text-foreground">Status bar</div>

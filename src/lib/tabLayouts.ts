@@ -82,12 +82,11 @@ export function workspaceSessions(
 }
 
 /**
- * Whether a branch's sessions sit beside each other as tabs: the tab bar is
- * on and the reader keeps them there (`branchSessions`). Otherwise the
- * sidebar lists them and a row holds the open session's own tabs only.
+ * Sessions always live in the left sidebar rather than collapsing into center
+ * workspace tabs (unified 3-pane Chat-first layout).
  */
-export function branchSessionsAsTabs(prefs: Partial<Pick<Prefs, "tabStrip" | "branchSessions">>): boolean {
-  return !!prefs.tabStrip && prefs.branchSessions !== "sidebar";
+export function branchSessionsAsTabs(_prefs?: Partial<Pick<Prefs, "tabStrip" | "branchSessions">>): boolean {
+  return false;
 }
 
 export const NO_LAYOUT: TabLayout = { order: [], pinned: [], muted: [], titles: {} };

@@ -869,13 +869,9 @@ export function SessionOverviewMenu({
       closeMenu();
       return;
     }
-    if (local && !cloud) {
-      void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
-    } else {
-      setPrefs({ panelOpen: true, panelTerminalOpen: true });
-    }
+    setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
     closeMenu();
-  }, [onOpenTerminal, local, cloud, session.id, session.cwd, closeMenu]);
+  }, [onOpenTerminal, closeMenu]);
 
   const handleSelectPr = useCallback(
     (pr: OverviewPullRequest) => {
@@ -1081,13 +1077,13 @@ export function SessionOverviewMenu({
       items.push({ id: "branch", label: "Checks & PR", icon: GitPullRequest, testId: "overview-plugin-branch" });
     }
     if (hasBrowser) {
-      items.push({ id: "browser", label: "Browser", icon: Globe, testId: "overview-plugin-browser" });
+      items.push({ id: cloud ? "computer" : "browser", label: "Browser", icon: Globe, testId: "overview-plugin-browser" });
     }
     if (hasArtifacts) {
       items.push({ id: "artifacts", label: "Artifacts", icon: Sparkles, testId: "overview-plugin-artifacts" });
     }
     if (hasComputer) {
-      items.push({ id: "computer", label: "Computer", icon: Monitor, testId: "overview-plugin-computer" });
+      items.push({ id: "computer", label: cloud ? "Desktop" : "Computer", icon: Monitor, testId: "overview-plugin-computer" });
     }
     if (hasPorts) {
       items.push({ id: "ports", label: "Ports", icon: Plug, testId: "overview-plugin-ports" });
@@ -1296,7 +1292,7 @@ export function SessionOverviewMenu({
                   const Icon = item.icon;
                   return (
                     <button
-                      key={item.id}
+                      key={item.testId}
                       type="button"
                       data-testid={item.testId}
                       onClick={() => openPanel(item.id)}

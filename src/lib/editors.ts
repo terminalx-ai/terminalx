@@ -3,11 +3,11 @@ import { recordRecentFile } from "@/lib/recentFiles";
 import { confirmInApp } from "@/lib/confirm";
 import mediaTypes from "./mediaTypes.json";
 import { extOf, fileName, isAbsolute } from "@/lib/paths";
-import { isLocalKey } from "@/types/target";
+import { showPanelFile } from "@/lib/panelTab";
 import type { ChangeRange } from "./changes";
 import type { PrAssociation } from "./api";
 import { discardStashedBuffers } from "@/lib/workspaceFiles";
-import { clearSelectedReview, getTerminalState, selectSessionTab } from "@/lib/terminal";
+import { clearSelectedReview, selectSessionTab } from "@/lib/terminal";
 
 /**
  * A local session's files, diffs and pull requests are tabs of the session,
@@ -154,12 +154,11 @@ export function isReviewEditor(entry: EditorEntry): entry is ReviewEditorEntry {
 }
 
 /**
- * Whether files opened under this id are tabs of a local session: not a checkout with no
- * session, and not a cloud, machine or guest session, whose files keep their own pane.
+ * Files always open inside the Right Sidebar (`RightPanel`), never as center
+ * chat tabs, consistently across both Local PC and Cloud VM sessions.
  */
-/** Whether a session opens files as tabs of its own (a local session), rather than in the editor pane. */
-export function hasFileTabs(sessionId: string): boolean {
-  return !sessionId.startsWith("checkout:") && isLocalKey(sessionId);
+export function hasFileTabs(_sessionId: string): boolean {
+  return false;
 }
 
 /** Whether an editor entry belongs to the right side panel's top tab strip. */
@@ -323,52 +322,13 @@ export function isMarkdown(rel: string): boolean {
 
 let nonce = 0;
 /**
- * Open (or focus) a file. In a local session it is a tab of the session,
- * beside the chat tab; a cloud workspace's file (`source`) and a checkout's
- * open in the editor pane. A jump target implies the reader wants a line,
- * which only source can show, so it forces source mode.
+ * Open (or focus) a file in the Right Sidebar (`RightPanel`) so files never
+ * replace or create tabs in the center Chat pane (unified across Local PC & Cloud VM).
+ * A jump target implies the reader wants a line, which only source can show, so it forces source mode.
  */
 export function openFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
-  recordRecentFile(source ?? `local:${root}`, rel);
-  const existing = state.editors.find((e) => !isReviewEditor(e) && !isPanelEditor(e) && !e.attachment && e.sessionId === sessionId && e.root === root && e.rel === rel);
-  const tab = !source && hasFileTabs(sessionId);
-  const selected = getTerminalState().selected[sessionId];
-  if (!tab && selected?.kind === "review") clearSelectedReview(sessionId, selected.id);
-  // A session's file tab is shown by selecting it, like any tab of the session.
-  const show = (id: string) => {
-    if (!tab) return;
-    selectSessionTab(sessionId, { kind: "review", id });
-    setLastFocused("editor");
-  };
-  const kind = fileKind(rel);
-  const jump = at && kind === "text" ? { ...at, nonce: ++nonce } : undefined;
-  const collapsed = { ...state.collapsed, [sessionId]: false };
-  if (existing) {
-    set({
-      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode } : e)),
-      active: { ...state.active, [sessionId]: existing.id },
-      collapsed,
-    });
-    show(existing.id);
-    return existing.id;
-  }
-  const id = JSON.stringify([sessionId, root, rel]);
-  const entry: EditorEntry = {
-    id,
-    ...(tab ? { created: new Date().toISOString() } : {}),
-    sessionId,
-    workspaceRoot,
-    root,
-    ...(source ? { source } : {}),
-    rel,
-    name: fileName(rel),
-    dirty: false,
-    kind,
-    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
-    jump,
-  };
-  set({ editors: [...state.editors, entry], active: { ...state.active, [sessionId]: id }, collapsed });
-  show(id);
+  const id = openPanelFile(sessionId, root, rel, at, workspaceRoot, source);
+  showPanelFile(id);
   return id;
 }
 

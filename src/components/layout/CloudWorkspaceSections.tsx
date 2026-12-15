@@ -81,9 +81,13 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
     if (builtIn && count === null) return null;
     const visible = sortSectionWorkspaces(rows.filter(show), section.sort);
     if (filtered && !visible.length && !isCloudSectionDraft(orgId, section.id)) return null;
+    // Keep the cloud sidebar clean like Local PC: hide empty "Shared with me" unless dragging a workspace.
+    if (section.id === SHARED_WORKSPACES && visible.length === 0 && !draggingName) return null;
+    const projectKeyFor = (workspaceId: string) =>
+      projects.find((project) => project.workspaces.some((node) => node.item.workspace.id === workspaceId))?.key;
     return <WorkspaceSection key={`${scope}:${section.id}`} orgId={orgId} section={section} count={count === undefined ? rows.length : count} filtered={filtered}>
       <SortableContext items={visible.map((node) => node.key)} strategy={verticalListSortingStrategy}>
-        {visible.map((node) => <WorkspaceEntry key={node.key} node={node} section={section.id} onLifecycle={onLifecycle}>
+        {visible.map((node) => <WorkspaceEntry key={node.key} node={node} projectKey={projectKeyFor(node.item.workspace.id)} section={section.id} onLifecycle={onLifecycle}>
           <DropdownMenuSub><DropdownMenuSubTrigger><FolderPlus />Move to section</DropdownMenuSubTrigger><DropdownMenuSubContent className="w-[14rem]">
             {!viewer && (
               <DropdownMenuItem
@@ -196,13 +200,13 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
   </section>;
 }
 
-function WorkspaceEntry({ node, section, onLifecycle, children }: { node: CloudWorkspaceNode; section: string; onLifecycle: Lifecycle; children: ReactNode }) {
+function WorkspaceEntry({ node, projectKey, section, onLifecycle, children }: { node: CloudWorkspaceNode; projectKey?: string; section: string; onLifecycle: Lifecycle; children: ReactNode }) {
   const reduced = useReducedMotion();
   const drag = useSortable({ id: node.key, data: { section, workspaceId: node.item.workspace.id, name: node.item.workspace.name }, transition: !reduced ? undefined : null });
   return <div ref={drag.setNodeRef} style={{ transform: CSS.Translate.toString(drag.transform), transition: reduced ? undefined : drag.transition }} className={cn("group/entry relative flex min-w-0 items-start", drag.isDragging && "opacity-40")}>
     <div className="pointer-events-none absolute left-0 top-0 z-10 h-8 w-3.5">
       <button ref={drag.setActivatorNodeRef} type="button" aria-label={`Move workspace ${node.item.workspace.name}`} className="pointer-events-auto absolute left-0 top-1/2 flex size-4 -translate-y-1/2 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 outline-none transition-opacity group-hover/entry:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" style={{ touchAction: "none" }} {...drag.attributes} {...drag.listeners}><GripVertical className="size-3" /></button>
     </div>
-    <ul className="min-w-0 flex-1"><WorkspaceRows node={node} named open onLifecycle={onLifecycle} extraActions={children} /></ul>
+    <ul className="min-w-0 flex-1"><WorkspaceRows node={node} projectKey={projectKey} named open onLifecycle={onLifecycle} extraActions={children} /></ul>
   </div>;
 }

@@ -110,36 +110,6 @@ export function ConversationsSettingsTab() {
             </span>
           }
         />
-
-        <SettingsCardRow
-          label="Tab bar"
-          description="Show open agent and terminal tabs along the top of the active workspace pane."
-          control={
-            <Switch
-              aria-label="Conversation tab bar"
-              checked={prefs.tabStrip}
-              onCheckedChange={(tabStrip) => setPrefs({ tabStrip })}
-            />
-          }
-        />
-
-        <SettingsCardRow
-          wrap
-          label="Sessions on a branch"
-          description="Display multiple conversations on the same branch as workspace tabs or separate sidebar items."
-          control={
-            <Segmented<"tabs" | "sidebar">
-              aria-label="Conversation sessions on a branch"
-              value={prefs.tabStrip ? prefs.branchSessions : "sidebar"}
-              disabled={!prefs.tabStrip}
-              onChange={(branchSessions) => setPrefs({ branchSessions })}
-              options={[
-                { value: "tabs", label: "Tabs" },
-                { value: "sidebar", label: "Sidebar" },
-              ]}
-            />
-          }
-        />
       </SettingsCardGroup>
 
       <SettingsCardGroup title="Composer & Assistance">
