@@ -1773,14 +1773,12 @@ fn matches_resource_exhaustion(
         return true;
     }
     let text = format!("{error:#}").to_ascii_lowercase();
-    if phrases.iter().any(|phrase| text.contains(phrase)) {
-        return true;
-    }
+    let by_phrase = phrases.iter().any(|phrase| text.contains(phrase));
     #[cfg(unix)]
-    if unix_errnos.iter().any(|&code| contains_os_error_code(&text, code)) {
-        return true;
-    }
-    false
+    let by_code = unix_errnos.iter().any(|&code| contains_os_error_code(&text, code));
+    #[cfg(not(unix))]
+    let by_code = false;
+    by_phrase || by_code
 }
 
 fn is_pty_resource_exhaustion(error: &anyhow::Error) -> bool {
