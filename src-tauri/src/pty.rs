@@ -2283,7 +2283,7 @@ impl Terminals {
                     let shell = owner.pid().unwrap_or_default();
                     self.groups.lock().unwrap().push((id.to_string(), Arc::new(OwnedGroup::supervised(owner, shell))));
                 }
-                Err(describe_spawn_error(error))
+                Err(describe_spawn_error(error.into()))
             }
         }
     }
