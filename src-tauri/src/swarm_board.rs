@@ -1759,13 +1759,13 @@ fn canonical_or_lexical_path(resolved: &std::path::Path) -> std::path::PathBuf {
     for comp in resolved.components() {
         match comp {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                let popped = matches!(normalized.components().next_back(), Some(std::path::Component::Normal(_)))
-                    && normalized.pop();
-                if !popped {
-                    normalized.push(comp);
+            std::path::Component::ParentDir => match normalized.components().next_back() {
+                Some(std::path::Component::Normal(_)) => {
+                    normalized.pop();
                 }
-            }
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                _ => normalized.push(comp),
+            },
             other => normalized.push(other),
         }
     }
@@ -6030,5 +6030,18 @@ mod tests {
             !src.to_ascii_lowercase().contains(&forbidden_b),
             "swarm_board.rs must not hardcode {forbidden_b}"
         );
+    }
+
+    #[test]
+    fn canonical_or_lexical_path_clamps_parent_traversal_at_root() {
+        let clamped = canonical_or_lexical_path(Path::new("/../../nonexistent-swarm-root/a/../b"));
+        assert!(
+            !clamped
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "rooted synthetic path must clamp `..` at root, got: {}",
+            clamped.display()
+        );
+        assert_eq!(clamped, Path::new("/nonexistent-swarm-root/b"));
     }
 }

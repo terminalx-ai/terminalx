@@ -1088,6 +1088,7 @@ mod tests {
         cancelled: Mutex<Vec<(String, String)>>,
         next_tab_id: AtomicU64,
         fail_next_send: AtomicBool,
+        fail_create_worker_named: Mutex<Option<String>>,
     }
 
     impl MockSessionDriver {
@@ -1099,6 +1100,7 @@ mod tests {
                 cancelled: Mutex::new(Vec::new()),
                 next_tab_id: AtomicU64::new(1),
                 fail_next_send: AtomicBool::new(false),
+                fail_create_worker_named: Mutex::new(None),
             }
         }
 
@@ -1135,6 +1137,15 @@ mod tests {
         }
 
         fn create_worker_tab(&self, req: &SpawnWorkerTabRequest) -> Result<String> {
+            if self
+                .fail_create_worker_named
+                .lock()
+                .unwrap()
+                .as_deref()
+                == Some(req.worker_name.as_str())
+            {
+                bail!("simulated tab creation failure for {}", req.worker_name);
+            }
             let n = self.next_tab_id.fetch_add(1, Ordering::SeqCst);
             let tab_id = format!("tab-worker-{n}");
             let meta = TabMeta {
@@ -1826,5 +1837,85 @@ mod tests {
             err.to_string().contains("relative root_dir"),
             "expected explicit relative root rejection when base cwd is empty, got: {err}"
         );
+    }
+
+    #[test]
+    fn spawn_sharded_workers_enforces_cap_and_rolls_back_mid_batch_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s-batch".into(),
+                tab_id: "t-coord".into(),
+                harness: "claude".into(),
+                model: "m1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let (snap, _) = host
+            .ensure_coordinator("s-batch", "t-coord", Some("Batch"), Some("Goal"))
+            .unwrap();
+
+        // 1. Pre-rejects when coordinator (1 active) + 2 requested > max_members (2).
+        let cap_err = host
+            .spawn_sharded_workers(
+                &snap.swarm_id,
+                vec![
+                    SpawnWorkerInput {
+                        name: "slice-1".into(),
+                        brief: "First".into(),
+                        max_members: Some(2),
+                        ..Default::default()
+                    },
+                    SpawnWorkerInput {
+                        name: "slice-2".into(),
+                        brief: "Second".into(),
+                        max_members: Some(2),
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap_err();
+        assert!(cap_err.to_string().contains("Swarm member limit reached"), "{cap_err}");
+        assert!(driver.dispatched_prompts().is_empty(), "cap check must fail before any tab dispatch");
+
+        // 2. Mid-batch failure on slice-2 rolls back slice-1 (killed + turn cancelled).
+        *driver.fail_create_worker_named.lock().unwrap() = Some("slice-2".into());
+        let batch_err = host
+            .spawn_sharded_workers(
+                &snap.swarm_id,
+                vec![
+                    SpawnWorkerInput {
+                        name: "slice-1".into(),
+                        brief: "First".into(),
+                        max_members: Some(4),
+                        ..Default::default()
+                    },
+                    SpawnWorkerInput {
+                        name: "slice-2".into(),
+                        brief: "Second".into(),
+                        max_members: Some(4),
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap_err();
+        assert!(batch_err.to_string().contains("slice-2"), "{batch_err}");
+
+        let after_rollback = mgr.get_swarm_snapshot(&snap.swarm_id).unwrap();
+        let slice_1 = after_rollback
+            .workers
+            .iter()
+            .find(|m| m.name == "slice-1")
+            .expect("slice-1 entry retained in killed history");
+        assert_eq!(slice_1.state, SwarmMemberState::Killed);
+        assert!(after_rollback.workers.iter().all(|m| m.name == "coordinator" || !m.is_live()));
+        let cancelled = driver.cancelled_tabs();
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].1, slice_1.tab_id.as_deref().unwrap());
     }
 }
