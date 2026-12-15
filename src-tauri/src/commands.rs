@@ -2890,7 +2890,7 @@ pub async fn cloud_transfer_import(app: AppHandle, state: State<'_, AppState>, i
                 "projectPath": input.project_path, "title": input.title, "useWorktree": false,
                 "cwd": path, "tab": { "harness": input.harness },
             }))?;
-            crate::session_ops::prefer_native_codex_session(&mut request);
+            crate::session_ops::select_non_pty_structured_or_native_codex_session(&mut request);
             let local = sessions.create_on(&request, None)?;
             session_created = Some(local.clone());
             transfer::save_transcript(&local, transcript)?;

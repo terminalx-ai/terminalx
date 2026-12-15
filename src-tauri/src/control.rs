@@ -2162,7 +2162,7 @@ impl ControlService {
         let account = p.account.as_deref().map(|selector| resolve_account(&p.agent, selector)).transpose()?;
         let mut first_tab = NewTab { transport: if p.experimental_codex_stdio { index::AgentTransport::ExperimentalCodexStdio } else { index::AgentTransport::Pty }, harness: p.agent, model: p.model, effort: p.effort, permission_mode: p.mode };
         // Without the flag, Settings → Experimental → Native Codex decides.
-        if !p.experimental_codex_stdio { crate::session_ops::prefer_native_codex(&mut first_tab, p.issue.is_some() || p.report); }
+        if !p.experimental_codex_stdio { crate::session_ops::select_non_pty_structured_or_native_codex(&mut first_tab, p.issue.is_some() || p.report); }
         let mut issue = None;
         let entry = match p.project.as_deref() {
             None => {
