@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Network } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -16,6 +16,7 @@ import {
   type SwarmConfigSource,
 } from "@/lib/swarmConfig";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
+import { openSettingRow } from "@/lib/settingsLinks";
 import type { SwarmWorkspaceMode } from "@/lib/swarmClient";
 
 const WORKSPACE_OPTIONS: readonly { value: SwarmWorkspaceMode; label: string }[] = [
@@ -36,6 +37,19 @@ function sourceBadge(source: SwarmConfigSource): string {
       return "Global";
     default:
       return "Default";
+  }
+}
+
+function enabledScopeCopy(enabled: boolean, source: SwarmConfigSource): string {
+  switch (source) {
+    case "session":
+      return enabled ? "On for this session" : "Off for this session";
+    case "project":
+      return enabled ? "Project default (on)" : "Project default (off)";
+    case "global":
+      return enabled ? "Global default (on)" : "Global default (off)";
+    default:
+      return "Off by default";
   }
 }
 
@@ -76,6 +90,7 @@ export function SwarmConfigControl({
   const [coordDraft, setCoordDraft] = useState<string | null>(null);
   const [workerDraft, setWorkerDraft] = useState<string | null>(null);
   const [targetDraft, setTargetDraft] = useState<string | null>(null);
+  const enableSwitchRef = useRef<HTMLButtonElement | null>(null);
 
   const hasSessionOverrides = Object.keys(sticky).length > 0;
   const compactWorkspace =
@@ -114,17 +129,40 @@ export function SwarmConfigControl({
   const saveDefault = async (targetProject?: string | null) => {
     setSaving(true);
     setSaveNotice(null);
+    const nextCoord = coordDraft !== null ? coordDraft.trim() || null : resolved.coordinatorModel;
+    const nextWorker = workerDraft !== null ? workerDraft.trim() || null : resolved.workerModel;
+    const nextTarget =
+      targetDraft !== null
+        ? targetDraft.trim()
+          ? parseMachineTargetToken(targetDraft.trim()) ?? null
+          : null
+        : resolved.machineTarget;
+    setCoordDraft(null);
+    setWorkerDraft(null);
+    setTargetDraft(null);
+    const targetLayer: SwarmConfigSource = targetProject ? "project" : "global";
     try {
-      const targetStr = formatMachineTargetToken(resolved.machineTarget) || null;
+      const targetStr = formatMachineTargetToken(nextTarget) || null;
       await saveOrchestratorSwarmPatch({
         ...(targetProject ? { project: targetProject } : {}),
         swarmEnabledByDefault: resolved.enabled,
-        swarmDefaultWorkers: resolved.workers,
-        swarmWorkspaceMode: resolved.workspaceMode,
-        swarmCoordinatorModel: resolved.coordinatorModel,
-        swarmWorkerModel: resolved.workerModel,
-        swarmDefaultTarget: targetStr,
+        ...(sticky.workers !== undefined || resolved.sources.workers === targetLayer
+          ? { swarmDefaultWorkers: resolved.workers }
+          : {}),
+        ...(sticky.workspaceMode !== undefined || resolved.sources.workspaceMode === targetLayer
+          ? { swarmWorkspaceMode: resolved.workspaceMode }
+          : {}),
+        ...(coordDraft !== null || sticky.coordinatorModel !== undefined || resolved.sources.coordinatorModel === targetLayer
+          ? { swarmCoordinatorModel: nextCoord }
+          : {}),
+        ...(workerDraft !== null || sticky.workerModel !== undefined || resolved.sources.workerModel === targetLayer
+          ? { swarmWorkerModel: nextWorker }
+          : {}),
+        ...(targetDraft !== null || sticky.machineTarget !== undefined || resolved.sources.machineTarget === targetLayer
+          ? { swarmDefaultTarget: targetStr }
+          : {}),
       });
+      resetSwarmStickyConfig(scopeKey);
       setSaveNotice(targetProject ? "Saved as project default." : "Saved as global default.");
     } catch {
       setSaveNotice("Couldn't save defaults right now.");
@@ -174,15 +212,23 @@ export function SwarmConfigControl({
         </PopoverTrigger>
       </WithTooltip>
 
-      <PopoverContent label="Swarm settings" className="w-80 space-y-3 text-xs">
+      <PopoverContent
+        label="Swarm settings"
+        className="w-80 space-y-3 text-xs"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          enableSwitchRef.current?.focus();
+        }}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="font-medium text-foreground">Run consecutive tasks as Swarm</div>
             <div className="text-2xs text-muted-foreground">
-              {sourceBadge(resolved.sources.enabled)} scope
+              {enabledScopeCopy(resolved.enabled, resolved.sources.enabled)}
             </div>
           </div>
           <Switch
+            ref={enableSwitchRef}
             size="sm"
             data-testid="swarm-config-enabled-switch"
             aria-label="Run consecutive tasks as Swarm"
@@ -345,7 +391,7 @@ export function SwarmConfigControl({
               type="button"
               size="xs"
               variant="ghost"
-              className="ml-auto text-muted-foreground"
+              className="text-muted-foreground"
               onClick={() => {
                 resetSwarmStickyConfig(scopeKey);
                 setSaveNotice("Reset session overrides.");
@@ -354,6 +400,18 @@ export function SwarmConfigControl({
               Reset
             </Button>
           )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="ml-auto text-muted-foreground"
+            onClick={() => {
+              setOpen(false);
+              openSettingRow("swarm.enabledByDefault");
+            }}
+          >
+            All settings
+          </Button>
         </div>
         {saveNotice && (
           <div role="status" className="text-2xs text-muted-foreground">

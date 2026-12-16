@@ -1,5 +1,5 @@
 import { lazy, type ReactNode } from "react";
-import { OrchestratorTab } from "./OrchestratorSettings";
+import { OrchestratorTab, SwarmTab } from "./OrchestratorSettings";
 import type { SettingId, SettingsSection } from "./settingsRegistry";
 import { AccountTab } from "./AccountTab";
 import { OrganizationsTab } from "./OrganizationsTab";
@@ -54,6 +54,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   agents: ({ onOpenSkills }) => <AgentsTab onOpenSkills={onOpenSkills} showIntroduction={false} />,
   defaultModels: () => <DefaultModelsSettings />,
   prompts: () => <PromptsSettings />,
+  swarm: () => <SwarmTab />,
   orchestrator: () => <OrchestratorTab />,
   environment: () => <EnvironmentSettings />,
   mcp: () => <McpSettings />,

@@ -130,7 +130,7 @@ export const PRIMARY_SETTINGS_TABS: readonly PrimarySettingsTabSpec[] = [
   { id: "appearance", label: "Appearance", icon: Palette, defaultSection: "appearance", sections: ["appearance"] },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard, defaultSection: "shortcuts", sections: ["shortcuts"] },
   { id: "notifications", label: "Notifications", icon: Bell, defaultSection: "notifications", sections: ["notifications"] },
-  { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
+  { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "swarm", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
   { id: "environment", label: "Environment", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
   { id: "browser", label: "Browser", icon: Globe, defaultSection: "general", dedicated: "browser", sections: [] },
   { id: "project", label: "Project", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
@@ -157,6 +157,7 @@ const SUBTAB_LABELS: Partial<Record<SettingsSection, string>> = {
   about: "Updates & About",
   machines: "Machines & SSH",
   agents: "Agents",
+  swarm: "Swarm",
   defaultModels: "Default models",
   stats: "Stats & usage",
   transcription: "Voice",
@@ -180,6 +181,7 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   agents: Bot,
   defaultModels: Sparkles,
   prompts: MessageSquare,
+  swarm: Network,
   orchestrator: Network,
   environment: KeyRound,
   mcp: Server,
@@ -241,7 +243,7 @@ export const SETTING_HIGHLIGHT_FADE_MS = 700;
  * Only pages whose mount reads local settings and nothing more: a page that scans disk or the network on mount
  * (Storage's leftover scan, Agents' install checks, Account, Machines…) is not started by typing a query.
  */
-const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "notifications", "appearance", "orchestrator", "experimental"]);
+const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "notifications", "appearance", "swarm", "orchestrator", "experimental"]);
 
 /** The row kept at a user-file key, for the Can't save toast to name. */
 const userKeySettingTitle = (key: string) => SETTINGS_ROWS.find((row) => row.layout !== "content" && userFileKeys(row.storage.location).includes(key))?.title;

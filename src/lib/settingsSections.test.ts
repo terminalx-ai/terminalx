@@ -13,6 +13,14 @@ describe("sections behind an Experimental switch", () => {
       expect(settingsSectionOffered("orchestrator")).toBe(true);
     } finally { noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: false }); }
   });
+
+  it("offers Swarm settings always regardless of experimental.orchestratorRuns", () => {
+    try {
+      noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: false });
+      expect(settingsSectionOffered("swarm" as never)).toBe(true);
+      expect(PALETTE_SECTIONS.some((section) => (section.id as string) === "swarm")).toBe(true);
+    } finally { noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: false }); }
+  });
 });
 
 describe("Settings → Machines for everyone (PRO-342, PRO-360)", () => {
