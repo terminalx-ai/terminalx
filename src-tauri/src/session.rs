@@ -13534,11 +13534,14 @@ impl SessionManager {
             self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
         rt.mcp_questions.clear();
-        let recovery = rt.recovery.or((rt.turn_open && code != Some(0)).then_some(RecoveryKind::Failed));
+        // The app ended this process itself (Stop, quit, runtime shutdown): whatever code the
+        // ended process got (Windows always gives 1), that is not the agent failing.
+        let intended = rt.stopping || self.shutting_down.load(std::sync::atomic::Ordering::SeqCst);
+        let recovery = rt.recovery.or((rt.turn_open && code != Some(0) && !intended).then_some(RecoveryKind::Failed));
         if rt.turn_open {
             rt.turn_open = false;
             let duration_ms = rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64);
-            let status = if code == Some(0) { TurnStatus::Aborted } else { TurnStatus::Error };
+            let status = if code == Some(0) || intended { TurnStatus::Aborted } else { TurnStatus::Error };
             let final_text = (status == TurnStatus::Error).then(|| format!("The agent exited unexpectedly (code {}).", code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into())));
             self.publish(&mut rt, Payload::TurnCompleted { status, final_text, usage: None, duration_ms, head: None, auth_failed: false, detail: None }, None);
         }
