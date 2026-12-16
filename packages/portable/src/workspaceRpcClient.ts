@@ -3,7 +3,7 @@
  *
  * Serves local (UDS / desktop bridge), SSH, and cloud workspaces through one
  * `WorkspaceRpcTransport` contract with typed method namespaces (`sessions`,
- * `git`, `files`, `terminal`, `structuredChat`) and resumable `afterSequence`
+ * `git`, `files`, `terminal`, `structuredChat`, `swarm`) and resumable `afterSequence`
  * streaming featuring monotonic cursor tracking, `cursorGap` detection,
  * automatic snapshot resync, and reconnect deduplication.
  */
@@ -355,6 +355,223 @@ export interface StructuredChatTranscript {
   hasMore?: boolean;
 }
 
+export type UnifiedSwarmMemberState =
+  | "working"
+  | "waiting"
+  | "blocked"
+  | "stopped"
+  | "done"
+  | "killed";
+
+export type UnifiedSwarmWorkspaceMode = "inherit" | "share" | "branch";
+
+export type UnifiedSwarmWakeMode = "working" | "mentions" | "anything";
+
+export type UnifiedSwarmMachineKind = "local" | "ssh" | "cloud-vm";
+
+export interface UnifiedSwarmMachineTarget {
+  kind: UnifiedSwarmMachineKind;
+  hostId: string;
+  label?: string;
+}
+
+export interface UnifiedSwarmMember {
+  id: string;
+  name: string;
+  role: string;
+  model: string;
+  desiredModel?: string;
+  appliedModel?: string;
+  state: UnifiedSwarmMemberState;
+  wakeMode?: UnifiedSwarmWakeMode;
+  waitSince?: number;
+  lastReadSeq?: number;
+  lastNudgedSeq?: number;
+  lastParkBlockedSeq?: number;
+  desiredState?: string;
+  phase?: string;
+  channels?: string[];
+  sessionId?: string;
+  tabId?: string;
+  ownedSlice: string;
+  workspaceMode: UnifiedSwarmWorkspaceMode;
+  worktreePath?: string;
+  machineTarget: UnifiedSwarmMachineTarget;
+  lastActiveAt?: string;
+  activeThreadId?: string;
+  lastPostSeq: number;
+  brief?: string;
+  keptWorktree?: string;
+}
+
+export interface UnifiedSwarmMessage {
+  seq: number;
+  sender: string;
+  text: string;
+  threadId?: string;
+  replyToSeq?: number;
+  mentions: string[];
+  channel?: string;
+  tags: string[];
+  isControl?: boolean;
+  timestamp: string;
+}
+
+export interface UnifiedSwarmThread {
+  id: string;
+  title: string;
+  goal?: string;
+  status: "active" | "blocked" | "completed";
+  ownerWorker?: string;
+  createdAt: string;
+}
+
+export interface UnifiedSwarmPlanTask {
+  id: string;
+  title: string;
+  status: "pending" | "inProgress" | "done" | "blocked" | "skipped";
+  owner?: string;
+  dependsOn: string[];
+  threadId?: string;
+}
+
+export interface UnifiedSwarmSummary {
+  swarmId: string;
+  title: string;
+  goal: string;
+  rootDir: string;
+  workerCount: number;
+  activeWorkerCount: number;
+  messageCount: number;
+  latestSeq: number;
+  supersededBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnifiedSwarmSnapshot {
+  swarmId: string;
+  title: string;
+  goal: string;
+  rootDir: string;
+  workers: UnifiedSwarmMember[];
+  threads: UnifiedSwarmThread[];
+  messages: UnifiedSwarmMessage[];
+  tasks: UnifiedSwarmPlanTask[];
+  lastReadSeq: number;
+  overview?: Record<string, unknown> | null;
+  hostStats?: Record<string, unknown> | null;
+  supersededBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnifiedSwarmStickyConfig {
+  enabled?: boolean;
+  workers?: number | null;
+  coordinatorModel?: string | null;
+  workerModel?: string | null;
+  workspaceMode?: UnifiedSwarmWorkspaceMode | null;
+  machineTarget?: UnifiedSwarmMachineTarget | null;
+}
+
+export type UnifiedSwarmBoardEvent =
+  | { kind: "swarmCreated"; swarmId: string; title: string; goal: string }
+  | { kind: "messagePosted"; swarmId: string; message: UnifiedSwarmMessage }
+  | { kind: "memberAdded"; swarmId: string; member: UnifiedSwarmMember }
+  | { kind: "memberStateChanged"; swarmId: string; name: string; state: UnifiedSwarmMemberState }
+  | { kind: "memberKilled"; swarmId: string; name: string }
+  | {
+      kind: "planUpdated";
+      swarmId: string;
+      goal: string;
+      tasks: UnifiedSwarmPlanTask[];
+      threads: UnifiedSwarmThread[];
+    }
+  | { kind: "overviewPublished"; swarmId: string; overview: Record<string, unknown> }
+  | {
+      kind: "memberModelSwitched";
+      swarmId: string;
+      name: string;
+      model: string;
+      desiredModel?: string;
+      appliedModel?: string;
+    }
+  | { kind: "hostStatsUpdated"; swarmId: string; hostStats: Record<string, unknown> }
+  | { kind: "stickyUpdated"; scopeKey: string; config: UnifiedSwarmStickyConfig };
+
+export interface SwarmListParams {
+  sessionId?: string;
+  projectId?: string;
+}
+
+export interface SwarmCreateParams {
+  title: string;
+  goal: string;
+  rootDir?: string;
+  coordinatorModel?: string;
+  sessionId?: string;
+  tabId?: string;
+  projectId?: string;
+  newTask?: boolean;
+  force?: boolean;
+  clientRequestId?: string;
+}
+
+export interface SwarmPostMessageParams {
+  swarmId: string;
+  author?: string;
+  text: string;
+  threadId?: string;
+  replyToSeq?: number;
+  tags?: string[];
+  channel?: string;
+  clientRequestId?: string;
+}
+
+export interface SwarmAddWorkerParams {
+  swarmId: string;
+  name: string;
+  brief: string;
+  role?: string;
+  model?: string;
+  workspaceMode?: UnifiedSwarmWorkspaceMode;
+  machineTarget?: UnifiedSwarmMachineTarget;
+  ownedSlice?: string;
+  threadId?: string;
+  sessionId?: string;
+  tabId?: string;
+  cwd?: string;
+  baseRef?: string;
+  maxMembers?: number;
+  clientRequestId?: string;
+}
+
+export interface SwarmKillWorkerParams {
+  swarmId: string;
+  name: string;
+  clientRequestId?: string;
+}
+
+export interface SwarmGetStickyParams {
+  scopeKey?: string;
+  sessionId?: string;
+}
+
+export interface SwarmSetStickyParams {
+  scopeKey?: string;
+  sessionId?: string;
+  config?: UnifiedSwarmStickyConfig;
+  reset?: boolean;
+  enabled?: boolean;
+  workers?: number | null;
+  coordinatorModel?: string | null;
+  workerModel?: string | null;
+  workspaceMode?: UnifiedSwarmWorkspaceMode | null;
+  machineTarget?: UnifiedSwarmMachineTarget | null;
+  clientRequestId?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Typed namespace interfaces
 // ---------------------------------------------------------------------------
@@ -420,6 +637,20 @@ export interface StructuredChatNamespace {
   queueFollowUp(params: { sessionId: string; tabId?: string; prompt: string; clientRequestId?: string }): Promise<{ queuedId: string }>;
   subscribe<TPayload = unknown>(
     options: ResumableSubscribeOptions<TPayload> & { sessionId?: string },
+  ): Promise<ResumableStreamHandle>;
+}
+
+export interface SwarmNamespace {
+  list(params?: SwarmListParams): Promise<UnifiedSwarmSummary[]>;
+  getSnapshot(params: { swarmId: string } | string): Promise<UnifiedSwarmSnapshot>;
+  create(params: SwarmCreateParams): Promise<UnifiedSwarmSnapshot>;
+  postMessage(params: SwarmPostMessageParams): Promise<UnifiedSwarmMessage>;
+  addWorker(params: SwarmAddWorkerParams): Promise<UnifiedSwarmMember>;
+  killWorker(params: SwarmKillWorkerParams): Promise<UnifiedSwarmMember>;
+  getSticky(params: SwarmGetStickyParams | string): Promise<UnifiedSwarmStickyConfig>;
+  setSticky(params: SwarmSetStickyParams): Promise<UnifiedSwarmStickyConfig>;
+  subscribe<TPayload = UnifiedSwarmBoardEvent>(
+    options: ResumableSubscribeOptions<TPayload> & { swarmId?: string },
   ): Promise<ResumableStreamHandle>;
 }
 
@@ -731,6 +962,7 @@ export class WorkspaceRpcClient {
   readonly files: FilesNamespace;
   readonly terminal: TerminalNamespace;
   readonly structuredChat: StructuredChatNamespace;
+  readonly swarm: SwarmNamespace;
 
   private readonly transport: WorkspaceRpcTransport;
   private readonly defaultTimeoutMs: number;
@@ -771,6 +1003,7 @@ export class WorkspaceRpcClient {
     this.files = this.createFilesNamespace();
     this.terminal = this.createTerminalNamespace();
     this.structuredChat = this.createStructuredChatNamespace();
+    this.swarm = this.createSwarmNamespace();
   }
 
   get targetKey(): string {
@@ -974,6 +1207,88 @@ export class WorkspaceRpcClient {
       queueFollowUp: (params) => this.mutate<{ queuedId: string }>("structuredChat.queueFollowUp", { ...params }),
       subscribe: (options) =>
         this.subscribe(options.sessionId ? `structuredChat:${options.sessionId}` : "structuredChat", options),
+    };
+  }
+
+  private createSwarmNamespace(): SwarmNamespace {
+    const unwrapSnapshot = (
+      res: UnifiedSwarmSnapshot | { snapshot: UnifiedSwarmSnapshot },
+    ): UnifiedSwarmSnapshot => ("snapshot" in res ? res.snapshot : res);
+    const unwrapMember = (
+      res:
+        | UnifiedSwarmMember
+        | { member: UnifiedSwarmMember; keptWorktree?: string | null },
+    ): UnifiedSwarmMember => {
+      if ("member" in res) {
+        return res.keptWorktree
+          ? { ...res.member, keptWorktree: res.keptWorktree }
+          : res.member;
+      }
+      return res;
+    };
+    const unwrapSticky = (
+      res: UnifiedSwarmStickyConfig | { scopeKey?: string; config: UnifiedSwarmStickyConfig },
+    ): UnifiedSwarmStickyConfig => ("config" in res ? res.config : res);
+
+    return {
+      list: async (params) => {
+        const res = await this.request<
+          UnifiedSwarmSummary[] | { swarms: UnifiedSwarmSummary[] }
+        >("swarm.list", { ...(params ?? {}) });
+        return Array.isArray(res) ? res : res.swarms;
+      },
+      getSnapshot: async (params) => {
+        const wireParams = typeof params === "string" ? { swarmId: params } : { ...params };
+        const res = await this.request<
+          UnifiedSwarmSnapshot | { snapshot: UnifiedSwarmSnapshot }
+        >("swarm.getSnapshot", wireParams);
+        return unwrapSnapshot(res);
+      },
+      create: async (params) => {
+        const res = await this.mutate<
+          UnifiedSwarmSnapshot | { snapshot: UnifiedSwarmSnapshot }
+        >("swarm.create", { ...params });
+        return unwrapSnapshot(res);
+      },
+      postMessage: async (params) => {
+        const res = await this.mutate<
+          UnifiedSwarmMessage | { message: UnifiedSwarmMessage }
+        >("swarm.postMessage", { ...params });
+        return "message" in res ? res.message : res;
+      },
+      addWorker: async (params) => {
+        const res = await this.mutate<
+          UnifiedSwarmMember | { member: UnifiedSwarmMember }
+        >("swarm.addWorker", { ...params });
+        return unwrapMember(res);
+      },
+      killWorker: async (params) => {
+        const res = await this.mutate<
+          UnifiedSwarmMember | { member: UnifiedSwarmMember; keptWorktree?: string | null }
+        >("swarm.killWorker", { ...params });
+        return unwrapMember(res);
+      },
+      getSticky: async (params) => {
+        const wireParams = typeof params === "string" ? { scopeKey: params } : { ...params };
+        const res = await this.request<
+          UnifiedSwarmStickyConfig | { scopeKey?: string; config: UnifiedSwarmStickyConfig }
+        >("swarm.getSticky", wireParams);
+        return unwrapSticky(res);
+      },
+      setSticky: async (params) => {
+        const res = await this.mutate<
+          UnifiedSwarmStickyConfig | { scopeKey?: string; config: UnifiedSwarmStickyConfig }
+        >("swarm.setSticky", { ...params });
+        return unwrapSticky(res);
+      },
+      subscribe: ({ swarmId, ...options }) =>
+        this.subscribe(swarmId ? `swarm:${swarmId}` : "swarm", {
+          ...options,
+          filter: {
+            ...(options.filter ?? {}),
+            ...(swarmId !== undefined ? { swarmId } : {}),
+          },
+        }),
     };
   }
 }

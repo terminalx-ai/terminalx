@@ -648,6 +648,11 @@ pub struct WorkspaceRpc {
     /// Receipts of `agent-commands/1` (PRO-343): present only when the
     /// agents have no cloud mailbox, so the namespace is offered only then.
     agent_commands: OnceLock<super::agent_commands::Journal>,
+    /// Live swarm host runtime (`swarm/1`), either injected explicitly (tests)
+    /// or lazily resolved from `sessions`.
+    swarm_host: OnceLock<Arc<crate::swarm_host::SwarmHost>>,
+    /// Monotonic sequence number for `swarm.event` notifications.
+    swarm_event_seq: AtomicU64,
     /// Connections that said hello, for workspace-wide notifications.
     peers: Mutex<HashMap<u64, Weak<Peer>>>,
     /// Streams to the workspace's own ports (PRO-28).
@@ -782,6 +787,8 @@ impl WorkspaceRpc {
             collab: Arc::new(Collaboration::new()),
             agents: OnceLock::new(),
             agent_commands: OnceLock::new(),
+            swarm_host: OnceLock::new(),
+            swarm_event_seq: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
             ports: Arc::new(super::ports::Ports::default()),
             #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -866,6 +873,18 @@ impl WorkspaceRpc {
             Box::new(move |payload| {
                 if let (Some(rpc), Ok(pipeline)) = (weak.upgrade(), serde_json::from_str::<Value>(payload)) {
                     rpc.broadcast_pipeline(pipeline_on_the_wire(pipeline));
+                }
+            }),
+        );
+        let weak = Arc::downgrade(&rpc);
+        sink.listen(
+            crate::swarm_board::SWARM_BOARD_EVENT,
+            Box::new(move |payload| {
+                if let (Some(rpc), Ok(event)) = (
+                    weak.upgrade(),
+                    serde_json::from_str::<crate::swarm_board::SwarmBoardEvent>(payload),
+                ) {
+                    rpc.broadcast_swarm_event(&event);
                 }
             }),
         );
@@ -1291,6 +1310,34 @@ impl WorkspaceRpc {
             if peer.granted("pipeline/1")
                 && self.access(&peer).can_view()
                 && !peer.try_notify("pipeline.changed", json!({ "pipeline": pipeline }))
+            {
+                self.disconnect(&peer);
+            }
+        }
+    }
+
+    /// `swarm.event`: a swarm board event occurred inside a swarm this runtime owns.
+    fn broadcast_swarm_event(&self, event: &crate::swarm_board::SwarmBoardEvent) {
+        let swarm_id = Self::swarm_event_id(event);
+        let Ok(host) = self.swarm_host() else {
+            return;
+        };
+        let Ok(snap) = host.manager().get_swarm_snapshot(swarm_id) else {
+            return;
+        };
+        if !self.owns_swarm(&snap, None) {
+            return;
+        }
+        let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let payload = json!({
+            "swarmId": swarm_id,
+            "seq": seq,
+            "event": event,
+        });
+        for peer in self.live_peers() {
+            if peer.granted(protocol::SWARM)
+                && self.access(&peer).can_view()
+                && !peer.try_notify(protocol::SWARM_EVENT, payload.clone())
             {
                 self.disconnect(&peer);
             }
@@ -1858,6 +1905,8 @@ impl WorkspaceRpc {
             "session.setModel" | "session.setEffort" | "session.setMode" | "session.attach" => Role::Driver,
             // Bytes sent to a port are input to whatever listens there.
             "ports.list" | "ports.open" | "ports.write" => Role::Driver,
+            // Posting to a swarm board can wake idle agent workers.
+            "swarm.postMessage" => Role::Driver,
             "lease.takeOver" => Role::Manager,
             // PRO-546: a session or an agent tab is started by a manager,
             // from a phone as from a desktop. The list is the dispatcher's.
@@ -1867,7 +1916,7 @@ impl WorkspaceRpc {
         let access = self.access(peer);
         if (matches!(
             method,
-            "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode"
+            "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode" | "swarm.postMessage"
         ) || protocol::MANAGER_START.contains(&method))
             && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or(""))
         {
@@ -2168,7 +2217,7 @@ impl WorkspaceRpc {
                 if let Some(hook) = hook { hook(); }
             }
             let action = if matches!(method.as_str(), "session.decide") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | protocol::FOLLOW_UP_METHOD) { collab::v2::Action::Drive }
+                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -2194,6 +2243,10 @@ impl WorkspaceRpc {
                 | "pty.write"
                 | "pty.control"
                 | "pty.resize"
+                | "swarm.create"
+                | "swarm.addWorker"
+                | "swarm.killWorker"
+                | "swarm.setSticky"
         );
         // Raw input only enters a queue here. Its final physical writer holds
         // admission after acquiring the PTY lock; taking it at ingress would
@@ -2291,6 +2344,14 @@ impl WorkspaceRpc {
             },
             "pipeline.noteMerge" => self.pipeline_note_merge(params),
             "pipeline.noteTracker" => self.pipeline_note_tracker(params),
+            "swarm.list" => self.swarm_list(peer, params),
+            "swarm.getSnapshot" => self.swarm_get_snapshot(peer, params),
+            "swarm.create" => self.swarm_create(peer, params),
+            "swarm.postMessage" => self.swarm_post_message(peer, params),
+            "swarm.addWorker" => self.swarm_add_worker(peer, params),
+            "swarm.killWorker" => self.swarm_kill_worker(peer, params),
+            "swarm.getSticky" => self.swarm_get_sticky(peer, params),
+            "swarm.setSticky" => self.swarm_set_sticky(peer, params),
             git if git.starts_with("git.") => project()?
                 .git
                 .handle_negotiated(git, &params, peer.granted(protocol::GIT_PR_TARGET))
@@ -4236,6 +4297,711 @@ impl WorkspaceRpc {
         let host = self.pipeline_host()?;
         let noted = crate::issue_pipeline::engine::note_merge(&host, &pipeline.id, commit).map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
         Ok(json!({ "pipeline": pipeline_on_the_wire(json!(noted)) }))
+    }
+
+    // ---- live swarm boards (swarm/1) -------------------------------------
+
+    fn swarm_host(&self) -> Result<Arc<crate::swarm_host::SwarmHost>, RpcError> {
+        if let Some(host) = self.swarm_host.get() {
+            return Ok(host.clone());
+        }
+        if let Some(sessions) = &self.sessions {
+            let host = sessions.swarm_host();
+            let _ = self.swarm_host.set(host.clone());
+            return Ok(host);
+        }
+        Err(RpcError::new("unavailable", "swarm runtime is not available"))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_swarm_host_for_tests(&self, host: Arc<crate::swarm_host::SwarmHost>) {
+        let _ = self.swarm_host.set(host);
+    }
+
+    fn swarm_event_id(event: &crate::swarm_board::SwarmBoardEvent) -> &str {
+        use crate::swarm_board::SwarmBoardEvent;
+        match event {
+            SwarmBoardEvent::SwarmCreated { swarm_id, .. }
+            | SwarmBoardEvent::MessagePosted { swarm_id, .. }
+            | SwarmBoardEvent::MemberAdded { swarm_id, .. }
+            | SwarmBoardEvent::MemberStateChanged { swarm_id, .. }
+            | SwarmBoardEvent::MemberModelSwitched { swarm_id, .. }
+            | SwarmBoardEvent::MemberKilled { swarm_id, .. }
+            | SwarmBoardEvent::PlanUpdated { swarm_id, .. }
+            | SwarmBoardEvent::OverviewPublished { swarm_id, .. }
+            | SwarmBoardEvent::HostStatsUpdated { swarm_id, .. } => swarm_id,
+        }
+    }
+
+    fn path_owned_by_project(project_root: &Path, candidate: &str) -> bool {
+        let root_str = project_root.to_string_lossy();
+        crate::swarm_board::swarm_roots_match(&root_str, candidate, None)
+            || super::session_target::owns_project(project_root, candidate)
+    }
+
+    fn owns_swarm(&self, snap: &crate::swarm_board::SwarmSnapshot, ids: Option<&HashMap<String, String>>) -> bool {
+        let owned_ids = if self.is_machine() && ids.is_none() {
+            self.project_ids()
+        } else {
+            None
+        };
+        let ids = ids.or(owned_ids.as_ref());
+
+        let member_sessions: Vec<&str> = snap
+            .workers
+            .iter()
+            .filter_map(|w| w.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .collect();
+        if !member_sessions.is_empty() {
+            if let Ok(sessions) = index::load() {
+                for sid in member_sessions {
+                    if let Some(session) = sessions.iter().find(|s| s.id == sid) {
+                        return self.owns(&session.project_path, ids);
+                    }
+                }
+            }
+        }
+
+        let root = snap.root_dir.trim();
+        if root.is_empty() {
+            return false;
+        }
+        match &self.scope {
+            Scope::Workspace { project, .. } => Self::path_owned_by_project(&project.root, root),
+            Scope::Machine { .. } => {
+                self.owns(root, ids)
+                    || ids
+                        .into_iter()
+                        .flatten()
+                        .any(|(path, _)| Self::path_owned_by_project(Path::new(path), root))
+            }
+        }
+    }
+
+    fn own_swarm(&self, peer: &Peer, params: &Value, swarm_id: &str) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmSnapshot), RpcError> {
+        let host = self.swarm_host()?;
+        let snap = host
+            .manager()
+            .get_swarm_snapshot(swarm_id)
+            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
+        if !self.owns_swarm(&snap, None) {
+            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
+        }
+        if self.is_machine() && params.get("projectId").is_some_and(|v| !v.is_null()) {
+            let project = self.project(peer, params)?;
+            let matches_project = Self::path_owned_by_project(&project.root, snap.root_dir.trim())
+                || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+                    index::get(sid)
+                        .ok()
+                        .is_some_and(|s| Self::path_owned_by_project(&project.root, &s.project_path))
+                });
+            if !matches_project {
+                return Err(RpcError::invalid(format!(
+                    "projectId is not the project of swarm {swarm_id}"
+                )));
+            }
+        }
+        Ok((host, snap))
+    }
+
+    fn resolve_owned_swarm_dir(
+        &self,
+        raw: &str,
+        base_dir: Option<&Path>,
+        extra_roots: &[&str],
+        label: &str,
+    ) -> Result<String, RpcError> {
+        use std::path::Component;
+        let raw_path = Path::new(raw);
+        let drive_relative = matches!(raw_path.components().next(), Some(Component::Prefix(_)))
+            && !raw_path.is_absolute();
+        if drive_relative
+            || raw_path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err(RpcError::new(
+                "path_forbidden",
+                format!("{label} cannot escape the workspace"),
+            ));
+        }
+
+        let candidate = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else if let Some(base) = base_dir {
+            base.join(raw_path)
+        } else {
+            return Err(RpcError::invalid(format!(
+                "relative {label} requires sessionId or projectId"
+            )));
+        };
+
+        let canonical = crate::paths::canonicalize(&candidate).map_err(|_| {
+            RpcError::new(
+                "path_forbidden",
+                format!("{label} does not exist or is outside workspace"),
+            )
+        })?;
+        let canon_str = canonical.to_string_lossy().into_owned();
+        let ids = self.project_ids();
+
+        let matches_extra = extra_roots.iter().any(|root| {
+            !root.trim().is_empty() && crate::swarm_board::swarm_roots_match(root, &canon_str, None)
+        });
+        let allowed = matches_extra
+            || match &self.scope {
+                Scope::Workspace { project, .. } => {
+                    Self::path_owned_by_project(&project.root, &canon_str)
+                }
+                Scope::Machine { .. } => {
+                    self.owns(&canon_str, ids.as_ref())
+                        || ids
+                            .as_ref()
+                            .into_iter()
+                            .flatten()
+                            .any(|(path, _)| Self::path_owned_by_project(Path::new(path), &canon_str))
+                }
+            };
+        if !allowed {
+            return Err(RpcError::new(
+                "path_forbidden",
+                format!("{label} is outside the workspace"),
+            ));
+        }
+        Ok(canon_str)
+    }
+
+    fn resolve_swarm_create_root(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        session: Option<&SessionEntry>,
+    ) -> Result<String, RpcError> {
+        let raw_root = params
+            .get("rootDir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let Some(raw) = raw_root else {
+            if let Some(session) = session {
+                return Ok(session.cwd.clone());
+            }
+            return match &self.scope {
+                Scope::Workspace { project, .. } => Ok(project.root.to_string_lossy().into_owned()),
+                Scope::Machine { .. } => {
+                    if params.get("projectId").is_some_and(|v| !v.is_null()) {
+                        Ok(self.project(peer, params)?.root.to_string_lossy().into_owned())
+                    } else {
+                        Err(RpcError::invalid(
+                            "rootDir, sessionId, or projectId is required to create a swarm on a machine",
+                        ))
+                    }
+                }
+            };
+        };
+
+        let base_dir: Option<std::path::PathBuf> = match &self.scope {
+            Scope::Workspace { project, .. } => Some(project.root.clone()),
+            Scope::Machine { .. } => {
+                if let Some(session) = session {
+                    Some(std::path::PathBuf::from(&session.cwd))
+                } else if params.get("projectId").is_some_and(|v| !v.is_null()) {
+                    Some(self.project(peer, params)?.root.clone())
+                } else {
+                    None
+                }
+            }
+        };
+        let extra: Vec<&str> = session.into_iter().map(|s| s.cwd.as_str()).collect();
+        self.resolve_owned_swarm_dir(raw, base_dir.as_deref(), &extra, "rootDir")
+    }
+
+    fn swarm_error(error: anyhow::Error) -> RpcError {
+        let msg = format!("{error:#}");
+        let lower = msg.to_ascii_lowercase();
+        if lower.contains("not found") {
+            RpcError::not_found(msg)
+        } else if lower.contains("already exists") || lower.contains("limit reached") || lower.contains("still has") {
+            RpcError::new("conflict", msg)
+        } else if lower.contains("cannot be empty")
+            || lower.contains("invalid")
+            || lower.contains("cannot kill the swarm coordinator")
+            || lower.contains("required")
+        {
+            RpcError::invalid(msg)
+        } else {
+            RpcError::internal(error)
+        }
+    }
+
+    fn swarm_list(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        if !self.access(peer).can_view() {
+            return Ok(json!({ "swarms": [] }));
+        }
+        let host = self.swarm_host()?;
+        let session_filter = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(sid) = session_filter {
+            let _ = self.visible_session(peer, sid)?;
+        }
+        let project_filter = if self.is_machine() && params.get("projectId").is_some_and(|v| !v.is_null()) {
+            Some(self.project(peer, &params)?)
+        } else {
+            None
+        };
+
+        let ids = self.project_ids();
+        let mgr = host.manager();
+        let summaries: Vec<crate::swarm_board::SwarmSummary> = mgr
+            .list_swarms()
+            .into_iter()
+            .filter(|summary| {
+                let Ok(snap) = mgr.get_swarm_snapshot(&summary.swarm_id) else {
+                    return false;
+                };
+                if !self.owns_swarm(&snap, ids.as_ref()) {
+                    return false;
+                }
+                if let Some(sid) = session_filter {
+                    if !snap.workers.iter().any(|w| w.session_id.as_deref() == Some(sid)) {
+                        return false;
+                    }
+                }
+                if let Some(ref proj) = project_filter {
+                    let in_proj = Self::path_owned_by_project(&proj.root, snap.root_dir.trim())
+                        || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+                            index::get(sid)
+                                .ok()
+                                .is_some_and(|s| Self::path_owned_by_project(&proj.root, &s.project_path))
+                        });
+                    if !in_proj {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        Ok(json!({ "swarms": summaries }))
+    }
+
+    fn swarm_get_snapshot(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        if !self.access(peer).can_view() {
+            return Err(RpcError::forbidden("swarm.getSnapshot needs view access"));
+        }
+        let swarm_id = required_str(&params, "swarmId")?;
+        let (_, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        Ok(json!({ "snapshot": snap }))
+    }
+
+    fn swarm_create(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let title = required_str(&params, "title")?.trim().to_string();
+        if title.is_empty() {
+            return Err(RpcError::invalid("title cannot be empty"));
+        }
+        let goal = required_str(&params, "goal")?.trim().to_string();
+        if goal.is_empty() {
+            return Err(RpcError::invalid("goal cannot be empty"));
+        }
+
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let tab_id = params
+            .get("tabId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let visible_session = match session_id.as_deref() {
+            Some(sid) => {
+                let session = self.visible_session(peer, sid)?;
+                if let Some(tid) = tab_id.as_deref() {
+                    if session.tab(tid).is_none() {
+                        return Err(RpcError::not_found("no such tab"));
+                    }
+                }
+                Some(session)
+            }
+            None => {
+                if tab_id.is_some() {
+                    return Err(RpcError::invalid("sessionId is required when tabId is provided"));
+                }
+                None
+            }
+        };
+
+        let root_dir = self.resolve_swarm_create_root(peer, &params, visible_session.as_ref())?;
+        let coordinator_model = params
+            .get("coordinatorModel")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let new_task = params.get("newTask").and_then(Value::as_bool).unwrap_or(false);
+        let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
+
+        let host = self.swarm_host()?;
+        let snap = match (session_id.as_deref(), tab_id.as_deref()) {
+            (Some(s), Some(t)) if new_task => host
+                .start_new_task_coordinator(s, t, root_dir, title, goal, coordinator_model, force)
+                .map_err(Self::swarm_error)?,
+            (Some(s), Some(t)) => host
+                .manager()
+                .register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
+                .map_err(Self::swarm_error)?,
+            _ => host
+                .manager()
+                .create_swarm_with_options(title, goal, root_dir, coordinator_model, session_id, tab_id)
+                .map_err(Self::swarm_error)?,
+        };
+        Ok(json!({ "snapshot": snap }))
+    }
+
+    fn swarm_post_message(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        if self.authority(peer) == Authority::Participate && !self.access(peer).can_drive() {
+            return Err(RpcError::forbidden("posting to a swarm board needs driver access"));
+        }
+        if self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or("")) {
+            return Err(everyone_configuration_refusal());
+        }
+        let swarm_id = required_str(&params, "swarmId")?;
+        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+
+        let author = match params.get("author") {
+            None | Some(Value::Null) => "coordinator",
+            Some(Value::String(a)) if !a.trim().is_empty() => a.trim(),
+            Some(_) => return Err(RpcError::invalid("author must be a non-empty string")),
+        };
+        let text = required_str(&params, "text")?;
+        if text.trim().is_empty() {
+            return Err(RpcError::invalid("text cannot be empty"));
+        }
+        let tags: Vec<String> = match params.get("tags") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => parse(v.clone())?,
+        };
+        let opts = crate::swarm_board::PostMessageOptions {
+            thread_id: params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            reply_to_seq: params.get("replyToSeq").and_then(Value::as_u64),
+            tags,
+            channel: params
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            is_control: false,
+        };
+        let message = host
+            .post_message_and_pump(swarm_id, author, text.to_string(), opts)
+            .map_err(Self::swarm_error)?;
+        Ok(json!({ "message": message }))
+    }
+
+    fn swarm_add_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let swarm_id = required_str(&params, "swarmId")?;
+        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+
+        let name = required_str(&params, "name")?.to_string();
+        let brief = required_str(&params, "brief")?.to_string();
+        let workspace_mode: Option<crate::swarm_board::SwarmWorkspaceMode> =
+            match params.get("workspaceMode") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(parse(v.clone())?),
+            };
+        let machine_target: Option<crate::swarm_board::SwarmMachineTarget> =
+            match params.get("machineTarget") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(parse(v.clone())?),
+            };
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let tab_id = params
+            .get("tabId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let worker_session = match session_id.as_deref() {
+            Some(sid) => {
+                let session = self.visible_session(peer, sid)?;
+                if let Some(tid) = tab_id.as_deref() {
+                    if session.tab(tid).is_none() {
+                        return Err(RpcError::not_found("no such tab"));
+                    }
+                }
+                Some(session)
+            }
+            None => {
+                if tab_id.is_some() {
+                    return Err(RpcError::invalid("sessionId is required when tabId is provided"));
+                }
+                None
+            }
+        };
+
+        let cwd = match params
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_cwd) => {
+                let swarm_root = snap.root_dir.trim();
+                let base_dir: Option<std::path::PathBuf> = if !swarm_root.is_empty() {
+                    Some(std::path::PathBuf::from(swarm_root))
+                } else {
+                    match &self.scope {
+                        Scope::Workspace { project, .. } => Some(project.root.clone()),
+                        Scope::Machine { .. } => {
+                            worker_session.as_ref().map(|s| std::path::PathBuf::from(&s.cwd))
+                        }
+                    }
+                };
+                let mut extra: Vec<&str> = Vec::new();
+                if !swarm_root.is_empty() {
+                    extra.push(swarm_root);
+                }
+                if let Some(ref s) = worker_session {
+                    extra.push(s.cwd.as_str());
+                }
+                Some(self.resolve_owned_swarm_dir(
+                    raw_cwd,
+                    base_dir.as_deref(),
+                    &extra,
+                    "cwd",
+                )?)
+            }
+            None => None,
+        };
+
+        let max_members = match params.get("maxMembers") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                u32::try_from(
+                    v.as_u64()
+                        .ok_or_else(|| RpcError::invalid("maxMembers must be a positive integer"))?,
+                )
+                .map_err(|_| RpcError::invalid("maxMembers is out of range"))?,
+            ),
+        };
+
+        let input = crate::swarm_host::SpawnWorkerInput {
+            name,
+            role: params.get("role").and_then(Value::as_str).map(str::to_owned),
+            model: params.get("model").and_then(Value::as_str).map(str::to_owned),
+            workspace_mode,
+            brief,
+            machine_target,
+            owned_slice: params
+                .get("ownedSlice")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            thread_id: params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            max_members,
+            session_id,
+            tab_id,
+            cwd,
+            base_ref: params
+                .get("baseRef")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+
+        let member = host.spawn_worker(swarm_id, input).map_err(Self::swarm_error)?;
+        Ok(json!({ "member": member }))
+    }
+
+    fn swarm_kill_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let swarm_id = required_str(&params, "swarmId")?;
+        let name = required_str(&params, "name")?;
+        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let killed = host
+            .kill_worker_reported(swarm_id, name)
+            .map_err(Self::swarm_error)?;
+        Ok(json!({
+            "member": killed.member,
+            "keptWorktree": killed.kept_worktree,
+        }))
+    }
+
+    fn resolve_swarm_sticky_scope(&self, peer: &Peer, params: &Value) -> Result<String, RpcError> {
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(sid) = session_id {
+            let _ = self.visible_session(peer, sid)?;
+        }
+        let raw_scope = params
+            .get("scopeKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let scope = raw_scope
+            .or(session_id)
+            .ok_or_else(|| RpcError::invalid("scopeKey or sessionId is required"))?;
+        if scope.len() > 256 || scope.chars().any(char::is_control) {
+            return Err(RpcError::invalid(
+                "scopeKey must be 1 to 256 printable characters",
+            ));
+        }
+
+        if let Some(sid) = scope.strip_prefix("session:") {
+            let _ = self.visible_session(peer, sid)?;
+        } else if let Ok(sessions) = index::load() {
+            if let Some(session) = sessions.iter().find(|s| s.id == scope) {
+                let ids = self.project_ids();
+                if !self.access(peer).can_view() || !self.owns(&session.project_path, ids.as_ref()) {
+                    return Err(RpcError::not_found("no such session"));
+                }
+            }
+        }
+
+        if let Some(proj_raw) = scope
+            .strip_prefix("new-session:project:")
+            .or_else(|| scope.strip_prefix("project:"))
+        {
+            let proj_path = Path::new(proj_raw);
+            let drive_relative = matches!(proj_path.components().next(), Some(std::path::Component::Prefix(_)))
+                && !proj_path.is_absolute();
+            if proj_raw.trim().is_empty()
+                || drive_relative
+                || proj_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(RpcError::new(
+                    "path_forbidden",
+                    "scopeKey project path is outside workspace",
+                ));
+            }
+            let ids = self.project_ids();
+            let owned = match &self.scope {
+                Scope::Workspace { project, .. } => {
+                    Self::path_owned_by_project(&project.root, proj_raw)
+                }
+                Scope::Machine { .. } => {
+                    self.owns(proj_raw, ids.as_ref())
+                        || ids
+                            .as_ref()
+                            .into_iter()
+                            .flatten()
+                            .any(|(path, _)| Self::path_owned_by_project(Path::new(path), proj_raw))
+                }
+            };
+            if !owned {
+                return Err(RpcError::new(
+                    "path_forbidden",
+                    "scopeKey project path is outside workspace",
+                ));
+            }
+        }
+
+        if !self.is_machine() && scope.starts_with("new-session:machine:") {
+            return Err(RpcError::forbidden(
+                "machine sticky scope is not available on a single-workspace runtime",
+            ));
+        }
+
+        Ok(scope.to_string())
+    }
+
+    fn swarm_sticky_error(error: anyhow::Error) -> RpcError {
+        let msg = format!("{error:#}");
+        if msg.contains("must be") || msg.contains("invalid") || msg.contains("too many") {
+            RpcError::invalid(msg)
+        } else {
+            RpcError::internal(error)
+        }
+    }
+
+    fn broadcast_swarm_sticky_updated(
+        &self,
+        scope_key: &str,
+        config: &crate::swarm_board::SwarmStickyConfig,
+    ) {
+        let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let payload = json!({
+            "scopeKey": scope_key,
+            "seq": seq,
+            "event": {
+                "kind": "stickyUpdated",
+                "scopeKey": scope_key,
+                "config": config,
+            },
+        });
+        for p in self.live_peers() {
+            if p.granted(protocol::SWARM)
+                && self.access(&p).can_view()
+                && !p.try_notify(protocol::SWARM_EVENT, payload.clone())
+            {
+                self.disconnect(&p);
+            }
+        }
+    }
+
+    fn swarm_get_sticky(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        if !self.access(peer).can_view() {
+            return Err(RpcError::forbidden("swarm.getSticky needs view access"));
+        }
+        let scope_key = self.resolve_swarm_sticky_scope(peer, &params)?;
+        let host = self.swarm_host()?;
+        let config = host
+            .manager()
+            .get_sticky(&scope_key)
+            .map_err(Self::swarm_sticky_error)?;
+        Ok(json!({ "scopeKey": scope_key, "config": config }))
+    }
+
+    fn swarm_set_sticky(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let scope_key = self.resolve_swarm_sticky_scope(peer, &params)?;
+        let reset = params.get("reset").and_then(Value::as_bool).unwrap_or(false);
+        let update = if reset {
+            crate::swarm_board::SwarmStickyUpdate::Reset
+        } else {
+            let patch = match params.get("config") {
+                Some(Value::Object(obj)) => Value::Object(obj.clone()),
+                Some(Value::Null) | None => {
+                    if !params.is_object() {
+                        return Err(RpcError::invalid("params must be an object"));
+                    }
+                    params
+                }
+                Some(_) => return Err(RpcError::invalid("config must be an object")),
+            };
+            crate::swarm_board::SwarmStickyUpdate::Patch(patch)
+        };
+
+        let host = self.swarm_host()?;
+        let updated = host
+            .manager()
+            .set_sticky(&scope_key, update)
+            .map_err(Self::swarm_sticky_error)?;
+
+        self.broadcast_swarm_sticky_updated(&scope_key, &updated);
+        Ok(json!({ "scopeKey": scope_key, "config": updated }))
     }
 
     /// The agents a new tab may run: offered and installed here.

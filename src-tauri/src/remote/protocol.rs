@@ -113,14 +113,23 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///
 /// - `bots/1` (PRO-482): the bots that live on the runtime, for the person
 ///   each belongs to, and moving one here or back (`super::bots`).
+/// - `swarm/1`: live multi-agent swarm boards, snapshots, workers, messages,
+///   per-scope sticky launch configuration (`swarm.list`, `swarm.getSnapshot`,
+///   `swarm.create`, `swarm.postMessage`, `swarm.addWorker`,
+///   `swarm.killWorker`, `swarm.getSticky`, `swarm.setSticky`), and the
+///   `swarm.event` notification.
 ///
 /// `machine/1` ([`super::machine::MACHINE`], PRO-340) is offered only by a
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
     "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
-    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
+    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
+
+/// Live multi-agent swarm board RPCs and `swarm.event` notifications.
+pub const SWARM: &str = "swarm/1";
+pub const SWARM_EVENT: &str = "swarm.event";
 
 /// Private RFB transport for an eligible cloud workspace.
 pub const CLOUD_DESKTOP: &str = "cloud-desktop/1";
@@ -488,6 +497,15 @@ pub const METHODS: &[Method] = &[
     // PRO-487: where the machine listens and whether it answers public
     // callers. It opens or closes ports there, so it is the manager's.
     method("machine.setListen", "machine/9", Manage, false, Served),
+    // Live multi-agent swarm boards (`swarm/1`).
+    method("swarm.list", "swarm/1", Participate, false, Served),
+    method("swarm.getSnapshot", "swarm/1", Participate, false, Served),
+    method("swarm.create", "swarm/1", Manage, true, Served),
+    method("swarm.postMessage", "swarm/1", Participate, true, Served),
+    method("swarm.addWorker", "swarm/1", Manage, true, Served),
+    method("swarm.killWorker", "swarm/1", Manage, true, Served),
+    method("swarm.getSticky", "swarm/1", Participate, false, Served),
+    method("swarm.setSticky", "swarm/1", Manage, true, Served),
 ];
 
 /// Method prefixes of a namespace: `collab/1` spans presence, notes and
@@ -535,6 +553,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "machine/9" => &["machine.setListen"],
         "agent-commands/1" => &["session.steer", "session.stop", "session.decide"],
         FOLLOW_UPS => &[FOLLOW_UP_METHOD],
+        SWARM => &["swarm."],
         _ => &[],
     }
 }
@@ -1186,5 +1205,38 @@ mod tests {
         for cap in ["session/4", "pty/1", "pty/2", AGENT_PTY, "composer/3", "composer/4"] {
             assert!(current.iter().any(|granted| granted == cap), "expected {cap} in {current:?}");
         }
+    }
+
+    #[test]
+    fn swarm_1_methods_are_classified_idempotent_and_negotiated() {
+        let workspace = served(false);
+        let machine = served(true);
+        assert!(workspace.contains(&SWARM));
+        assert!(machine.contains(&SWARM));
+        assert_eq!(SWARM_EVENT, "swarm.event");
+
+        for (name, authority, idempotent) in [
+            ("swarm.list", Participate, false),
+            ("swarm.getSnapshot", Participate, false),
+            ("swarm.create", Manage, true),
+            ("swarm.postMessage", Participate, true),
+            ("swarm.addWorker", Manage, true),
+            ("swarm.killWorker", Manage, true),
+            ("swarm.getSticky", Participate, false),
+            ("swarm.setSticky", Manage, true),
+        ] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!(
+                (method.capability, method.authority, method.idempotent, method.machine),
+                (SWARM, authority, idempotent, Served),
+                "{name}"
+            );
+            assert!(namespace_prefixes(SWARM).iter().any(|prefix| name.starts_with(prefix)));
+        }
+
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1"]}), &workspace).unwrap();
+        assert!(!older.iter().any(|cap| cap == SWARM));
+        let granted = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", SWARM]}), &workspace).unwrap();
+        assert_eq!(granted, vec!["session/1", SWARM]);
     }
 }
