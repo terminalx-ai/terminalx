@@ -15,10 +15,17 @@ import {
   deriveSwarmTitle,
   MAX_SWARM_WORKERS,
   notifySwarmLaunched,
-  parseSwarmCommand,
   runningAgentsBeforeSwarmLaunch,
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
+import {
+  commitSwarmTaskLaunchToStickyConfig,
+  resolveEffectiveSwarmConfig,
+  resolveSwarmTaskLaunch,
+  useCachedOrchestratorSettings,
+  useSwarmStickyConfig,
+} from "@/lib/swarmConfig";
+import { SwarmConfigControl } from "./SwarmConfigControl";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -910,6 +917,21 @@ export function Composer({
   const goalMissing = emptyGoal && isEmptyGoal(draft);
   const [swarmError, setSwarmError] = useState<"empty" | "invalid_workers" | null>(null);
   const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
+  const swarmAllowed = !remote || allowSwarm || !!onSwarmCreated;
+  const orchestratorSettings = useCachedOrchestratorSettings(swarmAllowed);
+  const swarmSession = getSessionStore().sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
+  const swarmSessionId = swarmSession?.id ?? getSessionStore().selectedSessionId ?? undefined;
+  const swarmScopeKey = swarmSessionId ?? `tab:${tab.id}`;
+  const stickySwarm = useSwarmStickyConfig(swarmScopeKey);
+  const effectiveSwarm = useMemo(
+    () =>
+      resolveEffectiveSwarmConfig({
+        global: orchestratorSettings,
+        projectPath: swarmSession?.projectPath ?? cwd ?? null,
+        session: stickySwarm,
+      }),
+    [orchestratorSettings, swarmSession?.projectPath, cwd, stickySwarm],
+  );
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
   const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
   const autocorrectOn = useSyncExternalStore(subscribePrefs, autocorrectPrefOn, autocorrectPrefOn);
@@ -1183,18 +1205,26 @@ export function Composer({
         }
       }
     }
-    const parsedSwarm = !remote || allowSwarm || onSwarmCreated ? parseSwarmCommand(text) : null;
-    if (parsedSwarm !== null) {
-      const problem = swarmCommandProblem(text, !!sendable.length);
-      if (problem) {
-        setSwarmError(problem);
-        return;
+    const swarmLaunch = resolveSwarmTaskLaunch({
+      text,
+      hasAttachments: !!sendable.length,
+      swarmAllowed,
+      effectiveConfig: effectiveSwarm,
+    });
+    if (swarmLaunch !== null) {
+      if (swarmLaunch.explicitCommand) {
+        const problem = swarmCommandProblem(text, !!sendable.length);
+        if (problem) {
+          setSwarmError(problem);
+          return;
+        }
       }
       setSwarmError(null);
+      const parsedSwarm = swarmLaunch.parsed;
       const store = getSessionStore();
       const session = store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
       const sessionId = session?.id ?? store.selectedSessionId ?? undefined;
-      const launchSwarm = async () => {
+      const launchSwarm = async (forceNewTask = false) => {
         try {
           const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
           const rootDir = parsedSwarm.rootDir || cwd || ".";
@@ -1205,8 +1235,13 @@ export function Composer({
             ...(coordinatorModel ? { coordinatorModel } : {}),
             ...(sessionId ? { sessionId } : {}),
             tabId: tab.id,
+            newTask: true,
+            ...(forceNewTask ? { force: true } : {}),
           });
           notifySwarmLaunched(snapshot);
+          if (swarmLaunch.explicitCommand) {
+            commitSwarmTaskLaunchToStickyConfig(sessionId ?? `tab:${tab.id}`, parsedSwarm);
+          }
           onSwarmCreated?.(snapshot);
 
           const effectiveRootDir = snapshot.rootDir || rootDir;
@@ -1235,6 +1270,20 @@ export function Composer({
             throw sendError;
           }
         } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!forceNewTask && /working|active/i.test(msg)) {
+            showError(
+              "A previous swarm task still has active workers. Interrupt them to start the new task, or cancel to keep them running.",
+              error,
+              {
+                title: "Swarm workers still active",
+                copy: false,
+                key: `swarm-workers-active:${tab.id}`,
+                actions: [{ label: "Interrupt & start new task", run: () => { void launchSwarm(true); } }],
+              },
+            );
+            return;
+          }
           showError("Couldn't start swarm", error);
         }
       };
@@ -1246,17 +1295,18 @@ export function Composer({
       );
       if (running.currentTabRunning || running.otherRunningTabs.length > 0) {
         const otherCount = running.otherRunningTabs.length;
+        const subject = swarmLaunch.explicitCommand ? "Your /swarm command" : "Your prompt";
         const detail =
           running.currentTabRunning && otherCount > 0
-            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer.`
+            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. ${subject} is still in the composer.`
             : running.currentTabRunning
-              ? "This tab is still running an active turn. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer."
-              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. Your /swarm command is still in the composer.`;
+              ? `This tab is still running an active turn. Starting a swarm now may interrupt running work. ${subject} is still in the composer.`
+              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. ${subject} is still in the composer.`;
         showError(detail, undefined, {
           title: "Agents are still running",
           copy: false,
           key: `swarm-running-agents:${tab.id}`,
-          actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(); } }],
+          actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(true); } }],
         });
         return;
       }
@@ -2214,6 +2264,13 @@ export function Composer({
                 showQuota
               />
             )}
+            <SwarmConfigControl
+              scopeKey={swarmScopeKey}
+              projectPath={swarmSession?.projectPath ?? cwd ?? null}
+              disabled={disabled}
+              remote={!swarmAllowed}
+              narrow={isNarrow}
+            />
             <ComposerPermissionMenu
               picked={pickedMode ?? null}
               reported={tab.permissionMode}

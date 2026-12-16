@@ -64,7 +64,7 @@ export const SWARM_STATE = {
     { id: 'coordinator', name: 'coordinator', role: 'Coordinator', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'Coordinate threads', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 4 },
     { id: 'ui-fixer', name: 'ui-fixer', role: 'Fix Swarm Hive & Header', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'SwarmHiveGraph.tsx', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 3 },
     { id: 'qa-verifier', name: 'qa-verifier', role: 'Verify Dark & Light shots', model: 'claude-sonnet-4-6', state: 'blocked', ownedSlice: 'scripts/webkit', workspaceMode: 'branch', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
-    { id: 'rust-sync', name: 'rust-sync', role: 'Auto-move tasks on [done]', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'swarm_board.rs', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 5 },
+    { id: 'rust-sync', name: 'rust-sync', role: 'Auto-move tasks on [done]', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'swarm_board.rs', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 5 },
     { id: 'old-scout', name: 'old-scout', role: 'Initial file audit', model: 'claude-sonnet-4-6', state: 'killed', ownedSlice: 'Read-only audit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
   ],
   messages: [
@@ -200,15 +200,18 @@ try {
       nn: "03",
       slug: "swarm-members",
       entry: "members",
-      viewport: { width: 540, height: 680 },
+      viewport: { width: 540, height: 740 },
       arrangeFn: async (page) => {
-        await page.locator('[data-testid="swarm-member-row-ui-fixer"] [role="button"]').click();
+        // Expanding rust-sync reveals the 'inherit' badge while ui-fixer ('share') and qa-verifier ('branch') show inline metadata labels.
+        await page.locator('[data-testid="swarm-member-row-rust-sync"] [role="button"]').click();
       },
       assertFn: async (page) => {
-        const text = await page.locator('[data-testid="swarm-board-view"]').textContent();
-        check(text?.includes("ui-fixer"), "members view should list ui-fixer");
-        const badge = await page.locator('[data-testid="swarm-worker-workspace-ui-fixer"]').textContent();
-        check(badge?.trim() === "same checkout", `expected 'same checkout' workspace badge, got: ${badge}`);
+        const uiFixerText = await page.locator('[data-testid="swarm-member-row-ui-fixer"]').textContent();
+        check(uiFixerText?.includes("same checkout"), `expected 'same checkout' on ui-fixer, got: ${uiFixerText}`);
+        const qaVerifierText = await page.locator('[data-testid="swarm-member-row-qa-verifier"]').textContent();
+        check(qaVerifierText?.includes("own branch worktree"), `expected 'own branch worktree' on qa-verifier, got: ${qaVerifierText}`);
+        const inheritBadge = await page.locator('[data-testid="swarm-worker-workspace-rust-sync"]').textContent();
+        check(inheritBadge?.trim() === "coordinator's checkout", `expected "coordinator's checkout" workspace badge, got: ${inheritBadge}`);
       },
     },
     {

@@ -527,6 +527,9 @@ export interface OrchestratorSettings {
   swarmWorkerModel?: string | null;
   swarmWorkspaceMode?: "inherit" | "share" | "branch";
   swarmMaxMembers?: number;
+  swarmEnabledByDefault?: boolean;
+  swarmDefaultWorkers?: number | null;
+  swarmDefaultTarget?: string | null;
   projects: Record<string, ProjectOrchestratorSettings>;
 }
 
@@ -569,6 +572,13 @@ export interface ProjectOrchestratorSettings {
   reviewDiffLines?: number;
   /** The project's own rows of the routing table. */
   routing?: RoutingRows;
+  swarmEnabledByDefault?: boolean;
+  swarmDefaultWorkers?: number | null;
+  swarmCoordinatorModel?: string | null;
+  swarmWorkerModel?: string | null;
+  swarmWorkspaceMode?: "inherit" | "share" | "branch";
+  swarmMaxMembers?: number;
+  swarmDefaultTarget?: string | null;
 }
 
 /** One change. With `project`, that project's own answer; `null` there follows the app again. */
@@ -601,6 +611,9 @@ export interface OrchestratorPatch {
   /** Swarm defaults (PRO-624). */
   swarmCoordinatorModel?: string | null;
   swarmWorkerModel?: string | null;
-  swarmWorkspaceMode?: "inherit" | "share" | "branch";
-  swarmMaxMembers?: number;
+  swarmWorkspaceMode?: "inherit" | "share" | "branch" | null;
+  swarmMaxMembers?: number | null;
+  swarmEnabledByDefault?: boolean | null;
+  swarmDefaultWorkers?: number | null;
+  swarmDefaultTarget?: string | null;
 }

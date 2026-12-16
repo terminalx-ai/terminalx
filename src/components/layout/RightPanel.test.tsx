@@ -1208,3 +1208,14 @@ it("labels the computer tab Desktop and renders cloudDesktop when provided on a 
   expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Cloud VM Desktop");
   expect(computerPanel).not.toHaveBeenCalled();
 });
+
+it("restores remembered Swarm tab across session switches and remounts when swarm is active", () => {
+  setActiveSwarmId("swarm-restore-1");
+  const { unmount } = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-swarm-restore" />);
+  fireEvent.click(screen.getByTestId("hub-open-swarm"));
+  expect(screen.getByTestId("panel-core-tab-swarm").getAttribute("aria-selected")).toBe("true");
+  unmount();
+
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-swarm-restore" />);
+  expect(screen.getByTestId("panel-core-tab-swarm").getAttribute("aria-selected")).toBe("true");
+});

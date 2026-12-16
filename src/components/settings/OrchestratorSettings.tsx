@@ -5,6 +5,7 @@ import { EFFORT_LABEL, modeLabel, PERMISSION_MODES } from "@/lib/models";
 import { ROUTE_EFFORTS } from "@/lib/orchestration";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { useSessionStore } from "@/lib/sessions";
+import { refreshOrchestratorSettingsCache } from "@/lib/swarmConfig";
 import type { AutoDecide, Cap, OrchestratorPatch, OrchestratorSettings as Settings } from "@/types/orchestration";
 import { RegisteredSetting, type SettingId } from "./settingsRegistry";
 import { RoutingTableSettings } from "./RoutingTableSettings";
@@ -118,6 +119,7 @@ function useOrchestratorSettings() {
     setError(null);
     try {
       setSettings(await orchestration.setSettings(patch));
+      void refreshOrchestratorSettingsCache();
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -313,6 +315,29 @@ export function OrchestratorTab() {
         ))}
       </Card>
       <Card title="Swarm">
+        <CardRow><RegisteredSetting setting="orchestrator.swarmEnabledByDefault"
+          control={
+            <Switch
+              aria-label="Run new sessions in Swarm mode by default"
+              checked={settings?.swarmEnabledByDefault ?? false}
+              disabled={!ready}
+              onCheckedChange={(on) => void save({ swarmEnabledByDefault: on })}
+            />
+          }
+        /></CardRow>
+        <CardRow><RegisteredSetting setting="orchestrator.swarmDefaultWorkers"
+          control={
+            <NumberField
+              label="Default swarm worker count"
+              value={settings?.swarmDefaultWorkers ?? undefined}
+              placeholder="Auto"
+              min={1}
+              max={MAX_SWARM_MEMBERS - 1}
+              disabled={!ready}
+              onSave={(value) => void save({ swarmDefaultWorkers: value })}
+            />
+          }
+        /></CardRow>
         <CardRow><RegisteredSetting setting="orchestrator.swarmCoordinatorModel"
           control={
             <ModelOverrideField
@@ -340,7 +365,7 @@ export function OrchestratorTab() {
             <select
               aria-label="Default worker workspace"
               className={selectClass}
-              value={settings?.swarmWorkspaceMode ?? "share"}
+              value={settings?.swarmWorkspaceMode ?? "inherit"}
               disabled={!ready}
               onChange={(event) =>
                 void save({
@@ -459,9 +484,68 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
             <div className="text-xs font-medium">A verifier reads a diff over</div>
-            <div className="text-xs leading-relaxed text-muted-foreground">Changed lines. A smaller result whose commands pass is accepted without a model. Leave empty to follow the default.</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Changed lines. A smaller result whose commands pass is accepted without a verifier. Leave empty to follow the default.</div>
           </div>
           <NumberField wide min={1} max={MAX_DIFF_LINES} label={`Changed lines a result in ${project.name} is accepted at without a verifier, at most`} value={own.reviewDiffLines} placeholder={settings ? String(settings.reviewDiffLines) : ""} disabled={!ready} onSave={(lines) => void save({ project: projectPath, reviewDiffLines: lines })} />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">Run new tasks as Swarm</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Automatically inherit Swarm mode for new sessions in {project.name}.</div>
+          </div>
+          <Segmented<Approval>
+            aria-label={`Run new tasks as Swarm in ${project.name}`}
+            disabled={!ready}
+            value={own.swarmEnabledByDefault === undefined ? "default" : own.swarmEnabledByDefault ? "on" : "off"}
+            onChange={(next) => void save({ project: projectPath, swarmEnabledByDefault: next === "default" ? null : next === "on" })}
+            options={[
+              { value: "default", label: `Default (${settings?.swarmEnabledByDefault ? "on" : "off"})` },
+              { value: "on", label: "Always" },
+              { value: "off", label: "Never" },
+            ]}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">Default swarm workers</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Leave empty to follow the default.</div>
+          </div>
+          <NumberField
+            label={`Default swarm workers in ${project.name}`}
+            value={own.swarmDefaultWorkers ?? undefined}
+            placeholder={settings?.swarmDefaultWorkers != null ? String(settings.swarmDefaultWorkers) : "Auto"}
+            min={1}
+            max={MAX_SWARM_MEMBERS - 1}
+            disabled={!ready}
+            onSave={(value) => void save({ project: projectPath, swarmDefaultWorkers: value })}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">Default swarm worker workspace</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Where swarm workers edit files in {project.name}.</div>
+          </div>
+          <select
+            aria-label={`Default swarm worker workspace in ${project.name}`}
+            className={selectClass}
+            value={own.swarmWorkspaceMode ?? ""}
+            disabled={!ready}
+            onChange={(event) =>
+              void save({
+                project: projectPath,
+                swarmWorkspaceMode: (event.target.value || null) as "inherit" | "share" | "branch" | null,
+              })
+            }
+          >
+            <option value="">
+              Default ({SWARM_WORKSPACE_MODES.find((m) => m.value === (settings?.swarmWorkspaceMode ?? "inherit"))?.label ?? "Coordinator's checkout"})
+            </option>
+            {SWARM_WORKSPACE_MODES.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         </div>
         <RoutingTableSettings settings={settings} project={{ path: projectPath, name: project.name }} save={(patch) => void save(patch)} />
         <p className="text-xs text-muted-foreground">The defaults are in Settings → Orchestrator.</p>

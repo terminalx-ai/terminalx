@@ -54,6 +54,8 @@
   "orchestrator.routing": "The model tier and effort each kind of piece starts on, for Claude Code workers and for Codex workers. A piece that falls short is retried on more effort, then on the next model up.",
   "orchestrator.stallMinutes": "No tool call, file change or command. A long build is not a stall.",
   "orchestrator.swarmCoordinatorModel": "Leave empty to inherit the active tab's model when starting a /swarm.",
+  "orchestrator.swarmDefaultWorkers": "Leave empty so the coordinator chooses how many workers to spawn per task (1 to 15).",
+  "orchestrator.swarmEnabledByDefault": "Automatically start new chats and consecutive tasks in Swarm mode unless turned off per session.",
   "orchestrator.swarmMaxMembers": "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
   "orchestrator.swarmWorkerModel": "Leave empty so new swarm workers inherit the coordinator's model.",
   "orchestrator.swarmWorkspaceMode": "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
