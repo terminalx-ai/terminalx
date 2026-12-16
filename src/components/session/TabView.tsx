@@ -1870,7 +1870,7 @@ export function TabView({
   }, [session, tab]);
   const handleRemoteRetryInNewChat = useCallback((turn: Transcript["turns"][number]) => {
     if (!turn.prompt || !handoff) return;
-    if (turn.prompt.images?.length || turn.prompt.files?.length) showError("Couldn't retry in a new tab", RESEND_ATTACHMENTS);
+    if (turn.prompt.images?.length || turn.prompt.files?.length) showError("Couldn't retry in a new chat", RESEND_ATTACHMENTS);
     else setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: turn.prompt.text }, actions: handoff });
   }, [tab.harness, handoff]);
   const onRetryInNewChat = local && mayHandOff ? handleLocalRetryInNewChat : handoff ? handleRemoteRetryInNewChat : undefined;

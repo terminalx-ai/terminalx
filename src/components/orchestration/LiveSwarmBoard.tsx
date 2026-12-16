@@ -111,7 +111,7 @@ export function LiveSwarmBoard({
               {isRemoteSession ? (
                 <>
                   Multi-agent Swarms coordinate from your local desktop runtime. Start a swarm in a Local PC session and target a Cloud VM with{" "}
-                  <code className="mx-0.5 rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                  <code className="mx-0.5 whitespace-nowrap rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
                     --target cloud-vm:&lt;name&gt;
                   </code>
                   .

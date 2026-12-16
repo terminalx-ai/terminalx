@@ -916,11 +916,11 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
           ) : (
             <>
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
-              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new tab</Button>}
+              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
               {freshOff && (
                 // A disabled button takes no hover, so the reason is on a wrapper that does.
                 <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new tab: ${freshOff}`}>Retry in a new tab</Button>
+                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
                 </span>
               )}
             </>
