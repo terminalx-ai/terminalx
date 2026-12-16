@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { fs } from "@/lib/api";
 import { fileName } from "@/lib/paths";
 import { chatMediaKind, isSafeWorkspaceMediaPath, type ChatMediaKind } from "@/lib/chatMedia";
-import type { ChatLinkContext } from "@/lib/chatLinks";
+import { inspectChatFile, type ChatLinkContext } from "@/lib/chatLinks";
 import { openImageViewer } from "@/lib/imageViewer";
+import { useFileSource } from "@/lib/workspaceFiles";
 
 /** An SVG larger than this is left as its link. */
 const SVG_MOST = 2 * 1024 * 1024;
@@ -26,10 +27,12 @@ export function ChatMedia({ paths, context }: { paths: string[]; context: ChatLi
 function MediaItem({ path, context }: { path: string; context: ChatLinkContext }) {
   const [shown, setShown] = useState<{ kind: ChatMediaKind; src: string } | null>(null);
   const base = context.basePath ?? context.cwd;
+  const remoteSource = useFileSource(context.fileSourceKey, context.fileRoot ?? base);
 
   useEffect(() => {
     let cancelled = false;
     let token: string | undefined;
+    let releaseRemote: (() => void) | undefined;
     setShown(null);
     if (path.startsWith("data:image/")) {
       setShown({ kind: "image", src: path });
@@ -37,6 +40,29 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
     }
     const kind = chatMediaKind(path);
     if (!kind || !base || !isSafeWorkspaceMediaPath(path, base)) return;
+    if (context.fileSourceKey) {
+      if (!remoteSource) return;
+      void (async () => {
+        const info = await inspectChatFile({ kind: "local", href: path, path }, context);
+        if (info.kind !== "file" || cancelled) return;
+        if (kind === "svg") {
+          const file = await remoteSource.readText(info.rel);
+          if (!cancelled && !file.binary && !file.truncated && file.size <= SVG_MOST) {
+            setShown({ kind, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}` });
+          }
+          return;
+        }
+        if (!remoteSource.readMedia) return;
+        const media = await remoteSource.readMedia(info.rel);
+        releaseRemote = media.release;
+        if (cancelled) media.release();
+        else setShown({ kind, src: media.url });
+      })().catch(() => {});
+      return () => {
+        cancelled = true;
+        releaseRemote?.();
+      };
+    }
     void (async () => {
       const info = await fs.inspectPath(base, path);
       if (info.kind !== "file" || cancelled) return;
@@ -58,7 +84,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
       cancelled = true;
       if (token) void fs.closeMedia(token).catch(() => {});
     };
-  }, [base, path]);
+  }, [base, path, context, remoteSource]);
 
   if (!shown) return null;
   const name = path.startsWith("data:") ? "Image" : fileName(path);

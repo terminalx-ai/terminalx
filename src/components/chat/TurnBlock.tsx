@@ -25,6 +25,7 @@ import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { ChatLink } from "./ChatLink";
+import type { ChatLinkContext } from "@/lib/chatLinks";
 import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { swarmMcpToolName } from "./tools/SwarmToolCards";
@@ -1436,7 +1437,7 @@ function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: {
   );
 }
 
-function MentionedMedia({ text, linkContext }: { text: string; linkContext: { sessionId: string; cwd: string } }) {
+function MentionedMedia({ text, linkContext }: { text: string; linkContext: ChatLinkContext }) {
   const paths = useMemo(() => mediaMentions(text, linkContext.cwd), [text, linkContext.cwd]);
   return <ChatMedia paths={paths} context={linkContext} />;
 }
