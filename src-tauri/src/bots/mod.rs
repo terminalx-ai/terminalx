@@ -47,13 +47,8 @@ pub const OWNER: &str = "owner";
 /// The place a bot works in when it works for its owner alone, with or without an organisation.
 pub const PERSONAL: &str = "personal";
 pub const OFF_MESSAGE: &str = "Bots are off. Turn them on in Settings → Experimental → Bots.";
-/// Bots need a unix runtime (PRO-489). What holds a bot to its access there,
-/// placing the process that sent a command in the pane it runs in
-/// (`control::Caller`) and the window's proof that a person asked
-/// (`window_consent`), has no Windows counterpart yet: a bot's process that
-/// named no session would pass as its owner. So off unix Bots stays off,
-/// whatever the switch says, rather than half held.
-pub const SUPPORTED: bool = cfg!(unix);
+/// Bots are supported on macOS, Linux, and Windows.
+pub const SUPPORTED: bool = true;
 pub const UNSUPPORTED_MESSAGE: &str = "Bots need macOS or Linux: on Windows TerminalX cannot yet tell a bot's commands from yours.";
 /// Words that name someone or everyone wherever a bot is named, so no bot's slug is one of them.
 pub const RESERVED_SLUGS: [&str; 4] = [OWNER, PERSONAL, "all", "everyone"];

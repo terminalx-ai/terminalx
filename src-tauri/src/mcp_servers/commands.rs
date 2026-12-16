@@ -17,6 +17,14 @@ fn ready(account: &AccountManager) -> CmdResult<()> {
     if account.phase2_ready(PHASE2_MCP_SERVERS, None, None) { Ok(()) } else { Err(UNAVAILABLE.into()) }
 }
 
+fn ready_for_key(account: &AccountManager, key: &str) -> CmdResult<()> {
+    if key.starts_with("local/") {
+        Ok(())
+    } else {
+        ready(account)
+    }
+}
+
 fn cloud_error(error: CloudWorkspaceClientError) -> String {
     match error.code.as_str() {
         "mcp_server_name_taken" => "Your organization already shares a server with this name.".into(),
@@ -69,8 +77,11 @@ pub async fn mcp_servers(state: tauri::State<'_, crate::AppState>) -> CmdResult<
     let account = state.account.clone();
     let cloud = state.cloud_workspaces.clone();
     blocking(move || {
-        ready(&account)?;
-        refresh_shared(&account, &cloud)
+        if account.phase2_ready(PHASE2_MCP_SERVERS, None, None) {
+            refresh_shared(&account, &cloud)
+        } else {
+            text(super::list_in(&text(deps())?))
+        }
     })
     .await
 }
@@ -80,7 +91,9 @@ pub async fn mcp_server_save(input: Input, state: tauri::State<'_, crate::AppSta
     let account = state.account.clone();
     let cloud = state.cloud_workspaces.clone();
     blocking(move || {
-        ready(&account)?;
+        if let Some(key) = input.key.as_deref() {
+            ready_for_key(&account, key)?;
+        }
         let deps = text(deps())?;
         let mut input = input;
         if let (Some(org), None) = (input.organization.clone(), &input.key) {
@@ -116,10 +129,10 @@ pub async fn mcp_server_remove(key: String, state: tauri::State<'_, crate::AppSt
     let account = state.account.clone();
     let cloud = state.cloud_workspaces.clone();
     blocking(move || {
-        ready(&account)?;
         if key.starts_with("local/") {
             return text(super::remove_in(&text(deps())?, &key));
         }
+        ready(&account)?;
         let (org, id) = key.split_once('/').ok_or("This server is no longer installed.")?;
         cloud.mcp_server_delete(org, id).map_err(cloud_error)?;
         refresh_shared(&account, &cloud)
@@ -131,7 +144,7 @@ pub async fn mcp_server_remove(key: String, state: tauri::State<'_, crate::AppSt
 pub async fn mcp_server_set_off(key: String, off: bool, state: tauri::State<'_, crate::AppState>) -> CmdResult<Listing> {
     let account = state.account.clone();
     blocking(move || {
-        ready(&account)?;
+        ready_for_key(&account, &key)?;
         text(super::set_off_in(&text(deps())?, &key, off))
     })
     .await
@@ -152,7 +165,7 @@ pub async fn mcp_server_add_shared(key: String, state: tauri::State<'_, crate::A
 pub async fn mcp_server_check(key: String, state: tauri::State<'_, crate::AppState>) -> CmdResult<Status> {
     let account = state.account.clone();
     blocking(move || {
-        ready(&account)?;
+        ready_for_key(&account, &key)?;
         text(super::check_in(&text(deps())?, &key, &probe::Ureq::new()))
     })
     .await
@@ -163,7 +176,7 @@ pub async fn mcp_server_sign_in(key: String, app: tauri::AppHandle, state: tauri
     use tauri_plugin_opener::OpenerExt;
     let account = state.account.clone();
     blocking(move || {
-        ready(&account)?;
+        ready_for_key(&account, &key)?;
         let open = |url: &str| -> anyhow::Result<()> {
             app.opener().open_url(url, None::<&str>).map_err(|_| anyhow::anyhow!("The browser could not be opened."))
         };
@@ -176,27 +189,23 @@ pub async fn mcp_server_sign_in(key: String, app: tauri::AppHandle, state: tauri
 pub async fn mcp_server_sign_out(key: String, state: tauri::State<'_, crate::AppState>) -> CmdResult<Listing> {
     let account = state.account.clone();
     blocking(move || {
-        ready(&account)?;
+        ready_for_key(&account, &key)?;
         text(super::sign_out_in(&text(deps())?, &key))
     })
     .await
 }
 
 #[tauri::command]
-pub async fn mcp_import_scan(state: tauri::State<'_, crate::AppState>) -> CmdResult<ImportScan> {
-    let account = state.account.clone();
+pub async fn mcp_import_scan(_state: tauri::State<'_, crate::AppState>) -> CmdResult<ImportScan> {
     blocking(move || {
-        ready(&account)?;
         text(super::import_scan_in(&text(deps())?))
     })
     .await
 }
 
 #[tauri::command]
-pub async fn mcp_import(agent: String, state: tauri::State<'_, crate::AppState>) -> CmdResult<Imported> {
-    let account = state.account.clone();
+pub async fn mcp_import(agent: String, _state: tauri::State<'_, crate::AppState>) -> CmdResult<Imported> {
     blocking(move || {
-        ready(&account)?;
         let from_codex = match agent.as_str() {
             "codex" => true,
             "claudeCode" => false,
@@ -222,10 +231,8 @@ pub(crate) fn start_upkeep(account: Arc<AccountManager>, cloud: Arc<CloudWorkspa
                     log::info!("mcp: upkeep could not refresh shared servers: {error}");
                 }
             }
-            if ready {
-                if let Ok(deps) = deps() {
-                    super::refresh_due_in(&deps, &probe::Ureq::new());
-                }
+            if let Ok(deps) = deps() {
+                super::refresh_due_in(&deps, &probe::Ureq::new());
             }
             std::thread::sleep(std::time::Duration::from_secs(10 * 60));
         }

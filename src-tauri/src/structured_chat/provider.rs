@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -916,6 +917,10 @@ pub struct StdioChild {
     pub stdin: TimeoutStdin,
     pub stderr_tail: Arc<Mutex<Vec<u8>>>,
     child: Arc<Mutex<Child>>,
+    /// Set once the app closes the child itself (`retire`, `retire_sync`):
+    /// its exit is then not the agent failing, whatever code the operating
+    /// system gives the ended process (Windows always gives 1).
+    retired: Arc<AtomicBool>,
 }
 
 impl StdioChild {
@@ -1006,6 +1011,8 @@ impl StdioChild {
         let child_arc = Arc::new(Mutex::new(child));
         let child_for_reader = Arc::clone(&child_arc);
         let tail_for_exit = Arc::clone(&stderr_tail);
+        let retired = Arc::new(AtomicBool::new(false));
+        let retired_for_exit = Arc::clone(&retired);
         thread::Builder::new()
             .name(format!("tx-structured-stdout-{pid}"))
             .spawn(move || {
@@ -1026,11 +1033,16 @@ impl StdioChild {
                         Err(_) => break,
                     }
                 }
-                let exit_code = child_for_reader
+                let status = child_for_reader
                     .lock()
                     .ok()
-                    .and_then(|mut c| c.wait().ok())
-                    .and_then(|s| s.code());
+                    .and_then(|mut c| c.wait().ok());
+                // Closed by the app: reported like a signal exit, with no code.
+                let exit_code = if retired_for_exit.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    status.and_then(|s| s.code())
+                };
                 let stderr_text = {
                     let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
                     String::from_utf8_lossy(&tail).trim().to_string()
@@ -1043,6 +1055,7 @@ impl StdioChild {
             stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
             stderr_tail,
             child: child_arc,
+            retired,
         })
     }
 
@@ -1072,6 +1085,7 @@ impl StdioChild {
     /// SIGTERM / SIGKILL the process group on a background thread so callers
     /// never stall.
     pub fn retire(&self) {
+        self.retired.store(true, Ordering::SeqCst);
         self.stdin.close();
         let child = Arc::clone(&self.child);
         let pid = self.pid;
@@ -1086,6 +1100,7 @@ impl StdioChild {
     /// group on Unix) within `grace`, guaranteeing zero orphan processes on
     /// runtime shutdown.
     pub fn retire_sync(&self, grace: Duration) {
+        self.retired.store(true, Ordering::SeqCst);
         self.stdin.close();
         let eof_grace = (grace / 3).min(Duration::from_millis(150));
         let term_grace = grace.saturating_sub(eof_grace);
@@ -1210,5 +1225,76 @@ mod path_resolution_tests {
                 "{label} command must retain login PATH entries alongside binary parent dir"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod retire_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A child that runs until something ends it, writing a line now and then.
+    fn long_running() -> Command {
+        #[cfg(windows)]
+        {
+            let mut command = Command::new(crate::binpath::system_tool("ping").expect("ping.exe is in System32"));
+            command.args(["-n", "60", "127.0.0.1"]);
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = Command::new("sleep");
+            command.arg("60");
+            command
+        }
+    }
+
+    /// A child that fails by itself with exit code 1.
+    fn fails_with_one() -> Command {
+        #[cfg(windows)]
+        {
+            let mut command = Command::new(crate::binpath::system_tool("cmd").expect("cmd.exe is in System32"));
+            command.args(["/d", "/c", "exit 1"]);
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = Command::new("sh");
+            command.args(["-c", "exit 1"]);
+            command
+        }
+    }
+
+    fn spawn(mut command: Command) -> (StdioChild, mpsc::Receiver<Option<i32>>) {
+        let (tx, rx) = mpsc::channel();
+        let child = StdioChild::spawn(&mut command, |_| {}, move |code, _| {
+            let _ = tx.send(code);
+        })
+        .expect("spawn the test child");
+        (child, rx)
+    }
+
+    /// The app closing an agent (runtime stop, restart, update) is not the
+    /// agent failing: whatever code the operating system gives the ended
+    /// process, its exit reports none, like a signal on unix.
+    #[test]
+    fn a_child_the_app_retires_reports_no_exit_code() {
+        let (child, exited) = spawn(long_running());
+        child.retire_sync(Duration::from_millis(300));
+        assert_eq!(exited.recv_timeout(Duration::from_secs(15)).expect("the child exits"), None);
+    }
+
+    #[test]
+    fn a_child_the_app_retires_in_the_background_reports_no_exit_code() {
+        let (child, exited) = spawn(long_running());
+        child.retire();
+        assert_eq!(exited.recv_timeout(Duration::from_secs(15)).expect("the child exits"), None);
+    }
+
+    /// A real failure keeps its code, so the chat still says the agent failed.
+    #[test]
+    fn a_child_that_fails_by_itself_keeps_its_exit_code() {
+        let (_child, exited) = spawn(fails_with_one());
+        assert_eq!(exited.recv_timeout(Duration::from_secs(15)).expect("the child exits"), Some(1));
     }
 }

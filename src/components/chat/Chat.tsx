@@ -189,6 +189,7 @@ export const Chat = memo(function Chat({
   webLinksOnly = false,
   beforeTurns,
   showProviderBadge = false,
+  emptyState,
 }: {
   sessionId: string;
   /** Composite session key (`cloud:...` / `machine:...`) used for Right Sidebar file links and turn review scope. */
@@ -293,6 +294,8 @@ export const Chat = memo(function Chat({
   beforeTurns?: ReactNode;
   /** Stamp each turn with its provider brand logo + model chip (used on multi-provider sessions). */
   showProviderBadge?: boolean;
+  /** Custom empty-state content shown when the conversation has no turns yet. */
+  emptyState?: ReactNode;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -946,8 +949,8 @@ export const Chat = memo(function Chat({
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
-            <div className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center" data-testid="empty-chat-state">
-              <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>
+            <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
+              {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
           {beforeTurns}

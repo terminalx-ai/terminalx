@@ -120,17 +120,17 @@ export function BotsPaused({
       <section
         role="status"
         aria-labelledby="bots-paused-title"
-        className="flex flex-wrap items-start gap-3.5 rounded-xl border border-hairline-strong bg-card px-4 py-3.5"
+        className="flex flex-wrap items-start gap-4 rounded-2xl border border-hairline-strong bg-card/75 px-5 py-4"
         data-testid="bots-paused-banner"
       >
-        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg border border-hairline bg-veil text-muted-foreground">
+        <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-xl border border-hairline bg-well text-muted-foreground">
           <Pause className="size-[18px]" />
         </span>
         <div className="min-w-[240px] flex-1">
           <h2 id="bots-paused-title" className="text-sm font-semibold text-foreground">
             {bots.length === 1 ? `${bots[0].name} is paused` : bots.length === 2 ? "Both bots are paused" : `All ${numberWord(bots.length)} bots are paused`}
           </h2>
-          <p className="mt-0.5 text-xs leading-5 text-muted-foreground" data-testid="bots-paused-by">
+          <p className="mt-1 text-xs leading-5 text-muted-foreground" data-testid="bots-paused-by">
             {pausedBySentence(bots)}{" "}
             {inTurn > 0
               ? `Nothing new starts on its own; ${inTurn === 1 ? "1 worker finishes the step it is on" : `${inTurn} workers finish the step they are on`}, then stops.`
@@ -138,17 +138,17 @@ export function BotsPaused({
             A message you send to a bot is still answered, and the answer says the bot is paused; answering is the only thing it spends on.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2 pt-1">
-          <Button variant="outline" size="sm" onClick={resumeOneByOne} data-testid="bots-resume-one-by-one">
+        <div className="flex shrink-0 items-center gap-2 pt-0.5">
+          <Button variant="outline" size="sm" className="rounded-full px-3" onClick={resumeOneByOne} data-testid="bots-resume-one-by-one">
             <ListChecks /> Resume one by one
           </Button>
-          <Button variant="accent" size="sm" disabled={busy} onClick={onResumeAll} data-testid="bots-paused-resume-all">
+          <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={busy} onClick={onResumeAll} data-testid="bots-paused-resume-all">
             {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume all
           </Button>
         </div>
       </section>
 
-      <div className="grid grid-cols-2 gap-2.5 @4xl/editor-host:grid-cols-4" data-testid="bots-stats">
+      <div className="grid grid-cols-2 gap-3 @2xl/editor-host:grid-cols-4" data-testid="bots-stats">
         <Stat
           label="Working now"
           value={String(inTurn)}
@@ -223,18 +223,18 @@ function Stat({
   mono?: boolean;
 }) {
   return (
-    <div className="min-w-0 rounded-xl border border-hairline bg-card/80 px-3.5 py-2.5" data-testid="bots-stat">
-      <p className="truncate text-2xs font-medium uppercase tracking-[.08em] text-faint">{label}</p>
+    <div className="min-w-0 rounded-2xl border border-hairline bg-card/65 px-4 py-3.5" data-testid="bots-stat">
+      <p className="truncate text-2xs font-medium uppercase tracking-[.06em] text-faint">{label}</p>
       <p
         className={cn(
-          "mt-1 truncate text-base font-semibold tracking-[-.01em]",
+          "mt-1.5 truncate text-lg font-semibold tracking-tight",
           mono && "font-mono tabular-nums",
           tone === "warning" ? "text-warning" : tone === "info" ? "text-info" : tone === "destructive" ? "text-destructive" : "text-foreground",
         )}
       >
         {value}
       </p>
-      <p className="mt-0.5 text-xs text-faint">{note}</p>
+      <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>
     </div>
   );
 }
@@ -262,35 +262,40 @@ function PausedCard({
   };
   const was = wasLine(bot);
   const holding = heldLine(bot, held);
+  const sameNameAsRole = bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase();
   return (
     <article
       role="listitem"
-      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-hairline bg-card/70 px-4 py-3"
+      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5 rounded-2xl border border-hairline bg-card/65 px-5 py-4 transition-colors hover:border-hairline-strong hover:bg-card/85"
       data-testid="bots-paused-row"
       data-bot={bot.id}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-3">
+      <div className="flex min-w-0 flex-1 items-start gap-3.5">
         <button
           type="button"
           onClick={() => openBot(bot.id)}
           aria-label={`Open ${bot.name}`}
-          className="mt-0.5 shrink-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mt-0.5 shrink-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" paused />
+          <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="md" paused />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
             <button
               type="button"
               onClick={() => openBot(bot.id)}
-              className="flex min-w-0 items-baseline gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="flex min-w-0 items-baseline gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             >
-              <span className="truncate text-sm font-medium text-foreground hover:underline" title={bot.name}>{bot.name}</span>
-              <span aria-hidden className="text-xs text-faint">·</span>
-              <span className="truncate text-xs text-muted-foreground">{bot.roleTitle}</span>
+              <span className="truncate text-sm font-semibold text-foreground hover:underline" title={bot.name}>{bot.name}</span>
+              {!sameNameAsRole && (
+                <>
+                  <span aria-hidden className="text-xs text-hairline-strong">·</span>
+                  <span className="truncate text-xs text-muted-foreground">{bot.roleTitle}</span>
+                </>
+              )}
             </button>
             <span
-              className="inline-flex max-w-[280px] items-center gap-1 rounded-full border border-hairline bg-veil px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+              className="inline-flex max-w-[280px] items-center gap-1 rounded-full border border-hairline bg-well px-2.5 py-0.5 text-2xs font-medium text-muted-foreground"
               title={was}
               data-testid="bots-paused-was"
             >
@@ -299,13 +304,13 @@ function PausedCard({
             </span>
           </div>
 
-          <p className="mt-1 truncate text-xs text-faint" title={holding} data-testid="bots-paused-held">
+          <p className="mt-1 truncate text-xs text-muted-foreground" title={holding} data-testid="bots-paused-held">
             {holding}
           </p>
 
-          <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-2xs text-faint">
-            <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
-              <RunsOnIcon runsOn={bot.runsOn} className="size-3 shrink-0" />
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground/80">
+              <RunsOnIcon runsOn={bot.runsOn} className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate">{placeName}</span>
             </span>
             <span aria-hidden className="text-hairline-strong">·</span>
@@ -313,7 +318,7 @@ function PausedCard({
             {spendUsd !== null && (
               <>
                 <span aria-hidden className="text-hairline-strong">·</span>
-                <span className="whitespace-nowrap tabular-nums">{dollars(spendUsd)} today</span>
+                <span className="whitespace-nowrap font-mono tabular-nums text-foreground/75">{dollars(spendUsd)} today</span>
               </>
             )}
           </div>
@@ -321,10 +326,10 @@ function PausedCard({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        <Button variant="ghost" size="xs" onClick={() => openBot(bot.id)}>
+        <Button variant="ghost" size="sm" className="rounded-full px-3" onClick={() => openBot(bot.id)}>
           <MessageSquare /> Open chat
         </Button>
-        <Button variant="outline" size="xs" disabled={busy} onClick={resume} aria-label={`Resume ${bot.name}`} data-testid="bots-paused-resume">
+        <Button variant="outline" size="sm" className="rounded-full px-3.5" disabled={busy} onClick={resume} aria-label={`Resume ${bot.name}`} data-testid="bots-paused-resume">
           {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume
         </Button>
       </div>
@@ -355,7 +360,7 @@ export function HeldList({ entries, bots, held, error }: { entries: readonly Pau
       {problems.map((problem) => (
         <p key={problem} role="alert" className="mb-1.5 rounded-md bg-destructive/10 px-3 py-1.5 text-xs text-destructive">{problem}</p>
       ))}
-      <ul className="rounded-xl border border-hairline bg-card/60 px-3.5" aria-label="Held while paused">
+      <ul className="rounded-2xl border border-hairline bg-card/60 px-4" aria-label="Held while paused">
         {!held && !error && <li className="flex h-9 items-center text-xs text-faint">Reading what is held…</li>}
         {held && entries.length === 0 && <li className="flex h-9 items-center text-xs text-faint" data-testid="bots-held-empty">Nothing has come due or arrived since the pause.</li>}
         {entries.map((entry, index) => {

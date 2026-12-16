@@ -750,20 +750,14 @@ impl ControlService {
                 }
                 if command.starts_with("runtime.session.") || command.starts_with("runtime.pty.") {
                     // Bots (PRO-468): what gives a bot more than it has comes from the window, a person, only.
-                    #[cfg(unix)]
                     let params = {
                         let mut params = params;
                         if command == crate::serve_cli::consent::BOTS_COMMAND {
-                            let run = self.endpoint.socket.parent().ok_or_else(|| ControlError::internal("the control socket has no directory"))?;
-                            bots_from_a_person(run, &mut params, &crate::serve_cli::consent::Window::current())?;
-                        }
-                        params
-                    };
-                    #[cfg(not(unix))]
-                    let params = {
-                        let mut params = params;
-                        if command == crate::serve_cli::consent::BOTS_COMMAND {
-                            bots_without_a_window(&mut params)?;
+                            #[cfg(unix)]
+                            let run = self.endpoint.socket.parent().ok_or_else(|| ControlError::internal("the control socket has no directory"))?.to_owned();
+                            #[cfg(windows)]
+                            let run = crate::store::root().map_err(ControlError::internal)?.join("run");
+                            bots_from_a_person(&run, &mut params, &crate::serve_cli::consent::Window::current())?;
                         }
                         params
                     };
@@ -3712,7 +3706,6 @@ fn runtime_read(command: &str, params: &Value) -> bool {
 /// (`bots::update_as`): here it is only told whether a person was shown to
 /// have asked, and a proof that fails is said at once when the update looks
 /// like it gives more, so the window can repair what it can.
-#[cfg(unix)]
 fn bots_from_a_person(run: &Path, params: &mut Value, window: &crate::serve_cli::consent::Window) -> Result<(), ControlError> {
     use crate::serve_cli::consent;
     let operation = params["operation"].as_str().unwrap_or_default().to_owned();
@@ -3793,10 +3786,8 @@ thread_local! {
 fn resume_confirmable() -> bool {
     #[cfg(test)]
     return TEST_WINDOW_CONFIRMS.with(|confirms| confirms.get());
-    #[cfg(all(not(test), unix))]
+    #[cfg(not(test))]
     return window_can_confirm(&crate::serve_cli::consent::Window::current());
-    #[cfg(all(not(test), not(unix)))]
-    false
 }
 
 /// What a Bots action is called where it is refused.
@@ -3827,47 +3818,14 @@ fn bots_action(operation: &str) -> &'static str {
     }
 }
 
-/// [`bots_from_a_person`] where no window can sign, as on Linux
-/// (`window_can_confirm`): what needs a person is refused, and an `update`
-/// is never a person's, so `bots::update_as` gives the bot nothing more.
-#[cfg(not(unix))]
-fn bots_without_a_window(params: &mut Value) -> Result<(), ControlError> {
-    let operation = params["operation"].as_str().unwrap_or_default().to_owned();
-    if let Some(object) = params.as_object_mut() {
-        object.remove(crate::serve_cli::consent::PARAM);
-    }
-    if operation == "update" {
-        if let Some(inner) = params["params"].as_object_mut() {
-            inner.insert(crate::bots::BY_PERSON.into(), json!(false));
-        }
-        return Ok(());
-    }
-    if operation == "itemAnswer" {
-        if let Some(inner) = params["params"].as_object_mut() {
-            inner.insert(crate::bots::BY_PERSON.into(), json!(false));
-        }
-    }
-    if crate::bots::enforce::needs_person(&operation, &params["params"]) {
-        let action = bots_action(&operation);
-        return Err(ControlError::new(
-            "pairing_unavailable",
-            format!("To {action} needs the TerminalX window on a Mac, which confirms that you asked. This TerminalX has none that can."),
-            Some("Use TerminalX on a Mac for this.".into()),
-        ));
-    }
-    Ok(())
-}
-
-/// Whether a person can confirm a Bots action here at all: only the TerminalX
-/// window on a Mac signs for one (`serve_cli::consent`).
-#[cfg(unix)]
+/// Whether a person can confirm a Bots action here at all: the TerminalX
+/// window on macOS or Windows signs for one (`serve_cli::consent`).
 fn window_can_confirm(window: &crate::serve_cli::consent::Window) -> bool {
-    cfg!(target_os = "macos") && !matches!(window, crate::serve_cli::consent::Window::Headless)
+    (cfg!(target_os = "macos") || cfg!(windows)) && !matches!(window, crate::serve_cli::consent::Window::Headless)
 }
 
 /// A refusal of a Bots action, said as one: the code a window repairs by
 /// (`window_consent::unverifiable`) is kept, the words are of the action.
-#[cfg(unix)]
 fn bots_refusal(operation: &str, mut error: ControlError, window: &crate::serve_cli::consent::Window) -> ControlError {
     let action = bots_action(operation);
     if !window_can_confirm(window) {

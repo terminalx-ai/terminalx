@@ -673,6 +673,7 @@ describe("Centered Onyx Settings modal and row links", () => {
       "Models",
       "Environment",
       "Browser",
+      "Bots",
     ]);
     const projectsGroup = within(nav.getByRole("group", { name: "Projects" }));
     const emptyProjectsButton = projectsGroup.getByRole("button", { name: "Projects" });
@@ -709,6 +710,10 @@ describe("Centered Onyx Settings modal and row links", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Browser" })).toBeTruthy();
     expect(screen.getByTestId("browser-settings-tab")).toBeTruthy();
 
+    fireEvent.click(nav.getByRole("button", { name: "Bots" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Bots" })).toBeTruthy();
+    expect(screen.getByTestId("bots-settings-tab")).toBeTruthy();
+
     fireEvent.click(nav.getByRole("button", { name: "Conversations" }));
     expect(screen.getByRole("heading", { level: 2, name: "Conversations" })).toBeTruthy();
     expect(screen.getByTestId("conversations-settings-tab")).toBeTruthy();
@@ -741,13 +746,16 @@ describe("Centered Onyx Settings modal and row links", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps Experimental (including Bots) and Advanced accessible under General", () => {
+  it("keeps Experimental (without duplicate Bots switch) and Advanced accessible under General, and Bots in its own section", () => {
     render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
     fireEvent.click(screen.getByRole("tab", { name: "Experimental" }));
     expect(screen.getByRole("heading", { level: 2, name: "Experimental" })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Bots" })).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "Bots" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Native Codex" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
     expect(screen.getByRole("heading", { level: 2, name: "Advanced" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Bots" }));
+    expect(screen.getByRole("switch", { name: "Enable bots" })).toBeTruthy();
   });
 
   it("opens and focuses a row, keeps manual navigation, and handles a repeated request", () => {

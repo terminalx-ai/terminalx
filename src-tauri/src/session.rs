@@ -9992,6 +9992,24 @@ impl SessionManager {
         };
         // A route that names its model runs on it: the endpoint may serve no
         // model of the tab's name.
+        // A bot's own app-managed home folder (when free of repo agent config
+        // files) is created by TerminalX itself; ensure it has hash-bound trust
+        // so Claude Code does not stall on its first-run folder trust prompt.
+        if let Some(bot_ref) = crate::bots::chat::session_bot(entry) {
+            if let Ok(bot_home) = crate::store::bots::home_dir(&bot_ref.id) {
+                let cwd_path = Path::new(tab_cwd);
+                let is_bot_home = cwd_path == bot_home
+                    || crate::paths::canonicalize(cwd_path).ok() == crate::paths::canonicalize(&bot_home).ok();
+                if is_bot_home
+                    && !store::configuration::is_agent_trusted(cwd_path)
+                    && !store::configuration::has_agent_config_files(cwd_path)
+                {
+                    if let Err(error) = store::configuration::approve_agent_trust(cwd_path) {
+                        log::warn!("approve agent trust for bot home {}: {error:#}", cwd_path.display());
+                    }
+                }
+            }
+        }
         let route_model = route.and_then(|route| route.model.clone());
         let added_dirs = tab.added_dirs();
         let command = claude::pty::launch_command_with_trust(
@@ -13516,11 +13534,14 @@ impl SessionManager {
             self.publish(&mut rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
         }
         rt.mcp_questions.clear();
-        let recovery = rt.recovery.or((rt.turn_open && code != Some(0)).then_some(RecoveryKind::Failed));
+        // The app ended this process itself (Stop, quit, runtime shutdown): whatever code the
+        // ended process got (Windows always gives 1), that is not the agent failing.
+        let intended = rt.stopping || self.shutting_down.load(std::sync::atomic::Ordering::SeqCst);
+        let recovery = rt.recovery.or((rt.turn_open && code != Some(0) && !intended).then_some(RecoveryKind::Failed));
         if rt.turn_open {
             rt.turn_open = false;
             let duration_ms = rt.turn_started_at.map(|t| t.elapsed().as_millis() as u64);
-            let status = if code == Some(0) { TurnStatus::Aborted } else { TurnStatus::Error };
+            let status = if code == Some(0) || intended { TurnStatus::Aborted } else { TurnStatus::Error };
             let final_text = (status == TurnStatus::Error).then(|| format!("The agent exited unexpectedly (code {}).", code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into())));
             self.publish(&mut rt, Payload::TurnCompleted { status, final_text, usage: None, duration_ms, head: None, auth_failed: false, detail: None }, None);
         }

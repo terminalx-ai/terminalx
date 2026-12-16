@@ -90,7 +90,7 @@ import { bootBotPause, noteBotsForPause, noteSessionsForPause, shutBotPause } fr
 import { bootBotItems, noteBotSessions, shutBotItems } from "@/lib/botItems";
 import { botViewFor } from "@/lib/botChats";
 import { useStayOnBot } from "@/components/bots/useStayOnBot";
-import { showBotsTeam, useLeaveBotsWhenOff } from "@/lib/botsPage";
+import { closeNewBotModal, setGlobalNewBotModalHost, showBotsTeam, showHireBot, useLeaveBotsWhenOff, useNewBotModal } from "@/lib/botsPage";
 import { bootIssuePipelines } from "@/lib/issuePipeline";
 import { PanelPresence } from "./PanelPresence";
 import { bootAccount } from "@/lib/account";
@@ -137,6 +137,7 @@ const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((mod
 const AutomationsView = lazy(() => import("@/components/automations/AutomationsView").then((module) => ({ default: module.AutomationsView })));
 const BotsView = lazy(() => import("@/components/bots/BotsView").then((module) => ({ default: module.BotsView })));
 const BotView = lazy(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
+const NewBotModal = lazy(() => import("@/components/bots/NewBotModal").then((module) => ({ default: module.NewBotModal })));
 const CommandPalette = lazy(() => import("@/components/command/CommandPalette").then((module) => ({ default: module.CommandPalette })));
 const ShortcutCheatSheet = lazy(() => import("@/components/shortcuts/ShortcutCheatSheet").then((module) => ({ default: module.ShortcutCheatSheet })));
 const SessionView = lazy(() => import("@/components/session/SessionView").then((module) => ({ default: module.SessionView })));
@@ -440,6 +441,11 @@ export function AppShell() {
   // the empty list and connects to nothing (PRO-360).
   const experimentalSwitches = useExperimentalSettings();
   // Bots (PRO-466) are read and listened for only while Settings → Experimental → Bots is on.
+  const newBotModal = useNewBotModal();
+  useEffect(() => {
+    setGlobalNewBotModalHost(true);
+    return () => setGlobalNewBotModalHost(false);
+  }, []);
   const botsOn = experimentalSwitches?.bots === true;
   const botView = botViewFor(botsOn, bots, selected, store);
   useStayOnBot(botsOn, bots, botView);
@@ -762,6 +768,22 @@ export function AppShell() {
             onOpenSettings={() => openSettings("shortcuts")}
           />
         </Suspense>
+      ) : null}
+      {newBotModal.open ? (
+        <ErrorBoundary label="the new bot modal" fallback={null}>
+          <Suspense fallback={null}>
+            <NewBotModal
+              open
+              initialRoleId={newBotModal.roleId}
+              onClose={closeNewBotModal}
+              onManageHosts={() => {
+                closeNewBotModal();
+                openSettings("machines");
+              }}
+              onOpenTemplatesPage={(roleId) => showHireBot(roleId ?? null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </div>
     </SettingsLeaveBoundaryContext.Provider>

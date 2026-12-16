@@ -80,12 +80,12 @@ export function FirstBot() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="bots-first">
       <BotsHeader title="Bots" note="No bots yet">
-        <Button variant="outline" size="sm" onClick={() => showHireBot()} data-testid="bots-all-roles">
+        <Button variant="outline" size="sm" className="rounded-full px-3" onClick={() => showHireBot()} data-testid="bots-all-roles">
           <LayoutGrid /> {templates ? `All ${templates.length} roles` : "All roles"}
         </Button>
       </BotsHeader>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
-        <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-6 px-6 py-8">
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8">
           <div>
             <h2 className="text-xl font-semibold text-foreground">Hire your first bot</h2>
             <p className="mt-1.5 max-w-[720px] text-sm leading-[1.6] text-muted-foreground">
@@ -118,7 +118,7 @@ export function FirstBot() {
 
           <section aria-labelledby="bots-difference">
             <h2 id="bots-difference" className="mb-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">What is different about a bot</h2>
-            <div className="divide-y divide-hairline rounded-lg border border-hairline bg-card px-4" data-testid="bots-difference">
+            <div className="divide-y divide-hairline rounded-2xl border border-hairline bg-card/65 px-5" data-testid="bots-difference">
               <Difference icon={SquareTerminal} name="A session">Does one task you gave it, then stops. Remembers nothing next time.</Difference>
               <Difference icon={CalendarClock} name="An automation">Runs one prompt on a schedule. Does not follow up or hold a list of work.</Difference>
               <Difference icon={BotIcon} name="A bot" strong>
@@ -135,7 +135,7 @@ export function FirstBot() {
 function RoleCard({ template, lead, hiring, disabled, onHire }: { template: BotRoleTemplate; lead: boolean; hiring: boolean; disabled: boolean; onHire: () => void }) {
   const restrictedAccess = template.recommendedAccess && template.recommendedAccess !== "full" ? template.recommendedAccess : null;
   return (
-    <article className="flex min-w-0 flex-col rounded-xl border border-hairline bg-card p-4" aria-label={template.title} data-testid="bots-role-card" data-role={template.id}>
+    <article className="flex min-w-0 flex-col rounded-2xl border border-hairline bg-card/70 p-5 transition-colors hover:border-hairline-strong hover:bg-card" aria-label={template.title} data-testid="bots-role-card" data-role={template.id}>
       <div className="flex min-w-0 items-start gap-3">
         <BotAvatar roleTemplateId={template.id} size="md" />
         <div className="min-w-0 flex-1">
@@ -164,7 +164,7 @@ function RoleCard({ template, lead, hiring, disabled, onHire }: { template: BotR
         </>
       )}
       <div className="mt-auto pt-4">
-        <Button variant={lead ? "accent" : "outline"} size="sm" className="w-full" disabled={disabled} onClick={onHire} data-testid="bots-role-hire">
+        <Button variant={lead ? "accent" : "outline"} size="sm" className="w-full rounded-full" disabled={disabled} onClick={onHire} data-testid="bots-role-hire">
           {hiring ? <ProcessingMark size="icon" tone="current" decorative /> : <Plus />} Hire {template.title}
         </Button>
       </div>

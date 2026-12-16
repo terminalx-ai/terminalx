@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import { BookOpen, Bot as BotIcon, ClipboardList, Cloud, Compass, Eye, FlaskConical, Laptop, MapPin, PenTool, Rocket, Server, ShieldCheck } from "@/icons";
 import { runsOnPlace, type BotRunsOn } from "@/types/bots";
 import { cn } from "@/lib/cn";
+import { OrcaBotAvatar } from "./OrcaBotAvatar";
 
 /** A role's mark: its icon and colour. Each of the 8 built-in roles has its own subtle tinted palette. */
 const ROLE_MARKS: Record<string, { icon: ComponentType<{ className?: string }>; tone: string }> = {
@@ -23,21 +24,36 @@ export function roleMark(roleTemplateId: string) {
 
 const SIZES = {
   xs: "size-4 rounded-[4px] [&_svg]:size-2.5",
-  sm: "size-7 rounded-md [&_svg]:size-3.5",
-  md: "size-9 rounded-lg [&_svg]:size-4",
-  lg: "size-12 rounded-xl [&_svg]:size-6",
+  sm: "size-7 rounded-lg [&_svg]:size-3.5",
+  md: "size-10 rounded-xl [&_svg]:size-[18px]",
+  lg: "size-12 rounded-2xl [&_svg]:size-6",
 } as const;
 
 /**
- * A bot's avatar (PRO-467): its role's icon on its role's colour. Shared by the sidebar, the Bots page and later
- * screens. A paused bot carries a small pause mark in its corner.
+ * A bot's avatar (PRO-467): illustrated Orca-style character avatar for bots,
+ * with a small pause dot in its corner when paused.
  */
-export function BotAvatar({ roleTemplateId, size = "sm", paused = false, className }: { roleTemplateId: string; size?: keyof typeof SIZES; paused?: boolean; className?: string }) {
-  const { icon: Icon, tone } = roleMark(roleTemplateId);
+export function BotAvatar({
+  roleTemplateId,
+  botId,
+  size = "sm",
+  paused = false,
+  className,
+}: {
+  roleTemplateId: string;
+  botId?: string;
+  size?: keyof typeof SIZES;
+  paused?: boolean;
+  className?: string;
+}) {
   return (
-    <span aria-hidden className={cn("relative inline-flex shrink-0 items-center justify-center", SIZES[size], tone, className)} data-testid="bot-avatar" data-role={roleTemplateId}>
-      <Icon />
-      {paused && <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-warning ring-2 ring-background" data-testid="bot-avatar-paused" />}
+    <span
+      aria-hidden
+      className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
+      data-testid="bot-avatar"
+      data-role={roleTemplateId}
+    >
+      <OrcaBotAvatar botId={botId} roleTemplateId={roleTemplateId} size={size} paused={paused} />
     </span>
   );
 }

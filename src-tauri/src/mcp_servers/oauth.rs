@@ -7,8 +7,11 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+static SIGN_IN_GEN: AtomicU64 = AtomicU64::new(0);
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
@@ -287,9 +290,12 @@ fn read_request_line(stream: &mut TcpStream) -> Option<String> {
 }
 
 /// Wait for the browser's return with this sign-in's `state`.
-fn wait_for_code(listener: &TcpListener, state: &str, endpoints: &Endpoints, deadline: Instant) -> Result<String> {
+fn wait_for_code(listener: &TcpListener, state: &str, endpoints: &Endpoints, deadline: Instant, my_gen: u64) -> Result<String> {
     listener.set_nonblocking(true)?;
     while Instant::now() < deadline {
+        if SIGN_IN_GEN.load(Ordering::SeqCst) != my_gen {
+            bail!("The sign-in was cancelled.");
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
@@ -317,7 +323,17 @@ fn wait_for_code(listener: &TcpListener, state: &str, endpoints: &Endpoints, dea
 /// person's own client when they gave one.
 pub(crate) fn sign_in(http: &dyn Http, resource: &str, own_client: Option<&str>, client_secret: Option<&str>, open: &dyn Fn(&str) -> Result<()>) -> Result<(Client, Tokens)> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _one = ONE_AT_A_TIME.try_lock().map_err(|_| anyhow::anyhow!("Another MCP sign-in is open in the browser. Finish or close it first."))?;
+    // Supersede any stale sign-in still waiting on the loopback port so "Open page again"
+    // or starting another app's sign-in works immediately.
+    let my_gen = SIGN_IN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let lock_deadline = Instant::now() + Duration::from_secs(2);
+    let _one = loop {
+        match ONE_AT_A_TIME.try_lock() {
+            Ok(guard) => break guard,
+            Err(_) if Instant::now() < lock_deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => bail!("Another MCP sign-in is open in the browser. Finish or close it first."),
+        }
+    };
     let endpoints = discover(http, resource)?;
     let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| crate::platform_profile::localize(&format!("Port {PORT} on this Mac is in use, so the browser cannot come back. Try again shortly.")))?;
     let client_id = match own_client {
@@ -342,7 +358,7 @@ pub(crate) fn sign_in(http: &dyn Http, resource: &str, own_client: Option<&str>,
         }
     }
     open(url.as_str())?;
-    let code = wait_for_code(&listener, &state, &endpoints, Instant::now() + SIGN_IN_WAIT)?;
+    let code = wait_for_code(&listener, &state, &endpoints, Instant::now() + SIGN_IN_WAIT, my_gen)?;
     drop(listener);
     let callback = callback_url();
     let mut pairs = vec![

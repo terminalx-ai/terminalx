@@ -89,6 +89,22 @@ pub fn approve(cwd: &str) -> Result<String> {
     crate::store::configuration::approve_agent_trust(Path::new(cwd))
 }
 
+/// Project keys Claude Code looks up in `~/.claude.json` for `cwd`.
+/// On Windows, Claude Code (Node.js) normalizes project keys with forward
+/// slashes (`C:/Users/...`), whereas Rust paths use backslashes (`C:\Users\...`),
+/// so record both forms when `cwd` contains backslashes.
+fn claude_project_keys(cwd: &str) -> Vec<String> {
+    let mut keys = vec![cwd.to_string()];
+    #[cfg(windows)]
+    {
+        let normalized = cwd.strip_prefix(r"\\?\").unwrap_or(cwd).replace('\\', "/");
+        if normalized != cwd {
+            keys.push(normalized);
+        }
+    }
+    keys
+}
+
 /// The config with onboarding answered, and `cwd` marked trusted ONLY when
 /// `repo_trusted` is explicitly approved (hash-bound), or `None` when nothing
 /// had to change.
@@ -103,15 +119,19 @@ fn prepared_with_trust(mut config: Value, cwd: &str, repo_trusted: bool) -> Opti
         changed = true;
     }
 
-    if repo_trusted && config["projects"][cwd]["hasTrustDialogAccepted"] != json!(true) {
-        if !config["projects"].is_object() {
-            config["projects"] = json!({});
+    if repo_trusted {
+        for key in claude_project_keys(cwd) {
+            if config["projects"][&key]["hasTrustDialogAccepted"] != json!(true) {
+                if !config["projects"].is_object() {
+                    config["projects"] = json!({});
+                }
+                if !config["projects"][&key].is_object() {
+                    config["projects"][&key] = json!({});
+                }
+                config["projects"][&key]["hasTrustDialogAccepted"] = json!(true);
+                changed = true;
+            }
         }
-        if !config["projects"][cwd].is_object() {
-            config["projects"][cwd] = json!({});
-        }
-        config["projects"][cwd]["hasTrustDialogAccepted"] = json!(true);
-        changed = true;
     }
 
     changed.then_some(config)
@@ -248,7 +268,11 @@ mod tests {
     }
 
     fn ready(cwd: &str) -> Value {
-        json!({"hasCompletedOnboarding": true, "projects": {cwd: {"hasTrustDialogAccepted": true}}})
+        let mut projects = serde_json::Map::new();
+        for key in claude_project_keys(cwd) {
+            projects.insert(key, json!({"hasTrustDialogAccepted": true}));
+        }
+        json!({"hasCompletedOnboarding": true, "projects": projects})
     }
 
     #[test]

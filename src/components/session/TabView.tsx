@@ -209,6 +209,7 @@ export function TabView({
   fileSourceKey,
   fileRoot,
   workspace,
+  emptyState,
 }: {
   session: SessionEntry;
   tab: TabEntry;
@@ -226,6 +227,8 @@ export function TabView({
   fileRoot?: string;
   /** The worktree the session runs in, on the host that owns it; absent in a project's main directory. */
   workspace?: RemovableWorkspace;
+  /** Custom empty-state content rendered when the chat has no messages yet. */
+  emptyState?: React.ReactNode;
 }) {
   const backend = given ?? localSessionBackend(session.id);
   const optimistic = isOptimisticSessionId(session.id);
@@ -2152,6 +2155,7 @@ export function TabView({
           />
         ) : undefined
       }
+      emptyState={emptyState}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
       onEditPrompt={!canReset && !readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
