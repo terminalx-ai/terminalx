@@ -57,6 +57,11 @@ export interface FileEditorEntry extends EditorBase {
    */
   placement?: "panel";
   /**
+   * Optional direct image source (`data:`, `blob:`, `http(s):`, or `asset:`) for
+   * previewing inline chat images in the Right Panel without requiring a workspace file path.
+   */
+  previewSrc?: string;
+  /**
    * A file attached to a sent message (PRO-290, screen 03.22): read-only,
    * with Copy and Download in place of Save. `root` is the session's
    * attachments folder, `rel` is `<folder>/<name>`.
@@ -364,6 +369,80 @@ export function openPanelFile(sessionId: string, root: string, rel: string, at?:
     jump,
   };
   set({ editors: [...state.editors, entry] });
+  return id;
+}
+
+/**
+ * Open (or focus) a file inside a standalone `EditorSplit` pane (such as Cloud Workspace Files)
+ * rather than the Right Sidebar's `"panel"` tab strip.
+ */
+export function openSplitFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
+  recordRecentFile(source ?? `local:${root}`, rel);
+  const existing = state.editors.find((e) => !isPanelEditor(e) && !isReviewEditor(e) && e.sessionId === sessionId && e.root === root && e.rel === rel);
+  const kind = fileKind(rel);
+  const jump = at && kind === "text" ? { ...at, nonce: ++nonce } : undefined;
+  if (existing) {
+    set({
+      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode } : e)),
+      active: { ...state.active, [sessionId]: existing.id },
+      collapsed: { ...state.collapsed, [sessionId]: false },
+    });
+    return existing.id;
+  }
+  const id = JSON.stringify([sessionId, root, rel]);
+  const entry: FileEditorEntry = {
+    id,
+    sessionId,
+    workspaceRoot,
+    root,
+    ...(source ? { source } : {}),
+    rel,
+    name: fileName(rel),
+    dirty: false,
+    kind,
+    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
+    jump,
+  };
+  set({
+    editors: [...state.editors, entry],
+    active: { ...state.active, [sessionId]: id },
+    collapsed: { ...state.collapsed, [sessionId]: false },
+  });
+  return id;
+}
+
+/**
+ * Open (or focus) an inline chat image (data URL, blob URL, external URL, or SVG)
+ * directly in the Right Sidebar's media preview tab so images open side-by-side just like code files.
+ */
+export function openPanelImage(
+  sessionId: string,
+  image: { src: string; name?: string; root?: string; rel?: string; source?: string },
+) {
+  const rel = image.rel?.trim() || image.name?.trim() || "image.png";
+  const root = image.root ?? "";
+  const id = JSON.stringify(["panel-image", sessionId, image.src]);
+  const existing = state.editors.find((e) => e.id === id);
+  if (existing) {
+    showPanelFile(existing.id);
+    return existing.id;
+  }
+  const entry: FileEditorEntry = {
+    id,
+    sessionId,
+    workspaceRoot: root,
+    root,
+    ...(image.source ? { source: image.source } : {}),
+    rel,
+    name: fileName(rel),
+    dirty: false,
+    kind: "image",
+    placement: "panel",
+    viewMode: "preview",
+    previewSrc: image.src,
+  };
+  set({ editors: [...state.editors, entry] });
+  showPanelFile(id);
   return id;
 }
 

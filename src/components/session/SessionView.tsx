@@ -385,9 +385,10 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
       void cloud.openTerminal({ wake: cloud.canWakeForTerminal }).catch(() => {});
     }
   }, [cloud, canOpenCloudTerminal]);
-  const focusCloudTerminalDock = useCallback(() => {
+  const focusCloudTerminalDock = useCallback((paneId?: string) => {
+    if (paneId) selectCloudTerminal(cloud.workspaceKey, paneId);
     setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
-  }, []);
+  }, [cloud.workspaceKey]);
   const externalBackgroundTasks = useMemo(
     () =>
       cloud.terminals.map((term, idx) => ({
@@ -416,30 +417,35 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
     if (peekPanelTab() === "computer") setOfflineDesktop(true);
     return onPanelTab((next) => setOfflineDesktop(next === "computer"));
   }, [cloud.fileSource, cloudDesktop]);
+  const hideOfflineDock = useCallback(() => {
+    setPrefs({ panelTerminalDock: false, panelTerminalOpen: false });
+  }, []);
   const showOfflineDock = prefs.panelTerminalDock !== false || prefs.panelTerminalOpen === true;
   if (!cloud.fileSource) {
     if (cloudDesktop && offlineDesktop) {
       return (
         <CloudPanelPlaceholder testId="cloud-panel-desktop">
           <div className="flex min-h-0 flex-1 flex-col">{cloudDesktop()}</div>
-          {showOfflineDock && renderDock()}
+          {showOfflineDock && renderDock(hideOfflineDock)}
         </CloudPanelPlaceholder>
       );
     }
     return (
       <CloudPanelPlaceholder testId="cloud-panel-offline">
-        <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
-          {cloud.machine
-            ? cloud.connected
-              ? cloud.repositories ? "This session’s checkout is unavailable." : "Finding this session’s checkout…"
-              : `Changes, Files and Git appear once ${cloud.machine.name} is connected.`
-            : cloud.locked === "deleted"
-            ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
-            : cloud.locked
-              ? "Changes, Files and Git are only shown to people this workspace is shared with."
-              : cloud.asleep
-                ? "The workspace is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
-                : "Changes, Files and Git appear once the workspace is connected."}
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
+          <span>
+            {cloud.machine
+              ? cloud.connected
+                ? cloud.repositories ? "This session’s checkout is unavailable." : "Finding this session’s checkout…"
+                : `Changes, Files and Git appear once ${cloud.machine.name} is connected.`
+              : cloud.locked === "deleted"
+              ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
+              : cloud.locked
+                ? "Changes, Files and Git are only shown to people this workspace is shared with."
+                : cloud.asleep
+                  ? "The workspace is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
+                  : "Changes, Files and Git appear once the workspace is connected."}
+          </span>
         </div>
         {/* A machine's Ports stay while it reconnects: its forwards wait, and return with it (PRO-355). */}
         {ports && cloud.machine && (
@@ -450,13 +456,10 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         {/* Where previews stand while there is no connection: restarting, stopped, or closed with it. */}
         {ports && !cloud.machine && (
           <section className="shrink-0 border-t border-hairline" aria-label="Ports" data-testid="cloud-panel-offline-ports">
-            <h2 className="flex items-center gap-1 px-3 pt-2 text-2xs font-medium text-muted-foreground">
-              <Globe className="size-3" /> Ports
-            </h2>
             {ports(false)}
           </section>
         )}
-        {showOfflineDock && renderDock()}
+        {showOfflineDock && renderDock(hideOfflineDock)}
       </CloudPanelPlaceholder>
     );
   }
@@ -641,6 +644,11 @@ function CloudSessionEmpty({
             <>
               <span>No chats in this session</span>
               <span className="text-xs text-faint">Start a new chat, or open a terminal on {machine.name} from the side panel.</span>
+              {cloud.canAddTabs && cloud.manage && (
+                <Button size="xs" variant="default" className="mt-2" disabled={startingTab} onClick={startNewChat} data-testid="machine-session-new-chat">
+                  {startingTab ? "Starting chat…" : "New chat"}
+                </Button>
+              )}
             </>
           )
         ) : cloud.asleep ? (

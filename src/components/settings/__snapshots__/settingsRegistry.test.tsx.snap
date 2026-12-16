@@ -146,6 +146,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.animations",
   "general.foldToolCalls",
   "general.turnChanges",
+  "general.sidebarProviderIcons",
+  "general.chatProviderIcons",
   "general.secondOpinionButton",
   "general.fixErrorsInstructions",
   "general.promptMap",

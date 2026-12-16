@@ -420,11 +420,17 @@ export function CloudCreateWorkspace({
         {quoted ? (
           <QuotedCreate quote={quoted.quote} providerLabel={form.provider ? cloudProviderLabel(providers?.find((item) => item.id === form.provider) ?? form.provider) : ""} busy={busy} onConfirm={() => void submit(false)} onBack={() => setQuoted(null)} />
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm" disabled={busy || Object.keys(errors).length > 0 || Boolean(pending)}>
               {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} Show price
             </Button>
-            {step && <span className="text-xs text-muted-foreground">{STEP_TEXT[step]}</span>}
+            {step ? (
+              <span className="text-xs text-muted-foreground">{STEP_TEXT[step]}</span>
+            ) : !busy && !pending && Object.keys(errors).length > 0 && (!form.name.trim() || !form.prompt.trim()) ? (
+              <span className="text-xs text-muted-foreground" data-testid="cloud-create-missing-hint">
+                Fill in the required fields above to see the price.
+              </span>
+            ) : null}
           </div>
         )}
       </div>

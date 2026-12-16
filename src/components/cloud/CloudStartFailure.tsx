@@ -157,7 +157,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
         </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 empty:hidden [&_button]:h-auto [&_button]:min-h-6 [&_button]:max-w-full [&_button]:whitespace-normal">
-        {failure.retryResume && <Button size="xs" variant="outline" onClick={() => void retryResume()}>Retry resume</Button>}
+        {failure.retryResume && <Button size="xs" variant="default" onClick={() => void retryResume()}>Retry resume</Button>}
         {onDiagnostics && admin && <Button size="xs" variant="outline" onClick={() => {
           if (current() && managesOrganization(getAccount().status, workspace.orgId) === true) onDiagnostics();
         }}>View diagnostics</Button>}

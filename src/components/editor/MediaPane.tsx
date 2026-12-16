@@ -1,10 +1,11 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Download, FolderOpen, RotateCcw, ZoomIn, ZoomOut } from "@/icons";
+import { Download, FolderOpen, Maximize2, RotateCcw, ZoomIn, ZoomOut } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 import { fs, type MediaFile } from "@/lib/api";
 import type { FileEditorEntry } from "@/lib/editors";
+import { openImageViewer } from "@/lib/imageViewer";
 import { changedSince, fileErrorText, useFileSource, type FileState } from "@/lib/workspaceFiles";
 import { AttachmentToolbar } from "./AttachmentToolbar";
 import { FileCrumb, FileStatusBadge, useFileChange } from "./FileCrumb";
@@ -34,7 +35,44 @@ export function MediaPreview({ data, svg, mime, name }: { data?: string; svg?: s
 
 /** A media tab never mounts CodeMirror or registers a saveable buffer. */
 export function MediaPane({ entry, visible }: { entry: FileEditorEntry; visible: boolean }) {
+  if (entry.previewSrc) return <DirectImagePane entry={entry} visible={visible} />;
   return entry.source ? <CloudMediaPane entry={entry} visible={visible} /> : <LocalMediaPane entry={entry} visible={visible} />;
+}
+
+function DirectImagePane({ entry, visible }: { entry: FileEditorEntry; visible: boolean }) {
+  const pane = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible) return;
+    const frame = requestAnimationFrame(() => pane.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [visible]);
+  const src = entry.previewSrc!;
+  return (
+    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-card outline-none" data-testid="direct-media">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
+        <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.name}</span>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="ml-auto"
+          aria-label="Open fullscreen"
+          title="Open fullscreen"
+          onClick={() => openImageViewer([{ src, name: entry.name }])}
+        >
+          <Maximize2 />
+        </Button>
+      </div>
+      {error ? (
+        <div role="alert" className="space-y-2 p-4 text-sm text-muted-foreground">
+          <p>Cannot preview {entry.name}.</p>
+          <p>{error}</p>
+        </div>
+      ) : (
+        <ImageSurface key={src} src={src} name={entry.name} onError={() => setError("The image format is unsupported or the file is damaged.")} />
+      )}
+    </div>
+  );
 }
 
 function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: boolean }) {
@@ -194,7 +232,7 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
     }}>
       <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.rel}</span>
-        <span className="ml-auto shrink-0 text-faint">Read-only · cloud workspace</span>
+        <span className="ml-auto shrink-0 text-faint">Cloud · read-only</span>
         <Button variant="ghost" size="icon-xs" aria-label="Download media" disabled={!media} onClick={download}><Download /></Button>
         <Button variant="ghost" size="icon-xs" aria-label="Reload media" onClick={reload}><RotateCcw /></Button>
       </div>
@@ -232,9 +270,26 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
       <Button variant="ghost" size="icon-xs" aria-label="Zoom out" disabled={!size} onClick={() => changeZoom(1 / 1.25)}><ZoomOut /></Button>
       <Button variant="ghost" size="icon-xs" aria-label="Zoom in" disabled={!size} onClick={() => changeZoom(1.25)}><ZoomIn /></Button>
       <span className="text-faint">{zoom === null ? "Fit" : `${Math.round(zoom * 100)}%`}</span>
-      {size && <span className="ml-auto text-faint">{size.width} × {size.height}</span>}
+      {size && <span className="ml-auto text-faint tabular-nums">{size.width} × {size.height}</span>}
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        className={size ? undefined : "ml-auto"}
+        aria-label="Fullscreen preview"
+        title="Open fullscreen lightbox"
+        onClick={() => openImageViewer([{ src, name }])}
+      >
+        <Maximize2 />
+      </Button>
     </div>
-    <div ref={host} className="min-h-0 flex-1 overflow-auto scrollbar-thin" style={{ backgroundColor: "#e5e5e5", backgroundImage: "conic-gradient(#c4c4c4 25%, transparent 0 50%, #c4c4c4 0 75%, transparent 0)", backgroundSize: "20px 20px" }}>
+    <div
+      ref={host}
+      className="min-h-0 flex-1 overflow-auto bg-background scrollbar-thin"
+      style={{
+        backgroundImage: "conic-gradient(color-mix(in oklab, var(--ink-faint) 14%, transparent) 25%, transparent 0 50%, color-mix(in oklab, var(--ink-faint) 14%, transparent) 0 75%, transparent 0)",
+        backgroundSize: "20px 20px",
+      }}
+    >
       <div className="flex min-h-full min-w-full w-max items-center justify-center" style={zoom === null ? { width: "100%", height: "100%" } : undefined}>
         <PrivacyImage ref={image} src={src} alt={name} draggable={false} onError={onError}
           onLoad={(e) => setSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}

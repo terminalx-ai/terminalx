@@ -143,6 +143,7 @@ function openSplitPresetLayout(
     initialKind?: PaneKind;
     initialTitle?: string;
     initialPayload?: Record<string, unknown>;
+    remote?: boolean;
   },
 ): void {
   const firstKind = initial.initialKind ?? "chat";
@@ -164,7 +165,7 @@ function openSplitPresetLayout(
     payload: initial.initialPayload,
   });
   const secondLeaf = createSplitPaneLeaf(firstKind === "diff" ? "chat" : "diff");
-  const thirdLeaf = createSplitPaneLeaf(firstKind === "terminal" ? "preview" : "terminal");
+  const thirdLeaf = createSplitPaneLeaf(firstKind === "terminal" ? (initial.remote ? "chat" : "preview") : "terminal");
   const base = createPaneTree(rootLeaf);
   const twoWay = splitPane(base, rootLeaf.id, "horizontal", secondLeaf, { ratio: 0.42 });
   const threeWay = splitPane(twoWay, secondLeaf.id, "horizontal", thirdLeaf, { ratio: 0.52 });
@@ -277,6 +278,7 @@ export function SplitPaneMenuButton({
               initialKind,
               initialTitle,
               initialPayload,
+              remote,
             })
           }
         >

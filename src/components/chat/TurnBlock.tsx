@@ -6,6 +6,8 @@ import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopover
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
+import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
+import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -136,6 +138,8 @@ interface TurnProps {
   turnIndex?: number;
   /** The agent's name, for what a message taken mid-turn says ("Codex reads it at its next tool call"). */
   agent?: { id: string; name: string };
+  /** Show a subtle provider brand icon + model badge in the turn footer (for multi-provider sessions). */
+  showProviderBadge?: boolean;
   /** When the agent started working on the running turn (ms): the working line counts up from it. */
   workingSince?: number;
   /** Send a failed turn's prompt again, as a new message; absent where that cannot be done. */
@@ -162,6 +166,7 @@ interface TurnProps {
 
 function TurnBody({
   agent,
+  showProviderBadge = false,
   turn,
   swarmBoardId,
   liveSteps,
@@ -801,7 +806,7 @@ function TurnBody({
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} agentId={agent?.id} showProviderBadge={showProviderBadge} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
       </div>
     </div>
@@ -981,10 +986,12 @@ function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
  * and output speed (PRO-378), a copy of the answer, read aloud on hover, a "…" menu with what can be done from this
  * turn (PRO-379), and a second opinion.
  */
-function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
+function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, agentId, showProviderBadge = false, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
   showSecondOpinionButton: boolean;
   hasWorkedHeader: boolean;
   turn: Turn;
+  agentId?: string;
+  showProviderBadge?: boolean;
   sessionId: string;
   tabId?: string;
   outcome: Outcome | null;
@@ -1037,8 +1044,21 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
   const label = [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
+  const turnProvider = turn.agent || agentId || null;
+  const turnModel = turnProvider && turn.model ? modelLabel(turnProvider, turn.model) : null;
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
+      {showProviderBadge && turnProvider && (
+        <span
+          data-testid="turn-provider-badge"
+          data-provider={turnProvider}
+          className="inline-flex items-center gap-1 rounded-full bg-veil-raised/80 px-1.5 py-0.5 text-2xs text-muted-foreground"
+        >
+          <AgentMark id={turnProvider} className="size-3 shrink-0" decorative brand />
+          <span className="font-medium text-foreground/90">{agentDisplayName(turnProvider)}</span>
+          {turnModel && <span className="text-faint">· {turnModel}</span>}
+        </span>
+      )}
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
           {outcome && !quiet && <OutcomeIcon tone={outcome.tone} />}

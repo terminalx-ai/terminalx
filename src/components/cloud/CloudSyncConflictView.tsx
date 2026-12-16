@@ -68,7 +68,13 @@ export function computeLineDiff(cloudText: string, localText: string): DiffRow[]
   return rows;
 }
 
-export function conflictKindLabel(kind: CloudSyncConflict["kind"]): string {
+export function formatConflictSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function conflictKindLabel(kind: CloudSyncConflict["kind"]): string {
   switch (kind) {
     case "deleted-in-cloud-edited-here":
       return "Deleted in the cloud, edited here";
@@ -229,6 +235,36 @@ export function CloudSyncConflictView({
 
         <div className="grid min-h-0 flex-1 grid-cols-[15rem_minmax(0,1fr)] gap-3 overflow-hidden">
           <div className="flex min-h-0 flex-col gap-1 overflow-y-auto border-r border-hairline pr-2" role="listbox" aria-label="Conflicted files">
+            {conflicts.length > 1 && (
+              <div className="mb-1 flex items-center gap-1 border-b border-hairline pb-1.5" data-testid="conflict-bulk-actions">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="flex-1"
+                  onClick={() => {
+                    const next: Record<string, CloudSyncConflictChoice> = {};
+                    for (const c of conflicts) next[c.path] = "keep-local";
+                    setChoices(next);
+                  }}
+                >
+                  All local
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="flex-1"
+                  onClick={() => {
+                    const next: Record<string, CloudSyncConflictChoice> = {};
+                    for (const c of conflicts) next[c.path] = "keep-cloud";
+                    setChoices(next);
+                  }}
+                >
+                  All cloud
+                </Button>
+              </div>
+            )}
             {conflicts.map((conflict) => {
               const chosen = activeChoices[conflict.path];
               const isSelected = active?.path === conflict.path;
@@ -296,7 +332,7 @@ export function CloudSyncConflictView({
                     </div>
                   ) : activePreview?.local.binary || activePreview?.cloud.binary ? (
                     <div className="p-3 text-xs text-muted-foreground">
-                      Binary file changed in both places (local {activePreview.local.size} bytes, cloud {activePreview.cloud.size} bytes). Choose which version to keep.
+                      Binary file changed in both places (local {formatConflictSize(activePreview.local.size)}, cloud {formatConflictSize(activePreview.cloud.size)}). Choose which version to keep.
                     </div>
                   ) : active.kind === "deleted-in-cloud-edited-here" ? (
                     <div className="space-y-2 p-3">

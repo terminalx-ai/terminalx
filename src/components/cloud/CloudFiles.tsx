@@ -7,7 +7,7 @@ import { EditorSplit } from "@/components/editor/EditorSplit";
 import { SearchToggle } from "@/components/editor/SearchControls";
 import { FileTreeView } from "@/components/files/FileTreeView";
 import { effectiveYou, useCollab } from "@/lib/cloudCollab";
-import { isPanelEditor, openFile, useEditors } from "@/lib/editors";
+import { isPanelEditor, openSplitFile, useEditors } from "@/lib/editors";
 import type { TextHit, TextSearch } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { cloudFileSource, fileErrorText, registerFileSource, StaleRequestError, type FileSource } from "@/lib/workspaceFiles";
@@ -94,7 +94,15 @@ export function CloudFilesView({
           {readOnly && connected && <span className="ml-auto rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
-          <FileTreeView sessionId={workspaceKey} root={root} rootName={name} active={active && panel === "files" && connected} refreshTick={refreshTick} source={source} />
+          <FileTreeView
+            sessionId={workspaceKey}
+            root={root}
+            rootName={name}
+            active={active && panel === "files" && connected}
+            refreshTick={refreshTick}
+            source={source}
+            onOpenFile={(rel, line) => openSplitFile(workspaceKey, root, rel, line ? { line } : undefined, root, source.key)}
+          />
         </div>
         <div className={cn("flex min-h-0 flex-1 flex-col", panel !== "search" && "hidden")}>
           <CloudSearch source={source} sessionId={workspaceKey} root={root} active={active && panel === "search" && connected} />
@@ -236,7 +244,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
                 key={`${hit.line}:${hit.col}`}
                 type="button"
                 className="flex w-full min-w-0 gap-2 px-3 py-0.5 text-left text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
-                onClick={() => openFile(sessionId, root, hit.path, { line: hit.line, col: hit.col }, root, source.key)}
+                onClick={() => openSplitFile(sessionId, root, hit.path, { line: hit.line, col: hit.col }, root, source.key)}
               >
                 <span className="shrink-0 tabular-nums text-faint">{hit.line}</span>
                 <span className="truncate font-mono">

@@ -520,8 +520,10 @@ describe("cloud desktop in the Right Sidebar", () => {
     await openConnected();
     expect(screen.queryByRole("tablist", { name: "Cloud workspace view" })).toBeNull();
     expect(screen.queryByTestId("cloud-desktop-side-by-side-btn")).toBeNull();
-    expect(await screen.findByTestId("hub-open-computer")).toBeTruthy();
-    expect(screen.getByTestId("hub-open-browser")).toBeTruthy();
+    const computerHubRow = await screen.findByTestId("hub-open-computer");
+    expect(computerHubRow.textContent).toContain("Desktop & Browser");
+    expect(screen.queryByTestId("hub-open-browser")).toBeNull();
+    expect(screen.queryByTestId("hub-open-swarm")).toBeNull();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 

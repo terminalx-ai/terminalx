@@ -508,7 +508,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(getPrefs().lastEffort.claude).toBeUndefined();
   });
 
-  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off with preselected model/effort (P6)", async () => {
+  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off in 1 click without opening a 2nd modal (P6)", async () => {
     closeAgentHandoff();
     setPrefs({ favourites: [], favouritesMigrated: true });
     addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
@@ -529,6 +529,24 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
           },
         ];
       }
+      if (cmd === "prepare_continuation") {
+        return {
+          sessionId: session.id,
+          tabId: session.tabs[0].id,
+          title: session.title,
+          cwd: session.cwd,
+          provider: "claude",
+          providerSessionId: null,
+          sourceActive: false,
+          transcriptPath: "/workspace/.raccoon/transcript.jsonl",
+          fullUnavailableReason: null,
+          lastPrompt: "Hello there",
+          lastUpdate: null,
+          partialCapture: null,
+        };
+      }
+      if (cmd === "ensure_tab_started") return null;
+      if (cmd === "send_message") return { events: [], inInput: false };
       return baseInvoke ? baseInvoke(cmd, args) : null;
     });
 
@@ -555,16 +573,31 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     const dialog = await screen.findByTestId("cross-agent-switch-dialog");
     expect(dialog.textContent).toContain("Switch to Codex · GPT-5.4?");
+    expect(screen.getByTestId("cross-agent-context-mode")).toBeTruthy();
     expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
 
-    // Clicking "Continue this chat..." opens agent handoff with model + effort preselected.
+    // Clicking "Continue this chat..." runs handoff directly in 1 click without opening a 2nd handoff modal.
     fireEvent.click(screen.getByTestId("cross-agent-continue"));
     await waitFor(() => {
-      expect(screen.getByTestId("handoff-probe").textContent).toBe("codex|gpt-5.4|high");
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", {
+        sessionId: session.id,
+        tabId: session.tabs[0].id,
+      });
+      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
+        sessionId: session.id,
+        tab: {
+          harness: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+          permissionMode: "manual",
+        },
+      });
+      expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id }));
     });
-    closeAgentHandoff();
+    expect(screen.getByTestId("handoff-probe").textContent).toBe("none");
 
-    // Pressing Alt+2 again and choosing "New empty Codex tab" calls add_tab without removing the current tab.
+    // Pressing Alt+2 again and choosing "New empty Codex chat" calls add_tab without removing the current tab.
+    mocks.invoke.mockClear();
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     await screen.findByTestId("cross-agent-switch-dialog");
     fireEvent.click(screen.getByTestId("cross-agent-new-tab"));

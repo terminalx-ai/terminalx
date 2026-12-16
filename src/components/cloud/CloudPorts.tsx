@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { ListedPort, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Checkbox, Switch } from "@/components/ui/controls";
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { api, type CloudPortForward, type CloudPortSettings, type CloudWorkspacePreviewLink } from "@/lib/api";
 import { getCloudCatalog } from "@/lib/cloudCatalog";
@@ -625,7 +626,7 @@ export function PortInput({ model, autoFocus, className, onDone }: { model: Port
   const fieldLabel = model.machine ? `Port on ${model.machine.name}` : "Workspace port";
   return (
     <form
-      className={cn("flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised px-2.5 text-xs", className)}
+      className={cn("flex flex-col gap-1.5", className)}
       onSubmit={(event) => {
         event.preventDefault();
         if (!valid || model.busy !== null) return;
@@ -637,22 +638,23 @@ export function PortInput({ model, autoFocus, className, onDone }: { model: Port
       }}
       data-testid="cloud-port-input"
     >
-      <Hash className="size-[13px] shrink-0 text-faint" aria-hidden />
-      <input
-        aria-label={fieldLabel}
-        inputMode="numeric"
-        placeholder={fieldLabel}
-        autoFocus={autoFocus}
-        disabled={!model.usable}
-        className="min-w-0 flex-1 bg-transparent font-mono text-foreground outline-none placeholder:font-sans placeholder:text-faint"
-        value={typed}
-        onChange={(event) => setTyped(event.target.value.trim())}
-      />
-      <button type="submit" className="sr-only" disabled={!valid || model.busy !== null}>
-        Forward this port
-      </button>
+      <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised pl-2.5 pr-1.5 text-xs">
+        <Hash className="size-[13px] shrink-0 text-faint" aria-hidden />
+        <input
+          aria-label={fieldLabel}
+          inputMode="numeric"
+          placeholder={fieldLabel}
+          autoFocus={autoFocus}
+          disabled={!model.usable}
+          className="min-w-0 flex-1 bg-transparent font-mono text-foreground outline-none placeholder:font-sans placeholder:text-faint"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value.trim())}
+        />
+        <Button type="submit" size="xs" variant="secondary" aria-label="Forward this port" disabled={!valid || model.busy !== null}>
+          Forward
+        </Button>
+      </div>
       <Checkbox
-        className="ml-auto"
         label={SAME_PORT_LABEL}
         checked={model.sameNumber}
         onChange={model.setSameNumber}

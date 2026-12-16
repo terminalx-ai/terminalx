@@ -105,13 +105,13 @@ export function PortRow({
   const dot = failure ? "bg-destructive" : state.kind === "open" ? "bg-add" : state.kind === "listening" ? "bg-faint" : "bg-warning";
   return (
     <div className="px-3 py-1.5" data-testid="cloud-port" data-port={port} data-state={state.kind}>
-      <div className="flex h-8 items-center gap-2.5 text-xs">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
         <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
         <span className="w-11 shrink-0 font-mono text-foreground">{port}</span>
-        <span className="w-[118px] shrink-0 truncate text-muted-foreground" title={label ?? undefined} data-testid="cloud-port-process">
+        <span className="max-w-[118px] shrink-0 truncate text-muted-foreground empty:hidden" title={label ?? undefined} data-testid="cloud-port-process">
           {label ?? ""}
         </span>
-        <span className="min-w-0 flex-1 truncate text-xs">
+        <span className="min-w-[120px] flex-1 truncate text-xs">
           {state.kind === "open" && (
             <>
               <span className="font-mono text-add" data-testid="cloud-port-address">

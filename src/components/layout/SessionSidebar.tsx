@@ -66,10 +66,8 @@ import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout"
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
-import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, removeTab, selectSession, setActiveTab, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
-import { AgentTabRow } from "./SidebarRows";
-import { tabNodeId, tabPanelId } from "@/lib/sessionTabIds";
-import { selectSessionTab } from "@/lib/terminal";
+import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { ProviderIconStack, uniqueProviderStack } from "./SidebarRows";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import { ROW_ATTRIBUTE, clearPicked, isPickingSessions, isPicked, pickOnClick, togglePicked, usePickedSessions, usePickingSessions, usePickingBusy } from "@/lib/rowSelection";
@@ -2599,15 +2597,15 @@ export function ConversationRow({
     ? (quickJump.slots.get(session.id) ?? peers.map((peer) => quickJump.slots.get(peer.id)).find((slot) => slot !== undefined))
     : undefined;
   const showJumpBadge = quickJump.held && jumpSlot != null;
-  // Multi-tab local sessions list each conversation tab under the session row identically to CloudSessionTabRows.
+  // Keep every session as one compact row in the sidebar; multi-provider sessions show overlapping brand icons.
   const visibleTab = useVisibleSessionTab(session.id);
-  const showLocalTabs = !worker && !inArchive && !picking && session.tabs.length > 1;
   const frontLocalTabId =
     (visibleTab?.kind === "agent" && session.tabs.some((tab) => tab.id === visibleTab.id) ? visibleTab.id : null) ??
     (session.activeTab && session.tabs.some((tab) => tab.id === session.activeTab) ? session.activeTab : null) ??
     session.tabs[0]?.id ??
     null;
-  const highlightRow = selected && !showLocalTabs;
+  const providerStack = useMemo(() => uniqueProviderStack(session.tabs, frontLocalTabId), [session.tabs, frontLocalTabId]);
+  const highlightRow = selected;
   return (
     <li ref={sort.ref} style={sort.style} className={family ? "[--own-indent:var(--indent,0px)]" : undefined} data-lead={family ? session.id : undefined} data-worker={worker ? session.id : undefined}
       data-try={worker && found ? found.number : undefined} data-earlier-try={earlierTry ? "" : undefined}>
@@ -2668,8 +2666,9 @@ export function ConversationRow({
             className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"
           >
             <span className="flex w-full min-w-0 items-center gap-2">
-              {/* Leading status icons stay behind visibility.showStatusMarks; by default a row's status is its one trailing mark, so titles line up. */}
+              {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
+              {!runLead && !worker && prefs.sidebarProviderIcons && providerStack.length > 1 && <ProviderIconStack providers={providerStack} selected={highlightRow} />}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               {/* Unread is the title in bold: same line height, so the row keeps its size. */}
@@ -2784,36 +2783,6 @@ export function ConversationRow({
           <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>
-      {showLocalTabs && (
-        <div
-          role="tree"
-          aria-label={`Conversations of ${title}`}
-          data-testid="local-session-tabs"
-          className="flex flex-col pl-[min(2.25rem,calc(1.5rem+var(--indent,0px)))] pr-1"
-        >
-          {session.tabs.map((tab) => (
-            <AgentTabRow
-              key={tab.id}
-              nodeId={tabNodeId({ kind: "agent", id: tab.id })}
-              panelId={tabPanelId({ kind: "agent", id: tab.id })}
-              harness={tab.harness}
-              label={tab.title?.trim() || tab.harness}
-              status={tab.status}
-              mobileDriven={false}
-              terminalView={false}
-              selected={selected && tab.id === frontLocalTabId}
-              onOpen={() => {
-                selectSession(session.id);
-                selectSessionTab(session.id, { kind: "agent", id: tab.id });
-                if (session.activeTab !== tab.id) void setActiveTab(session.id, tab.id);
-              }}
-              onClose={() => void removeTab(session.id, tab.id).catch(reportError(`Couldn't close "${tab.title || tab.harness}"`))}
-              data-testid="local-session-tab-row"
-              data-tab={tab.id}
-            />
-          ))}
-        </div>
-      )}
       {family && leadExpanded && family.rows.length > 0 && (
         <ul aria-label={`Workers of ${title}`} data-testid="lead-workers" className="flex flex-col [--lead-indent:var(--own-indent,0px)] [--indent:calc(var(--own-indent,0px)+16px)]">
           {family.rows.map((row) => row.kind === "worker"

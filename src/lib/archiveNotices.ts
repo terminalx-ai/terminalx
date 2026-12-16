@@ -18,6 +18,8 @@ export interface ArchiveNotice {
   project: string | null;
   /** Its workspace was removed: the conversations are kept, the checkout is not. */
   workspaceRemoved: boolean;
+  /** Optional custom restore handler (e.g. Cloud VM session unarchive). */
+  restore?: () => Promise<void>;
 }
 
 /** How long Restore is offered. The project's Archived fold has the session after that. */
@@ -79,9 +81,32 @@ export async function archiveWithUndo(sessionId: string): Promise<void> {
   if (session) offerArchiveUndo(session);
 }
 
+/** Offer Restore undo toast for any archived session (e.g. Cloud VM session). */
+export function offerCustomArchiveUndo(input: {
+  sessionId: string;
+  title: string;
+  project?: string | null;
+  restore: () => Promise<void>;
+}): string {
+  const id = `archive-${++next}`;
+  for (const old of notices.filter((notice) => notice.sessionId === input.sessionId)) clearTimer(old.id);
+  const notice: ArchiveNotice = {
+    id,
+    sessionId: input.sessionId,
+    title: input.title || "Untitled session",
+    project: input.project ?? null,
+    workspaceRemoved: false,
+    restore: input.restore,
+  };
+  set([...notices.filter((candidate) => candidate.sessionId !== input.sessionId), notice]);
+  timers.schedule(id, ARCHIVE_UNDO_MS, () => dismissArchiveNotice(id));
+  return id;
+}
+
 /** Restore: the session comes back to the list, and the notice goes. */
 export async function restoreArchived(notice: ArchiveNotice): Promise<void> {
   holdArchiveNotice(notice.id);
-  await archiveSession(notice.sessionId, false);
+  if (notice.restore) await notice.restore();
+  else await archiveSession(notice.sessionId, false);
   dismissArchiveNotice(notice.id);
 }

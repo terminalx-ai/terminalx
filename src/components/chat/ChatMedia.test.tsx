@@ -3,8 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-const { openImageViewer } = vi.hoisted(() => ({ openImageViewer: vi.fn() }));
-vi.mock("@/lib/imageViewer", () => ({ openImageViewer }));
+const { openFile, openPanelImage } = vi.hoisted(() => ({ openFile: vi.fn(), openPanelImage: vi.fn() }));
+vi.mock("@/lib/editors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/editors")>()),
+  openFile,
+  openPanelImage,
+}));
 
 const { ChatMedia } = await import("./ChatMedia");
 
@@ -40,11 +44,11 @@ describe("media in the chat", () => {
     expect(invoke).not.toHaveBeenCalledWith("inspect_local_path", { base: "/repo", path: "/outside/secret.png" });
     expect(invoke).not.toHaveBeenCalledWith("inspect_local_path", { base: "/repo", path: "../escape.png" });
 
-    // A raster picture opens in the image viewer with its path; an SVG never passes a path for external OS open.
+    // Clicking a raster image opens it in the Right Panel (consistent with code files); SVG opens as a safe inline panel image.
     fireEvent.click(screen.getByRole("button", { name: "View shot.png" }));
-    expect(openImageViewer).toHaveBeenCalledWith([expect.objectContaining({ name: "shot.png", path: "/repo/gen/shot.png" })]);
+    expect(openFile).toHaveBeenCalledWith("s1", "/repo/gen", "shot.png", undefined, "/repo", undefined);
     fireEvent.click(screen.getByRole("button", { name: "View chart.svg" }));
-    expect(openImageViewer).toHaveBeenLastCalledWith([expect.objectContaining({ name: "chart.svg", path: undefined })]);
+    expect(openPanelImage).toHaveBeenCalledWith("s1", expect.objectContaining({ name: "chart.svg", src: "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E" }));
 
     // The files it opened are let go with the message.
     unmount();

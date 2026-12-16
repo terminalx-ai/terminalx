@@ -95,7 +95,13 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const value = chosen ?? (loading ? null : handoffStart(
     {
       ...launchSettingsOf(source),
-      ...(initialHarness && initialModel ? { harness: initialHarness, model: initialModel, effort: initialEffort ?? null } : {}),
+      ...(initialHarness && (initialModel || initialEffort !== undefined)
+        ? {
+            harness: initialHarness,
+            model: initialModel || (initialHarness === source.harness ? launchSettingsOf(source).model : ""),
+            effort: initialEffort ?? null,
+          }
+        : {}),
       ...(hasPrompt && !retry ? { permissionMode: "plan" } : {}),
     },
     initialHarness ? providers.filter((provider) => provider.id === initialHarness) : providers, models, prefs,

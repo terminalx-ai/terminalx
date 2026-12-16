@@ -63,7 +63,7 @@ export function LocalRuntimeNotice() {
   if (state?.state === "updating") {
     return (
       <InNoticeColumn>
-        <aside aria-label="Local runtime version" role="status" aria-live="polite" className={NOTICE_CARD}>
+        <aside aria-label="Local runtime version" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
           <div className="font-medium text-foreground">Updating the TerminalX runtime</div>
           <p className="break-words text-muted-foreground">{`Stopping the ${state.from ?? "older"} runtime and starting ${state.to}, the one this app came with. Each agent picks up its conversation again when its tab starts.`}</p>
         </aside>
@@ -98,11 +98,14 @@ export function LocalRuntimeNotice() {
     : null;
   const unavailableKey = !reconnecting ? `${state.state}:${state.message ?? ""}` : null;
   if (unavailableKey !== null && hiddenUnavailable === unavailableKey) return null;
+  const isOtherWindow = !reconnecting && /another terminalx window/i.test(state.message ?? "");
   return (
     <InNoticeColumn>
       <aside aria-label="Local runtime connection" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
         <div className="flex items-start justify-between gap-2">
-          <div className="font-medium text-foreground">{reconnecting ?? "Live connection unavailable"}</div>
+          <div className="font-medium text-foreground">
+            {reconnecting ?? (isOtherWindow ? "Connected in another TerminalX window" : "Live connection unavailable")}
+          </div>
           {unavailableKey !== null && (
             <button
               type="button"
@@ -114,7 +117,13 @@ export function LocalRuntimeNotice() {
             </button>
           )}
         </div>
-        <p className="break-words text-muted-foreground">{reconnecting ? "Agents and terminal commands keep running." : state.message}</p>
+        <p className="break-words text-muted-foreground">
+          {reconnecting
+            ? "Agents and terminal commands keep running."
+            : isOtherWindow
+              ? `Your sessions are safe. ${state.message}`
+              : state.message}
+        </p>
         {!reconnecting && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void retry()}>{busy ? "Reconnecting…" : "Try again"}</Button>
@@ -149,7 +158,7 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
   if (!unproven.pinned) {
     return (
       <InNoticeColumn>
-        <aside aria-label="Local runtime window" role="status" aria-live="polite" className={NOTICE_CARD} data-testid="local-runtime-unpinned">
+        <aside aria-label="Local runtime window" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD} data-testid="local-runtime-unpinned">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1 font-medium text-foreground">Bots are held less strictly on this runtime</div>
             <button type="button" aria-label="Hide" title="Hide" onClick={onHide} className={DISMISS_BUTTON}>
@@ -166,7 +175,7 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
   }
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime window" role="status" aria-live="polite" className={NOTICE_CARD} data-testid="local-runtime-unproven">
+      <aside aria-label="Local runtime window" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD} data-testid="local-runtime-unproven">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1 font-medium text-foreground">This window can't change sessions or terminals</div>
           <button type="button" aria-label="Hide" title="Hide" onClick={onHide} className={DISMISS_BUTTON}>
@@ -230,7 +239,7 @@ function UnresponsiveNotice({ epoch, message, keeps }: { epoch: string | null; m
     : "Restarting it stops the agents and terminals it runs; each agent picks up its conversation again when its tab starts.";
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime connection" role="status" aria-live="polite" className={NOTICE_CARD}>
+      <aside aria-label="Local runtime connection" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
         <div className="font-medium text-foreground">TerminalX runtime is not responding</div>
         <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
           <p>{message} {offer}</p>
@@ -270,7 +279,7 @@ function SwitchFailedNotice({ epoch, outdated, onHide }: { epoch: string; outdat
   };
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime version" role="status" aria-live="polite" className={NOTICE_CARD}>
+      <aside aria-label="Local runtime version" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1 font-medium text-foreground">TerminalX runtime was not updated</div>
           <button type="button" aria-label="Hide" title="Hide" onClick={onHide} className={DISMISS_BUTTON}>

@@ -589,8 +589,7 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   expect(screen.queryByText("Open shell terminal")).toBeNull();
 
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
-  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
-  fireEvent.click(await screen.findByTestId("hub-menu-plugins"));
+  fireEvent.click(screen.getByTestId("hub-open-plugins"));
   expect(screen.getByTestId("panel-hub-plugins")).toBeTruthy();
 
   // Close right panel

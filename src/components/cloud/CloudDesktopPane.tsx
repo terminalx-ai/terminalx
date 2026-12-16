@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { Button } from "@/components/ui/button";
-import { Activity, Clipboard, CloudUpload, Copy, Eye, Info, Keyboard, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
+import { Activity, Clipboard, CloudUpload, Columns2, Copy, Eye, Keyboard, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, SlidersHorizontal, Sparkles } from "@/icons";
 import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { VncView, type VncActions, type VncDesktopSize, type VncFitMode, type VncQuality, type VncState } from "@/components/computer/VncView";
 import { errorMessage } from "@/lib/api";
@@ -115,6 +115,8 @@ export function CloudDesktopPane({
   const [pageVisible, setPageVisible] = useState(() => (typeof document === "undefined" ? true : !document.hidden));
   const [visibleWaitingMs, setVisibleWaitingMs] = useState(0);
   const [pasted, setPasted] = useState(false);
+  const [pasteHint, setPasteHint] = useState<string | null>(null);
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [clipboardFallback, setClipboardFallback] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<{ text: string; error?: boolean } | null>(null);
@@ -414,12 +416,21 @@ export function CloudDesktopPane({
 
   const pasteClipboard = async () => {
     if (!vncActions.current || state !== "connected" || !isInteractive) return;
-    if (typeof navigator === "undefined" || typeof navigator.clipboard?.readText !== "function") return;
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.readText !== "function") {
+      setPasteHint("Clipboard unavailable");
+      window.setTimeout(() => setPasteHint(null), 2000);
+      return;
+    }
     try {
       const text = await navigator.clipboard.readText();
-      if (!text) return;
+      if (!text) {
+        setPasteHint("Clipboard empty");
+        window.setTimeout(() => setPasteHint(null), 1800);
+        return;
+      }
       vncActions.current.pasteText(text);
       vncActions.current.focus();
+      setPasteHint(null);
       setPasted(true);
       if (pastedTimer.current !== null) window.clearTimeout(pastedTimer.current);
       pastedTimer.current = window.setTimeout(() => {
@@ -427,7 +438,8 @@ export function CloudDesktopPane({
         setPasted(false);
       }, 1500);
     } catch {
-      // Clipboard read may be denied by the host environment.
+      setPasteHint("Clipboard blocked");
+      window.setTimeout(() => setPasteHint(null), 2000);
     }
   };
 
@@ -636,21 +648,20 @@ export function CloudDesktopPane({
       <Eye className="size-3.5 shrink-0" aria-hidden />
       <span>You need edit access to use the cloud desktop</span>
     </div>}
-    {available && !asleep && effectiveAgent && <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs" data-testid="cloud-desktop-agent">
-      <span role="status" className={effectiveAgent.held ? "flex items-center gap-1.5 text-muted-foreground" : "flex items-center gap-1.5 rounded-md border border-accent/50 bg-accent/10 px-2 py-0.5 text-accent"}>
-        <Sparkles className="size-3.5 shrink-0" aria-hidden />
-        {effectiveAgent.held ? <span>You have control · {effectiveAgent.agent} waits</span>
-          : <span><span className="font-medium">{effectiveAgent.agent} is driving</span>{effectiveAgent.tabTitle && <span className="text-muted-foreground"> · tab {effectiveAgent.tabTitle}</span>}</span>}
-      </span>
-      {handError && <span role="alert" className="text-destructive">{handError}</span>}
-      {effectiveControl && <Button size="xs" variant={effectiveAgent.held ? "outline" : "default"} className="ml-auto" disabled={handing}
-        onClick={() => void hand(effectiveAgent.held ? "desktop.handBack" : "desktop.takeControl")}>{effectiveAgent.held ? "Hand back" : "Take control"}</Button>}
-    </div>}
-    {driving && <div className="flex flex-wrap items-center gap-2 border-b border-hairline bg-veil-raised px-3 py-1.5 text-xs text-muted-foreground">
-      <Info className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1">Your clicks and keys are not sent while {driving.agent} drives. Take control to stop it; it waits until you hand the desktop back.</span>
-      {driving.action && <span className="shrink-0 text-accent" data-testid="cloud-desktop-agent-action">{driving.action} · action {driving.actions}</span>}
-    </div>}
+    {available && !asleep && effectiveAgent && (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline bg-veil-raised/60 px-3 py-1.5 text-xs" data-testid="cloud-desktop-agent">
+        <span role="status" className={effectiveAgent.held ? "flex items-center gap-1.5 text-muted-foreground" : "flex items-center gap-1.5 rounded-md border border-accent/50 bg-accent/10 px-2 py-0.5 text-accent"}>
+          <Sparkles className="size-3.5 shrink-0" aria-hidden />
+          {effectiveAgent.held ? <span>You have control · {effectiveAgent.agent} waits</span>
+            : <span><span className="font-medium">{effectiveAgent.agent} is driving</span>{effectiveAgent.tabTitle && <span className="text-muted-foreground"> · tab {effectiveAgent.tabTitle}</span>}</span>}
+        </span>
+        {driving?.action && <span className="shrink-0 text-accent" data-testid="cloud-desktop-agent-action">{driving.action} · action {driving.actions}</span>}
+        {driving && <span className="min-w-0 flex-1 truncate text-muted-foreground" title={`Your clicks and keys are not sent while ${driving.agent} drives.`}>Your clicks and keys are not sent while {driving.agent} drives.</span>}
+        {handError && <span role="alert" className="text-destructive">{handError}</span>}
+        {effectiveControl && <Button size="xs" variant={effectiveAgent.held ? "outline" : "default"} className="ml-auto" disabled={handing}
+          onClick={() => void hand(effectiveAgent.held ? "desktop.handBack" : "desktop.takeControl")}>{effectiveAgent.held ? "Hand back" : "Take control"}</Button>}
+      </div>
+    )}
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {showBar && (
         <VncView
@@ -781,8 +792,8 @@ export function CloudDesktopPane({
         data-testid="cloud-desktop-control-bar"
         data-toast-avoid=""
         className={cn(
-          "flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline bg-card/80 text-xs",
-          compact ? "px-2.5 py-1.5" : "px-3 py-1.5",
+          "relative flex shrink-0 items-center gap-x-2 gap-y-1 border-t border-hairline bg-card/80 text-xs",
+          compact ? "flex-nowrap px-2.5 py-1.5" : "flex-wrap px-3 py-1.5",
         )}
       >
         <span
@@ -795,9 +806,9 @@ export function CloudDesktopPane({
         />
         <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
           <span className="shrink-0 font-medium text-foreground">{barLabel}</span>
-          <span className="min-w-0 truncate text-muted-foreground" title={barHint}>· {barHint}</span>
+          {!compact && <span className="min-w-0 truncate text-muted-foreground" title={barHint}>· {barHint}</span>}
         </div>
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1", !compact && "flex-wrap")}>
           {clipboardFallback && (
             <Button
               size="xs"
@@ -810,35 +821,39 @@ export function CloudDesktopPane({
               <span>Copy from VM</span>
             </Button>
           )}
-          <Button
-            size="xs"
-            variant={statsOpen ? "outline" : "ghost"}
-            aria-pressed={statsOpen}
-            data-testid="cloud-desktop-stats-toggle"
-            title="Show desktop latency, FPS, and bandwidth telemetry"
-            onClick={() => setStatsOpen((openStats) => !openStats)}
-          >
-            <Activity className={cn("size-3", health.tone)} aria-hidden />
-            <span className="font-mono tabular-nums">{metrics?.rttMs != null ? `${metrics.rttMs} ms` : "Stats"}</span>
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            data-testid="cloud-desktop-fit-toggle"
-            title={fitMode === "fit" ? "Scale: Fit (click for 1:1 pixels)" : "Scale: 1:1 pixels (click to Fit)"}
-            onClick={() => setFitMode((mode) => (mode === "fit" ? "1:1" : "fit"))}
-          >
-            <span>{fitMode === "fit" ? "Fit" : "1:1"}</span>
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            data-testid="cloud-desktop-quality-toggle"
-            title={`Quality: ${qualityLabel(qualityMode, effectiveQuality)} (click to cycle Auto / Balanced / Low / Sharp)`}
-            onClick={() => setQualityMode((mode) => QUALITY_CYCLE[(QUALITY_CYCLE.indexOf(mode) + 1) % QUALITY_CYCLE.length])}
-          >
-            <span>{qualityLabel(qualityMode, effectiveQuality)}</span>
-          </Button>
+          {!compact && (
+            <>
+              <Button
+                size="xs"
+                variant={statsOpen ? "outline" : "ghost"}
+                aria-pressed={statsOpen}
+                data-testid="cloud-desktop-stats-toggle"
+                title="Show desktop latency, FPS, and bandwidth telemetry"
+                onClick={() => setStatsOpen((openStats) => !openStats)}
+              >
+                <Activity className={cn("size-3", health.tone)} aria-hidden />
+                <span className="font-mono tabular-nums">{metrics?.rttMs != null ? `${metrics.rttMs} ms` : "Stats"}</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="cloud-desktop-fit-toggle"
+                title={fitMode === "fit" ? "Scale: Fit (click for 1:1 pixels)" : "Scale: 1:1 pixels (click to Fit)"}
+                onClick={() => setFitMode((mode) => (mode === "fit" ? "1:1" : "fit"))}
+              >
+                <span>{fitMode === "fit" ? "Fit" : "1:1"}</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="cloud-desktop-quality-toggle"
+                title={`Quality: ${qualityLabel(qualityMode, effectiveQuality)} (click to cycle Auto / Balanced / Low / Sharp)`}
+                onClick={() => setQualityMode((mode) => QUALITY_CYCLE[(QUALITY_CYCLE.indexOf(mode) + 1) % QUALITY_CYCLE.length])}
+              >
+                <span>{qualityLabel(qualityMode, effectiveQuality)}</span>
+              </Button>
+            </>
+          )}
           {effectiveControl && !driving && (
             <>
               <Button
@@ -850,20 +865,22 @@ export function CloudDesktopPane({
                 onClick={() => void pasteClipboard()}
               >
                 <Clipboard className="size-3" aria-hidden />
-                <span>{pasted ? "Pasted" : "Paste"}</span>
+                <span>{pasteHint ?? (pasted ? "Pasted" : "Paste")}</span>
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                data-testid="cloud-desktop-cad"
-                disabled={state !== "connected" || !isInteractive}
-                aria-label="Send Ctrl+Alt+Del"
-                title="Send Ctrl+Alt+Del"
-                onClick={() => vncActions.current?.sendCtrlAltDel()}
-              >
-                <Keyboard className="size-3" aria-hidden />
-                <span>{compact ? "CAD" : "Ctrl+Alt+Del"}</span>
-              </Button>
+              {!compact && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="cloud-desktop-cad"
+                  disabled={state !== "connected" || !isInteractive}
+                  aria-label="Send Ctrl+Alt+Del"
+                  title="Send Ctrl+Alt+Del"
+                  onClick={() => vncActions.current?.sendCtrlAltDel()}
+                >
+                  <Keyboard className="size-3" aria-hidden />
+                  <span>Ctrl+Alt+Del</span>
+                </Button>
+              )}
               <Button
                 size="xs"
                 variant={interactive ? "outline" : "default"}
@@ -874,20 +891,34 @@ export function CloudDesktopPane({
                 onClick={() => setInteractive((on) => !on)}
               >
                 {interactive ? <Eye className="size-3" aria-hidden /> : <MousePointerClick className="size-3" aria-hidden />}
-                <span>{interactive ? "Pause input" : "Interact"}</span>
+                <span>{compact ? (interactive ? "Pause" : "Interact") : (interactive ? "Pause input" : "Interact")}</span>
               </Button>
             </>
           )}
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            data-testid="cloud-desktop-reconnect-button"
-            aria-label="Reconnect cloud desktop"
-            title="Reconnect cloud desktop"
-            onClick={reconnect}
-          >
-            <RefreshCw className="size-3" aria-hidden />
-          </Button>
+          {compact ? (
+            <Button
+              size="xs"
+              variant={displayMenuOpen ? "outline" : "ghost"}
+              aria-expanded={displayMenuOpen}
+              data-testid="cloud-desktop-display-toggle"
+              title="Display, quality, keyboard & connection controls"
+              onClick={() => setDisplayMenuOpen((openMenu) => !openMenu)}
+            >
+              <SlidersHorizontal className="size-3" aria-hidden />
+              <span>Display</span>
+            </Button>
+          ) : (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              data-testid="cloud-desktop-reconnect-button"
+              aria-label="Reconnect cloud desktop"
+              title="Reconnect cloud desktop"
+              onClick={reconnect}
+            >
+              <RefreshCw className="size-3" aria-hidden />
+            </Button>
+          )}
           {fullscreenSupported && (
             <Button
               size="icon-xs"
@@ -905,15 +936,97 @@ export function CloudDesktopPane({
               size="xs"
               variant="ghost"
               aria-label={expanded ? "Side-by-side" : "Expand"}
-              title={expanded ? "Return to side-by-side" : "Expand cloud desktop"}
+              title={expanded ? "Return to side-by-side" : "Widen cloud desktop"}
               data-testid="cloud-desktop-expand-toggle"
               onClick={onToggleExpand}
             >
-              {expanded ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
-              <span>{expanded ? "Side-by-side" : "Expand"}</span>
+              <Columns2 className="size-3" aria-hidden />
+              {!compact && <span>{expanded ? "Side-by-side" : "Expand"}</span>}
             </Button>
           )}
         </div>
+        {compact && displayMenuOpen && (
+          <div
+            data-testid="cloud-desktop-display-popover"
+            data-toast-avoid=""
+            className="absolute bottom-full right-2 z-20 mb-1.5 w-60 rounded-xl border border-hairline-strong bg-popover/95 p-2.5 text-xs shadow-elevated backdrop-blur-sm"
+          >
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Scale</span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="cloud-desktop-fit-toggle"
+                  onClick={() => setFitMode((mode) => (mode === "fit" ? "1:1" : "fit"))}
+                >
+                  {fitMode === "fit" ? "Fit to panel" : "1:1 pixels"}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Quality</span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="cloud-desktop-quality-toggle"
+                  onClick={() => setQualityMode((mode) => QUALITY_CYCLE[(QUALITY_CYCLE.indexOf(mode) + 1) % QUALITY_CYCLE.length])}
+                >
+                  {qualityLabel(qualityMode, effectiveQuality)}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-hairline pt-2">
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  <Activity className={cn("size-3", health.tone)} aria-hidden />
+                  <span>{health.label}{metrics?.rttMs != null ? ` · ${metrics.rttMs} ms` : ""}</span>
+                </span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="cloud-desktop-stats-toggle"
+                  onClick={() => {
+                    setStatsOpen((openStats) => !openStats);
+                    setDisplayMenuOpen(false);
+                  }}
+                >
+                  {statsOpen ? "Hide stats" : "Details"}
+                </Button>
+              </div>
+              <div className="flex items-center gap-1.5 border-t border-hairline pt-2">
+                {effectiveControl && !driving && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    className="flex-1"
+                    data-testid="cloud-desktop-cad"
+                    disabled={state !== "connected" || !isInteractive}
+                    aria-label="Send Ctrl+Alt+Del"
+                    onClick={() => {
+                      vncActions.current?.sendCtrlAltDel();
+                      setDisplayMenuOpen(false);
+                    }}
+                  >
+                    <Keyboard className="size-3" aria-hidden />
+                    <span>Ctrl+Alt+Del</span>
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  className="flex-1"
+                  data-testid="cloud-desktop-reconnect-button"
+                  aria-label="Reconnect cloud desktop"
+                  onClick={() => {
+                    reconnect();
+                    setDisplayMenuOpen(false);
+                  }}
+                >
+                  <RefreshCw className="size-3" aria-hidden />
+                  <span>Reconnect</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     )}
   </div>;

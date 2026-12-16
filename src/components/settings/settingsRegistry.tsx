@@ -1016,6 +1016,18 @@ export const SETTINGS_ROWS = [
     linkable: { enable: async () => setPrefs({ turnChanges: true }) },
   }),
   defineSetting({
+    id: "general.sidebarProviderIcons", section: "general", title: "Sidebar provider icons",
+    description: "Show overlapping provider brand icons on multi-provider sessions in the left sidebar.",
+    searchTerms: ["sidebar", "provider", "icons", "logos", "agents", "claude", "antigravity", "codex"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sidebarProviderIcons" },
+  }),
+  defineSetting({
+    id: "general.chatProviderIcons", section: "general", title: "Chat provider icons",
+    description: "Show provider icons, the provider switcher bar, and handoff badges inside multi-provider chats.",
+    searchTerms: ["chat", "provider", "icons", "logos", "badges", "handoff", "switch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.chatProviderIcons" },
+  }),
+  defineSetting({
     id: "general.secondOpinionButton", section: "general", title: "Second opinion button",
     description: "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
     searchTerms: ["chat", "footer", "review"], scope: "user",

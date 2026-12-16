@@ -187,6 +187,8 @@ export const Chat = memo(function Chat({
   onEditPrompt,
   onEditMessage,
   webLinksOnly = false,
+  beforeTurns,
+  showProviderBadge = false,
 }: {
   sessionId: string;
   /** Composite session key (`cloud:...` / `machine:...`) used for Right Sidebar file links and turn review scope. */
@@ -287,6 +289,10 @@ export const Chat = memo(function Chat({
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
+  /** Optional prior-provider segments rendered above this tab's turns inside the same scroller. */
+  beforeTurns?: ReactNode;
+  /** Stamp each turn with its provider brand logo + model chip (used on multi-provider sessions). */
+  showProviderBadge?: boolean;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -944,6 +950,7 @@ export const Chat = memo(function Chat({
               <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>
             </div>
           )}
+          {beforeTurns}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
           {turns.slice(start, end).map((rawTurn, i) => {
             const t = remote ? sanitizeRemoteTurn(rawTurn) : rawTurn;
@@ -994,6 +1001,7 @@ export const Chat = memo(function Chat({
                 secondOpinionUnavailable={unavailable?.secondOpinion}
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 agent={agent}
+                showProviderBadge={showProviderBadge}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}
                 compactBottom={isLast && activeBackgroundTasks.length > 0}

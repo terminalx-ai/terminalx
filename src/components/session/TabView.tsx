@@ -37,6 +37,8 @@ import { LeaseBar, NotesPanel, useNowUntil } from "@/components/cloud/CloudColla
 import { SETTINGS_IGNORED_REASON, SETTINGS_LOCKED_REASON, SETTINGS_WITH_NEXT_MESSAGE, TERMINAL_APPROVAL_REASON, presenceTyping, tabGate, useCollab } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
+import { PriorProviderTimeline, SessionProviderBar } from "@/components/chat/SessionProviderTimeline";
+import { continuationPrompt, launchContinuation, type ContextMode } from "@/lib/continuation";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
@@ -72,7 +74,7 @@ import { cn } from "@/lib/cn";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
-import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
+import { addTab, removeTab, setActiveTab, useSessionStore } from "@/lib/sessions";
 import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
@@ -572,7 +574,7 @@ export function TabView({
   blockedRef.current = gate?.blocked ?? null;
   // The composer has already put the message in the chat and taken it back
   // out of the draft (#727); a failure puts it back there.
-  const { followUps } = usePrefs();
+  const { followUps, chatProviderIcons } = usePrefs();
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
@@ -1112,6 +1114,74 @@ export function TabView({
     effort: string | null;
     fast: boolean;
   } | null>(null);
+  const [crossAgentContextMode, setCrossAgentContextMode] = useState<ContextMode>("focused");
+  const [crossAgentBusy, setCrossAgentBusy] = useState(false);
+  const [crossAgentError, setCrossAgentError] = useState<string | null>(null);
+  const crossAgentRequestIdRef = useRef<string | null>(null);
+
+  const selectSiblingTab = useCallback((targetTabId: string) => {
+    selectSessionTab(session.id, { kind: "agent", id: targetTabId });
+    if (local && session.activeTab !== targetTabId) {
+      void setActiveTab(session.id, targetTabId);
+    }
+  }, [local, session.activeTab, session.id]);
+
+  const continueCrossAgentDirect = useCallback(async () => {
+    const target = pendingCrossAgentSwitch;
+    if (!target || crossAgentBusy) return;
+    setCrossAgentBusy(true);
+    setCrossAgentError(null);
+    const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
+    try {
+      if (local) {
+        rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
+        const ctx = await agentApi.prepareContinuation(session.id, tab.id);
+        const effectiveMode: ContextMode = crossAgentContextMode === "full" && !ctx.transcriptPath ? "focused" : crossAgentContextMode;
+        const prompt = continuationPrompt(ctx, effectiveMode);
+        const result = await launchContinuation(
+          ctx,
+          {
+            harness: target.provider,
+            model: target.model,
+            effort: target.effort,
+            permissionMode: mode,
+          },
+          prompt,
+          () => {},
+        );
+        if (result.stage === "delivered" || result.stage === "input") {
+          setPendingCrossAgentSwitch(null);
+        } else {
+          setCrossAgentError(result.error);
+        }
+      } else if (handoff) {
+        const ctx = await handoff.context(tab.id);
+        const effectiveMode: ContextMode = crossAgentContextMode === "full" && !ctx.transcriptPath ? "focused" : crossAgentContextMode;
+        const prompt = continuationPrompt(ctx, effectiveMode);
+        if (!crossAgentRequestIdRef.current) {
+          crossAgentRequestIdRef.current = `handoff-${crypto.randomUUID()}`;
+        }
+        const opened = await handoff.open({
+          agent: target.provider,
+          model: target.model || undefined,
+          effort: target.effort,
+          mode,
+          prompt,
+          requestId: crossAgentRequestIdRef.current,
+        });
+        if (opened.startError) {
+          setCrossAgentError(opened.startError);
+        } else {
+          crossAgentRequestIdRef.current = null;
+          setPendingCrossAgentSwitch(null);
+        }
+      }
+    } catch (e) {
+      setCrossAgentError(errorMessage(e));
+    } finally {
+      setCrossAgentBusy(false);
+    }
+  }, [crossAgentBusy, crossAgentContextMode, handoff, local, pendingCrossAgentSwitch, rememberLocalLaunch, session.id, tab.id, tab.permissionMode]);
 
   const openCrossAgentTab = useCallback(
     async (
@@ -1265,6 +1335,9 @@ export function TabView({
       };
 
       if (transcript.turns.length > 0 || live) {
+        setCrossAgentError(null);
+        setCrossAgentContextMode("focused");
+        crossAgentRequestIdRef.current = null;
         setPendingCrossAgentSwitch(target);
         return;
       }
@@ -2067,6 +2140,18 @@ export function TabView({
       unavailable={chatUnavailable}
       turnSettings={turnSettings}
       agent={chatAgent}
+      showProviderBadge={chatProviderIcons && session.tabs.length > 1}
+      beforeTurns={
+        !readOnly && session.tabs.length > 1 ? (
+          <PriorProviderTimeline
+            logSessionId={backend.logSessionId}
+            tabs={session.tabs}
+            activeTab={tab}
+            showIcons={chatProviderIcons}
+            onOpenTab={selectSiblingTab}
+          />
+        ) : undefined
+      }
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
       onEditPrompt={!canReset && !readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
@@ -2331,6 +2416,14 @@ export function TabView({
       !!lease ||
       (collab.notes[tab.id]?.notes.length ?? 0) > 0);
   const wrap = (body: React.ReactNode) => <MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
+    {chatProviderIcons && session.tabs.length > 1 && (
+      <SessionProviderBar
+        tabs={session.tabs}
+        activeTabId={tab.id}
+        onSelectTab={selectSiblingTab}
+        onCloseTab={local ? (id) => void removeTab(session.id, id).catch((e) => showError("Couldn't close chat", e)) : undefined}
+      />
+    )}
     {showLeaseBar && shared?.client && (
       <LeaseBar
         collabKey={shared.key}
@@ -2441,30 +2534,22 @@ export function TabView({
         toProvider={pendingCrossAgentSwitch.provider}
         toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
         canContinue={local ? mayHandOff : !!handoff}
-        onContinue={() => {
-          const target = pendingCrossAgentSwitch;
-          setPendingCrossAgentSwitch(null);
-          if (local) {
-            openAgentHandoff(session, tab, target.provider, undefined, undefined, undefined, {
-              model: target.model || undefined,
-              effort: target.effort,
-            });
-          } else if (handoff) {
-            setRemoteHandoff({
-              agent: target.provider,
-              model: target.model || undefined,
-              effort: target.effort,
-              purpose: { kind: "continue" },
-              actions: handoff,
-            });
-          }
-        }}
+        contextMode={crossAgentContextMode}
+        onContextModeChange={setCrossAgentContextMode}
+        busy={crossAgentBusy}
+        error={crossAgentError}
+        onContinue={() => void continueCrossAgentDirect()}
         onNewTab={() => {
           const target = pendingCrossAgentSwitch;
           setPendingCrossAgentSwitch(null);
+          setCrossAgentError(null);
           void openCrossAgentTab(target, false);
         }}
-        onCancel={() => setPendingCrossAgentSwitch(null)}
+        onCancel={() => {
+          if (crossAgentBusy) return;
+          setPendingCrossAgentSwitch(null);
+          setCrossAgentError(null);
+        }}
       />
     )}
     {remoteHandoff && (

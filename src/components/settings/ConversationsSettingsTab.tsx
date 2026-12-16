@@ -76,6 +76,30 @@ export function ConversationsSettingsTab() {
             />
           }
         />
+
+        <SettingsCardRow
+          label="Sidebar provider icons"
+          description="Show overlapping provider brand icons on multi-provider sessions in the left sidebar."
+          control={
+            <Switch
+              aria-label="Sidebar provider icons"
+              checked={prefs.sidebarProviderIcons}
+              onCheckedChange={(sidebarProviderIcons) => setPrefs({ sidebarProviderIcons })}
+            />
+          }
+        />
+
+        <SettingsCardRow
+          label="Chat provider icons"
+          description="Show provider icons, the provider switcher bar, and handoff badges inside multi-provider chats."
+          control={
+            <Switch
+              aria-label="Chat provider icons"
+              checked={prefs.chatProviderIcons}
+              onCheckedChange={(chatProviderIcons) => setPrefs({ chatProviderIcons })}
+            />
+          }
+        />
       </SettingsCardGroup>
 
       <SettingsCardGroup title="Workspaces & Follow-ups">

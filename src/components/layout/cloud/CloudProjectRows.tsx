@@ -14,7 +14,12 @@ import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
+  AsyncContextMenu,
   AsyncDropdownMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -41,8 +46,8 @@ import { useAccount } from "@/lib/account";
 import { refreshCloudWorkspaces } from "@/lib/cloudCatalog";
 import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
 import { useCloudConnection } from "@/lib/cloudConnections";
-import { cloudSessionMark, openCloudSession, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
-import { cloudTabRows } from "@/lib/cloudSessionTabs";
+import { cloudSessionMark, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
+import { offerCustomArchiveUndo } from "@/lib/archiveNotices";
 import { archiving, checkpointText, deletion, lifecycleErrorMessage, machineRunning, operationFailureText } from "@/lib/cloudLifecycle";
 import { openCloudDesktop } from "@/lib/cloudBrowser";
 import { showPanelTab } from "@/lib/panelTab";
@@ -50,7 +55,6 @@ import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/clo
 import {
   cloudAgentRan,
   cloudSessionStatus,
-  closeCloudSessionTab,
   deleteCloudSession,
   NEEDS_SECOND_CONFIRMATION,
   updateCloudSession,
@@ -72,8 +76,7 @@ import { parseCloudWorkspaceKey, type CloudProject, type CloudWorkspaceNode } fr
 import type { TabStatus } from "@/types/session";
 import { useTerminals } from "@/lib/terminal";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
-import { CloudSessionTabRows } from "./CloudSessionTabRows";
-import { RowTime } from "../SidebarRows";
+import { ProviderIconStack, RowTime, uniqueProviderStack } from "../SidebarRows";
 import { useFold } from "../useFold";
 import { useSidebarVisibility } from "../ProjectRail";
 
@@ -724,13 +727,20 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
  * manages the workspace, on a runtime with session/2) renames, pins, archives
  * and deletes it, as a local conversation's does.
  */
-function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; selected: boolean }) {
+function CloudSessionItem({ row, node, activity, status, projectedTabs: _projectedTabs, manage, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; selected: boolean }) {
   const statusDescriptionId = useId();
   const visibility = useSidebarVisibility();
-  // Every agent tab of the session, listed under its row when it holds two or more (#1172).
+  const prefs = usePrefs();
+  // Keep every cloud session as a single compact row with overlapping provider brand icons (matching local rows).
   const shown = useVisibleSessionTab(row.key);
   const asked = useTerminals().selected[row.key];
-  const tabRows = useMemo(() => cloudTabRows(row, { projected: projectedTabs, shown, asked }), [row, projectedTabs, shown, asked]);
+  const frontTabId =
+    (shown?.kind === "agent" && row.tabs.some((tab) => tab.tabId === shown.id) ? shown.id : null) ??
+    (asked?.kind === "agent" && row.tabs.some((tab) => tab.tabId === asked.id) ? asked.id : null) ??
+    (row.activeTab && row.tabs.some((tab) => tab.tabId === row.activeTab) ? row.activeTab : null) ??
+    row.tabs[0]?.tabId ??
+    null;
+  const providerStack = useMemo(() => uniqueProviderStack(row.tabs, frontTabId), [row.tabs, frontTabId]);
   const rowStatus = detailedStatus(row.rowStatus ?? { tabs: [{ status }] });
   const pinwheelState = !row.archived ? pinwheelForStatus(rowStatus) : null;
   const statusPill = visibility.showStatusPills && !row.archived ? cloudRowStatusPill(rowStatus) : null;
@@ -754,10 +764,24 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
     const next = title.trim();
     if (next && next !== row.title) void act(() => updateCloudSession(row, { title: next }));
   };
+  const toggleArchive = () => {
+    const nextArchived = !row.archived;
+    void act(async () => {
+      await updateCloudSession(row, { archived: nextArchived });
+      if (nextArchived) {
+        offerCustomArchiveUndo({
+          sessionId: row.key,
+          title: row.title,
+          project: node.item.workspace.name,
+          restore: () => updateCloudSession(row, { archived: false }),
+        });
+      }
+    });
+  };
   const remove = async () => {
     const yes = await confirmInApp({
       title: `Delete "${row.title}"?`,
-      body: `Its transcript and owned provider-native resume files may be permanently removed from the cloud workspace. This is not hiding the session. There is no conversation undo or automatic export; save needed copies first. Deletion does not refund tokens or reset provider usage. Local Stats & Usage does not scan this cloud history.${row.worktreeName ? " Its worktree goes with it when no other session uses it." : ""}`,
+      body: `This permanently deletes the chat history on this Cloud VM.${row.worktreeName ? " Its worktree is also removed if no other session uses it." : ""} This cannot be undone.`,
       action: "Delete",
       destructive: true,
     });
@@ -783,157 +807,186 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
       if (getSessionStore().selectedSessionId === row.key) openWelcome();
     });
   };
-  const highlightRow = selected && tabRows.length === 0;
+  const highlightRow = selected;
+  const rowContent = (
+    <div
+      data-row-selected={highlightRow ? "true" : undefined}
+      className={cn(
+        actionRow,
+        "relative flex min-h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] py-1 pr-2 transition-colors duration-150",
+        highlightRow ? "bg-selected text-foreground" : activity.tone === "stopped" ? "text-muted-foreground hover:bg-surface-hover" : "text-foreground/85 hover:bg-surface-hover",
+      )}
+      title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
+      data-testid="cloud-session-row"
+      data-session={row.key}
+      {...(manage ? menu.surface : {})}
+    >
+      {renaming ? (
+        <input
+          autoFocus
+          value={title}
+          aria-label="Session name"
+          onChange={(event) => setTitle(event.target.value)}
+          onBlur={commitRename}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commitRename();
+            if (event.key === "Escape") {
+              setTitle(row.title);
+              setRenaming(false);
+            }
+            event.stopPropagation();
+          }}
+          className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-sm outline-none focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+        />
+      ) : (
+        <button
+          type="button"
+          data-row-trigger
+          onClick={(event) => {
+            if (event.detail > 0) event.currentTarget.blur();
+            selectCloudSession(row.key);
+          }}
+          onDoubleClick={() => {
+            if (!manage) return;
+            setTitle(row.title);
+            setRenaming(true);
+          }}
+          aria-describedby={statusDescriptionId}
+          aria-current={selected ? "true" : undefined}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
+        >
+          {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; multi-provider sessions show overlapping brand icons inline. */}
+          {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
+          {prefs.sidebarProviderIcons && providerStack.length > 1 && <ProviderIconStack providers={providerStack} selected={highlightRow} />}
+          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
+          {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
+          <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "font-semibold text-foreground")}>{row.title}</span>
+          {mentioned && (
+            // 13.16: a teammate mentioned you here and it is not read yet.
+            <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
+              <AtSign aria-hidden className="size-2.5" />
+            </span>
+          )}
+          {statusPill && (
+            <span
+              aria-hidden
+              data-testid={statusPill.tone === "working" ? "status-working" : "row-status-pill"}
+              data-status-tone={statusPill.tone}
+              className={cn("tx-status-pill shrink-0 text-xs", statusPill.className, yieldsToRowActions)}
+            >
+              {statusPill.label}
+            </span>
+          )}
+          {calmPinwheel && (
+            <span
+              aria-hidden
+              title={calmPinwheel === "needs-you" ? "Needs you" : calmPinwheel === "failed" ? "Error" : "Working"}
+              data-testid="row-status-dot"
+              data-status-tone={calmPinwheel === "needs-you" ? "waiting" : calmPinwheel === "failed" ? "error" : "working"}
+              className={cn("inline-flex shrink-0", yieldsToRowActions)}
+            >
+              {calmPinwheel === "working"
+                ? <WorkingIndicator decorative data-testid="status-working" />
+                : <StatusPinwheel state={calmPinwheel} decorative />}
+            </span>
+          )}
+          {rowStatus.pr ? (
+            <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
+          ) : (
+            <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}><RowTime at={row.modified} className="text-xs" yields={false} /></span>
+          )}
+        </button>
+      )}
+      <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
+      <CloudSessionOwner node={node} />
+      {manage && !renaming && (
+        <RowActions open={menu.open}>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            title={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
+            aria-label={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleArchive();
+            }}
+          >
+            {row.archived ? <ArchiveRestore /> : <Archive />}
+          </Button>
+          <AsyncDropdownMenu {...menu.root}>
+            <DropdownMenuTrigger asChild {...menu.trigger}>
+              <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>
+                <EllipsisVertical />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem
+                onSelect={() => {
+                  setTitle(row.title);
+                  setRenaming(true);
+                }}
+              >
+                <Pencil /> Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
+                <Pin /> {row.pinned ? "Unpin" : "Pin"}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void copyText(row.title)}>
+                <Copy /> Copy name
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void copyText(row.sessionId)}>
+                <Copy /> Copy session ID
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={toggleArchive}>
+                {row.archived ? <ArchiveRestore /> : <Archive />} {row.archived ? "Unarchive" : "Archive"}
+              </DropdownMenuItem>
+              <DropdownMenuItem destructive onSelect={() => void remove()}>
+                <Trash2 /> Delete session…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </AsyncDropdownMenu>
+        </RowActions>
+      )}
+    </div>
+  );
   return (
     <li>
-      <div
-        data-row-selected={highlightRow ? "true" : undefined}
-        className={cn(
-          actionRow,
-          "relative flex min-h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] py-1 pr-2 transition-colors duration-150",
-          highlightRow ? "bg-selected text-foreground" : activity.tone === "stopped" ? "text-muted-foreground hover:bg-surface-hover" : "text-foreground/85 hover:bg-surface-hover",
-        )}
-        title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
-        data-testid="cloud-session-row"
-        data-session={row.key}
-        {...(manage ? menu.surface : {})}
-      >
-        {renaming ? (
-          <input
-            autoFocus
-            value={title}
-            aria-label="Session name"
-            onChange={(event) => setTitle(event.target.value)}
-            onBlur={commitRename}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") commitRename();
-              if (event.key === "Escape") {
+      {manage && !renaming ? (
+        <AsyncContextMenu>
+          <ContextMenuTrigger asChild>{rowContent}</ContextMenuTrigger>
+          <ContextMenuContent className="w-56">
+            <ContextMenuItem
+              onSelect={() => {
                 setTitle(row.title);
-                setRenaming(false);
-              }
-              event.stopPropagation();
-            }}
-            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-sm outline-none focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-          />
-        ) : (
-          <button
-            type="button"
-            data-row-trigger
-            onClick={(event) => {
-              if (event.detail > 0) event.currentTarget.blur();
-              selectCloudSession(row.key);
-            }}
-            onDoubleClick={() => {
-              if (!manage) return;
-              setTitle(row.title);
-              setRenaming(true);
-            }}
-            aria-describedby={statusDescriptionId}
-            aria-current={selected ? "true" : undefined}
-            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
-          >
-            {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; active rows show one trailing pinwheel. */}
-            {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-            <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
-            {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
-            <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "font-semibold text-foreground")}>{row.title}</span>
-            {mentioned && (
-              // 13.16: a teammate mentioned you here and it is not read yet.
-              <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
-                <AtSign aria-hidden className="size-2.5" />
-              </span>
-            )}
-            {statusPill && (
-              <span
-                aria-hidden
-                data-testid={statusPill.tone === "working" ? "status-working" : "row-status-pill"}
-                data-status-tone={statusPill.tone}
-                className={cn("tx-status-pill shrink-0 text-xs", statusPill.className, yieldsToRowActions)}
-              >
-                {statusPill.label}
-              </span>
-            )}
-            {calmPinwheel && (
-              <span
-                aria-hidden
-                title={calmPinwheel === "needs-you" ? "Needs you" : calmPinwheel === "failed" ? "Error" : "Working"}
-                data-testid="row-status-dot"
-                data-status-tone={calmPinwheel === "needs-you" ? "waiting" : calmPinwheel === "failed" ? "error" : "working"}
-                className={cn("inline-flex shrink-0", yieldsToRowActions)}
-              >
-                {calmPinwheel === "working"
-                  ? <WorkingIndicator decorative data-testid="status-working" />
-                  : <StatusPinwheel state={calmPinwheel} decorative />}
-              </span>
-            )}
-            {unread && <span role="img" aria-label="Unread" className={cn("size-1.5 shrink-0 rounded-full bg-info", yieldsToRowActions)} />}
-            {rowStatus.pr ? (
-              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
-            ) : (
-              <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}><RowTime at={row.modified} className="text-xs" yields={false} /></span>
-            )}
-          </button>
-        )}
-        <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
-        <CloudSessionOwner node={node} />
-        {manage && !renaming && (
-          <RowActions open={menu.open}>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
-              aria-label={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                void act(() => updateCloudSession(row, { archived: !row.archived }));
+                setRenaming(true);
               }}
             >
-              {row.archived ? <ArchiveRestore /> : <Archive />}
-            </Button>
-            <AsyncDropdownMenu {...menu.root}>
-              <DropdownMenuTrigger asChild {...menu.trigger}>
-                <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>
-                  <EllipsisVertical />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem
-                  onSelect={() => {
-                    setTitle(row.title);
-                    setRenaming(true);
-                  }}
-                >
-                  <Pencil /> Rename
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
-                  <Pin /> {row.pinned ? "Unpin" : "Pin"}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void copyText(row.title)}>
-                  <Copy /> Copy name
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void copyText(row.sessionId)}>
-                  <Copy /> Copy session ID
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { archived: !row.archived }))}>
-                  {row.archived ? <ArchiveRestore /> : <Archive />} {row.archived ? "Unarchive" : "Archive"}
-                </DropdownMenuItem>
-                <DropdownMenuItem destructive onSelect={() => void remove()}>
-                  <Trash2 /> Delete session…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </AsyncDropdownMenu>
-          </RowActions>
-        )}
-      </div>
-      <CloudSessionTabRows
-        sessionTitle={row.title}
-        tabs={tabRows}
-        sessionSelected={selected}
-        onOpen={(tabId) => openCloudSession(row.key, tabId)}
-        onClose={manage ? (tabId) => void act(() => closeCloudSessionTab(row, tabId)) : undefined}
-      />
+              <Pencil /> Rename
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
+              <Pin /> {row.pinned ? "Unpin" : "Pin"}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={() => void copyText(row.title)}>
+              <Copy /> Copy name
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => void copyText(row.sessionId)}>
+              <Copy /> Copy session ID
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={toggleArchive}>
+              {row.archived ? <ArchiveRestore /> : <Archive />} {row.archived ? "Unarchive" : "Archive"}
+            </ContextMenuItem>
+            <ContextMenuItem destructive onSelect={() => void remove()}>
+              <Trash2 /> Delete session…
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </AsyncContextMenu>
+      ) : (
+        rowContent
+      )}
       {error && <p className="ml-2 text-2xs text-destructive">{error}</p>}
     </li>
   );

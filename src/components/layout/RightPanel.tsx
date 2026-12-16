@@ -374,7 +374,7 @@ export const RightPanel = memo(function RightPanel({
 
   const isCoreTabAvailable = useCallback(
     (candidate: PanelTab): boolean => {
-      if (candidate === "swarm") return true;
+      if (candidate === "swarm") return !isRemote;
       if (candidate === "artifacts") return hasArtifactsTab;
       if (candidate === "ports") return !!ports;
       if (candidate === "computer") return computer || !!cloudDesktop;

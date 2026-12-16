@@ -223,6 +223,16 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
                   : `Terminals open once ${cloud.workspaceName} is connected.`}
             </p>
           )}
+          {cloud.connected && !terminals.length && (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground" data-testid="cloud-terminal-dock-empty">
+              <span>{canCreate ? "No terminals open yet." : "No terminals open in this workspace (view-only access)."}</span>
+              {canCreate && (
+                <Button size="xs" variant="secondary" disabled={starting} onClick={() => void add()}>
+                  <Plus className="size-3" aria-hidden /> New terminal
+                </Button>
+              )}
+            </div>
+          )}
           {current && cloud.client && (
             <CloudTerminalPane
               key={current.id}

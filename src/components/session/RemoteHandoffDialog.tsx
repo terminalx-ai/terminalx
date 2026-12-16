@@ -201,7 +201,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
           <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context on {where}…</p>
         ) : context && (
           <>
-            <div role="group" aria-label="New tab settings" className="mt-5 flex flex-col gap-2">
+            <div role="group" aria-label="New chat settings" className="mt-5 flex flex-col gap-2">
               <span className="text-xs font-medium text-foreground">Agent</span>
               <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
                 <SessionAgentControls selection={selection} disabled={starting || !!made} fill />
@@ -221,8 +221,8 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
             </fieldset>
           </>
         )}
-        {starting && <p role="status" className="mt-4 text-sm text-muted-foreground">Opening a new {agentName} tab on {where}…</p>}
-        {made && <p className="mt-4 text-xs text-muted-foreground">The new tab is open; its chat says what went wrong.</p>}
+        {starting && <p role="status" className="mt-4 text-sm text-muted-foreground">Opening a new {agentName} chat on {where}…</p>}
+        {made && <p className="mt-4 text-xs text-muted-foreground">The new chat is open; it says what went wrong.</p>}
         {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
         <DialogFooter className="mt-6">
           <Button variant="ghost" disabled={starting} onClick={close}>{made ? "Done" : "Cancel"}</Button>

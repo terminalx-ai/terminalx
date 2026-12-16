@@ -436,9 +436,9 @@ describe("closing a session's last running tab", () => {
     render(<Main />);
     await openSessionRow("Session a", "feature");
     expect(store().selectedSessionId).toBe("a");
-    // `a` has multiple agent tabs listed in the Left Sidebar: closing Review leaves the others running.
-    const subTabs = within(sidebar()).getByTestId("local-session-tabs");
-    fireEvent.click(within(subTabs).getByRole("button", { name: "Close Review" }));
+    // `a` stays 1 row in the Left Sidebar with overlapping provider icons, while its provider tabs live inside the chat header.
+    const providerBar = screen.getByTestId("session-provider-bar");
+    fireEvent.click(within(providerBar).getByRole("button", { name: "Close Review" }));
     await waitFor(() => expect(backend.callsOf("remove_tab")).toEqual([{ sessionId: "a", tabId: "a3" }]));
     await flush();
     expect(screen.queryByTestId("close-undo")).toBeNull();
