@@ -42,6 +42,7 @@ export const SETTINGS_SECTIONS = {
   defaultModels: { title: "Default models", group: "Agents & environment", entry: "defaultModels.slots", subtitle: "Favourite model slots, sharing, Claude output style and Codex personality for new chats." },
   // PRO-154, designs 10.04 and 10.05: per-action prompts, yours and the organization's.
   prompts: { title: "Prompts", group: "Agents & environment", entry: "prompts.actions", subtitle: "Instructions TerminalX adds to the agent for each action." },
+  swarm: { title: "Swarm", group: "Agents & environment", entry: "swarm.enabledByDefault", subtitle: "Persistent Swarm defaults for new sessions and consecutive tasks." },
   orchestrator: { title: "Orchestrator", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a lead session splits a goal across workers." },
   environment: { title: "Environment", group: "Agents & environment", entry: "environment.variables", subtitle: `Variables for new agent and shell tabs, kept in ${secretStoreShort}.` },
   // PRO-239, designs 10.09–10.18: offered while an organization reports organization.mcp-servers.v1.
@@ -877,37 +878,37 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.routing" }, layout: "content",
   }),
   defineSetting({
-    id: "orchestrator.swarmEnabledByDefault", section: "orchestrator", title: "Default Swarm mode for new sessions",
+    id: "swarm.enabledByDefault", section: "swarm", title: "Default Swarm mode for new sessions",
     description: "Automatically start new chats and consecutive tasks in Swarm mode unless turned off per session.",
     searchTerms: ["orchestrator", "swarm", "default", "sticky", "auto", "enabled"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmEnabledByDefault" },
   }),
   defineSetting({
-    id: "orchestrator.swarmDefaultWorkers", section: "orchestrator", title: "Default worker count",
+    id: "swarm.defaultWorkers", section: "swarm", title: "Default worker count",
     description: "Leave empty so the coordinator chooses how many workers to spawn per task (1 to 15).",
     searchTerms: ["orchestrator", "swarm", "workers", "count", "default"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmDefaultWorkers" },
   }),
   defineSetting({
-    id: "orchestrator.swarmCoordinatorModel", section: "orchestrator", title: "Default coordinator model",
+    id: "swarm.coordinatorModel", section: "swarm", title: "Default coordinator model",
     description: "Leave empty to inherit the active tab's model when starting a /swarm.",
     searchTerms: ["orchestrator", "swarm", "coordinator", "model", "default", "inherit"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorModel" },
   }),
   defineSetting({
-    id: "orchestrator.swarmWorkerModel", section: "orchestrator", title: "Default worker model",
+    id: "swarm.workerModel", section: "swarm", title: "Default worker model",
     description: "Leave empty so new swarm workers inherit the coordinator's model.",
     searchTerms: ["orchestrator", "swarm", "worker", "model", "default", "inherit"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerModel" },
   }),
   defineSetting({
-    id: "orchestrator.swarmWorkspaceMode", section: "orchestrator", title: "Default worker workspace",
+    id: "swarm.workspaceMode", section: "swarm", title: "Default worker workspace",
     description: "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
     searchTerms: ["orchestrator", "swarm", "workspace", "worktree", "inherit", "share", "branch"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkspaceMode" },
   }),
   defineSetting({
-    id: "orchestrator.swarmMaxMembers", section: "orchestrator", title: "Max swarm members",
+    id: "swarm.maxMembers", section: "swarm", title: "Max swarm members",
     description: "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
     searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
@@ -1367,6 +1368,12 @@ export const SETTINGS_ROWS = [
     requires: "orchestratorRuns",
   }),
   defineSetting({
+    id: "repositories.swarm", section: "repositories", title: "Swarm",
+    description: "Override Swarm mode, default worker count, and worker workspace for this project.",
+    searchTerms: ["repositories", "projects", "swarm", "workers", "workspace", "default", "sticky"], scope: "repository",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.projects" }, layout: "content",
+  }),
+  defineSetting({
     id: "repositories.scripts", section: "repositories", title: "Scripts",
     description: "Setup and archive scripts for this repository, saved on this computer or read from its trusted .terminalx/settings.json.",
     searchTerms: ["repository", "setup", "archive", "scripts", "hooks", "timeout", "trust", "override"], scope: "repository",
@@ -1668,6 +1675,12 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   "general.openUsage": "stats.activity",
   "appearance.openUsage": "stats.activity",
   "connections": "integrations.github",
+  "orchestrator.swarmEnabledByDefault": "swarm.enabledByDefault",
+  "orchestrator.swarmDefaultWorkers": "swarm.defaultWorkers",
+  "orchestrator.swarmCoordinatorModel": "swarm.coordinatorModel",
+  "orchestrator.swarmWorkerModel": "swarm.workerModel",
+  "orchestrator.swarmWorkspaceMode": "swarm.workspaceMode",
+  "orchestrator.swarmMaxMembers": "swarm.maxMembers",
 };
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }
