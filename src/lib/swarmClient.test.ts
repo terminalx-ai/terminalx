@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
+  workspaceConnection: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -13,6 +14,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: mocks.listen,
 }));
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    workspaceConnection: mocks.workspaceConnection,
+  };
+});
 
 import {
   SWARM_BOARD_EVENT,
@@ -73,6 +82,7 @@ function makeSnapshot(overrides: Partial<SwarmSnapshot> = {}): SwarmSnapshot {
 beforeEach(() => {
   mocks.invoke.mockReset();
   mocks.listen.mockReset();
+  mocks.workspaceConnection.mockReset();
 });
 
 describe("swarmClient IPC wrappers", () => {
@@ -329,5 +339,162 @@ describe("useLiveSwarmBoard startup sync", () => {
 
     unmount();
     expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("swarmClient remote swarm/1 RPC routing", () => {
+  function makeFakeRemoteClient(capabilities: string[] = ["swarm/1"]) {
+    const eventListeners = new Set<(notification: { swarmId?: string; scopeKey?: string; seq?: number; event: unknown }) => void>();
+    const client = {
+      hasCapability: vi.fn((cap: string) => capabilities.includes(cap)),
+      listSwarms: vi.fn(async () => []),
+      getSwarmSnapshot: vi.fn(async () => makeSnapshot()),
+      createSwarm: vi.fn(async () => makeSnapshot()),
+      postSwarmMessage: vi.fn(async () => ({
+        seq: 5,
+        sender: "coordinator",
+        text: "@worker go",
+        mentions: ["worker"],
+        tags: [],
+        timestamp: "2026-12-04T06:00:00Z",
+      })),
+      addSwarmWorker: vi.fn(async () => ({
+        id: "m-remote",
+        name: "remote-worker",
+        role: "Worker",
+        model: "claude-sonnet-4-6",
+        state: "working",
+        ownedSlice: "API",
+        workspaceMode: "share",
+        machineTarget: { kind: "cloud-vm", hostId: "ws-1" },
+        lastPostSeq: 0,
+      })),
+      killSwarmWorker: vi.fn(async () => ({
+        id: "m-remote",
+        name: "remote-worker",
+        role: "Worker",
+        model: "claude-sonnet-4-6",
+        state: "killed",
+        ownedSlice: "API",
+        workspaceMode: "share",
+        machineTarget: { kind: "cloud-vm", hostId: "ws-1" },
+        lastPostSeq: 0,
+      })),
+      onSwarmEvent: vi.fn((listener: (n: { swarmId?: string; scopeKey?: string; seq?: number; event: unknown }) => void) => {
+        eventListeners.add(listener);
+        return () => eventListeners.delete(listener);
+      }),
+      emitSwarmEvent: (notification: { swarmId?: string; scopeKey?: string; seq?: number; event: unknown }) => {
+        for (const l of eventListeners) l(notification);
+      },
+    };
+    return client;
+  }
+
+  it("routes createSwarm, listSwarms, getSwarmSnapshot, postSwarmMessage, addSwarmWorker, and killSwarmWorker via remote WorkspaceRpcClient", async () => {
+    const remoteClient = makeFakeRemoteClient(["swarm/1"]);
+    const target = { kind: "cloud" as const, organizationId: "org-1", workspaceId: "ws-1" };
+    mocks.workspaceConnection.mockResolvedValue({ target, client: remoteClient });
+
+    await createSwarm({ title: "Remote", goal: "Sync board", sessionId: "sess-r1" }, target);
+    expect(remoteClient.createSwarm).toHaveBeenCalledWith({
+      title: "Remote",
+      goal: "Sync board",
+      sessionId: "sess-r1",
+    });
+
+    await listSwarms({ sessionId: "sess-r1" }, target);
+    expect(remoteClient.listSwarms).toHaveBeenCalledWith({ sessionId: "sess-r1" });
+
+    await getSwarmSnapshot("swarm-abc", { client: remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient });
+    expect(remoteClient.getSwarmSnapshot).toHaveBeenCalledWith("swarm-abc", {});
+
+    const posted = await postSwarmMessage(
+      { swarmId: "swarm-abc", author: "coordinator", text: "@worker go", tags: ["brief"] },
+      remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
+    );
+    expect(remoteClient.postSwarmMessage).toHaveBeenCalledWith({
+      swarmId: "swarm-abc",
+      author: "coordinator",
+      text: "@worker go",
+      tags: ["brief"],
+    });
+    expect(posted.createdAt).toBe("2026-12-04T06:00:00Z");
+
+    await addSwarmWorker(
+      { swarmId: "swarm-abc", name: "remote-worker", brief: "Do API", workspaceMode: "share" },
+      remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
+    );
+    expect(remoteClient.addSwarmWorker).toHaveBeenCalledWith({
+      swarmId: "swarm-abc",
+      name: "remote-worker",
+      brief: "Do API",
+      workspaceMode: "share",
+    });
+
+    await killSwarmWorker("swarm-abc", "remote-worker", target);
+    expect(remoteClient.killSwarmWorker).toHaveBeenCalledWith("swarm-abc", "remote-worker");
+
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it("streams live swarm.event updates in useLiveSwarmBoard and ignores stickyUpdated board events", async () => {
+    const remoteClient = makeFakeRemoteClient(["swarm/1"]);
+    const target = { kind: "machine" as const, machineId: "m-1", projectId: "p-1" };
+    mocks.workspaceConnection.mockResolvedValue({ target, client: remoteClient });
+
+    const { result, unmount } = renderHook(() =>
+      useLiveSwarmBoard("swarm-abc", "coordinator", {
+        target,
+        client: remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
+      }),
+    );
+
+    await waitFor(() => expect(result.current.snapshot?.swarmId).toBe("swarm-abc"));
+    expect(mocks.listen).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    act(() => {
+      remoteClient.emitSwarmEvent({
+        scopeKey: "sess-1",
+        seq: 1,
+        event: { kind: "stickyUpdated", scopeKey: "sess-1", config: { enabled: true } },
+      });
+      remoteClient.emitSwarmEvent({
+        swarmId: "swarm-abc",
+        seq: 2,
+        event: {
+          kind: "messagePosted",
+          swarmId: "swarm-abc",
+          message: {
+            seq: 9,
+            sender: "remote-worker",
+            text: "@coordinator [done] Remote pass.",
+            mentions: ["coordinator"],
+            tags: ["done"],
+            timestamp: "2026-12-04T06:12:00Z",
+          },
+        },
+      });
+    });
+
+    await waitFor(() => expect(result.current.snapshot?.messages).toHaveLength(1));
+    expect(result.current.snapshot?.messages[0]?.createdAt).toBe("2026-12-04T06:12:00Z");
+
+    unmount();
+  });
+
+  it("falls back to Tauri invoke for local target and rejects remote clients missing swarm/1", async () => {
+    mocks.invoke.mockResolvedValue([]);
+    await listSwarms(undefined, { kind: "local" });
+    expect(mocks.invoke).toHaveBeenCalledWith("swarm_list");
+
+    const legacyClient = makeFakeRemoteClient(["session/2"]);
+    await expect(
+      createSwarm(
+        { title: "Blocked", goal: "No cap" },
+        legacyClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
+      ),
+    ).rejects.toThrow(/swarm\/1/i);
   });
 });

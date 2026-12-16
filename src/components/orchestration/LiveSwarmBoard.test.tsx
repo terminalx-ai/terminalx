@@ -32,8 +32,8 @@ vi.mock("@/icons", () =>
   ),
 );
 
-import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
-import type { SwarmBoardEvent, SwarmSnapshot } from "@/lib/swarmClient";
+import { buildSwarmRunChain, LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
+import type { SwarmBoardEvent, SwarmSnapshot, SwarmSummary } from "@/lib/swarmClient";
 import { resetSwarmSessionCache } from "@/lib/swarmCommand";
 import { patchTab, removeSessions, upsertSession } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
@@ -410,5 +410,282 @@ describe("LiveSwarmBoard", () => {
     } finally {
       removeSessions(["sess-ask"]);
     }
+  });
+
+  it("surfaces a multi-run chain selector from listSwarms, inspects superseded runs read-only in 1 click, and jumps to latest", async () => {
+    const task1Snapshot: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-run-1",
+      title: "Task 1: Auth Setup",
+      goal: "Build initial auth",
+      supersededBy: "swarm-run-2",
+      createdAt: "2026-12-04T04:00:00Z",
+      updatedAt: "2026-12-04T04:30:00Z",
+      workers: [
+        {
+          ...initialSnapshot.workers[0],
+          state: "killed",
+          sessionId: "sess-chain",
+          tabId: "tab-chain",
+        },
+      ],
+      messages: [
+        {
+          seq: 1,
+          sender: "coordinator",
+          text: "@all Completed Task 1 auth.",
+          createdAt: "2026-12-04T04:10:00Z",
+          threadId: "goal",
+          mentions: ["all"],
+          isDone: true,
+        },
+      ],
+    };
+
+    const task2Snapshot: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-run-2",
+      title: "Task 2: Billing Sync",
+      goal: "Add billing sync",
+      supersededBy: null,
+      createdAt: "2026-12-04T05:00:00Z",
+      updatedAt: "2026-12-04T05:10:00Z",
+      workers: [
+        {
+          ...initialSnapshot.workers[0],
+          state: "waiting",
+          sessionId: "sess-chain",
+          tabId: "tab-chain",
+        },
+      ],
+      messages: [
+        {
+          seq: 1,
+          sender: "coordinator",
+          text: "@all Running Task 2 billing.",
+          createdAt: "2026-12-04T05:01:00Z",
+          threadId: "goal",
+          mentions: ["all"],
+          isDone: false,
+        },
+      ],
+    };
+
+    const unrelatedSnapshot: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-unrelated",
+      title: "Unrelated Other Session",
+      workers: [
+        {
+          ...initialSnapshot.workers[0],
+          sessionId: "sess-other",
+          tabId: "tab-other",
+        },
+      ],
+    };
+
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_list") {
+        return [
+          {
+            swarmId: "swarm-run-2",
+            title: "Task 2: Billing Sync",
+            goal: "Add billing sync",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 1,
+            messageCount: 1,
+            latestSeq: 1,
+            supersededBy: null,
+            createdAt: "2026-12-04T05:00:00Z",
+            updatedAt: "2026-12-04T05:10:00Z",
+          },
+          {
+            swarmId: "swarm-run-1",
+            title: "Task 1: Auth Setup",
+            goal: "Build initial auth",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 0,
+            messageCount: 1,
+            latestSeq: 1,
+            supersededBy: "swarm-run-2",
+            createdAt: "2026-12-04T04:00:00Z",
+            updatedAt: "2026-12-04T04:30:00Z",
+          },
+          {
+            swarmId: "swarm-unrelated",
+            title: "Unrelated Other Session",
+            goal: "Other",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 1,
+            messageCount: 1,
+            latestSeq: 1,
+            supersededBy: null,
+            createdAt: "2026-12-04T05:05:00Z",
+            updatedAt: "2026-12-04T05:05:00Z",
+          },
+        ];
+      }
+      if (cmd === "swarm_get_snapshot") {
+        if (args?.swarmId === "swarm-run-2") return task2Snapshot;
+        if (args?.swarmId === "swarm-run-1") return task1Snapshot;
+        if (args?.swarmId === "swarm-unrelated") return unrelatedSnapshot;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    render(<LiveSwarmBoard swarmId={null} sessionId="sess-chain" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("swarm-run-history-bar")).toBeTruthy();
+    });
+
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Task 2: Billing Sync");
+    expect(screen.getByTestId("swarm-run-option-swarm-run-2").textContent).toContain("Task 2 (Live)");
+    expect(screen.getByTestId("swarm-run-option-swarm-run-1").textContent).toContain("Task 1 (Superseded)");
+    expect(screen.queryByTestId("swarm-run-option-swarm-unrelated")).toBeNull();
+    expect(screen.queryByTestId("swarm-jump-to-latest")).toBeNull();
+
+    // 1-click inspect superseded Task 1
+    fireEvent.click(screen.getByTestId("swarm-run-option-swarm-run-1"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Task 1: Auth Setup");
+    });
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("true");
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Read-only");
+    expect(screen.getByTestId("swarm-jump-to-latest")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    expect(screen.getByTestId("swarm-message-1").textContent).toContain("Completed Task 1 auth.");
+    expect(screen.queryByTestId("swarm-compose-toggle")).toBeNull();
+
+    // Quick "Jump to latest" returns to live Task 2
+    fireEvent.click(screen.getByTestId("swarm-jump-to-latest"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Task 2: Billing Sync");
+    });
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("false");
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Live");
+    expect(screen.queryByTestId("swarm-jump-to-latest")).toBeNull();
+    expect(screen.getByTestId("swarm-compose-toggle")).toBeTruthy();
+  });
+
+  it("opens an explicitly linked superseded swarm read-only and jumps to the latest run in a 3-run chain", async () => {
+    const task1: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-t1",
+      title: "Task 1",
+      supersededBy: "swarm-t2",
+      workers: [{ ...initialSnapshot.workers[0], state: "killed" }],
+    };
+    const task3: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-t3",
+      title: "Task 3",
+      supersededBy: null,
+      workers: [{ ...initialSnapshot.workers[0], state: "waiting" }],
+    };
+
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_list") {
+        return [
+          {
+            swarmId: "swarm-t3",
+            title: "Task 3",
+            goal: "G3",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 1,
+            messageCount: 1,
+            latestSeq: 1,
+            supersededBy: null,
+            createdAt: "2026-12-04T06:00:00Z",
+            updatedAt: "2026-12-04T06:00:00Z",
+          },
+          {
+            swarmId: "swarm-t2",
+            title: "Task 2",
+            goal: "G2",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 0,
+            messageCount: 1,
+            latestSeq: 1,
+            supersededBy: "swarm-t3",
+            createdAt: "2026-12-04T05:00:00Z",
+            updatedAt: "2026-12-04T05:00:00Z",
+          },
+          {
+            swarmId: "swarm-t1",
+            title: "Task 1",
+            goal: "G1",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 0,
+            messageCount: 1,
+            latestSeq: 1,
+            supersededBy: "swarm-t2",
+            createdAt: "2026-12-04T04:00:00Z",
+            updatedAt: "2026-12-04T04:00:00Z",
+          },
+        ];
+      }
+      if (cmd === "swarm_get_snapshot") {
+        if (args?.swarmId === "swarm-t1") return task1;
+        if (args?.swarmId === "swarm-t3") return task3;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    render(<LiveSwarmBoard swarmId="swarm-t1" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("swarm-run-history-bar")).toBeTruthy();
+    });
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("true");
+    expect(screen.getByTestId("swarm-run-option-swarm-t3").textContent).toContain("Task 3 (Live)");
+    expect(screen.getByTestId("swarm-run-option-swarm-t2").textContent).toContain("Task 2 (Superseded)");
+    expect(screen.getByTestId("swarm-run-option-swarm-t1").textContent).toContain("Task 1 (Superseded)");
+
+    fireEvent.click(screen.getByTestId("swarm-jump-to-latest"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Task 3");
+    });
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("false");
+    expect(screen.queryByTestId("swarm-jump-to-latest")).toBeNull();
+  });
+});
+
+describe("buildSwarmRunChain", () => {
+  const makeSummary = (
+    swarmId: string,
+    supersededBy: string | null,
+    activeWorkerCount = 0,
+    createdAt = "2026-12-04T05:00:00Z",
+  ): SwarmSummary => ({
+    swarmId,
+    title: swarmId,
+    goal: "goal",
+    rootDir: "/repo",
+    workerCount: 1,
+    activeWorkerCount,
+    messageCount: 1,
+    latestSeq: 1,
+    supersededBy,
+    createdAt,
+    updatedAt: createdAt,
+  });
+
+  it("returns an empty chain for single runs and guards cycles safely", () => {
+    expect(buildSwarmRunChain([makeSummary("s1", null, 1)], "s1")).toEqual([]);
+    const cyclic = [
+      makeSummary("c1", "c2", 0, "2026-12-04T01:00:00Z"),
+      makeSummary("c2", "c1", 0, "2026-12-04T02:00:00Z"),
+    ];
+    expect(buildSwarmRunChain(cyclic, "c2").map((r) => r.swarmId)).toEqual(["c1", "c2"]);
   });
 });

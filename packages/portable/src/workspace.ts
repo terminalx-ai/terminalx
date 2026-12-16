@@ -87,10 +87,12 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * next, interrupting the turn) a follow-up it holds: through the mailbox's
  * `follow-up` command on a cloud workspace, live as `session.followUp` with
  * the receipts of `agent-commands/1` on a machine.
+ * `swarm/1`: live multi-agent swarm boards, snapshots, workers, messages,
+ * per-scope sticky launch configuration, and the `swarm.event` notification.
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -198,6 +200,14 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.stop": "agent-commands/1",
   "session.decide": "agent-commands/1",
   "session.followUp": "follow-ups/1",
+  "swarm.list": "swarm/1",
+  "swarm.getSnapshot": "swarm/1",
+  "swarm.create": "swarm/1",
+  "swarm.postMessage": "swarm/1",
+  "swarm.addWorker": "swarm/1",
+  "swarm.killWorker": "swarm/1",
+  "swarm.getSticky": "swarm/1",
+  "swarm.setSticky": "swarm/1",
 };
 
 /**
@@ -269,6 +279,11 @@ export const MUTATING_METHODS = new Set([
   "git.prReady",
   "git.prMerge",
   "notes.post",
+  "swarm.create",
+  "swarm.postMessage",
+  "swarm.addWorker",
+  "swarm.killWorker",
+  "swarm.setSticky",
 ]);
 
 /** A person's collaboration role on a shared workspace (saas contract §21.1). */
@@ -935,6 +950,136 @@ export interface RuntimeSessionPatch {
   title?: string;
   pinned?: boolean;
   archived?: boolean;
+}
+
+export type RuntimeSwarmMemberState = "working" | "waiting" | "blocked" | "stopped" | "done" | "killed";
+export type RuntimeSwarmWorkspaceMode = "inherit" | "share" | "branch";
+export type RuntimeSwarmWakeMode = "working" | "mentions" | "anything";
+export type RuntimeSwarmMachineKind = "local" | "ssh" | "cloud-vm";
+
+export interface RuntimeSwarmMachineTarget {
+  kind: RuntimeSwarmMachineKind;
+  hostId: string;
+  label?: string;
+}
+
+export interface RuntimeSwarmMember {
+  id: string;
+  name: string;
+  role: string;
+  model: string;
+  desiredModel?: string;
+  appliedModel?: string;
+  state: RuntimeSwarmMemberState;
+  wakeMode?: RuntimeSwarmWakeMode;
+  waitSince?: number;
+  lastReadSeq?: number;
+  lastNudgedSeq?: number;
+  lastParkBlockedSeq?: number;
+  desiredState?: string;
+  phase?: string;
+  channels?: string[];
+  sessionId?: string;
+  tabId?: string;
+  ownedSlice: string;
+  workspaceMode: RuntimeSwarmWorkspaceMode;
+  worktreePath?: string;
+  machineTarget: RuntimeSwarmMachineTarget;
+  lastActiveAt?: string;
+  activeThreadId?: string;
+  lastPostSeq: number;
+  brief?: string;
+  keptWorktree?: string | null;
+}
+
+export interface RuntimeSwarmMessage {
+  seq: number;
+  sender: string;
+  text: string;
+  threadId?: string;
+  replyToSeq?: number;
+  mentions: string[];
+  channel?: string;
+  tags: string[];
+  isControl?: boolean;
+  timestamp: string;
+}
+
+export interface RuntimeSwarmThread {
+  id: string;
+  title: string;
+  goal?: string;
+  status: "active" | "blocked" | "completed";
+  ownerWorker?: string;
+  createdAt: string;
+}
+
+export interface RuntimeSwarmPlanTask {
+  id: string;
+  title: string;
+  status: "pending" | "inProgress" | "done" | "blocked" | "skipped";
+  owner?: string;
+  dependsOn: string[];
+  threadId?: string;
+}
+
+export interface RuntimeSwarmSummary {
+  swarmId: string;
+  title: string;
+  goal: string;
+  rootDir: string;
+  workerCount: number;
+  activeWorkerCount: number;
+  messageCount: number;
+  latestSeq: number;
+  supersededBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RuntimeSwarmSnapshot {
+  swarmId: string;
+  title: string;
+  goal: string;
+  rootDir: string;
+  workers: RuntimeSwarmMember[];
+  threads: RuntimeSwarmThread[];
+  messages: RuntimeSwarmMessage[];
+  tasks: RuntimeSwarmPlanTask[];
+  lastReadSeq: number;
+  overview?: Record<string, unknown> | null;
+  hostStats?: Record<string, unknown> | null;
+  supersededBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RuntimeSwarmStickyConfig {
+  enabled?: boolean;
+  workers?: number | null;
+  coordinatorModel?: string | null;
+  workerModel?: string | null;
+  workspaceMode?: RuntimeSwarmWorkspaceMode | null;
+  machineTarget?: RuntimeSwarmMachineTarget | null;
+}
+
+export type RuntimeSwarmBoardEvent =
+  | { kind: "swarmCreated"; swarmId: string; title: string; goal: string }
+  | { kind: "messagePosted"; swarmId: string; message: RuntimeSwarmMessage }
+  | { kind: "memberAdded"; swarmId: string; member: RuntimeSwarmMember }
+  | { kind: "memberStateChanged"; swarmId: string; name: string; state: RuntimeSwarmMemberState }
+  | { kind: "memberKilled"; swarmId: string; name: string }
+  | { kind: "planUpdated"; swarmId: string; goal: string; tasks: RuntimeSwarmPlanTask[]; threads: RuntimeSwarmThread[] }
+  | { kind: "overviewPublished"; swarmId: string; overview: Record<string, unknown> }
+  | { kind: "memberModelSwitched"; swarmId: string; name: string; model: string; desiredModel?: string; appliedModel?: string }
+  | { kind: "hostStatsUpdated"; swarmId: string; hostStats: Record<string, unknown> }
+  | { kind: "stickyUpdated"; scopeKey: string; config: RuntimeSwarmStickyConfig };
+
+export interface RuntimeSwarmNotification {
+  swarmId?: string;
+  scopeKey?: string;
+  seq?: number;
+  event: RuntimeSwarmBoardEvent;
 }
 
 /** One model of an agent (`runtime.agents`). */
@@ -2197,6 +2342,129 @@ export class WorkspaceRpcClient {
       if (notification.event !== "pipeline.changed") return;
       const pipeline = notification.params.pipeline;
       if (pipeline && typeof pipeline === "object" && typeof (pipeline as { id?: unknown }).id === "string") listener(pipeline as RuntimeIssuePipeline);
+    });
+  }
+
+  /** `swarm/1`: list swarms owned by this runtime. */
+  async listSwarms(params: { sessionId?: string; projectId?: string } = {}): Promise<RuntimeSwarmSummary[]> {
+    const result = await this.call<{ swarms?: RuntimeSwarmSummary[] }>("swarm.list", { ...params });
+    return result.swarms ?? [];
+  }
+
+  /** `swarm/1`: read a full swarm snapshot by id. */
+  async getSwarmSnapshot(swarmId: string, params: { projectId?: string } = {}): Promise<RuntimeSwarmSnapshot> {
+    const result = await this.call<{ snapshot: RuntimeSwarmSnapshot }>("swarm.getSnapshot", { swarmId, ...params });
+    return result.snapshot;
+  }
+
+  /** `swarm/1`: create or register a swarm coordinator on this runtime. */
+  async createSwarm(
+    params: {
+      title: string;
+      goal: string;
+      rootDir?: string;
+      coordinatorModel?: string;
+      sessionId?: string;
+      tabId?: string;
+      projectId?: string;
+      newTask?: boolean;
+      force?: boolean;
+    },
+    clientRequestId?: string,
+  ): Promise<RuntimeSwarmSnapshot> {
+    const result = await this.mutate<{ snapshot: RuntimeSwarmSnapshot }>("swarm.create", { ...params }, clientRequestId);
+    return result.snapshot;
+  }
+
+  /** `swarm/1`: post a message onto a swarm board and pump idle wakes. */
+  async postSwarmMessage(
+    params: {
+      swarmId: string;
+      author?: string;
+      text: string;
+      threadId?: string;
+      replyToSeq?: number;
+      tags?: string[];
+      channel?: string;
+    },
+    clientRequestId?: string,
+  ): Promise<RuntimeSwarmMessage> {
+    const result = await this.mutate<{ message: RuntimeSwarmMessage }>("swarm.postMessage", { ...params }, clientRequestId);
+    return result.message;
+  }
+
+  /** `swarm/1`: spawn a worker in a swarm. */
+  async addSwarmWorker(
+    params: {
+      swarmId: string;
+      name: string;
+      brief: string;
+      role?: string;
+      model?: string;
+      workspaceMode?: RuntimeSwarmWorkspaceMode;
+      machineTarget?: RuntimeSwarmMachineTarget;
+      ownedSlice?: string;
+      threadId?: string;
+      sessionId?: string;
+      tabId?: string;
+      cwd?: string;
+      baseRef?: string;
+      maxMembers?: number;
+    },
+    clientRequestId?: string,
+  ): Promise<RuntimeSwarmMember> {
+    const result = await this.mutate<{ member: RuntimeSwarmMember }>("swarm.addWorker", { ...params }, clientRequestId);
+    return result.member;
+  }
+
+  /** `swarm/1`: permanently kill a swarm worker and stop its bound turn. */
+  async killSwarmWorker(swarmId: string, name: string, clientRequestId?: string): Promise<RuntimeSwarmMember> {
+    const result = await this.mutate<{ member: RuntimeSwarmMember; keptWorktree?: string | null }>(
+      "swarm.killWorker",
+      { swarmId, name },
+      clientRequestId,
+    );
+    return result.keptWorktree ? { ...result.member, keptWorktree: result.keptWorktree } : result.member;
+  }
+
+  /** `swarm/1`: read sticky swarm launch config for a scopeKey or sessionId. */
+  getSwarmSticky(params: { scopeKey?: string; sessionId?: string } | string): Promise<{ scopeKey: string; config: RuntimeSwarmStickyConfig }> {
+    const wire = typeof params === "string" ? { scopeKey: params } : { ...params };
+    return this.call<{ scopeKey: string; config: RuntimeSwarmStickyConfig }>("swarm.getSticky", wire);
+  }
+
+  /** `swarm/1`: persist or reset sticky swarm launch config for a scopeKey or sessionId. */
+  setSwarmSticky(
+    params: {
+      scopeKey?: string;
+      sessionId?: string;
+      config?: RuntimeSwarmStickyConfig;
+      reset?: boolean;
+      enabled?: boolean;
+      workers?: number | null;
+      coordinatorModel?: string | null;
+      workerModel?: string | null;
+      workspaceMode?: RuntimeSwarmWorkspaceMode | null;
+      machineTarget?: RuntimeSwarmMachineTarget | null;
+    },
+    clientRequestId?: string,
+  ): Promise<{ scopeKey: string; config: RuntimeSwarmStickyConfig }> {
+    return this.mutate<{ scopeKey: string; config: RuntimeSwarmStickyConfig }>("swarm.setSticky", { ...params }, clientRequestId);
+  }
+
+  /** `swarm.event`: live swarm board and sticky configuration updates (`swarm/1`). */
+  onSwarmEvent(listener: (notification: RuntimeSwarmNotification) => void): () => void {
+    return this.onNotification((notification) => {
+      if (notification.event !== "swarm.event") return;
+      const ev = notification.params.event;
+      if (ev && typeof ev === "object" && typeof (ev as { kind?: unknown }).kind === "string") {
+        listener({
+          ...(typeof notification.params.swarmId === "string" ? { swarmId: notification.params.swarmId } : {}),
+          ...(typeof notification.params.scopeKey === "string" ? { scopeKey: notification.params.scopeKey } : {}),
+          ...(typeof notification.params.seq === "number" ? { seq: notification.params.seq } : {}),
+          event: ev as RuntimeSwarmBoardEvent,
+        });
+      }
     });
   }
 

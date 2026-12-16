@@ -6,15 +6,18 @@
  * `workerModel`, `workspaceMode`, `machineTarget`) from task-specific fields (`goal`, `title`, `rootDir`).
  */
 
-import { useEffect, useSyncExternalStore } from "react";
-import { orchestration } from "@/lib/api";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { orchestration, workspaceConnection, type WorkspaceTarget } from "@/lib/api";
 import type { SwarmMachineTarget } from "@/lib/swarmBoard";
-import type { SwarmWorkspaceMode } from "@/lib/swarmClient";
+import type { SwarmRpcClient, SwarmTransportTarget, SwarmWorkspaceMode } from "@/lib/swarmClient";
 import type { OrchestratorPatch, OrchestratorSettings } from "@/types/orchestration";
 import { parseMachineTargetToken, parseSwarmCommand, type ParsedSwarmCommand } from "@/lib/swarmCommand";
 
 export const DEFAULT_SWARM_WORKSPACE_MODE: SwarmWorkspaceMode = "inherit";
 export const DEFAULT_SWARM_MAX_MEMBERS = 6;
+export const SWARM_STICKY_UPDATED_EVENT = "swarm_sticky_updated";
 const STORAGE_KEY = "terminalx:swarm-sticky-v1";
 const MAX_STORED_SCOPES = 80;
 
@@ -173,6 +176,195 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 const EMPTY_CONFIG: SwarmStickyConfig = {};
 
+const mutationEpoch = new Map<string, number>();
+const scopeRemoteTargets = new Map<string, { target: SwarmTransportTarget; count: number }>();
+let localStickyMountCount = 0;
+let localStickyUnlisten: (() => void) | null = null;
+let localStickySubscribing = false;
+
+function bumpMutationEpoch(key: string): number {
+  const next = (mutationEpoch.get(key) ?? 0) + 1;
+  mutationEpoch.set(key, next);
+  return next;
+}
+
+function stickyConfigsEqual(a: SwarmStickyConfig, b: SwarmStickyConfig): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.workers === b.workers &&
+    a.coordinatorModel === b.coordinatorModel &&
+    a.workerModel === b.workerModel &&
+    a.workspaceMode === b.workspaceMode &&
+    a.machineTarget?.kind === b.machineTarget?.kind &&
+    a.machineTarget?.hostId === b.machineTarget?.hostId &&
+    a.machineTarget?.label === b.machineTarget?.label
+  );
+}
+
+function applyServerStickyConfig(scopeKey: string, rawConfig: unknown): SwarmStickyConfig {
+  const key = scopeKey.trim();
+  if (!key) return EMPTY_CONFIG;
+  const clean = sanitizeEntry(rawConfig);
+  const map = loadMap();
+  const prev = map.get(key) ?? EMPTY_CONFIG;
+  if (stickyConfigsEqual(prev, clean)) {
+    return prev;
+  }
+  map.delete(key);
+  if (Object.keys(clean).length > 0) {
+    map.set(key, clean);
+  }
+  persistMap(map);
+  return getSwarmStickyConfig(key);
+}
+
+function isRpcClientLike(value: unknown): value is SwarmRpcClient {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof (value as SwarmRpcClient).hasCapability === "function",
+  );
+}
+
+function isWorkspaceTargetLike(value: unknown): value is WorkspaceTarget {
+  if (!value || typeof value !== "object") return false;
+  const kind = (value as { kind?: unknown }).kind;
+  return kind === "local" || kind === "cloud" || kind === "machine";
+}
+
+function parseRemoteStickyTarget(remoteTarget?: SwarmTransportTarget): {
+  isRemote: boolean;
+  client: SwarmRpcClient | null;
+  target: WorkspaceTarget | null;
+  targetKey: string;
+} {
+  if (!remoteTarget) {
+    return { isRemote: false, client: null, target: null, targetKey: "" };
+  }
+  if (isRpcClientLike(remoteTarget)) {
+    return { isRemote: true, client: remoteTarget, target: null, targetKey: "client" };
+  }
+  if (isWorkspaceTargetLike(remoteTarget)) {
+    if (remoteTarget.kind === "local") {
+      return { isRemote: false, client: null, target: remoteTarget, targetKey: "" };
+    }
+    const targetKey =
+      remoteTarget.kind === "machine"
+        ? `machine:${remoteTarget.machineId}:${remoteTarget.projectId ?? ""}`
+        : `cloud:${remoteTarget.organizationId}:${remoteTarget.workspaceId}`;
+    return { isRemote: true, client: null, target: remoteTarget, targetKey };
+  }
+  const target = remoteTarget.target ?? null;
+  const client = remoteTarget.client ?? null;
+  const hasRemoteTarget = Boolean(target && target.kind !== "local");
+  const isRemote = Boolean(remoteTarget.remote || client || hasRemoteTarget);
+  const targetKey =
+    target && target.kind !== "local"
+      ? target.kind === "machine"
+        ? `machine:${target.machineId}:${target.projectId ?? ""}`
+        : `cloud:${target.organizationId}:${target.workspaceId}`
+      : "";
+  return { isRemote, client, target, targetKey };
+}
+
+async function resolveStickyRpcClient(remoteTarget?: SwarmTransportTarget): Promise<{
+  isRemote: boolean;
+  client: SwarmRpcClient | null;
+}> {
+  const parsed = parseRemoteStickyTarget(remoteTarget);
+  if (!parsed.isRemote) {
+    return { isRemote: false, client: null };
+  }
+  let client = parsed.client;
+  if (!client && parsed.target && parsed.target.kind !== "local") {
+    try {
+      const connection = await workspaceConnection(parsed.target, "connect");
+      client = connection?.client ?? null;
+    } catch {
+      client = null;
+    }
+  }
+  if (!client || !client.hasCapability("swarm/1")) {
+    return { isRemote: true, client: null };
+  }
+  return { isRemote: true, client };
+}
+
+async function persistStickyToBackend(
+  key: string,
+  op: { kind: "patch"; patch: Partial<SwarmStickyConfig> } | { kind: "reset" },
+  remoteTarget: SwarmTransportTarget | undefined,
+  epoch: number,
+): Promise<void> {
+  try {
+    const resolved = await resolveStickyRpcClient(remoteTarget);
+    if (resolved.isRemote) {
+      if (!resolved.client || typeof resolved.client.setSwarmSticky !== "function") {
+        return;
+      }
+      const res =
+        op.kind === "reset"
+          ? await resolved.client.setSwarmSticky({ scopeKey: key, reset: true })
+          : await resolved.client.setSwarmSticky({ scopeKey: key, config: op.patch });
+      if ((mutationEpoch.get(key) ?? 0) === epoch && res && typeof res === "object" && "config" in res) {
+        applyServerStickyConfig(res.scopeKey || key, res.config);
+      }
+      return;
+    }
+
+    const res =
+      op.kind === "reset"
+        ? await invoke<SwarmStickyConfig>("swarm_set_sticky", { scopeKey: key, reset: true })
+        : await invoke<SwarmStickyConfig>("swarm_set_sticky", { scopeKey: key, patch: op.patch });
+    if (
+      (mutationEpoch.get(key) ?? 0) === epoch &&
+      res &&
+      typeof res === "object" &&
+      !Array.isArray(res)
+    ) {
+      applyServerStickyConfig(key, res);
+    }
+  } catch {
+    // Keep optimistic localStorage cache intact in offline/mock/jsdom contexts.
+  }
+}
+
+export async function syncSwarmStickyConfig(
+  scopeKey: string | null | undefined,
+  remoteTarget?: SwarmTransportTarget,
+): Promise<SwarmStickyConfig> {
+  const key = scopeKey?.trim();
+  if (!key) return EMPTY_CONFIG;
+  const epochBefore = mutationEpoch.get(key) ?? 0;
+
+  try {
+    const resolved = await resolveStickyRpcClient(remoteTarget);
+    if (resolved.isRemote) {
+      if (!resolved.client || typeof resolved.client.getSwarmSticky !== "function") {
+        return getSwarmStickyConfig(key);
+      }
+      const res = await resolved.client.getSwarmSticky({ scopeKey: key });
+      if ((mutationEpoch.get(key) ?? 0) === epochBefore && res && typeof res === "object" && "config" in res) {
+        return applyServerStickyConfig(res.scopeKey || key, res.config);
+      }
+      return getSwarmStickyConfig(key);
+    }
+
+    const raw = await invoke<SwarmStickyConfig>("swarm_get_sticky", { scopeKey: key });
+    if (
+      (mutationEpoch.get(key) ?? 0) === epochBefore &&
+      raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw)
+    ) {
+      return applyServerStickyConfig(key, raw);
+    }
+  } catch {
+    // Graceful fallback to optimistic localStorage cache.
+  }
+  return getSwarmStickyConfig(key);
+}
+
 export function getSwarmStickyConfig(scopeKey: string | null | undefined): SwarmStickyConfig {
   const key = scopeKey?.trim();
   if (!key) return EMPTY_CONFIG;
@@ -182,9 +374,11 @@ export function getSwarmStickyConfig(scopeKey: string | null | undefined): Swarm
 export function setSwarmStickyConfig(
   scopeKey: string | null | undefined,
   patch: Partial<SwarmStickyConfig>,
+  remoteTarget?: SwarmTransportTarget,
 ): void {
   const key = scopeKey?.trim();
   if (!key) return;
+  const epoch = bumpMutationEpoch(key);
   const map = loadMap();
   const prev = map.get(key) ?? {};
   const merged = { ...prev };
@@ -224,19 +418,39 @@ export function setSwarmStickyConfig(
     map.set(key, merged);
   }
   persistMap(map);
+
+  const effectiveRemote =
+    remoteTarget !== undefined ? remoteTarget : scopeRemoteTargets.get(key)?.target;
+  void persistStickyToBackend(key, { kind: "patch", patch }, effectiveRemote, epoch);
 }
 
-export function resetSwarmStickyConfig(scopeKey: string | null | undefined): void {
+export function resetSwarmStickyConfig(
+  scopeKey: string | null | undefined,
+  remoteTarget?: SwarmTransportTarget,
+): void {
   const key = scopeKey?.trim();
   if (!key) return;
+  const epoch = bumpMutationEpoch(key);
   const map = loadMap();
-  if (!map.has(key)) return;
-  map.delete(key);
-  persistMap(map);
+  if (map.has(key)) {
+    map.delete(key);
+    persistMap(map);
+  }
+  const effectiveRemote =
+    remoteTarget !== undefined ? remoteTarget : scopeRemoteTargets.get(key)?.target;
+  void persistStickyToBackend(key, { kind: "reset" }, effectiveRemote, epoch);
 }
 
 export function clearAllSwarmStickyConfigs(): void {
   cachedMap = new Map();
+  mutationEpoch.clear();
+  scopeRemoteTargets.clear();
+  if (localStickyUnlisten) {
+    localStickyUnlisten();
+    localStickyUnlisten = null;
+  }
+  localStickyMountCount = 0;
+  localStickySubscribing = false;
   const storage = readStorage();
   if (storage) {
     try {
@@ -252,12 +466,13 @@ export function clearAllSwarmStickyConfigs(): void {
 export function promoteSessionStickyToNewSession(
   fromScopeKey: string | null | undefined,
   newSessionId: string | null | undefined,
+  remoteTarget?: SwarmTransportTarget,
 ): void {
   const toKey = newSessionId?.trim();
   if (!toKey) return;
   const from = getSwarmStickyConfig(fromScopeKey);
   if (Object.keys(from).length === 0) return;
-  setSwarmStickyConfig(toKey, from);
+  setSwarmStickyConfig(toKey, from, remoteTarget);
 }
 
 function subscribeSticky(listener: () => void): () => void {
@@ -275,6 +490,123 @@ function getServerZero(): number {
 
 export function useSwarmStickyConfig(scopeKey: string | null | undefined): SwarmStickyConfig {
   useSyncExternalStore(subscribeSticky, getStickyVersion, getServerZero);
+  return getSwarmStickyConfig(scopeKey);
+}
+
+function retainLocalStickyListener(): () => void {
+  localStickyMountCount += 1;
+  if (localStickyMountCount === 1 && !localStickyUnlisten && !localStickySubscribing) {
+    localStickySubscribing = true;
+    try {
+      const pending = listen<{ scopeKey?: string; config?: unknown }>(
+        SWARM_STICKY_UPDATED_EVENT,
+        (event) => {
+          const payload = event?.payload;
+          if (payload && typeof payload.scopeKey === "string") {
+            applyServerStickyConfig(payload.scopeKey, payload.config ?? {});
+          }
+        },
+      );
+      if (pending && typeof pending.then === "function") {
+        void pending
+          .then((unlisten) => {
+            localStickySubscribing = false;
+            if (localStickyMountCount <= 0) {
+              unlisten?.();
+            } else {
+              localStickyUnlisten = unlisten;
+            }
+          })
+          .catch(() => {
+            localStickySubscribing = false;
+          });
+      } else {
+        localStickySubscribing = false;
+      }
+    } catch {
+      localStickySubscribing = false;
+    }
+  }
+
+  return () => {
+    localStickyMountCount = Math.max(0, localStickyMountCount - 1);
+    if (localStickyMountCount === 0 && localStickyUnlisten) {
+      localStickyUnlisten();
+      localStickyUnlisten = null;
+    }
+  };
+}
+
+/**
+ * Subscribe to sticky swarm config for `scopeKey` and synchronize it with the
+ * local Tauri backend (`swarm_get_sticky` / `swarm_set_sticky` / `"swarm_sticky_updated"`)
+ * or remote runtime (`swarm/1` `getSticky` / `setSticky` / `"swarm.event"` `stickyUpdated`).
+ */
+export function useSyncedSwarmStickyConfig(
+  scopeKey: string | null | undefined,
+  remoteTarget?: SwarmTransportTarget,
+): SwarmStickyConfig {
+  useSyncExternalStore(subscribeSticky, getStickyVersion, getServerZero);
+
+  const key = scopeKey?.trim() ?? "";
+  const parsed = parseRemoteStickyTarget(remoteTarget);
+  const remoteClient = parsed.client;
+  const remoteCapable = remoteClient ? remoteClient.hasCapability("swarm/1") : false;
+  const remoteRef = useRef<SwarmTransportTarget>(remoteTarget);
+  remoteRef.current = remoteTarget;
+
+  useEffect(() => {
+    if (!key) return undefined;
+
+    if (parsed.isRemote) {
+      const currentTarget = remoteRef.current;
+      const prevEntry = scopeRemoteTargets.get(key);
+      scopeRemoteTargets.set(key, {
+        target: currentTarget,
+        count: (prevEntry?.count ?? 0) + 1,
+      });
+
+      let active = true;
+      let stopRemote: (() => void) | null = null;
+
+      const startRemoteSync = async () => {
+        const resolved = await resolveStickyRpcClient(currentTarget);
+        if (!active || !resolved.client) return;
+        if (typeof resolved.client.onSwarmEvent === "function") {
+          stopRemote = resolved.client.onSwarmEvent((notification) => {
+            if (!active || notification.event.kind !== "stickyUpdated") return;
+            const evScope = notification.event.scopeKey || notification.scopeKey || "";
+            if (evScope.trim() === key) {
+              applyServerStickyConfig(key, notification.event.config);
+            }
+          });
+        }
+        await syncSwarmStickyConfig(key, currentTarget);
+      };
+
+      void startRemoteSync();
+
+      return () => {
+        active = false;
+        stopRemote?.();
+        const existing = scopeRemoteTargets.get(key);
+        if (existing) {
+          if (existing.count <= 1) {
+            scopeRemoteTargets.delete(key);
+          } else {
+            scopeRemoteTargets.set(key, { ...existing, count: existing.count - 1 });
+          }
+        }
+      };
+    }
+
+    const releaseLocal = retainLocalStickyListener();
+    void syncSwarmStickyConfig(key);
+    return () => {
+      releaseLocal();
+    };
+  }, [key, parsed.isRemote, remoteClient, remoteCapable, parsed.targetKey]);
+
   return getSwarmStickyConfig(scopeKey);
 }
 
@@ -375,6 +707,7 @@ export function commitSwarmTaskLaunchToStickyConfig(
     ParsedSwarmCommand,
     "goal" | "title" | "rootDir" | "workerCount" | "model" | "coordinatorModel" | "workspaceMode" | "machineTarget" | "once"
   >,
+  remoteTarget?: SwarmTransportTarget,
 ): void {
   if (parsed.once) return;
   const patch: Partial<SwarmStickyConfig> = { enabled: true };
@@ -385,7 +718,7 @@ export function commitSwarmTaskLaunchToStickyConfig(
   if (parsed.coordinatorModel) patch.coordinatorModel = parsed.coordinatorModel;
   if (parsed.workspaceMode) patch.workspaceMode = parsed.workspaceMode;
   if (parsed.machineTarget) patch.machineTarget = parsed.machineTarget;
-  setSwarmStickyConfig(scopeKey, patch);
+  setSwarmStickyConfig(scopeKey, patch, remoteTarget);
 }
 
 export interface ResolvedSwarmLaunch {

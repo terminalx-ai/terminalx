@@ -23,10 +23,11 @@ import {
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
   useCachedOrchestratorSettings,
-  useSwarmStickyConfig,
+  useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
 import { SwarmConfigControl } from "./SwarmConfigControl";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
+import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -692,6 +693,8 @@ export function Composer({
   }, []);
   const marketplacePlugins = useMarketplacePlugins();
   const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  const remoteSwarmClient = remote && modelClient?.hasCapability("swarm/1") ? modelClient : null;
+  const swarmCommandShown = Boolean(allowSwarm || onSwarmCreated || remoteSwarmClient || (!remote && onAppSlashCommand));
   const hasAppCommands = !!onAppSlashCommand && (!availableAppCommands || availableAppCommands.length > 0);
   const pickerOpen =
     !!token &&
@@ -701,7 +704,7 @@ export function Composer({
       ? (!!fileSource || !!mentionExtras || mentioning)
       : token.kind === "snippet"
         ? snippets.length > 0
-        : hasAppCommands || allowSwarm || !!onSwarmCreated || commands.length > 0 || pluginCommands.length > 0 || snippets.length > 0 || !!commandList?.note);
+        : hasAppCommands || swarmCommandShown || commands.length > 0 || pluginCommands.length > 0 || snippets.length > 0 || !!commandList?.note);
 
   // Reset terminal output drill-down when the `@` token closes or changes.
   useEffect(() => {
@@ -750,7 +753,6 @@ export function Composer({
     };
   }, [token?.kind, token?.query, fileSource]);
 
-  const swarmCommandShown = Boolean(allowSwarm || onSwarmCreated || (!remote && onAppSlashCommand));
   const items: PickerItem[] = useMemo(() => {
     if (!token) return [];
     if (token.kind === "snippet") {
@@ -917,20 +919,30 @@ export function Composer({
   const goalMissing = emptyGoal && isEmptyGoal(draft);
   const [swarmError, setSwarmError] = useState<"empty" | "invalid_workers" | null>(null);
   const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
-  const swarmAllowed = !remote || allowSwarm || !!onSwarmCreated;
-  const orchestratorSettings = useCachedOrchestratorSettings(swarmAllowed);
+  const swarmAllowed = !remote || allowSwarm || !!onSwarmCreated || !!remoteSwarmClient;
+  const orchestratorSettings = useCachedOrchestratorSettings(!remote && swarmAllowed);
   const swarmSession = getSessionStore().sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
-  const swarmSessionId = swarmSession?.id ?? getSessionStore().selectedSessionId ?? undefined;
+  const rawSwarmSessionId = swarmSession?.id ?? getSessionStore().selectedSessionId ?? undefined;
+  const parsedCloudSwarmSession = rawSwarmSessionId ? parseCloudWorkspaceKey(rawSwarmSessionId) : null;
+  const parsedMachineSwarmSession = rawSwarmSessionId ? parseMachineKey(rawSwarmSessionId) : null;
+  const runtimeSwarmSessionId =
+    parsedCloudSwarmSession?.sessionId ?? parsedMachineSwarmSession?.sessionId ?? undefined;
+  const remoteSwarmProjectId = parsedMachineSwarmSession?.projectId ?? undefined;
+  const swarmSessionId = remote ? runtimeSwarmSessionId : rawSwarmSessionId;
   const swarmScopeKey = swarmSessionId ?? `tab:${tab.id}`;
-  const stickySwarm = useSwarmStickyConfig(swarmScopeKey);
+  const stickyRemoteTarget = useMemo(
+    () => (remote ? { client: modelClient ?? null, remote: true } : undefined),
+    [remote, modelClient],
+  );
+  const stickySwarm = useSyncedSwarmStickyConfig(swarmScopeKey, stickyRemoteTarget);
   const effectiveSwarm = useMemo(
     () =>
       resolveEffectiveSwarmConfig({
         global: orchestratorSettings,
-        projectPath: swarmSession?.projectPath ?? cwd ?? null,
+        projectPath: remote ? null : (swarmSession?.projectPath ?? cwd ?? null),
         session: stickySwarm,
       }),
-    [orchestratorSettings, swarmSession?.projectPath, cwd, stickySwarm],
+    [orchestratorSettings, remote, swarmSession?.projectPath, cwd, stickySwarm],
   );
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
   const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
@@ -1223,28 +1235,48 @@ export function Composer({
       const parsedSwarm = swarmLaunch.parsed;
       const store = getSessionStore();
       const session = store.sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
-      const sessionId = session?.id ?? store.selectedSessionId ?? undefined;
+      const launchRawSessionId = session?.id ?? store.selectedSessionId ?? undefined;
+      const launchParsedCloud = launchRawSessionId ? parseCloudWorkspaceKey(launchRawSessionId) : null;
+      const launchParsedMachine = launchRawSessionId ? parseMachineKey(launchRawSessionId) : null;
+      const sessionId = remote
+        ? (launchParsedCloud?.sessionId ?? launchParsedMachine?.sessionId ?? undefined)
+        : launchRawSessionId;
+      const projectId = remote ? (launchParsedMachine?.projectId ?? remoteSwarmProjectId) : undefined;
+      const launchScopeKey = sessionId ?? `tab:${tab.id}`;
       const launchSwarm = async (forceNewTask = false) => {
         try {
           const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
-          const rootDir = parsedSwarm.rootDir || cwd || ".";
-          const snapshot = await createSwarm({
-            title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
-            goal: parsedSwarm.goal,
-            rootDir,
-            ...(coordinatorModel ? { coordinatorModel } : {}),
-            ...(sessionId ? { sessionId } : {}),
-            tabId: tab.id,
-            newTask: true,
-            ...(forceNewTask ? { force: true } : {}),
-          });
+          const localRootDir = parsedSwarm.rootDir || cwd || ".";
+          const explicitRemoteRootDir = parsedSwarm.rootDir?.trim() || undefined;
+          const snapshot = await createSwarm(
+            {
+              title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+              goal: parsedSwarm.goal,
+              ...(remoteSwarmClient
+                ? explicitRemoteRootDir
+                  ? { rootDir: explicitRemoteRootDir }
+                  : {}
+                : { rootDir: localRootDir }),
+              ...(coordinatorModel ? { coordinatorModel } : {}),
+              ...(sessionId ? { sessionId } : {}),
+              ...(projectId ? { projectId } : {}),
+              tabId: tab.id,
+              newTask: true,
+              ...(forceNewTask ? { force: true } : {}),
+            },
+            remoteSwarmClient ?? undefined,
+          );
           notifySwarmLaunched(snapshot);
           if (swarmLaunch.explicitCommand) {
-            commitSwarmTaskLaunchToStickyConfig(sessionId ?? `tab:${tab.id}`, parsedSwarm);
+            commitSwarmTaskLaunchToStickyConfig(
+              launchScopeKey,
+              parsedSwarm,
+              remoteSwarmClient ?? undefined,
+            );
           }
           onSwarmCreated?.(snapshot);
 
-          const effectiveRootDir = snapshot.rootDir || rootDir;
+          const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
           const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
             swarmId: snapshot.swarmId,
             tabModel: coordinatorModel ?? null,
@@ -2266,7 +2298,7 @@ export function Composer({
             )}
             <SwarmConfigControl
               scopeKey={swarmScopeKey}
-              projectPath={swarmSession?.projectPath ?? cwd ?? null}
+              projectPath={remote ? null : (swarmSession?.projectPath ?? cwd ?? null)}
               disabled={disabled}
               remote={!swarmAllowed}
               narrow={isNarrow}

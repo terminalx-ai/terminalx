@@ -1794,6 +1794,8 @@ pub fn run() {
             resident_agents::commands::next_habit_occurrences,
             swarm_board::commands::swarm_create,
             swarm_board::commands::swarm_list,
+            swarm_board::commands::swarm_get_sticky,
+            swarm_board::commands::swarm_set_sticky,
             swarm_board::commands::swarm_get_snapshot,
             swarm_board::commands::swarm_get,
             swarm_board::commands::swarm_add_worker,
