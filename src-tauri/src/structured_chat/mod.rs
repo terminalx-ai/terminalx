@@ -1522,4 +1522,115 @@ done
 
         engine.stop_session("s-neon", "t-neon").unwrap();
     }
+
+    /// A stand-in for an agent's CLI: it ignores the Claude flags appended
+    /// after `extra_args` and either waits, or exits with `exit_code` at once.
+    fn stand_in_agent(session_id: &str, exit_code: Option<i32>) -> StructuredSessionConfig {
+        #[cfg(windows)]
+        let (binary, extra_args) = {
+            let script = match exit_code {
+                Some(code) => format!("exit {code};#"),
+                None => "Start-Sleep 60;#".to_string(),
+            };
+            (
+                crate::binpath::windows_dir()
+                    .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+                vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script],
+            )
+        };
+        #[cfg(not(windows))]
+        let (binary, extra_args) = {
+            let script = match exit_code {
+                Some(code) => format!("exit {code}"),
+                None => "sleep 60".to_string(),
+            };
+            (std::path::PathBuf::from("/bin/sh"), vec!["-c".into(), script])
+        };
+        StructuredSessionConfig {
+            session_id: session_id.into(),
+            tab_id: "t".into(),
+            provider: ProviderKind::Claude,
+            cwd: std::env::temp_dir(),
+            binary: Some(binary),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args,
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        }
+    }
+
+    /// Start a session and record every event the chat would be shown.
+    fn start_recording(
+        engine: &StructuredChatEngine,
+        config: StructuredSessionConfig,
+    ) -> Arc<Mutex<Vec<StructuredEvent>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let on_event: EventCallback =
+            Arc::new(move |e: &SpooledEvent| sink.lock().unwrap().push(e.event.clone()));
+        engine.start_session(config, Some(on_event)).unwrap();
+        // Let the stand-in get going, as a real agent would be between turns.
+        std::thread::sleep(Duration::from_millis(800));
+        seen
+    }
+
+    fn failures_within(seen: &Mutex<Vec<StructuredEvent>>, wait: Duration) -> Vec<String> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let failures: Vec<String> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    StructuredEvent::TurnFailed { message, .. } => Some(message.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !failures.is_empty() || Instant::now() >= deadline {
+                return failures;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // The runtime stopping (update, restart, quit) ends every agent; the chat
+    // must not show that as "The agent encountered an error / provider exited (1)".
+    #[test]
+    fn an_agent_ended_by_the_runtime_stopping_is_not_shown_as_failed() {
+        let engine = StructuredChatEngine::new();
+        let seen = start_recording(&engine, stand_in_agent("s-runtime-stop", None));
+        engine.shutdown_all();
+        assert_eq!(failures_within(&seen, Duration::from_secs(3)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_agent_the_person_stops_is_not_shown_as_failed() {
+        let engine = StructuredChatEngine::new();
+        let seen = start_recording(&engine, stand_in_agent("s-stop", None));
+        engine.stop_session("s-stop", "t").unwrap();
+        assert_eq!(failures_within(&seen, Duration::from_secs(3)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_agent_that_exits_with_an_error_by_itself_is_still_shown_as_failed() {
+        let engine = StructuredChatEngine::new();
+        let seen = start_recording(&engine, stand_in_agent("s-crash", Some(1)));
+        let failures = failures_within(&seen, Duration::from_secs(10));
+        assert!(
+            failures.iter().any(|m| m.starts_with("provider exited (1)")),
+            "expected a failed turn for an agent that exited with 1, got {failures:?}"
+        );
+        engine.stop_session("s-crash", "t").unwrap();
+    }
 }
