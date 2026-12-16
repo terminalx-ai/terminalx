@@ -162,8 +162,9 @@ describe("settings in the command palette", () => {
     const results = screen.getAllByRole("option");
     const pages = within(screen.getByRole("group", { name: "Settings pages" })).getAllByRole("option");
     // Orchestrator and Local VMs are behind their Experimental switches, which are off.
-    expect(pages).toHaveLength(21);
+    expect(pages).toHaveLength(22);
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:notifications");
+    expect(pages.map((row) => row.id)).toContain("palette:settings-page:swarm");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:defaultModels");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:git");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:machines");

@@ -6,6 +6,7 @@ import { ROUTE_EFFORTS } from "@/lib/orchestration";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { useSessionStore } from "@/lib/sessions";
 import { refreshOrchestratorSettingsCache } from "@/lib/swarmConfig";
+import { openSettingRow } from "@/lib/settingsLinks";
 import type { AutoDecide, Cap, OrchestratorPatch, OrchestratorSettings as Settings } from "@/types/orchestration";
 import { RegisteredSetting, type SettingId } from "./settingsRegistry";
 import { RoutingTableSettings } from "./RoutingTableSettings";
@@ -314,8 +315,25 @@ export function OrchestratorTab() {
           /></CardRow>
         ))}
       </Card>
+      <RegisteredSetting setting="orchestrator.routing">
+        <div><RoutingTableSettings settings={settings} save={(patch) => void save(patch)} /></div>
+      </RegisteredSetting>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+/** Settings → Models → Swarm: always-available defaults for multi-agent Swarm runs. */
+export function SwarmTab() {
+  const { settings, error, save } = useOrchestratorSettings();
+  const ready = settings !== null;
+  return (
+    <div className="flex flex-col gap-5" data-testid="swarm-settings">
+      <p className="text-xs text-muted-foreground">
+        Configure default Swarm behavior for new sessions and consecutive tasks. Individual sessions or projects can override any option.
+      </p>
       <Card title="Swarm">
-        <CardRow><RegisteredSetting setting="orchestrator.swarmEnabledByDefault"
+        <CardRow><RegisteredSetting setting="swarm.enabledByDefault"
           control={
             <Switch
               aria-label="Run new sessions in Swarm mode by default"
@@ -325,7 +343,7 @@ export function OrchestratorTab() {
             />
           }
         /></CardRow>
-        <CardRow><RegisteredSetting setting="orchestrator.swarmDefaultWorkers"
+        <CardRow><RegisteredSetting setting="swarm.defaultWorkers"
           control={
             <NumberField
               label="Default swarm worker count"
@@ -338,7 +356,7 @@ export function OrchestratorTab() {
             />
           }
         /></CardRow>
-        <CardRow><RegisteredSetting setting="orchestrator.swarmCoordinatorModel"
+        <CardRow><RegisteredSetting setting="swarm.coordinatorModel"
           control={
             <ModelOverrideField
               label="Default coordinator model"
@@ -349,7 +367,7 @@ export function OrchestratorTab() {
             />
           }
         /></CardRow>
-        <CardRow><RegisteredSetting setting="orchestrator.swarmWorkerModel"
+        <CardRow><RegisteredSetting setting="swarm.workerModel"
           control={
             <ModelOverrideField
               label="Default worker model"
@@ -360,7 +378,7 @@ export function OrchestratorTab() {
             />
           }
         /></CardRow>
-        <CardRow><RegisteredSetting setting="orchestrator.swarmWorkspaceMode"
+        <CardRow><RegisteredSetting setting="swarm.workspaceMode"
           control={
             <select
               aria-label="Default worker workspace"
@@ -381,7 +399,7 @@ export function OrchestratorTab() {
             </select>
           }
         /></CardRow>
-        <CardRow><RegisteredSetting setting="orchestrator.swarmMaxMembers"
+        <CardRow><RegisteredSetting setting="swarm.maxMembers"
           control={
             <NumberField
               label="Max swarm members"
@@ -394,9 +412,6 @@ export function OrchestratorTab() {
           }
         /></CardRow>
       </Card>
-      <RegisteredSetting setting="orchestrator.routing">
-        <div><RoutingTableSettings settings={settings} save={(patch) => void save(patch)} /></div>
-      </RegisteredSetting>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );
@@ -488,6 +503,25 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
           </div>
           <NumberField wide min={1} max={MAX_DIFF_LINES} label={`Changed lines a result in ${project.name} is accepted at without a verifier, at most`} value={own.reviewDiffLines} placeholder={settings ? String(settings.reviewDiffLines) : ""} disabled={!ready} onSave={(lines) => void save({ project: projectPath, reviewDiffLines: lines })} />
         </div>
+        <RoutingTableSettings settings={settings} project={{ path: projectPath, name: project.name }} save={(patch) => void save(patch)} />
+        <p className="text-xs text-muted-foreground">The defaults are in Settings → Orchestrator.</p>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </section>
+    </RegisteredSetting>
+  );
+}
+
+/** One repository's own Swarm defaults in Projects settings, always available without Experimental flags. */
+export function RepositorySwarmSettings({ projectPath }: { projectPath: string }) {
+  const { projects } = useSessionStore();
+  const { settings, error, save } = useOrchestratorSettings();
+  const project = projects.find((candidate) => !candidate.archived && candidate.path === projectPath);
+  if (!project || project.kind === "folder") return null;
+  const own = settings?.projects[projectPath] ?? {};
+  const ready = settings !== null;
+  return (
+    <RegisteredSetting setting="repositories.swarm" instance={projectPath}>
+      <section className="flex flex-col gap-1" aria-label="Repository swarm" data-testid="repository-swarm-settings">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
             <div className="text-xs font-medium">Run new tasks as Swarm</div>
@@ -547,8 +581,17 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
             ))}
           </select>
         </div>
-        <RoutingTableSettings settings={settings} project={{ path: projectPath, name: project.name }} save={(patch) => void save(patch)} />
-        <p className="text-xs text-muted-foreground">The defaults are in Settings → Orchestrator.</p>
+        <p className="pt-1 text-xs text-muted-foreground">
+          Global defaults live in{" "}
+          <button
+            type="button"
+            className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            onClick={() => openSettingRow("swarm.enabledByDefault")}
+          >
+            Settings → Models → Swarm
+          </button>
+          .
+        </p>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </section>
     </RegisteredSetting>

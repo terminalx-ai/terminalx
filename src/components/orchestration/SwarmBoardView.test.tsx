@@ -16,7 +16,7 @@ vi.mock("@/icons", () =>
   ),
 );
 import type { SwarmBoardState } from "@/lib/swarmBoard";
-import { SwarmBoardView } from "./SwarmBoardView";
+import { SwarmBoardView, type SwarmRunHistoryItem } from "./SwarmBoardView";
 
 const mockBoardState: SwarmBoardState = {
   swarmId: "swarm-1",
@@ -957,5 +957,145 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
       model: "worker-custom",
       workspaceMode: "branch",
     });
+  });
+
+  it("renders a compact run-history selector for 2+ runs, enforces read-only on superseded runs, and offers Jump to latest", () => {
+    const runHistory: SwarmRunHistoryItem[] = [
+      {
+        swarmId: "swarm-task-1",
+        runNumber: 1,
+        title: "Task 1: Initial Auth",
+        isLive: false,
+        isSuperseded: true,
+        supersededBy: "swarm-task-2",
+      },
+      {
+        swarmId: "swarm-task-2",
+        runNumber: 2,
+        title: "Task 2: Billing Follow-up",
+        isLive: false,
+        isSuperseded: true,
+        supersededBy: "swarm-task-3",
+      },
+      {
+        swarmId: "swarm-task-3",
+        runNumber: 3,
+        title: "Task 3: Final Polish",
+        isLive: true,
+        isSuperseded: false,
+        supersededBy: null,
+      },
+    ];
+    const onSelectRun = vi.fn();
+    const onSendMessage = vi.fn();
+    const onAddWorker = vi.fn();
+    const onSwitchWorkerModel = vi.fn();
+    const onKillWorker = vi.fn();
+
+    const task3State: SwarmBoardState = {
+      ...mockBoardState,
+      swarmId: "swarm-task-3",
+      title: "Task 3: Final Polish",
+    };
+    const task1State: SwarmBoardState = {
+      ...mockBoardState,
+      swarmId: "swarm-task-1",
+      title: "Task 1: Initial Auth",
+    };
+
+    const { rerender } = render(
+      <SwarmBoardView
+        state={task3State}
+        isLive
+        runHistory={runHistory}
+        selectedRunId="swarm-task-3"
+        onSelectRun={onSelectRun}
+        onSendMessage={onSendMessage}
+        onAddWorker={onAddWorker}
+        onSwitchWorkerModel={onSwitchWorkerModel}
+        onKillWorker={onKillWorker}
+      />,
+    );
+
+    const bar = screen.getByTestId("swarm-run-history-bar");
+    expect(bar.className).toContain("min-w-0");
+    const group = within(bar).getByRole("group", { name: "Swarm run history" });
+    expect(group.className).toContain("min-w-0");
+    const runButtons = within(group).getAllByRole("button");
+    expect(runButtons.map((b) => b.textContent)).toEqual([
+      "Task 3 (Live)",
+      "Task 2 (Superseded)",
+      "Task 1 (Superseded)",
+    ]);
+    for (const btn of runButtons) {
+      expect(btn.className).toContain("min-w-0");
+      expect(btn.innerHTML).toContain("truncate");
+    }
+    expect(screen.getByTestId("swarm-run-option-swarm-task-3").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("swarm-run-option-swarm-task-1").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("swarm-jump-to-latest")).toBeNull();
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Live");
+
+    // 1-click inspection of Task 1 (Superseded)
+    fireEvent.click(screen.getByTestId("swarm-run-option-swarm-task-1"));
+    expect(onSelectRun).toHaveBeenCalledWith("swarm-task-1");
+
+    // Rerender with Task 1 selected -> read-only mode + Jump to latest pill
+    rerender(
+      <SwarmBoardView
+        state={task1State}
+        isLive
+        runHistory={runHistory}
+        selectedRunId="swarm-task-1"
+        onSelectRun={onSelectRun}
+        onSendMessage={onSendMessage}
+        onAddWorker={onAddWorker}
+        onSwitchWorkerModel={onSwitchWorkerModel}
+        onKillWorker={onKillWorker}
+      />,
+    );
+
+    expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("true");
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Read-only");
+    expect(
+      screen.getByTestId("swarm-live-indicator").querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel"),
+    ).toBe("stopped");
+
+    const jumpBtn = screen.getByTestId("swarm-jump-to-latest");
+    expect(jumpBtn.textContent).toContain("Jump to latest");
+
+    // Read-only: Board tab disables compose & reply
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    expect(screen.queryByTestId("swarm-compose-toggle")).toBeNull();
+    expect(screen.queryByTestId("swarm-reply-btn-1")).toBeNull();
+
+    // Read-only: Members tab disables add worker, switch model, and kill
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    expect(screen.queryByTestId("swarm-add-worker-toggle")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("swarm-member-row-p3-orchestration")).getByRole("button"));
+    expect(screen.queryByTestId("swarm-switch-model-btn-p3-orchestration")).toBeNull();
+    expect(screen.queryByTestId("swarm-kill-worker-btn-p3-orchestration")).toBeNull();
+
+    // Jump to latest triggers selection of newest run (Task 3)
+    fireEvent.click(jumpBtn);
+    expect(onSelectRun).toHaveBeenLastCalledWith("swarm-task-3");
+  });
+
+  it("omits the run-history selector when there is fewer than 2 runs", () => {
+    render(
+      <SwarmBoardView
+        state={mockBoardState}
+        runHistory={[
+          {
+            swarmId: "swarm-1",
+            runNumber: 1,
+            title: "Only Run",
+            isLive: true,
+            isSuperseded: false,
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByTestId("swarm-run-history-bar")).toBeNull();
   });
 });

@@ -101,6 +101,18 @@ export interface AddWorkerDraft {
   workspaceMode: SwarmWorkspaceMode;
 }
 
+export interface SwarmRunHistoryItem {
+  swarmId: string;
+  runNumber: number;
+  title: string;
+  goal?: string;
+  isLive: boolean;
+  isSuperseded: boolean;
+  supersededBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface SwarmBoardViewProps {
   state: SwarmBoardState;
   /** Optional explicit published overview (defaults to `state.overview`). */
@@ -159,6 +171,14 @@ export interface SwarmBoardViewProps {
   defaultWorkspaceMode?: SwarmWorkspaceMode;
   /** Default worker model inherited from session / project / global config. */
   defaultWorkerModel?: string | null;
+  /** Ordered run-history chain (oldest -> newest) when this swarm belongs to a multi-run task chain. */
+  runHistory?: readonly SwarmRunHistoryItem[];
+  /** Currently inspected run's `swarmId` (defaults to `state.swarmId`). */
+  selectedRunId?: string;
+  /** Called when the user selects a run from the run-history selector or clicks "Jump to latest". */
+  onSelectRun?: (swarmId: string) => void;
+  /** Whether the currently displayed run is read-only (e.g. inspecting a superseded run). */
+  readOnly?: boolean;
   className?: string;
 }
 
@@ -588,6 +608,10 @@ export function SwarmBoardView({
   questionPending = false,
   defaultWorkspaceMode = "inherit",
   defaultWorkerModel = null,
+  runHistory,
+  selectedRunId,
+  onSelectRun,
+  readOnly = false,
   className,
 }: SwarmBoardViewProps) {
   // Re-read the clock each minute so "updated N min ago" stays true while the board sits open.
@@ -664,6 +688,46 @@ export function SwarmBoardView({
   const [rawCopied, setRawCopied] = useState(false);
 
   const normalizedCurrent = normalizeHandle(currentHandle);
+  const hasRunHistory = Boolean(runHistory && runHistory.length >= 2);
+  const currentRunId = selectedRunId ?? state.swarmId;
+  const latestRun = hasRunHistory && runHistory ? runHistory[runHistory.length - 1] : null;
+  const currentRun =
+    hasRunHistory && runHistory
+      ? (runHistory.find((r) => r.swarmId === currentRunId) ?? latestRun)
+      : null;
+  const isViewingSuperseded = Boolean(
+    hasRunHistory &&
+      currentRun &&
+      latestRun &&
+      (currentRun.isSuperseded || currentRun.swarmId !== latestRun.swarmId),
+  );
+  const isReadOnly = Boolean(readOnly || isViewingSuperseded);
+  const orderedRuns = useMemo(
+    () => (hasRunHistory && runHistory ? [...runHistory].reverse() : []),
+    [hasRunHistory, runHistory],
+  );
+
+  const effectiveSendMessage = isReadOnly ? undefined : onSendMessage;
+  const effectiveMarkRead = isReadOnly ? undefined : onMarkRead;
+  const effectiveAddWorker = isReadOnly ? undefined : onAddWorker;
+  const effectiveSwitchWorkerModel = isReadOnly ? undefined : onSwitchWorkerModel;
+  const effectiveKillWorker = isReadOnly ? undefined : onKillWorker;
+  const effectiveApproveGate = isReadOnly ? undefined : onApproveGate;
+  const effectiveRejectGate = isReadOnly ? undefined : onRejectGate;
+  const effectiveStartNode = isReadOnly ? undefined : onStartNode;
+
+  useEffect(() => {
+    setComposerOpen(false);
+    setReplyTo(null);
+    setAddFormOpen(false);
+    setSwitchingWorker(null);
+    setExpandedMemberHandle(null);
+    setInspectedWorkerName(null);
+    setSelectedTeamHandle(null);
+    setReplayIndex(null);
+    setReplayPlaying(false);
+  }, [state.swarmId]);
+
   const counts = useMemo(() => getSwarmStatusCounts(state), [state]);
   const threadGroups = useMemo(() => groupMessagesByThread(state), [state]);
 
@@ -1116,7 +1180,7 @@ export function SwarmBoardView({
     const trimmed = draftText.trim();
     if (!trimmed) return;
     const mentions = extractMentions(trimmed);
-    onSendMessage?.({
+    effectiveSendMessage?.({
       text: trimmed,
       threadId: selectedThreadId ?? replyTo?.threadId,
       replyToSeq: replyTo?.seq,
@@ -1146,10 +1210,10 @@ export function SwarmBoardView({
     event.preventDefault();
     const name = newWorkerName.trim();
     const brief = newWorkerBrief.trim();
-    if (!name || !brief || !onAddWorker) return;
+    if (!name || !brief || !effectiveAddWorker) return;
     setAddBusy(true);
     try {
-      await onAddWorker({
+      await effectiveAddWorker({
         name,
         brief,
         model: newWorkerModel.trim() || undefined,
@@ -1167,10 +1231,10 @@ export function SwarmBoardView({
 
   const handleSwitchModelSubmit = async (workerName: string) => {
     const nextModel = switchModelDraft.trim();
-    if (!nextModel || !onSwitchWorkerModel) return;
+    if (!nextModel || !effectiveSwitchWorkerModel) return;
     setSwitchBusy(true);
     try {
-      await onSwitchWorkerModel(workerName, nextModel);
+      await effectiveSwitchWorkerModel(workerName, nextModel);
       setSwitchingWorker(null);
       setSwitchModelDraft("");
     } finally {
@@ -1179,10 +1243,10 @@ export function SwarmBoardView({
   };
 
   const handleKillWorker = async (workerName: string) => {
-    if (!onKillWorker) return;
+    if (!effectiveKillWorker) return;
     setKillingWorker(workerName);
     try {
-      await onKillWorker(workerName);
+      await effectiveKillWorker(workerName);
     } finally {
       setKillingWorker(null);
     }
@@ -1441,7 +1505,7 @@ export function SwarmBoardView({
               </button>
             )}
 
-            {onSwitchWorkerModel && worker.state !== "killed" && !isSwitching && (
+            {effectiveSwitchWorkerModel && worker.state !== "killed" && !isSwitching && (
               <button
                 type="button"
                 data-testid={`swarm-switch-model-btn-${handle}`}
@@ -1455,7 +1519,7 @@ export function SwarmBoardView({
               </button>
             )}
 
-            {onKillWorker && !isCoord && worker.state !== "killed" && (
+            {effectiveKillWorker && !isCoord && worker.state !== "killed" && (
               <button
                 type="button"
                 data-testid={`swarm-kill-worker-btn-${handle}`}
@@ -1511,6 +1575,7 @@ export function SwarmBoardView({
     <div
       data-testid="swarm-board-view"
       data-expanded={isExpanded ? "true" : "false"}
+      data-readonly={isReadOnly ? "true" : "false"}
       className={cn(
         "@container flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-background text-foreground",
         isExpanded && "fixed inset-3 z-(--z-dialog) overflow-hidden rounded-2xl border border-hairline shadow-elevated",
@@ -1528,10 +1593,10 @@ export function SwarmBoardView({
           <div className="flex shrink-0 items-center gap-2">
             <span
               data-testid="swarm-live-indicator"
-              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+              className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <StatusPinwheel state={isLive ? "working" : "stopped"} decorative className="size-3" />
-              {isLive ? "Live" : "Synced"}
+              <StatusPinwheel state={isLive && !isReadOnly ? "working" : "stopped"} decorative className="size-3" />
+              {isReadOnly ? "Read-only" : isLive ? "Live" : "Synced"}
             </span>
 
             {!hideExpandToggle && (
@@ -1552,6 +1617,70 @@ export function SwarmBoardView({
             )}
           </div>
         </div>
+
+        {/* Compact Multi-Run History Switcher (Task 1 / Task 2 / Task N) */}
+        {hasRunHistory && (
+          <div
+            data-testid="swarm-run-history-bar"
+            className="mx-auto flex h-7 w-full min-w-0 max-w-[760px] items-center justify-between gap-2 px-4"
+          >
+            <div
+              role="group"
+              aria-label="Swarm run history"
+              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-none"
+            >
+              {orderedRuns.map((run) => {
+                const isSelected = run.swarmId === currentRunId;
+                const statusLabel = run.isSuperseded
+                  ? "Superseded"
+                  : run.isLive
+                    ? "Live"
+                    : "Latest";
+                const label = `Task ${run.runNumber} (${statusLabel})`;
+                return (
+                  <button
+                    key={run.swarmId}
+                    type="button"
+                    data-testid={`swarm-run-option-${run.swarmId}`}
+                    aria-pressed={isSelected}
+                    title={run.title ? `${run.title} — ${statusLabel}` : label}
+                    onClick={() => onSelectRun?.(run.swarmId)}
+                    className={cn(
+                      "inline-flex h-5 max-w-44 min-w-0 shrink-0 items-center gap-1 rounded-full px-2 text-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                      isSelected
+                        ? "bg-foreground font-medium text-background"
+                        : run.isSuperseded
+                          ? "border border-hairline bg-transparent text-muted-foreground hover:bg-well/70 hover:text-foreground"
+                          : "bg-well text-foreground hover:bg-well/80",
+                    )}
+                  >
+                    {run.isLive && !run.isSuperseded && (
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          isSelected ? "bg-background" : "bg-add",
+                        )}
+                      />
+                    )}
+                    <span className="min-w-0 truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {isViewingSuperseded && latestRun && onSelectRun && (
+              <button
+                type="button"
+                data-testid="swarm-jump-to-latest"
+                onClick={() => onSelectRun(latestRun.swarmId)}
+                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2 text-2xs font-medium text-accent transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span className="truncate">Jump to latest</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Line 2: 5-Tab Underline Navigation */}
         <nav
@@ -2288,7 +2417,7 @@ export function SwarmBoardView({
                   )}
                 </button>
 
-                {onSendMessage && (
+                {effectiveSendMessage && (
                   <button
                     type="button"
                     data-testid="swarm-compose-toggle"
@@ -2469,11 +2598,11 @@ export function SwarmBoardView({
                       );
                     })}
 
-                    {onMarkRead && counts.unreadMessages > 0 && (
+                    {effectiveMarkRead && counts.unreadMessages > 0 && (
                       <button
                         type="button"
                         data-testid="swarm-mark-read"
-                        onClick={() => onMarkRead(headSeq)}
+                        onClick={() => effectiveMarkRead(headSeq)}
                         className="ml-auto inline-flex h-6 shrink-0 items-center rounded-full px-2.5 text-2xs text-accent transition-colors hover:bg-accent/10"
                       >
                         Mark read
@@ -2528,7 +2657,7 @@ export function SwarmBoardView({
               )}
 
               {/* On-Demand Compact Composer (ONLY shown when toggled or replying) */}
-              {onSendMessage && (composerOpen || replyTo) && (
+              {effectiveSendMessage && (composerOpen || replyTo) && (
                 <form
                   onSubmit={handleSubmitMessage}
                   data-testid="swarm-composer-form"
@@ -2716,7 +2845,7 @@ export function SwarmBoardView({
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1.5">
-                            {onSendMessage && (
+                            {effectiveSendMessage && (
                               <button
                                 type="button"
                                 data-testid={`swarm-reply-btn-${msg.seq}`}
@@ -2842,7 +2971,7 @@ export function SwarmBoardView({
                 )}
               </label>
 
-              {onAddWorker && (
+              {effectiveAddWorker && (
                 <button
                   type="button"
                   data-testid="swarm-add-worker-toggle"
@@ -2863,7 +2992,7 @@ export function SwarmBoardView({
             </div>
 
             {/* Inline Add Worker Form (collapsed until '+' clicked) */}
-            {onAddWorker && addFormOpen && (
+            {effectiveAddWorker && addFormOpen && (
               <form
                 onSubmit={handleAddWorkerSubmit}
                 data-testid="swarm-add-worker-form"
@@ -3336,9 +3465,9 @@ export function SwarmBoardView({
                 (effectiveDag ? (
                   <TaskDagDock
                     dag={effectiveDag}
-                    onApproveGate={onApproveGate}
-                    onRejectGate={onRejectGate}
-                    onStartNode={onStartNode}
+                    onApproveGate={effectiveApproveGate}
+                    onRejectGate={effectiveRejectGate}
+                    onStartNode={effectiveStartNode}
                     className="min-h-0 flex-1"
                   />
                 ) : (

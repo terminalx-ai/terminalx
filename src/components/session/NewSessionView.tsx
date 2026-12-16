@@ -76,7 +76,8 @@ import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
 import { SwarmConfigControl } from "@/components/chat/SwarmConfigControl";
-import { createSwarm } from "@/lib/swarmClient";
+import { createSwarm, type SwarmRpcClient } from "@/lib/swarmClient";
+import { parseCloudWorkspaceKey } from "@/types/target";
 import {
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
@@ -93,7 +94,7 @@ import {
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
   useCachedOrchestratorSettings,
-  useSwarmStickyConfig,
+  useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -254,35 +255,51 @@ const NEW_SESSION_APP_COMMANDS: readonly AppSlashCommandName[] = ["plan"];
 
 async function bootstrapNewSessionSwarm(
   parsedSwarm: ParsedSwarmCommand,
-  sessionId: string,
-  tabId: string,
-  rootDir: string,
+  sessionId: string | undefined,
+  tabId: string | undefined,
+  rootDir: string | undefined,
   modelId: string,
   fromScopeKey: string,
   explicitCommand: boolean,
-): Promise<string> {
+  options?: {
+    remoteClient?: SwarmRpcClient | null;
+    projectId?: string;
+  },
+): Promise<{ prompt: string; title: string }> {
+  const remoteClient = options?.remoteClient ?? null;
   const coordinatorModel = parsedSwarm.coordinatorModel ?? (modelId.trim() || undefined);
-  const snapshot = await createSwarm({
-    title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
-    goal: parsedSwarm.goal,
-    rootDir,
-    ...(coordinatorModel ? { coordinatorModel } : {}),
-    sessionId,
-    tabId,
-    newTask: true,
-  });
+  const snapshot = await createSwarm(
+    {
+      title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+      goal: parsedSwarm.goal,
+      ...(rootDir !== undefined ? { rootDir } : {}),
+      ...(coordinatorModel ? { coordinatorModel } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(tabId ? { tabId } : {}),
+      ...(options?.projectId ? { projectId: options.projectId } : {}),
+      newTask: true,
+    },
+    remoteClient ?? undefined,
+  );
   notifySwarmLaunched(snapshot);
-  promoteSessionStickyToNewSession(fromScopeKey, sessionId);
-  if (explicitCommand) {
-    commitSwarmTaskLaunchToStickyConfig(sessionId, parsedSwarm);
-    commitSwarmTaskLaunchToStickyConfig(fromScopeKey, parsedSwarm);
+  if (sessionId) {
+    promoteSessionStickyToNewSession(fromScopeKey, sessionId, remoteClient ?? undefined);
   }
-  return buildSwarmCoordinatorPrompt(parsedSwarm, {
-    swarmId: snapshot.swarmId,
-    tabModel: coordinatorModel ?? null,
+  if (explicitCommand) {
+    if (sessionId) {
+      commitSwarmTaskLaunchToStickyConfig(sessionId, parsedSwarm, remoteClient ?? undefined);
+    }
+    commitSwarmTaskLaunchToStickyConfig(fromScopeKey, parsedSwarm, remoteClient ?? undefined);
+  }
+  return {
     title: snapshot.title,
-    rootDir: snapshot.rootDir || rootDir,
-  });
+    prompt: buildSwarmCoordinatorPrompt(parsedSwarm, {
+      swarmId: snapshot.swarmId,
+      tabModel: coordinatorModel ?? null,
+      title: snapshot.title,
+      rootDir: snapshot.rootDir || rootDir,
+    }),
+  };
 }
 
 /**
@@ -293,6 +310,7 @@ async function bootstrapNewSessionSwarm(
 function useNewSessionSlashPicker({
   enabled,
   remote = false,
+  allowSwarm = !remote,
   cwd,
   remoteCommands = null,
   harness,
@@ -306,6 +324,7 @@ function useNewSessionSlashPicker({
 }: {
   enabled: boolean;
   remote?: boolean;
+  allowSwarm?: boolean;
   cwd: string | null;
   remoteCommands?: ComposerCommands | null;
   harness: string | null;
@@ -368,9 +387,9 @@ function useNewSessionSlashPicker({
       pluginCommands,
       includeAppCommands: availableAppCommands.length > 0,
       availableAppCommands,
-      includeSwarmCommand: !remote,
+      includeSwarmCommand: allowSwarm,
     });
-  }, [open, token, harness, commands, snippets, pluginCommands, availableAppCommands, remote]);
+  }, [open, token, harness, commands, snippets, pluginCommands, availableAppCommands, allowSwarm]);
 
   const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
   const highlight = (row: number) => setSelection({ key: key ?? "", row });
@@ -451,9 +470,9 @@ function useNewSessionSlashPicker({
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
     for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     for (const name of availableAppCommands) sources.set(name, "app");
-    if (!remote) sources.set(SWARM_SLASH_COMMAND.name, "app");
+    if (allowSwarm) sources.set(SWARM_SLASH_COMMAND.name, "app");
     return sources;
-  }, [commands, pluginCommands, availableAppCommands, remote]);
+  }, [commands, pluginCommands, availableAppCommands, allowSwarm]);
 
   return {
     open,
@@ -631,6 +650,8 @@ export function NewSessionView({
   // A machine's agents, models and efforts are its own.
   const modelClient = machine ? machine.client : cloudModelClient;
   const remote = !!cloud || !!machine;
+  const remoteSwarmClient = remote && modelClient?.hasCapability("swarm/1") ? modelClient : null;
+  const swarmAllowed = !remote || !!remoteSwarmClient;
   const swarmProjectPath = projectless ? quickCwd : (preset?.projectPath ?? project?.path ?? null);
   const swarmScopeKey = newSessionSwarmScopeKey({
     projectPath: swarmProjectPath,
@@ -639,7 +660,11 @@ export function NewSessionView({
     quick,
   });
   const orchestratorSettings = useCachedOrchestratorSettings(!remote && !projectless);
-  const stickySwarm = useSwarmStickyConfig(swarmScopeKey);
+  const stickyRemoteTarget = useMemo(
+    () => (remote ? { client: modelClient ?? null, remote: true } : undefined),
+    [remote, modelClient],
+  );
+  const stickySwarm = useSyncedSwarmStickyConfig(swarmScopeKey, stickyRemoteTarget);
   const effectiveSwarm = useMemo(
     () =>
       resolveEffectiveSwarmConfig({
@@ -900,6 +925,7 @@ export function NewSessionView({
   const slashPicker = useNewSessionSlashPicker({
     enabled: !busy,
     remote,
+    allowSwarm: swarmAllowed,
     cwd: pickerCwd,
     remoteCommands,
     harness: harness?.id ?? null,
@@ -1098,8 +1124,47 @@ export function NewSessionView({
         setStarting("Starting the workspace…");
         held = true;
       } else {
+        const draftText = promptOverride ?? text;
+        const swarmLaunch = resolveSwarmTaskLaunch({
+          text: draftText,
+          hasAttachments: hasImages,
+          swarmAllowed,
+          effectiveConfig: effectiveSwarm,
+        });
+        if (swarmLaunch?.explicitCommand) {
+          const problem = swarmCommandProblem(draftText, hasImages);
+          if (problem) {
+            setSwarmError(problem);
+            return;
+          }
+        }
+        setSwarmError(null);
+        const parsedSwarm = swarmLaunch?.parsed ?? null;
+        let req = cloudRequest(promptOverride);
+        if (parsedSwarm && remoteSwarmClient) {
+          setStarting("Starting Swarm…");
+          const bootstrapped = await bootstrapNewSessionSwarm(
+            parsedSwarm,
+            undefined,
+            undefined,
+            parsedSwarm.rootDir || undefined,
+            modelId,
+            swarmScopeKey,
+            swarmLaunch?.explicitCommand ?? false,
+            { remoteClient: remoteSwarmClient },
+          );
+          req = {
+            ...req,
+            prompt: bootstrapped.prompt,
+            title: bootstrapped.title,
+          };
+        }
         setStarting(plan.kind === "wake" ? `Resuming ${plan.node.item.workspace.name}…` : "Starting the session…");
-        await startInWorkspace(plan, cloudRequest(promptOverride));
+        const createdKey = await startInWorkspace(plan, req);
+        const createdSessionId = parseCloudWorkspaceKey(createdKey)?.sessionId;
+        if (createdSessionId && remoteSwarmClient) {
+          promoteSessionStickyToNewSession(swarmScopeKey, createdSessionId, remoteSwarmClient);
+        }
         setText("");
       }
     } catch (e) {
@@ -1150,8 +1215,23 @@ export function NewSessionView({
    */
   const createOnMachine = async (promptOverride?: string) => {
     if (!machine?.client || !machine.project || !harness || !canSend) return;
-    if (dictation.dictating) await stopDictation();
     const draftText = promptOverride ?? text;
+    const swarmLaunch = resolveSwarmTaskLaunch({
+      text: draftText,
+      hasAttachments: hasImages,
+      swarmAllowed,
+      effectiveConfig: effectiveSwarm,
+    });
+    if (swarmLaunch?.explicitCommand) {
+      const problem = swarmCommandProblem(draftText, hasImages);
+      if (problem) {
+        setSwarmError(problem);
+        return;
+      }
+    }
+    setSwarmError(null);
+    const parsedSwarm = swarmLaunch?.parsed ?? null;
+    if (dictation.dictating) await stopDictation();
     const client = machine.client;
     const projectId = machine.project.projectId;
     const baseRef = useWorktree ? machineBase : null;
@@ -1166,7 +1246,21 @@ export function NewSessionView({
         const about = read ? await issuePromptWithComments(read, issue) : issuePrompt(issue);
         prompt = [draftText.trim(), about].filter(Boolean).join("\n\n");
       }
-      const title = issue ? `${issue.identifier} ${issue.title}`.slice(0, 80) : initialSessionTitle(draftText, 80);
+      let title = issue ? `${issue.identifier} ${issue.title}`.slice(0, 80) : initialSessionTitle(parsedSwarm?.goal ?? draftText, 80);
+      if (parsedSwarm && remoteSwarmClient) {
+        const bootstrapped = await bootstrapNewSessionSwarm(
+          parsedSwarm,
+          undefined,
+          undefined,
+          parsedSwarm.rootDir || undefined,
+          modelId,
+          swarmScopeKey,
+          swarmLaunch?.explicitCommand ?? false,
+          { remoteClient: remoteSwarmClient, projectId },
+        );
+        prompt = bootstrapped.prompt;
+        title = bootstrapped.title;
+      }
       const nativeCodex = (await experimental.nativeCodexFor(harness.id)) || undefined;
       const made = await createMachineSession(client, {
         machineId: machine.machineId,
@@ -1184,6 +1278,12 @@ export function NewSessionView({
         issue: issue && issue.provider !== "jira" ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: true } : null,
         nativeCodex,
       }, id);
+      if (remoteSwarmClient) {
+        promoteSessionStickyToNewSession(swarmScopeKey, made.sessionId, remoteSwarmClient);
+        if (parsedSwarm && swarmLaunch?.explicitCommand) {
+          commitSwarmTaskLaunchToStickyConfig(made.sessionId, parsedSwarm, remoteSwarmClient);
+        }
+      }
       machineAttempt.settle(null);
       setText("");
       setIssue(null);
@@ -1310,15 +1410,17 @@ export function NewSessionView({
       if (parsedSwarm) {
         try {
           const rootDir = s.cwd || chosenQuickCwd || store.chatsPath || ".";
-          finalPrompt = await bootstrapNewSessionSwarm(
-            parsedSwarm,
-            s.id,
-            tabId,
-            rootDir,
-            modelId,
-            swarmScopeKey,
-            swarmLaunch?.explicitCommand ?? false,
-          );
+          finalPrompt = (
+            await bootstrapNewSessionSwarm(
+              parsedSwarm,
+              s.id,
+              tabId,
+              rootDir,
+              modelId,
+              swarmScopeKey,
+              swarmLaunch?.explicitCommand ?? false,
+            )
+          ).prompt;
         } catch (e) {
           const reason = errorMessage(e).replace(/[.\s]+$/, "");
           reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
@@ -1352,15 +1454,17 @@ export function NewSessionView({
       const s = await (quick ? createQuickChat : createChat)({ title, cwd: chosenQuickCwd, ...(sectionId ? { sectionId } : {}), tab: { harness: harness.id, model: modelId, effort, permissionMode: mode }, ...onAccount });
       const tabId = s.tabs[0].id;
       const finalPrompt = parsedSwarm
-        ? await bootstrapNewSessionSwarm(
-            parsedSwarm,
-            s.id,
-            tabId,
-            s.cwd || chosenQuickCwd || store.chatsPath || ".",
-            modelId,
-            swarmScopeKey,
-            swarmLaunch?.explicitCommand ?? false,
-          )
+        ? (
+            await bootstrapNewSessionSwarm(
+              parsedSwarm,
+              s.id,
+              tabId,
+              s.cwd || chosenQuickCwd || store.chatsPath || ".",
+              modelId,
+              swarmScopeKey,
+              swarmLaunch?.explicitCommand ?? false,
+            )
+          ).prompt
         : promptText;
       setText("");
       attach.clear();
@@ -1385,7 +1489,7 @@ export function NewSessionView({
       return;
     }
     if (projectless) return createProjectless(promptOverride);
-    if ((machine || cloud) && parseSwarmCommand(draftText) !== null) {
+    if (!swarmAllowed && (machine || cloud) && parseSwarmCommand(draftText) !== null) {
       setError(
         cloud
           ? "Swarm multi-agent orchestration runs on local workspaces. Switch to This Computer to launch a Swarm, or send a regular prompt on Cloud VM."
@@ -1552,7 +1656,7 @@ export function NewSessionView({
         if (parsedSwarm) {
           stage = "swarm";
           const rootDir = s.cwd || chosenPresetCwd || projectPath;
-          const coordinatorPrompt = await bootstrapNewSessionSwarm(
+          const { prompt: coordinatorPrompt } = await bootstrapNewSessionSwarm(
             parsedSwarm,
             s.id,
             tabId,
@@ -1625,7 +1729,7 @@ export function NewSessionView({
       let prompt = orchestrate ? orchestratePrompt(launched) : launched;
       if (parsedSwarm) {
         const rootDir = s.cwd || chosenPresetCwd || project.path;
-        const coordinatorPrompt = await bootstrapNewSessionSwarm(
+        const { prompt: coordinatorPrompt } = await bootstrapNewSessionSwarm(
           parsedSwarm,
           s.id,
           s.tabs[0].id,
@@ -2415,7 +2519,7 @@ export function NewSessionView({
                     scopeKey={swarmScopeKey}
                     projectPath={projectless || remote ? null : (project?.path ?? preset?.projectPath ?? null)}
                     disabled={busy}
-                    remote={remote}
+                    remote={!swarmAllowed}
                     narrow={compact}
                     testId="new-session-swarm-config"
                   />

@@ -317,6 +317,121 @@ class FakeRuntime implements WorkspaceTransport {
         });
       case "transfer.cancel":
         return ok({ ok: true });
+      case "swarm.list":
+        return ok({
+          swarms: [
+            {
+              swarmId: "swarm-1",
+              title: "Remote Sync",
+              goal: "Wire RPCs",
+              rootDir: "/workspace",
+              workerCount: 2,
+              activeWorkerCount: 1,
+              messageCount: 1,
+              latestSeq: 1,
+              createdAt: "2026-12-16T00:00:00Z",
+              updatedAt: "2026-12-16T00:00:00Z",
+            },
+          ],
+        });
+      case "swarm.getSnapshot":
+        return ok({
+          snapshot: {
+            swarmId: String(params.swarmId),
+            title: "Remote Sync",
+            goal: "Wire RPCs",
+            rootDir: "/workspace",
+            workers: [],
+            threads: [],
+            messages: [],
+            tasks: [],
+            lastReadSeq: 0,
+            createdAt: "2026-12-16T00:00:00Z",
+            updatedAt: "2026-12-16T00:00:00Z",
+          },
+        });
+      case "swarm.create": {
+        const result = {
+          snapshot: {
+            swarmId: "swarm-created",
+            title: String(params.title),
+            goal: String(params.goal),
+            rootDir: String(params.rootDir ?? "/workspace"),
+            workers: [],
+            threads: [],
+            messages: [],
+            tasks: [],
+            lastReadSeq: 0,
+            createdAt: "2026-12-16T00:00:00Z",
+            updatedAt: "2026-12-16T00:00:00Z",
+          },
+        };
+        if (key) this.cache.set(key, result);
+        return ok(result);
+      }
+      case "swarm.postMessage": {
+        const result = {
+          message: {
+            seq: 2,
+            sender: String(params.author ?? "coordinator"),
+            text: String(params.text),
+            mentions: ["worker-1"],
+            tags: Array.isArray(params.tags) ? params.tags : [],
+            timestamp: "2026-12-16T00:01:00Z",
+          },
+        };
+        if (key) this.cache.set(key, result);
+        return ok(result);
+      }
+      case "swarm.addWorker": {
+        const result = {
+          member: {
+            id: "m-1",
+            name: String(params.name),
+            role: String(params.role ?? "implementer"),
+            model: String(params.model ?? "opus"),
+            state: "working",
+            ownedSlice: String(params.ownedSlice ?? ""),
+            workspaceMode: String(params.workspaceMode ?? "inherit"),
+            machineTarget: { kind: "local", hostId: "local" },
+            lastPostSeq: 0,
+            brief: String(params.brief),
+          },
+        };
+        if (key) this.cache.set(key, result);
+        return ok(result);
+      }
+      case "swarm.killWorker": {
+        const result = {
+          member: {
+            id: "m-1",
+            name: String(params.name),
+            role: "implementer",
+            model: "opus",
+            state: "killed",
+            ownedSlice: "",
+            workspaceMode: "inherit",
+            machineTarget: { kind: "local", hostId: "local" },
+            lastPostSeq: 0,
+          },
+          keptWorktree: "/workspace/.worktrees/worker-1",
+        };
+        if (key) this.cache.set(key, result);
+        return ok(result);
+      }
+      case "swarm.getSticky":
+        return ok({
+          scopeKey: String(params.scopeKey ?? params.sessionId ?? ""),
+          config: { enabled: true, workers: 3, workspaceMode: "branch" },
+        });
+      case "swarm.setSticky": {
+        const result = {
+          scopeKey: String(params.scopeKey ?? params.sessionId ?? ""),
+          config: (params.config as Record<string, unknown>) ?? { enabled: false },
+        };
+        if (key) this.cache.set(key, result);
+        return ok(result);
+      }
       default:
         return { id: frame.id, ok: false, error: { code: "method_not_found", message: this.refusalMessage ? this.refusalMessage.value : frame.method } };
     }
@@ -1414,5 +1529,78 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     const reads = runtime.sent.filter((frame) => frame.method === "transfer.readChunk").map((frame) => frame.params);
     expect(reads[0]).not.toHaveProperty("projectId");
     client.close();
+  });
+
+  it("swarm/1: negotiates capability, enforces gating, sends idempotent mutations, and delivers swarm.event notifications", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect([...WORKSPACE_CAPABILITIES]);
+    expect(client.hasCapability("swarm/1")).toBe(true);
+
+    const swarms = await client.listSwarms();
+    expect(swarms).toHaveLength(1);
+    expect(swarms[0]?.swarmId).toBe("swarm-1");
+
+    const snap = await client.getSwarmSnapshot("swarm-1");
+    expect(snap.swarmId).toBe("swarm-1");
+
+    const created = await client.createSwarm({ title: "Batch A1", goal: "Wire swarm/1", sessionId: "s1", tabId: "t1" });
+    expect(created.swarmId).toBe("swarm-created");
+
+    const msg = await client.postSwarmMessage({ swarmId: "swarm-created", author: "coordinator", text: "@worker-1 start" });
+    expect(msg.seq).toBe(2);
+
+    const added = await client.addSwarmWorker({ swarmId: "swarm-created", name: "worker-1", brief: "Implement" });
+    expect(added.name).toBe("worker-1");
+
+    const killed = await client.killSwarmWorker("swarm-created", "worker-1");
+    expect(killed.state).toBe("killed");
+    expect(killed.keptWorktree).toBe("/workspace/.worktrees/worker-1");
+
+    const sticky = await client.getSwarmSticky("s1");
+    expect(sticky).toEqual({ scopeKey: "s1", config: { enabled: true, workers: 3, workspaceMode: "branch" } });
+
+    const setSticky = await client.setSwarmSticky({
+      scopeKey: "s1",
+      config: { enabled: true, workers: 4, workspaceMode: "share" },
+    });
+    expect(setSticky).toEqual({ scopeKey: "s1", config: { enabled: true, workers: 4, workspaceMode: "share" } });
+
+    for (const method of ["swarm.create", "swarm.postMessage", "swarm.addWorker", "swarm.killWorker", "swarm.setSticky"]) {
+      expect(MUTATING_METHODS.has(method), method).toBe(true);
+      const sent = runtime.sent.find((frame) => frame.method === method)?.params as Record<string, unknown> | undefined;
+      expect(typeof sent?.clientRequestId, method).toBe("string");
+    }
+
+    const received: unknown[] = [];
+    const unlisten = client.onSwarmEvent((ev) => received.push(ev));
+    runtime.deliver({
+      event: "swarm.event",
+      params: {
+        swarmId: "swarm-created",
+        seq: 5,
+        event: { kind: "messagePosted", swarmId: "swarm-created", message: msg },
+      },
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ swarmId: "swarm-created", seq: 5, event: { kind: "messagePosted" } });
+    unlisten();
+    client.close();
+
+    // Runtime without swarm/1 rejects every swarm.* call before sending anything.
+    const old = new FakeRuntime();
+    const before = new WorkspaceRpcClient(old, ids);
+    old.connect(WORKSPACE_CAPABILITIES.filter((cap) => cap !== "swarm/1"));
+    expect(before.hasCapability("swarm/1")).toBe(false);
+    await expect(before.listSwarms()).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.getSwarmSnapshot("swarm-1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.createSwarm({ title: "A", goal: "B" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.postSwarmMessage({ swarmId: "swarm-1", text: "hi" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.addSwarmWorker({ swarmId: "swarm-1", name: "w1", brief: "b" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.killSwarmWorker("swarm-1", "w1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.getSwarmSticky("s1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(before.setSwarmSticky({ scopeKey: "s1", enabled: true })).rejects.toMatchObject({ code: "capability_not_granted" });
+    expect(old.sent.some((frame) => frame.method.startsWith("swarm."))).toBe(false);
+    before.close();
   });
 });

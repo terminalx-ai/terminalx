@@ -27,7 +27,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
 }));
 
-const { OrchestratorTab, RepositoryOrchestratorSettings } = await import("./OrchestratorSettings");
+const { OrchestratorTab, RepositoryOrchestratorSettings, RepositorySwarmSettings, SwarmTab } = await import("./OrchestratorSettings");
 const { defaultRoute, sameRoute } = await import("@/lib/orchestration");
 
 const tierModel = (id: string, label: string, efforts: string[], defaultEffort: string | null = null) => ({ id, label, efforts, defaultEffort });
@@ -588,9 +588,9 @@ describe("a repository's own routing table (PRO-275)", () => {
   });
 });
 
-describe("Settings → Orchestrator → Swarm defaults (PRO-624)", () => {
+describe("Settings → Models → Swarm defaults (PRO-624)", () => {
   it("renders Swarm default settings and saves coordinator/worker model, workspace mode, and max members", async () => {
-    render(<OrchestratorTab />);
+    render(<SwarmTab />);
     const swarmCard = screen.getByRole("group", { name: "Swarm" });
     const coordInput = within(swarmCard).getByRole("textbox", { name: "Default coordinator model" }) as HTMLInputElement;
     const workerInput = within(swarmCard).getByRole("textbox", { name: "Default worker model" }) as HTMLInputElement;
@@ -623,5 +623,14 @@ describe("Settings → Orchestrator → Swarm defaults (PRO-624)", () => {
     fireEvent.change(maxMembers, { target: { value: "10" } });
     fireEvent.blur(maxMembers);
     await waitFor(() => expect(stored.swarmMaxMembers).toBe(10));
+  });
+
+  it("renders per-project Swarm defaults in Projects independently of orchestratorRuns", async () => {
+    render(<RepositorySwarmSettings projectPath="/repo" />);
+    const section = await screen.findByTestId("repository-swarm-settings");
+    const select = within(section).getByRole("combobox", { name: "Default swarm worker workspace in terminalx" }) as HTMLSelectElement;
+    await waitFor(() => expect(select.disabled).toBe(false));
+    fireEvent.change(select, { target: { value: "share" } });
+    await waitFor(() => expect((stored.projects["/repo"] as Record<string, unknown>)?.swarmWorkspaceMode).toBe("share"));
   });
 });

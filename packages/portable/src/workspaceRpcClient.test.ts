@@ -441,4 +441,232 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
 
     await expect(client.sessions.list()).rejects.toBeInstanceOf(WorkspaceRpcClientError);
   });
+
+  it("routes swarm namespace RPCs, idempotent mutations, sticky config, and resumable swarm.event streams", async () => {
+    const targets: WorkspaceRpcTarget[] = [
+      { kind: "local", workspaceId: "local-1", socketPath: "/tmp/tx.sock" },
+      { kind: "ssh", workspaceId: "ssh-1", host: "10.0.0.4", user: "dev" },
+      { kind: "cloud", organizationId: "org-1", workspaceId: "cloud-1" },
+    ];
+
+    for (const target of targets) {
+      let reqCounter = 0;
+      const mock = createMockTransport(target, (method, params) => {
+        if (method === "swarm.list") {
+          return {
+            swarms: [
+              {
+                swarmId: "swarm-1",
+                title: "Remote Sync",
+                goal: "Wire RPCs",
+                rootDir: "/repo",
+                workerCount: 2,
+                activeWorkerCount: 1,
+                messageCount: 3,
+                latestSeq: 3,
+                createdAt: "2026-12-16T00:00:00Z",
+                updatedAt: "2026-12-16T00:01:00Z",
+              },
+            ],
+          };
+        }
+        if (method === "swarm.getSnapshot") {
+          const p = params as { swarmId: string };
+          return {
+            snapshot: {
+              swarmId: p.swarmId,
+              title: "Remote Sync",
+              goal: "Wire RPCs",
+              rootDir: "/repo",
+              workers: [],
+              threads: [],
+              messages: [],
+              tasks: [],
+              lastReadSeq: 0,
+              createdAt: "2026-12-16T00:00:00Z",
+              updatedAt: "2026-12-16T00:01:00Z",
+            },
+          };
+        }
+        if (method === "swarm.create") {
+          const p = params as { title: string; goal: string; rootDir?: string };
+          return {
+            snapshot: {
+              swarmId: "swarm-2",
+              title: p.title,
+              goal: p.goal,
+              rootDir: p.rootDir ?? "/repo",
+              workers: [],
+              threads: [],
+              messages: [],
+              tasks: [],
+              lastReadSeq: 0,
+              createdAt: "2026-12-16T00:00:00Z",
+              updatedAt: "2026-12-16T00:00:00Z",
+            },
+          };
+        }
+        if (method === "swarm.postMessage") {
+          const p = params as { text: string; author?: string };
+          return {
+            message: {
+              seq: 4,
+              sender: p.author ?? "coordinator",
+              text: p.text,
+              mentions: ["worker-1"],
+              tags: [],
+              timestamp: "2026-12-16T00:02:00Z",
+            },
+          };
+        }
+        if (method === "swarm.addWorker") {
+          const p = params as { name: string; brief: string };
+          return {
+            member: {
+              id: "m-2",
+              name: p.name,
+              role: "implementer",
+              model: "opus",
+              state: "working",
+              ownedSlice: "remote",
+              workspaceMode: "inherit",
+              machineTarget: { kind: target.kind === "cloud" ? "cloud-vm" : target.kind, hostId: target.workspaceId },
+              lastPostSeq: 0,
+              brief: p.brief,
+            },
+          };
+        }
+        if (method === "swarm.killWorker") {
+          const p = params as { name: string };
+          return {
+            member: {
+              id: "m-2",
+              name: p.name,
+              role: "implementer",
+              model: "opus",
+              state: "killed",
+              ownedSlice: "remote",
+              workspaceMode: "inherit",
+              machineTarget: { kind: "local", hostId: "local" },
+              lastPostSeq: 0,
+            },
+            keptWorktree: "/repo/.worktrees/worker-1",
+          };
+        }
+        if (method === "swarm.getSticky") {
+          return {
+            scopeKey: "sess-1",
+            config: { enabled: true, workers: 3, workspaceMode: "branch" },
+          };
+        }
+        if (method === "swarm.setSticky") {
+          const p = params as { config?: Record<string, unknown> };
+          return {
+            scopeKey: "sess-1",
+            config: p.config ?? { enabled: false },
+          };
+        }
+        return {};
+      });
+
+      const client = new WorkspaceRpcClient(mock.transport, {
+        newRequestId: () => `swarm-req-${++reqCounter}`,
+      });
+
+      const summaries = await client.swarm.list({ sessionId: "sess-1" });
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]?.swarmId).toBe("swarm-1");
+
+      const snapByObj = await client.swarm.getSnapshot({ swarmId: "swarm-1" });
+      expect(snapByObj.swarmId).toBe("swarm-1");
+      const snapById = await client.swarm.getSnapshot("swarm-1");
+      expect(snapById.swarmId).toBe("swarm-1");
+
+      const created = await client.swarm.create({
+        title: "New Task",
+        goal: "Ship it",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+      });
+      expect(created.swarmId).toBe("swarm-2");
+
+      const msg = await client.swarm.postMessage({
+        swarmId: "swarm-2",
+        author: "coordinator",
+        text: "@worker-1 start",
+      });
+      expect(msg.seq).toBe(4);
+
+      const added = await client.swarm.addWorker({
+        swarmId: "swarm-2",
+        name: "worker-1",
+        brief: "Build RPCs",
+      });
+      expect(added.name).toBe("worker-1");
+
+      const killed = await client.swarm.killWorker({
+        swarmId: "swarm-2",
+        name: "worker-1",
+      });
+      expect(killed.state).toBe("killed");
+      expect(killed.keptWorktree).toBe("/repo/.worktrees/worker-1");
+
+      const sticky = await client.swarm.getSticky("sess-1");
+      expect(sticky).toEqual({ enabled: true, workers: 3, workspaceMode: "branch" });
+
+      const updatedSticky = await client.swarm.setSticky({
+        scopeKey: "sess-1",
+        config: { enabled: true, workers: 4, workspaceMode: "share" },
+      });
+      expect(updatedSticky).toEqual({ enabled: true, workers: 4, workspaceMode: "share" });
+
+      // All 5 mutating calls carry deterministic clientRequestId
+      const mutatingMethods = [
+        "swarm.create",
+        "swarm.postMessage",
+        "swarm.addWorker",
+        "swarm.killWorker",
+        "swarm.setSticky",
+      ];
+      mutatingMethods.forEach((method, idx) => {
+        const call = mock.requests.find((r) => r.method === method);
+        expect(call?.clientRequestId).toBe(`swarm-req-${idx + 1}`);
+      });
+
+      // Resumable swarm.event stream scoped to swarm-2
+      const seenSeqs: number[] = [];
+      const stream = await client.swarm.subscribe({
+        swarmId: "swarm-2",
+        afterSequence: 1,
+        onEvent: (ev) => seenSeqs.push(ev.seq),
+      });
+      expect(mock.subscriptions[0]).toMatchObject({
+        channel: "swarm:swarm-2",
+        afterSequence: 1,
+      });
+
+      mock.emit("swarm:swarm-2", {
+        kind: "event",
+        seq: 2,
+        channel: "swarm:swarm-2",
+        eventType: "swarm.event",
+        eventId: "sw-ev-2",
+        payload: { kind: "messagePosted", swarmId: "swarm-2", message: msg },
+      });
+      // Duplicate seq 2 is deduplicated
+      mock.emit("swarm:swarm-2", {
+        kind: "event",
+        seq: 2,
+        channel: "swarm:swarm-2",
+        eventType: "swarm.event",
+        eventId: "sw-ev-2",
+        payload: { kind: "messagePosted", swarmId: "swarm-2", message: msg },
+      });
+      expect(seenSeqs).toEqual([2]);
+      expect(stream.getCursor()).toBe(2);
+
+      stream.unsubscribe();
+      await client.close();
+    }
+  });
 });

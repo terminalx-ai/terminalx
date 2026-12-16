@@ -140,7 +140,7 @@ import React, { useState } from 'react';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { Composer } from '/src/components/chat/Composer.tsx';
 import { SwarmBoardView } from '/src/components/orchestration/SwarmBoardView.tsx';
-import { OrchestratorTab } from '/src/components/settings/OrchestratorSettings.tsx';
+import { SwarmTab } from '/src/components/settings/OrchestratorSettings.tsx';
 
 export const COMPOSER_TAB = {
   id: 'tab-proof-1',
@@ -223,7 +223,7 @@ export function MountOrchestratorSettings() {
   return (
     <TooltipProvider>
       <div className="bg-background text-foreground h-screen overflow-y-auto p-5">
-        <OrchestratorTab />
+        <SwarmTab />
       </div>
     </TooltipProvider>
   );
@@ -349,7 +349,7 @@ try {
       nn: "03",
       slug: "orchestrator-swarm-defaults",
       entry: "settings",
-      readySelector: '[data-testid="orchestrator-settings"]',
+      readySelector: '[data-testid="swarm-settings"]',
       viewport: { width: 760, height: 640 },
       arrangeFn: async (page) => {
         const swarmGroup = page.locator('[role="group"][aria-label="Swarm"]');

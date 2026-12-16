@@ -17,7 +17,7 @@ import type { RepositoryFilesPreview } from "@/types/repositorySettings";
 import { confirmRemoveProject, conversationLink } from "@/components/layout/SessionSidebar";
 import { RegisteredSetting } from "./settingsRegistry";
 import { MergedCleanupSettings } from "./MergedCleanupSettings";
-import { RepositoryOrchestratorSettings } from "./OrchestratorSettings";
+import { RepositoryOrchestratorSettings, RepositorySwarmSettings } from "./OrchestratorSettings";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { RepositoryScriptsTab } from "./RepositoryScriptsTab";
 import { SparseCheckoutRow } from "./SparseCheckoutRow";
@@ -101,6 +101,12 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
         <h3 className={CARD_HEADING}>Cleanup</h3>
         <div className={CARD_CLASS}>
           <MergedCleanupSettings projectPath={project.path} />
+        </div>
+      </section>
+      <section aria-label="Swarm">
+        <h3 className={CARD_HEADING}>Swarm</h3>
+        <div className={CARD_CLASS}>
+          <div className="px-4 py-3.5"><RepositorySwarmSettings projectPath={project.path} /></div>
         </div>
       </section>
       {orchestratorRuns && (

@@ -214,6 +214,13 @@ describe("settings row search", () => {
     expect(searchSettings("machines").map((match) => match.id)).not.toContain("experimental.machines");
   });
 
+  it("finds global and repository Swarm rows even while orchestratorRuns is off", () => {
+    orchestratorRuns(false);
+    const ids = searchSettings("swarm").map((match) => match.id);
+    expect(ids).toContain("swarm.enabledByDefault");
+    expect(ids).toContain("repositories.swarm");
+  });
+
   it("groups matches by page in order of their best match and counts them", () => {
     const matches = searchSettings("sidebar");
     const pages = groupSettingsByPage(matches);
