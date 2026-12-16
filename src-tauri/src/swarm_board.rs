@@ -35,6 +35,12 @@ use uuid::Uuid;
 /// Tauri event channel emitted whenever a swarm board changes.
 pub const SWARM_BOARD_EVENT: &str = "swarm_board_event";
 
+/// Tauri event channel emitted whenever a sticky swarm config scope changes.
+pub const SWARM_STICKY_UPDATED_EVENT: &str = "swarm_sticky_updated";
+
+/// Maximum number of sticky scopes persisted in `$TERMINALX_HOME/swarms/sticky.json`.
+pub const MAX_STICKY_SCOPES: usize = 256;
+
 /// Schema version for `SwarmOverviewInput`.
 pub const SWARM_OVERVIEW_VERSION: u32 = 1;
 
@@ -964,6 +970,54 @@ pub enum SwarmBoardEvent {
     },
 }
 
+/// Persistent per-scope sticky swarm launch configuration (camelCase JSON aligned with
+/// `sticky.json` and `src/lib/swarmConfig.ts`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwarmStickyConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinator_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_mode: Option<SwarmWorkspaceMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_target: Option<SwarmMachineTarget>,
+}
+
+impl SwarmStickyConfig {
+    /// Returns `true` when no sticky preference fields are set.
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+            && self.workers.is_none()
+            && self.coordinator_model.is_none()
+            && self.worker_model.is_none()
+            && self.workspace_mode.is_none()
+            && self.machine_target.is_none()
+    }
+}
+
+/// Update operation for [`SwarmManager::set_sticky`]: a JSON merge-patch object
+/// (explicit `null` clears individual fields while omitted fields remain intact)
+/// or a full scope reset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwarmStickyUpdate {
+    Patch(serde_json::Value),
+    Reset,
+}
+
+/// Payload emitted on [`SWARM_STICKY_UPDATED_EVENT`] (`"swarm_sticky_updated"`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmStickyUpdated {
+    pub scope_key: String,
+    pub config: SwarmStickyConfig,
+}
+
 /// Optional metadata when posting a board message.
 #[derive(Clone, Debug, Default)]
 pub struct PostMessageOptions {
@@ -1853,6 +1907,7 @@ pub struct SwarmManager {
     swarms_root: PathBuf,
     swarms: RwLock<HashMap<String, SwarmInstance>>,
     global_tx: broadcast::Sender<SwarmBoardEvent>,
+    sticky_tx: broadcast::Sender<SwarmStickyUpdated>,
     event_sink: Mutex<Option<EventSink>>,
 }
 
@@ -1973,10 +2028,12 @@ impl SwarmManager {
 
     fn empty(swarms_root: PathBuf) -> Self {
         let (global_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let (sticky_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
             swarms_root,
             swarms: RwLock::new(HashMap::new()),
             global_tx,
+            sticky_tx,
             event_sink: Mutex::new(None),
         }
     }
@@ -1998,6 +2055,11 @@ impl SwarmManager {
     /// Subscribe to events across all swarms managed by this instance.
     pub fn subscribe_all(&self) -> broadcast::Receiver<SwarmBoardEvent> {
         self.global_tx.subscribe()
+    }
+
+    /// Subscribe to sticky configuration updates across all scopes.
+    pub fn subscribe_sticky(&self) -> broadcast::Receiver<SwarmStickyUpdated> {
+        self.sticky_tx.subscribe()
     }
 
     fn emit_event(
@@ -4312,6 +4374,158 @@ impl SwarmManager {
             .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
         Ok(inst.snapshot())
     }
+
+    fn sticky_path(&self) -> PathBuf {
+        self.swarms_root.join("sticky.json")
+    }
+
+    /// Read the persisted sticky launch configuration for `scope_key` (or empty default if unset).
+    pub fn get_sticky(&self, scope_key: &str) -> Result<SwarmStickyConfig> {
+        let scope = validate_sticky_scope_key(scope_key)?;
+        let path = self.sticky_path();
+        let map: BTreeMap<String, SwarmStickyConfig> =
+            crate::store::read_json(&path)?.unwrap_or_default();
+        Ok(map.get(&scope).cloned().unwrap_or_default())
+    }
+
+    /// Atomically patch or reset the persisted sticky launch configuration for `scope_key`
+    /// under `$TERMINALX_HOME/swarms/sticky.json` and broadcast [`SwarmStickyUpdated`].
+    pub fn set_sticky(
+        &self,
+        scope_key: &str,
+        update: SwarmStickyUpdate,
+    ) -> Result<SwarmStickyConfig> {
+        let scope = validate_sticky_scope_key(scope_key)?;
+        let path = self.sticky_path();
+        if let Some(parent) = path.parent() {
+            crate::store::ensure_dir(parent.to_path_buf())?;
+        }
+        let lock = path.with_extension("lock");
+
+        let updated = crate::store::transaction::run(&lock, Duration::from_secs(10), || {
+            let mut map: BTreeMap<String, SwarmStickyConfig> =
+                crate::store::read_json(&path)?.unwrap_or_default();
+            match &update {
+                SwarmStickyUpdate::Reset => {
+                    map.remove(&scope);
+                    crate::store::write_json(&path, &map)?;
+                    Ok(SwarmStickyConfig::default())
+                }
+                SwarmStickyUpdate::Patch(patch) => {
+                    let patch_obj = patch
+                        .as_object()
+                        .ok_or_else(|| anyhow!("sticky config patch must be a JSON object"))?;
+                    if !map.contains_key(&scope) && map.len() >= MAX_STICKY_SCOPES {
+                        bail!("too many swarm sticky scopes stored (max {MAX_STICKY_SCOPES})");
+                    }
+                    let mut entry = map.get(&scope).cloned().unwrap_or_default();
+                    apply_swarm_sticky_patch(&mut entry, patch_obj)?;
+                    if entry.is_empty() {
+                        map.remove(&scope);
+                    } else {
+                        map.insert(scope.clone(), entry.clone());
+                    }
+                    crate::store::write_json(&path, &map)?;
+                    Ok(entry)
+                }
+            }
+        })?;
+
+        let _ = self.sticky_tx.send(SwarmStickyUpdated {
+            scope_key: scope,
+            config: updated.clone(),
+        });
+        Ok(updated)
+    }
+}
+
+fn validate_sticky_scope_key(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        bail!("scopeKey must be 1 to 256 printable characters");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn apply_swarm_sticky_patch(
+    entry: &mut SwarmStickyConfig,
+    patch_obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    use serde_json::Value;
+
+    if let Some(val) = patch_obj.get("enabled") {
+        match val {
+            Value::Bool(b) => entry.enabled = Some(*b),
+            Value::Null => entry.enabled = None,
+            _ => bail!("enabled must be a boolean"),
+        }
+    }
+    if let Some(val) = patch_obj.get("workers") {
+        match val {
+            Value::Null => entry.workers = None,
+            Value::Number(n) => {
+                let w = n
+                    .as_u64()
+                    .filter(|&w| (1..=15).contains(&w))
+                    .ok_or_else(|| anyhow!("workers must be an integer between 1 and 15"))?;
+                entry.workers = Some(w as u32);
+            }
+            _ => bail!("workers must be an integer between 1 and 15"),
+        }
+    }
+    for (field, slot) in [
+        ("coordinatorModel", &mut entry.coordinator_model),
+        ("workerModel", &mut entry.worker_model),
+    ] {
+        if let Some(val) = patch_obj.get(field) {
+            match val {
+                Value::Null => *slot = None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        *slot = None;
+                    } else if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+                        bail!("{field} must be 1 to 256 printable characters");
+                    } else {
+                        *slot = Some(trimmed.to_string());
+                    }
+                }
+                _ => bail!("{field} must be a string or null"),
+            }
+        }
+    }
+    if let Some(val) = patch_obj.get("workspaceMode") {
+        match val {
+            Value::Null => entry.workspace_mode = None,
+            _ => {
+                let mode: SwarmWorkspaceMode = serde_json::from_value(val.clone())
+                    .map_err(|_| anyhow!("workspaceMode must be inherit, share, or branch"))?;
+                entry.workspace_mode = Some(mode);
+            }
+        }
+    }
+    if let Some(val) = patch_obj.get("machineTarget") {
+        match val {
+            Value::Null => entry.machine_target = None,
+            _ => {
+                let target: SwarmMachineTarget = serde_json::from_value(val.clone())
+                    .map_err(|_| anyhow!("machineTarget is invalid"))?;
+                if target.host_id.trim().is_empty()
+                    || target.host_id.len() > 256
+                    || target.host_id.chars().any(char::is_control)
+                {
+                    bail!("machineTarget.hostId must be 1 to 256 printable characters");
+                }
+                if let Some(label) = &target.label {
+                    if label.len() > 256 || label.chars().any(char::is_control) {
+                        bail!("machineTarget.label must be at most 256 printable characters");
+                    }
+                }
+                entry.machine_target = Some(target);
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -4756,12 +4970,14 @@ pub mod commands {
 
     use serde::de::DeserializeOwned;
     use serde_json::{json, Value};
+    use tauri::Emitter as _;
 
     use super::{
         normalize_channel, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
         SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
-        SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
-        SwarmWorkspaceMode,
+        SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmStickyConfig,
+        SwarmStickyUpdate, SwarmStickyUpdated, SwarmSummary, SwarmThread, SwarmWorkspaceMode,
+        SWARM_STICKY_UPDATED_EVENT,
     };
 
     /// Route a swarm command through the attached local runtime's live [`crate::swarm_host::SwarmHost`]
@@ -4858,6 +5074,50 @@ pub mod commands {
             Ok(mgr.list_swarms())
         })
         .await
+    }
+
+    #[tauri::command]
+    pub async fn swarm_get_sticky(
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        scope_key: String,
+    ) -> Result<SwarmStickyConfig, String> {
+        let mgr = manager.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || mgr.get_sticky(&scope_key))
+            .await
+            .map_err(|e| format!("{e:#}"))?
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    #[tauri::command]
+    pub async fn swarm_set_sticky(
+        app: tauri::AppHandle,
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        scope_key: String,
+        patch: Option<Value>,
+        config: Option<Value>,
+        reset: Option<bool>,
+    ) -> Result<SwarmStickyConfig, String> {
+        let update = if reset.unwrap_or(false) {
+            SwarmStickyUpdate::Reset
+        } else {
+            SwarmStickyUpdate::Patch(patch.or(config).unwrap_or_else(|| json!({})))
+        };
+        let mgr = manager.inner().clone();
+        let scope_for_task = scope_key.clone();
+        let updated = tauri::async_runtime::spawn_blocking(move || {
+            mgr.set_sticky(&scope_for_task, update)
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))?;
+        let _ = app.emit(
+            SWARM_STICKY_UPDATED_EVENT,
+            SwarmStickyUpdated {
+                scope_key: scope_key.trim().to_string(),
+                config: updated.clone(),
+            },
+        );
+        Ok(updated)
     }
 
     #[tauri::command]
@@ -7454,5 +7714,222 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second_host["busy"], serde_json::json!(false));
+    }
+}
+
+#[cfg(test)]
+mod sticky_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn get_default_empty_when_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(dir.path().to_path_buf()).unwrap();
+        let cfg = mgr.get_sticky("session:s-1").unwrap();
+        assert_eq!(cfg, SwarmStickyConfig::default());
+        assert!(cfg.is_empty());
+        assert_eq!(serde_json::to_value(&cfg).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn partial_patch_merge_and_reload_preserve_existing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mgr = SwarmManager::with_root(root.clone()).unwrap();
+        let mut rx = mgr.subscribe_sticky();
+
+        let first = mgr
+            .set_sticky(
+                "project:/repo/app",
+                SwarmStickyUpdate::Patch(json!({
+                    "enabled": true,
+                    "workers": 4,
+                    "coordinatorModel": "opus",
+                    "workspaceMode": "branch"
+                })),
+            )
+            .unwrap();
+        assert_eq!(first.enabled, Some(true));
+        assert_eq!(first.workers, Some(4));
+        assert_eq!(first.coordinator_model.as_deref(), Some("opus"));
+        assert_eq!(first.workspace_mode, Some(SwarmWorkspaceMode::Branch));
+
+        let ev = rx.try_recv().unwrap();
+        assert_eq!(ev.scope_key, "project:/repo/app");
+        assert_eq!(ev.config, first);
+
+        let second = mgr
+            .set_sticky(
+                "project:/repo/app",
+                SwarmStickyUpdate::Patch(json!({
+                    "workerModel": "sonnet",
+                    "machineTarget": { "kind": "ssh", "hostId": "devbox-1", "label": "Devbox" }
+                })),
+            )
+            .unwrap();
+        assert_eq!(second.enabled, Some(true));
+        assert_eq!(second.workers, Some(4));
+        assert_eq!(second.coordinator_model.as_deref(), Some("opus"));
+        assert_eq!(second.worker_model.as_deref(), Some("sonnet"));
+        assert_eq!(second.workspace_mode, Some(SwarmWorkspaceMode::Branch));
+        assert_eq!(
+            second.machine_target,
+            Some(SwarmMachineTarget {
+                kind: SwarmMachineKind::Ssh,
+                host_id: "devbox-1".to_string(),
+                label: Some("Devbox".to_string()),
+            })
+        );
+
+        let reloaded = SwarmManager::with_root(root).unwrap();
+        assert_eq!(reloaded.get_sticky("project:/repo/app").unwrap(), second);
+    }
+
+    #[test]
+    fn explicit_null_clears_individual_fields_and_prunes_empty_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mgr = SwarmManager::with_root(root.clone()).unwrap();
+
+        mgr.set_sticky(
+            "session:s-2",
+            SwarmStickyUpdate::Patch(json!({
+                "enabled": true,
+                "workers": 3,
+                "coordinatorModel": "opus",
+                "workerModel": "haiku"
+            })),
+        )
+        .unwrap();
+
+        let cleared = mgr
+            .set_sticky(
+                "session:s-2",
+                SwarmStickyUpdate::Patch(json!({
+                    "workers": null,
+                    "coordinatorModel": null
+                })),
+            )
+            .unwrap();
+        assert_eq!(cleared.enabled, Some(true));
+        assert_eq!(cleared.workers, None);
+        assert_eq!(cleared.coordinator_model, None);
+        assert_eq!(cleared.worker_model.as_deref(), Some("haiku"));
+
+        let emptied = mgr
+            .set_sticky(
+                "session:s-2",
+                SwarmStickyUpdate::Patch(json!({
+                    "enabled": null,
+                    "workerModel": null
+                })),
+            )
+            .unwrap();
+        assert!(emptied.is_empty());
+
+        let persisted: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("sticky.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted, json!({}));
+    }
+
+    #[test]
+    fn reset_removes_scope_and_broadcasts_empty_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mgr = SwarmManager::with_root(root.clone()).unwrap();
+
+        mgr.set_sticky(
+            "session:a",
+            SwarmStickyUpdate::Patch(json!({ "enabled": true, "workers": 2 })),
+        )
+        .unwrap();
+        mgr.set_sticky(
+            "session:b",
+            SwarmStickyUpdate::Patch(json!({ "enabled": false, "workers": 5 })),
+        )
+        .unwrap();
+
+        let mut rx = mgr.subscribe_sticky();
+        let reset = mgr
+            .set_sticky("session:a", SwarmStickyUpdate::Reset)
+            .unwrap();
+        assert!(reset.is_empty());
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            SwarmStickyUpdated {
+                scope_key: "session:a".to_string(),
+                config: SwarmStickyConfig::default(),
+            }
+        );
+
+        assert_eq!(mgr.get_sticky("session:a").unwrap(), SwarmStickyConfig::default());
+        assert_eq!(mgr.get_sticky("session:b").unwrap().workers, Some(5));
+    }
+
+    #[test]
+    fn rejects_invalid_worker_count_and_invalid_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(dir.path().to_path_buf()).unwrap();
+
+        assert!(mgr.get_sticky("").is_err());
+        assert!(mgr.get_sticky("   ").is_err());
+        assert!(mgr.get_sticky("bad\nscope").is_err());
+        assert!(mgr.get_sticky(&"x".repeat(257)).is_err());
+
+        assert!(mgr
+            .set_sticky("", SwarmStickyUpdate::Patch(json!({ "enabled": true })))
+            .is_err());
+        assert!(mgr
+            .set_sticky(
+                "session:bad",
+                SwarmStickyUpdate::Patch(json!({ "workers": 0 }))
+            )
+            .is_err());
+        assert!(mgr
+            .set_sticky(
+                "session:bad",
+                SwarmStickyUpdate::Patch(json!({ "workers": 16 }))
+            )
+            .is_err());
+        assert!(mgr
+            .set_sticky(
+                "session:bad",
+                SwarmStickyUpdate::Patch(json!({ "workers": 2.5 }))
+            )
+            .is_err());
+        assert!(mgr
+            .set_sticky(
+                "session:bad",
+                SwarmStickyUpdate::Patch(json!("not-an-object"))
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn enforces_max_256_scopes_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(dir.path().to_path_buf()).unwrap();
+
+        for i in 0..MAX_STICKY_SCOPES {
+            mgr.set_sticky(
+                &format!("scope-{i}"),
+                SwarmStickyUpdate::Patch(json!({ "workers": 2 })),
+            )
+            .unwrap();
+        }
+        let overflow = mgr.set_sticky(
+            "scope-overflow",
+            SwarmStickyUpdate::Patch(json!({ "workers": 2 })),
+        );
+        assert!(overflow.is_err());
+
+        // Existing scopes can still be updated even at capacity.
+        let updated = mgr
+            .set_sticky("scope-0", SwarmStickyUpdate::Patch(json!({ "workers": 6 })))
+            .unwrap();
+        assert_eq!(updated.workers, Some(6));
     }
 }

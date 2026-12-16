@@ -3,6 +3,7 @@
  * `SwarmBoardView` (PRO-616 / PRO-624).
  */
 
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { CircleAlert, RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
@@ -11,23 +12,37 @@ import {
   type AddWorkerDraft,
   type SwarmBoardTab,
   type SwarmMessageDraft,
+  type SwarmRunHistoryItem,
 } from "@/components/orchestration/SwarmBoardView";
 import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import { cn } from "@/lib/cn";
+import type { WorkspaceTarget } from "@/lib/api";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { useSessionSelector } from "@/lib/sessions";
-import { useLiveSwarmBoard } from "@/lib/swarmClient";
+import {
+  listSwarms,
+  useLiveSwarmBoard,
+  type SwarmRemoteOptions,
+  type SwarmRpcClient,
+  type SwarmSnapshot,
+  type SwarmSummary,
+} from "@/lib/swarmClient";
 import { useResolvedSwarmId } from "@/lib/swarmCommand";
 import {
   resolveEffectiveSwarmConfig,
   useCachedOrchestratorSettings,
-  useSwarmStickyConfig,
+  useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
+import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 
 export interface LiveSwarmBoardProps {
   swarmId: string | null;
   /** Optional session ID used to resolve the session's active/most-recent persisted swarm when `swarmId` is null. */
   sessionId?: string;
+  /** Optional remote workspace target (Cloud VM / SSH machine) for routing `swarm/1` RPC calls. */
+  remoteTarget?: WorkspaceTarget | null;
+  /** Optional pre-connected `WorkspaceRpcClient` for remote swarm sessions. */
+  rpcClient?: SwarmRpcClient | null;
   currentHandle?: string;
   initialTab?: SwarmBoardTab;
   onSelectWorker?: (worker: SwarmWorker) => void;
@@ -61,9 +76,110 @@ export function swarmAwaitsPerson(
   return waiting(leadSessionId) || workers.some((worker) => waiting(worker.sessionId, worker.tabId));
 }
 
+/**
+ * Build the ordered multi-run task chain (Task 1 -> Task 2 -> ... -> Task N)
+ * containing `anchorSwarmId` by walking `supersededBy` links in `summaries`.
+ * Returns `[]` when fewer than 2 runs belong to the chain.
+ */
+export function buildSwarmRunChain(
+  summaries: readonly SwarmSummary[],
+  anchorSwarmId: string | null,
+  currentSnapshot?: SwarmSnapshot | null,
+): SwarmRunHistoryItem[] {
+  if (!anchorSwarmId || summaries.length === 0) return [];
+
+  const byId = new Map<string, SwarmSummary>();
+  for (const summary of summaries) {
+    byId.set(summary.swarmId, summary);
+  }
+
+  if (currentSnapshot) {
+    const existing = byId.get(currentSnapshot.swarmId);
+    if (existing) {
+      if (currentSnapshot.supersededBy !== undefined) {
+        byId.set(currentSnapshot.swarmId, {
+          ...existing,
+          supersededBy: currentSnapshot.supersededBy,
+        });
+      }
+    } else {
+      byId.set(currentSnapshot.swarmId, {
+        swarmId: currentSnapshot.swarmId,
+        title: currentSnapshot.title,
+        goal: currentSnapshot.goal,
+        rootDir: currentSnapshot.rootDir,
+        workerCount: currentSnapshot.workers.length,
+        activeWorkerCount: currentSnapshot.workers.filter(
+          (w) => w.state === "working" || w.state === "waiting" || w.state === "blocked",
+        ).length,
+        messageCount: currentSnapshot.messages.length,
+        latestSeq: currentSnapshot.messages.reduce((max, m) => Math.max(max, m.seq), 0),
+        supersededBy: currentSnapshot.supersededBy,
+        createdAt: currentSnapshot.createdAt,
+        updatedAt: currentSnapshot.updatedAt,
+      });
+    }
+  }
+
+  if (!byId.has(anchorSwarmId)) return [];
+
+  const predecessors = new Map<string, SwarmSummary[]>();
+  for (const summary of byId.values()) {
+    const nextId = summary.supersededBy?.trim();
+    if (!nextId) continue;
+    const list = predecessors.get(nextId) ?? [];
+    list.push(summary);
+    predecessors.set(nextId, list);
+  }
+
+  // Walk backward to Task 1 (earliest ancestor in this chain).
+  let rootId = anchorSwarmId;
+  const backVisited = new Set<string>([rootId]);
+  while (true) {
+    const preds = predecessors.get(rootId);
+    if (!preds || preds.length === 0) break;
+    const sorted = [...preds].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const prev = sorted.find((p) => !backVisited.has(p.swarmId));
+    if (!prev) break;
+    backVisited.add(prev.swarmId);
+    rootId = prev.swarmId;
+  }
+
+  // Walk forward from Task 1 through supersededBy -> Task N.
+  const ordered: SwarmSummary[] = [];
+  const fwdVisited = new Set<string>();
+  let curId: string | undefined = rootId;
+  while (curId && !fwdVisited.has(curId)) {
+    const summary = byId.get(curId);
+    if (!summary) break;
+    fwdVisited.add(curId);
+    ordered.push(summary);
+    curId = summary.supersededBy?.trim() || undefined;
+  }
+
+  if (ordered.length < 2) return [];
+
+  return ordered.map((item, idx) => {
+    const isSuperseded = Boolean(item.supersededBy?.trim()) || idx < ordered.length - 1;
+    return {
+      swarmId: item.swarmId,
+      runNumber: idx + 1,
+      title: item.title,
+      goal: item.goal,
+      isSuperseded,
+      isLive: !isSuperseded && item.activeWorkerCount > 0,
+      supersededBy: item.supersededBy,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    };
+  });
+}
+
 export function LiveSwarmBoard({
   swarmId,
   sessionId,
+  remoteTarget,
+  rpcClient,
   currentHandle = "coordinator",
   initialTab,
   onSelectWorker,
@@ -75,7 +191,58 @@ export function LiveSwarmBoard({
   onStartNode,
   className,
 }: LiveSwarmBoardProps) {
+  const parsedCloudSession = sessionId ? parseCloudWorkspaceKey(sessionId) : null;
+  const parsedMachineSession = sessionId ? parseMachineKey(sessionId) : null;
+  const resolvedRemoteTarget = useMemo<WorkspaceTarget | null>(() => {
+    if (remoteTarget !== undefined) return remoteTarget;
+    if (parsedCloudSession) {
+      return {
+        kind: "cloud",
+        organizationId: parsedCloudSession.orgId,
+        workspaceId: parsedCloudSession.workspaceId,
+      };
+    }
+    if (parsedMachineSession) {
+      return {
+        kind: "machine",
+        machineId: parsedMachineSession.machineId,
+        ...(parsedMachineSession.projectId ? { projectId: parsedMachineSession.projectId } : {}),
+      };
+    }
+    return null;
+  }, [
+    remoteTarget,
+    parsedCloudSession?.orgId,
+    parsedCloudSession?.workspaceId,
+    parsedMachineSession?.machineId,
+    parsedMachineSession?.projectId,
+  ]);
+  const remoteTargetKey = resolvedRemoteTarget
+    ? resolvedRemoteTarget.kind === "local"
+      ? "local"
+      : resolvedRemoteTarget.kind === "machine"
+        ? `machine:${resolvedRemoteTarget.machineId}:${resolvedRemoteTarget.projectId ?? ""}`
+        : `cloud:${resolvedRemoteTarget.organizationId}:${resolvedRemoteTarget.workspaceId}`
+    : "";
+  const remoteOptions = useMemo<SwarmRemoteOptions | undefined>(() => {
+    const hasRemoteTarget = Boolean(resolvedRemoteTarget && resolvedRemoteTarget.kind !== "local");
+    if (!rpcClient && !hasRemoteTarget) return undefined;
+    return {
+      ...(hasRemoteTarget ? { target: resolvedRemoteTarget } : {}),
+      ...(rpcClient ? { client: rpcClient } : {}),
+    };
+  }, [remoteTargetKey, rpcClient, resolvedRemoteTarget]);
+
   const { swarmId: effectiveSwarmId, resolving } = useResolvedSwarmId(swarmId, sessionId);
+  const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
+  const [swarmSummaries, setSwarmSummaries] = useState<SwarmSummary[]>([]);
+
+  useEffect(() => {
+    setInspectedRunId(null);
+  }, [effectiveSwarmId]);
+
+  const activeViewSwarmId = inspectedRunId ?? effectiveSwarmId;
+
   const {
     state,
     snapshot,
@@ -89,7 +256,57 @@ export function LiveSwarmBoard({
     killWorker,
     markRead,
     refresh,
-  } = useLiveSwarmBoard(effectiveSwarmId, currentHandle);
+  } = useLiveSwarmBoard(activeViewSwarmId, currentHandle, remoteOptions);
+
+  const hasSnapshot = Boolean(snapshot);
+  const snapshotSwarmId = snapshot?.swarmId ?? null;
+  const snapshotSupersededBy = snapshot?.supersededBy ?? null;
+  const snapshotWorkerCount = snapshot?.workers.length ?? 0;
+
+  useEffect(() => {
+    if (!hasSnapshot) {
+      setSwarmSummaries([]);
+      return undefined;
+    }
+    let active = true;
+
+    const refreshList = async () => {
+      try {
+        const list = await listSwarms(undefined, remoteOptions);
+        if (active && Array.isArray(list)) {
+          setSwarmSummaries(list);
+        }
+      } catch {
+        // Ignore gracefully when listSwarms is unavailable.
+      }
+    };
+
+    void refreshList();
+
+    return () => {
+      active = false;
+    };
+  }, [hasSnapshot, effectiveSwarmId, snapshotSwarmId, snapshotSupersededBy, snapshotWorkerCount, remoteOptions]);
+
+  const runHistory = useMemo(
+    () => buildSwarmRunChain(swarmSummaries, effectiveSwarmId, snapshot),
+    [swarmSummaries, effectiveSwarmId, snapshot],
+  );
+  const latestRun = runHistory.length > 0 ? runHistory[runHistory.length - 1] : null;
+  const currentRun =
+    runHistory.find((r) => r.swarmId === (snapshotSwarmId ?? activeViewSwarmId)) ?? null;
+  const isInspectingSuperseded = Boolean(
+    snapshotSupersededBy?.trim() ||
+      currentRun?.isSuperseded ||
+      (latestRun && activeViewSwarmId && activeViewSwarmId !== latestRun.swarmId),
+  );
+
+  const handleSelectRun = useCallback(
+    (targetSwarmId: string) => {
+      setInspectedRunId(targetSwarmId === effectiveSwarmId ? null : targetSwarmId);
+    },
+    [effectiveSwarmId],
+  );
   const workers = state?.workers;
   const session = useSessionSelector((store) =>
     sessionId ? store.sessions.find((item) => item.id === sessionId) : undefined,
@@ -97,11 +314,13 @@ export function LiveSwarmBoard({
   const questionPending = useSessionSelector((store) =>
     swarmAwaitsPerson(store.sessions, workers ?? [], sessionId),
   );
-  const orchestratorSettings = useCachedOrchestratorSettings(!!state);
-  const stickySwarm = useSwarmStickyConfig(sessionId);
+  const orchestratorSettings = useCachedOrchestratorSettings(!!state && !remoteOptions);
+  const stickyScopeKey =
+    parsedCloudSession?.sessionId ?? parsedMachineSession?.sessionId ?? sessionId;
+  const stickySwarm = useSyncedSwarmStickyConfig(stickyScopeKey, remoteOptions);
   const effectiveSwarm = resolveEffectiveSwarmConfig({
     global: orchestratorSettings,
-    projectPath: session?.projectPath ?? snapshot?.rootDir ?? null,
+    projectPath: remoteOptions ? null : (session?.projectPath ?? snapshot?.rootDir ?? null),
     session: stickySwarm,
   });
 
@@ -226,17 +445,21 @@ export function LiveSwarmBoard({
       currentHandle={currentHandle}
       tasks={snapshot?.tasks}
       rawPayload={snapshot ?? undefined}
-      isLive
-      onSendMessage={handleSendMessage}
-      onMarkRead={markRead}
+      isLive={!isInspectingSuperseded}
+      readOnly={isInspectingSuperseded}
+      runHistory={runHistory}
+      selectedRunId={activeViewSwarmId ?? state.swarmId}
+      onSelectRun={handleSelectRun}
+      onSendMessage={isInspectingSuperseded ? undefined : handleSendMessage}
+      onMarkRead={isInspectingSuperseded ? undefined : markRead}
       onSelectWorker={onSelectWorker}
       onOpenWorkerTab={onOpenWorkerTab}
-      onAddWorker={handleAddWorker}
-      onSwitchWorkerModel={switchWorkerModel}
-      onKillWorker={killWorker}
-      onApproveGate={handleApproveGate}
-      onRejectGate={handleRejectGate}
-      onStartNode={handleStartNode}
+      onAddWorker={isInspectingSuperseded ? undefined : handleAddWorker}
+      onSwitchWorkerModel={isInspectingSuperseded ? undefined : switchWorkerModel}
+      onKillWorker={isInspectingSuperseded ? undefined : killWorker}
+      onApproveGate={isInspectingSuperseded ? undefined : handleApproveGate}
+      onRejectGate={isInspectingSuperseded ? undefined : handleRejectGate}
+      onStartNode={isInspectingSuperseded ? undefined : handleStartNode}
       hideExpandToggle={hideExpandToggle}
       inlineWorkerInspector={inlineWorkerInspector}
       questionPending={questionPending}

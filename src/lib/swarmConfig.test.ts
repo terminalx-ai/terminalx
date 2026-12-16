@@ -1,12 +1,40 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  workspaceConnection: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: mocks.listen,
+}));
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    workspaceConnection: mocks.workspaceConnection,
+  };
+});
+
 import {
   clearAllSwarmStickyConfigs,
   commitSwarmTaskLaunchToStickyConfig,
   getSwarmStickyConfig,
   promoteSessionStickyToNewSession,
+  resetSwarmStickyConfig,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
   setSwarmStickyConfig,
+  SWARM_STICKY_UPDATED_EVENT,
+  syncSwarmStickyConfig,
+  useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
 import type { OrchestratorSettings } from "@/types/orchestration";
 
@@ -40,6 +68,14 @@ function baseGlobalSettings(overrides: Partial<OrchestratorSettings> = {}): Orch
     ...overrides,
   };
 }
+
+beforeEach(() => {
+  mocks.invoke.mockReset();
+  mocks.invoke.mockResolvedValue(null);
+  mocks.listen.mockReset();
+  mocks.listen.mockResolvedValue(() => {});
+  mocks.workspaceConnection.mockReset();
+});
 
 afterEach(() => {
   clearAllSwarmStickyConfigs();
@@ -215,5 +251,168 @@ describe("swarmConfig 4-layer inheritance & consecutive-task persistence", () =>
     expect(
       resolveSwarmTaskLaunch({ text: "/compact", swarmAllowed: true, effectiveConfig: enabledConfig }),
     ).toBeNull();
+  });
+});
+
+describe("swarmConfig server-backed sticky sync & live events", () => {
+  it("hydrates from local Tauri swarm_get_sticky, persists swarm_set_sticky, and survives mock/jsdom failures", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "swarm_get_sticky") {
+        return { enabled: true, workers: 4, workspaceMode: "branch" };
+      }
+      if (cmd === "swarm_set_sticky") {
+        return { enabled: true, workers: 5, workspaceMode: "branch" };
+      }
+      return null;
+    });
+
+    const synced = await syncSwarmStickyConfig("sess-sync-local");
+    expect(mocks.invoke).toHaveBeenCalledWith("swarm_get_sticky", { scopeKey: "sess-sync-local" });
+    expect(synced).toMatchObject({ enabled: true, workers: 4, workspaceMode: "branch" });
+    expect(getSwarmStickyConfig("sess-sync-local")).toMatchObject({ enabled: true, workers: 4 });
+
+    setSwarmStickyConfig("sess-sync-local", { workers: 5 });
+    expect(getSwarmStickyConfig("sess-sync-local").workers).toBe(5);
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("swarm_set_sticky", {
+        scopeKey: "sess-sync-local",
+        patch: { workers: 5 },
+      });
+    });
+
+    resetSwarmStickyConfig("sess-sync-local");
+    expect(getSwarmStickyConfig("sess-sync-local")).toEqual({});
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("swarm_set_sticky", {
+        scopeKey: "sess-sync-local",
+        reset: true,
+      });
+    });
+
+    // Never crashes when Tauri invoke/listen reject in mock/jsdom contexts.
+    mocks.invoke.mockRejectedValue(new Error("tauri unavailable"));
+    setSwarmStickyConfig("sess-resilient", { enabled: true, workers: 2 });
+    const fallback = await syncSwarmStickyConfig("sess-resilient");
+    expect(fallback).toMatchObject({ enabled: true, workers: 2 });
+  });
+
+  it("syncs and updates remotely via WorkspaceRpcClient swarm/1 without hitting Tauri invoke", async () => {
+    const remoteClient = {
+      hasCapability: vi.fn((cap: string) => cap === "swarm/1"),
+      getSwarmSticky: vi.fn(async () => ({
+        scopeKey: "remote-sess-1",
+        config: { enabled: true, workers: 3, workspaceMode: "share" as const },
+      })),
+      setSwarmSticky: vi.fn(async () => ({
+        scopeKey: "remote-sess-1",
+        config: { enabled: true, workers: 6, workspaceMode: "share" as const },
+      })),
+      onSwarmEvent: vi.fn(() => () => {}),
+    };
+    const target = { kind: "cloud" as const, organizationId: "org-1", workspaceId: "ws-1" };
+    mocks.workspaceConnection.mockResolvedValue({ target, client: remoteClient });
+
+    const synced = await syncSwarmStickyConfig("remote-sess-1", target);
+    expect(remoteClient.getSwarmSticky).toHaveBeenCalledWith({ scopeKey: "remote-sess-1" });
+    expect(synced).toMatchObject({ enabled: true, workers: 3, workspaceMode: "share" });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    setSwarmStickyConfig(
+      "remote-sess-1",
+      { workers: 6 },
+      remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
+    );
+    await waitFor(() => {
+      expect(remoteClient.setSwarmSticky).toHaveBeenCalledWith({
+        scopeKey: "remote-sess-1",
+        config: { workers: 6 },
+      });
+    });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it("useSyncedSwarmStickyConfig listens to Tauri swarm_sticky_updated and remote swarm.event stickyUpdated", async () => {
+    let localHandler: ((e: { payload: { scopeKey: string; config: Record<string, unknown> } }) => void) | null = null;
+    const localUnlisten = vi.fn();
+    mocks.listen.mockImplementation(async (eventName: string, cb: typeof localHandler) => {
+      if (eventName === SWARM_STICKY_UPDATED_EVENT) {
+        localHandler = cb;
+      }
+      return localUnlisten;
+    });
+    mocks.invoke.mockResolvedValue({});
+
+    const { result: localResult, unmount: unmountLocal } = renderHook(() =>
+      useSyncedSwarmStickyConfig("sess-live-local"),
+    );
+
+    await waitFor(() => expect(localHandler).not.toBeNull());
+    act(() => {
+      localHandler?.({
+        payload: {
+          scopeKey: "sess-live-local",
+          config: { enabled: true, workers: 4, workerModel: "claude-sonnet-4-6" },
+        },
+      });
+    });
+    expect(localResult.current).toMatchObject({
+      enabled: true,
+      workers: 4,
+      workerModel: "claude-sonnet-4-6",
+    });
+    unmountLocal();
+
+    const remoteListeners = new Set<(n: { scopeKey?: string; event: unknown }) => void>();
+    const remoteUnlisten = vi.fn();
+    const remoteClient = {
+      hasCapability: vi.fn((cap: string) => cap === "swarm/1"),
+      getSwarmSticky: vi.fn(async () => ({ scopeKey: "sess-live-remote", config: {} })),
+      setSwarmSticky: vi.fn(async () => ({ scopeKey: "sess-live-remote", config: {} })),
+      onSwarmEvent: vi.fn((cb: (n: { scopeKey?: string; event: unknown }) => void) => {
+        remoteListeners.add(cb);
+        return () => {
+          remoteListeners.delete(cb);
+          remoteUnlisten();
+        };
+      }),
+    };
+
+    const { result: remoteResult, unmount: unmountRemote } = renderHook(() =>
+      useSyncedSwarmStickyConfig(
+        "sess-live-remote",
+        remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
+      ),
+    );
+
+    await waitFor(() => expect(remoteClient.onSwarmEvent).toHaveBeenCalledTimes(1));
+    act(() => {
+      for (const cb of remoteListeners) {
+        cb({
+          scopeKey: "sess-live-remote",
+          event: {
+            kind: "stickyUpdated",
+            scopeKey: "sess-live-remote",
+            config: { enabled: true, workers: 2, workspaceMode: "branch" },
+          },
+        });
+      }
+    });
+    expect(remoteResult.current).toMatchObject({
+      enabled: true,
+      workers: 2,
+      workspaceMode: "branch",
+    });
+
+    // Subsequent optimistic setSwarmStickyConfig without explicit remoteTarget still routes to registered remote client.
+    setSwarmStickyConfig("sess-live-remote", { workers: 5 });
+    await waitFor(() => {
+      expect(remoteClient.setSwarmSticky).toHaveBeenCalledWith({
+        scopeKey: "sess-live-remote",
+        config: { workers: 5 },
+      });
+    });
+
+    unmountRemote();
+    expect(remoteUnlisten).toHaveBeenCalledTimes(1);
   });
 });
