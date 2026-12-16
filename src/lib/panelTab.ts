@@ -37,6 +37,11 @@ export function onPanelOverview(listener: () => void): () => void {
   };
 }
 
+/** Read the pending tab request without consuming it (e.g. while a cloud panel is still connecting). */
+export function peekPanelTab(): PanelTab | null {
+  return pending;
+}
+
 /** The tab asked for before the panel was drawn, once. */
 export function takePanelTab(): PanelTab | null {
   const tab = pending;

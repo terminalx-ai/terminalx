@@ -705,7 +705,7 @@ function RootedFileTreeView({
               <FolderPlus className="size-3.5" />
             </button>
           )}
-          {!source && (
+          {Boolean(reader.findFiles) && (
             <button
               type="button"
               aria-label="Open file by name"

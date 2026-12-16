@@ -624,7 +624,7 @@ describe("workspace lifecycle menus", () => {
     mount();
     expect(within(sessionRow(`cloud:${ORG}:site:s2`)).queryByRole("button", { name: /Session menu/ })).toBeNull();
     const menu = await openMenu("Session menu for Fix login redirect");
-    expect(items(menu)).toEqual(["Rename", "Pin", "Archive", "Delete session…"]);
+    expect(items(menu)).toEqual(["Rename", "Pin", "Copy name", "Copy session ID", "Archive", "Delete session…"]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
     expect(within(sessionRow(`cloud:${ORG}:fix-login:s1`)).getByRole("textbox", { name: "Session name" })).toBeTruthy();
   });

@@ -292,6 +292,56 @@ export function cloudFileSource(
     watching = pending;
   };
 
+  const CLOUD_SKIP_DIRS = new Set([".git", ".DS_Store", "node_modules", "target", "dist", "build", ".next", ".venv", "__pycache__"]);
+  let cachedFileList: { at: number; list: FileList } | null = null;
+  const CLOUD_LIST_TTL_MS = 10_000;
+  const listCloudFiles = async (limit = 2_000): Promise<FileList> => {
+    const now = Date.now();
+    if (cachedFileList && now - cachedFileList.at < CLOUD_LIST_TTL_MS && (!cachedFileList.list.truncated || cachedFileList.list.paths.length >= limit)) {
+      return cachedFileList.list;
+    }
+    const paths: string[] = [];
+    let truncated = false;
+    const queue: string[] = [""];
+    const maxDirs = 200;
+    let visited = 0;
+    while (queue.length > 0 && visited < maxDirs) {
+      const batch = queue.splice(0, 6);
+      visited += batch.length;
+      const results = await Promise.all(
+        batch.map(async (dir) => {
+          try {
+            const listing = await live(listRemoteDir(client, inside(dir), scope));
+            return { dir, entries: listing.entries };
+          } catch {
+            return { dir, entries: [] };
+          }
+        }),
+      );
+      for (const { dir, entries } of results) {
+        for (const entry of entries) {
+          if (CLOUD_SKIP_DIRS.has(entry.name)) continue;
+          const rel = outside(entry.path) ?? (dir ? `${dir}/${entry.name}` : entry.name);
+          if (entry.kind === "directory") {
+            queue.push(rel);
+          } else {
+            paths.push(rel);
+            if (paths.length >= limit) {
+              truncated = true;
+              break;
+            }
+          }
+        }
+        if (truncated) break;
+      }
+      if (truncated) break;
+    }
+    if (queue.length > 0) truncated = true;
+    const list: FileList = { paths, truncated };
+    cachedFileList = { at: Date.now(), list };
+    return list;
+  };
+
   const source: CloudFileSource = {
     key,
     kind: "cloud",
@@ -309,6 +359,43 @@ export function cloudFileSource(
           }))
           .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
       ),
+    listFiles: (limit) => listCloudFiles(limit),
+    countFiles: async () => {
+      const list = await listCloudFiles();
+      return { files: list.paths.length, truncated: list.truncated };
+    },
+    findFiles: async (query, limit = 40) => {
+      const list = await listCloudFiles();
+      const needle = query.trim().toLowerCase();
+      if (!needle) {
+        return list.paths.slice(0, limit).map((path) => ({
+          path,
+          name: path.split("/").pop() ?? path,
+          score: 0,
+        }));
+      }
+      const hits: FileHit[] = [];
+      for (const path of list.paths) {
+        const name = path.split("/").pop() ?? path;
+        const lowerName = name.toLowerCase();
+        const lowerPath = path.toLowerCase();
+        let score = -1;
+        if (lowerName === needle) score = 1000;
+        else if (lowerName.startsWith(needle)) score = 800 - name.length;
+        else if (lowerName.includes(needle)) score = 600 - name.length;
+        else if (lowerPath.includes(needle)) score = 400 - path.length;
+        else {
+          let qi = 0;
+          for (let i = 0; i < lowerPath.length && qi < needle.length; i += 1) {
+            if (lowerPath[i] === needle[qi]) qi += 1;
+          }
+          if (qi === needle.length) score = 200 - path.length;
+        }
+        if (score >= 0) hits.push({ path, name, score });
+      }
+      hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+      return hits.slice(0, limit);
+    },
     readText: async (rel) => {
       const file = await live(readRemoteFile(client, inside(rel), { maxBytes: CLOUD_TEXT_LIMIT, ...scope }));
       return {

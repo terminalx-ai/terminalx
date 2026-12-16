@@ -5,6 +5,7 @@ import type { AgentEvent } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 import type { TerminalPane } from "@/lib/terminal";
 import type { SwarmWorker } from "@/lib/swarmBoard";
+import { getPrefs, setPrefs } from "@/lib/prefs";
 
 const mocks = vi.hoisted(() => ({
   showPanelTab: vi.fn(),
@@ -303,10 +304,11 @@ describe("SessionOverviewMenu", () => {
     fireEvent.click(await screen.findByTestId("overview-action-files"));
     expect(mocks.showPanelTab).toHaveBeenCalledWith("files");
 
-    // Default Terminal -> activateLatestTerminal
+    // Default Terminal -> opens Right Sidebar terminal dock (no center terminal tabs)
+    setPrefs({ panelOpen: false, panelTerminalDock: false, panelTerminalOpen: false });
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByTestId("overview-action-terminal"));
-    expect(mocks.activateLatestTerminal).toHaveBeenCalledWith("sess-1", "/repo/worktree-1");
+    expect(getPrefs()).toMatchObject({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
 
     // External PR globe opens URL without closing or invoking branch panel
     mocks.showPanelTab.mockClear();
@@ -325,10 +327,11 @@ describe("SessionOverviewMenu", () => {
     expect(mocks.showPanelTab).toHaveBeenCalledWith("swarm");
     expect(mocks.setActiveTab).toHaveBeenCalledWith("sess-1", "tab-w1");
 
-    // Clicking Background Task focuses its terminal pane
+    // Clicking Background Task opens the Right Sidebar terminal dock
+    setPrefs({ panelOpen: false, panelTerminalDock: false, panelTerminalOpen: false });
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByTestId("overview-task-task-1"));
-    expect(mocks.selectSessionTab).toHaveBeenCalledWith("sess-1", { kind: "terminal", id: "pane-1" });
+    expect(getPrefs()).toMatchObject({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
 
     // Clicking Artifact opens artifact tab and Artifacts panel
     fireEvent.click(trigger);

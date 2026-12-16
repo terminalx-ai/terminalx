@@ -18,12 +18,13 @@ import {
   selectSession, subscribeSessionStore,
 } from "@/lib/sessions";
 import { whenSessionsLoaded } from "@/lib/tabDeepLink";
+import { hasRememberedCloudSelection } from "@/lib/cloudSelection";
 import { isLocalKey } from "@/types/target";
 
 const KEY = "raccoon.lastView";
 /** Panel tabs kept for this many sessions at most; the ones shown longest ago go first. */
 const MAX_PANEL_TABS = 200;
-const PANEL_TABS: readonly PanelTab[] = ["artifacts", "branch", "changes", "files", "browser", "simulator", "ports", "computer"];
+const PANEL_TABS: readonly PanelTab[] = ["artifacts", "branch", "changes", "files", "browser", "simulator", "ports", "computer", "swarm"];
 
 /** The pages a launch can reopen. The new-session form is a draft and is not one: the session behind it is. */
 /** `bots` reopens only while Settings → Experimental → Bots is on: off, the app leaves it for the welcome screen. */
@@ -155,7 +156,7 @@ export function bootLastView(): void {
   void whenSessionsLoaded().then(() => {
     const store = getSessionStore();
     const untouched = store.navigationVersion === atLaunch && store.view === "welcome" && !store.selectedSessionId && !store.selectedCloudWorkspace;
-    if (untouched) {
+    if (untouched && !hasRememberedCloudSelection()) {
       try { restoreLastView(); } catch (error) { console.error("reopen the last view", error); }
     }
     // Written once now (what was reopened, or where a gone session fell back to), then on each move.

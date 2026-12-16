@@ -234,6 +234,7 @@ export interface RightPanelNewTabHubProps {
   portsCount: number;
   hasComputer: boolean;
   isCloudDesktop?: boolean;
+  isRemote?: boolean;
   hasTerminals: boolean;
   canOpenLocalShell?: boolean;
   showLegacyBottomDock?: boolean;
@@ -340,6 +341,7 @@ export function RightPanelNewTabHub({
   portsCount,
   hasComputer,
   isCloudDesktop = false,
+  isRemote = false,
   hasTerminals,
   canOpenLocalShell = false,
   showLegacyBottomDock = false,
@@ -437,7 +439,7 @@ export function RightPanelNewTabHub({
           disabled: !hasBrowser && !isCloudDesktop,
           onSelect: () => onOpenCoreTab(isCloudDesktop ? "computer" : "browser"),
         },
-        ...(!isCloudDesktop
+        ...(!isCloudDesktop && !isRemote
           ? [{
               id: "simulator",
               testId: "hub-open-simulator",
@@ -477,7 +479,7 @@ export function RightPanelNewTabHub({
       ];
       return items;
     },
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, isRemote, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
   const secondaryActions = useMemo<LauncherActionRow[]>(() => {
@@ -1208,6 +1210,7 @@ function formatSnapshotChars(count: number): string {
 export function RightPanelSideQuestionTab({
   sessionId,
   cwd,
+  rootName,
   events = [],
   version = 0,
   live = false,
@@ -1216,6 +1219,7 @@ export function RightPanelSideQuestionTab({
 }: {
   sessionId?: string;
   cwd: string;
+  rootName?: string;
   events?: AgentEvent[];
   version?: number;
   live?: boolean;
@@ -1328,7 +1332,7 @@ export function RightPanelSideQuestionTab({
         <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
           {live ? "Main turn keeps running · " : "Ephemeral thread · "}
           Forked from{" "}
-          <span className="font-mono text-foreground">{cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span> without
+          <span className="font-mono text-foreground">{rootName?.trim() || cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span> without
           polluting your main chat.
         </p>
       </div>

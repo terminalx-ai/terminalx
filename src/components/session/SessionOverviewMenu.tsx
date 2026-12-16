@@ -55,7 +55,7 @@ import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getSwarmSnapshot, listSwarms, type SwarmSnapshot } from "@/lib/swarmClient";
 import { useActiveSwarmId } from "@/lib/swarmCommand";
 import { runTerminalOpen } from "@/lib/errorToasts";
-import { activateLatestTerminal, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
+import { activateLatestTerminal, useTerminals, type TerminalPane } from "@/lib/terminal";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent, Goal } from "@/types/events";
 import type { Run } from "@/types/orchestration";
@@ -926,12 +926,12 @@ export function SessionOverviewMenu({
         return;
       }
       if (task.paneId && local && !cloud) {
-        selectSessionTab(session.id, { kind: "terminal", id: task.paneId });
+        setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
       } else if (local && !cloud) {
+        setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
         void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
       } else {
-        openPanel("branch");
-        return;
+        setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
       }
       closeMenu();
     },
@@ -1083,13 +1083,13 @@ export function SessionOverviewMenu({
       items.push({ id: "artifacts", label: "Artifacts", icon: Sparkles, testId: "overview-plugin-artifacts" });
     }
     if (hasComputer) {
-      items.push({ id: "computer", label: cloud ? "Desktop" : "Computer", icon: Monitor, testId: "overview-plugin-computer" });
+      items.push({ id: "computer", label: cloud ? "Desktop & Browser" : "Computer", icon: Monitor, testId: "overview-plugin-computer" });
     }
     if (hasPorts) {
       items.push({ id: "ports", label: "Ports", icon: Plug, testId: "overview-plugin-ports" });
     }
     return items;
-  }, [isGit, hasBrowser, hasArtifacts, hasComputer, hasPorts]);
+  }, [isGit, hasBrowser, hasArtifacts, hasComputer, hasPorts, cloud]);
 
   const displayedPrs = showAll.prs ? pullRequests : pullRequests.slice(0, INITIAL_VISIBLE_COUNT);
   const displayedSubagents = showAll.subagents

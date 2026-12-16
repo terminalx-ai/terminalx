@@ -2,7 +2,7 @@ import { compareMessageActivity, newestMessageTime, keepMessageTime } from "@/li
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceListItem } from "@/lib/api";
-import { applyLiveTabs, getCloudAgents, loadCloudAgents, markCloudAgentsOffline, useCloudAgents, watchLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
+import { applyLiveTabs, closeCloudAgentTab, getCloudAgents, loadCloudAgents, markCloudAgentsOffline, syncLiveTabs, useCloudAgents, watchLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
 import { cacheCloudSessions, dropCachedCloudSessions, getCloudCatalog, useCloudCatalog, type CachedWorkspaceSessions } from "@/lib/cloudCatalog";
 import { onWorkspaceAccess } from "@/lib/cloudCollab";
 import { cloudTabTitle } from "@/lib/cloudRowState";
@@ -624,5 +624,28 @@ export function deleteCloudSession(row: CloudSessionRow, options: { confirmedUns
 /** Read a workspace's list again now, e.g. after creating a session on a runtime without `session/2` notifications. */
 export async function refreshCloudSessions(target: CloudTarget, client: WorkspaceRpcClient): Promise<void> {
   takeLive(target, await client.listSessions(), capabilitiesOf(client), managesOf(client));
+}
+
+/** Close one agent tab of a cloud session from the Left Sidebar, matching local tab close. */
+export function closeCloudSessionTab(row: Pick<CloudSessionRow, "orgId" | "workspaceId" | "sessionId">, tabId: string): Promise<void> {
+  const scope = { organizationId: row.orgId, workspaceId: row.workspaceId };
+  return onRuntime(row, async (client) => {
+    await closeCloudAgentTab(scope, tabId, client);
+    await syncLiveTabs(scope, client).catch(() => undefined);
+    await refreshCloudSessions({ orgId: row.orgId, workspaceId: row.workspaceId }, client).catch(() => undefined);
+  });
+}
+
+/** Archive a cloud session by its composite `cloud:<org>:<ws>:<session>` key (e.g. from `session.archive` shortcut). */
+export function archiveCloudSessionByKey(key: string): Promise<void> {
+  const parsed = parseCloudWorkspaceKey(key);
+  if (!parsed?.sessionId) return Promise.resolve();
+  const row = {
+    key: key as CloudKey,
+    orgId: parsed.orgId,
+    workspaceId: parsed.workspaceId,
+    sessionId: parsed.sessionId,
+  } as CloudSessionRow;
+  return updateCloudSession(row, { archived: true });
 }
 

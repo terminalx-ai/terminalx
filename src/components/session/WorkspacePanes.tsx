@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useS
 import { joinKeycaps, bindingText } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
-import { openRowTab, peerEditor, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type TabRow } from "@/lib/sessionTabs";
+import { openRowTab, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type TabRow } from "@/lib/sessionTabs";
 import { moveTabToPane, nextPane } from "@/lib/tabActions";
 import { minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
 import { activeChatTabIdForSession, isTerminalTab, tabViewIn } from "@/lib/tabFront";
@@ -75,7 +75,6 @@ import { EmptySession } from "./EmptySession";
 import { TabView } from "./TabView";
 
 const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
-const ReviewTab = lazy(() => import("@/components/editor/EditorSplit").then((m) => ({ default: m.ReviewTab })));
 const ChangesPanel = lazy(() => import("@/components/changes/ChangesPanel").then((m) => ({ default: m.ChangesPanel })));
 const LiveSwarmBoard = lazy(() =>
   import("@/components/orchestration/LiveSwarmBoard").then((m) => ({ default: m.LiveSwarmBoard })),
@@ -1190,36 +1189,30 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
           </div>
         );
       })}
-      {row.tabs.map((tab) => {
+      {row.tabs.filter((tab) => tab.kind === "agent").map((tab) => {
         const index = Math.max(0, panes.findIndex((pane) => pane.tabs.includes(tab.key)));
         const pane = panes[index];
-        const active = tab.key === (split ? pane.active : selectedKey);
+        // Center column is dedicated strictly to Chat (never legacy persisted terminal/browser/review center splits).
+        const active = tab.key === selectedKey;
         const owner = row.sessions.find((owner) => owner.id === tab.sessionId) ?? session;
-        // Single-pane empty sessions keep their own empty page, even when siblings have tabs.
         return <div key={tab.key} id={tabPanelId(tab)} role="tabpanel" aria-labelledby={tabNodeId(tab)} aria-hidden={!active}
           data-pane-id={pane.id} className={cn("relative flex min-h-0 min-w-0 flex-col overflow-hidden", active ? "z-1" : "invisible pointer-events-none opacity-0 z-0")}
           style={{ gridColumn: index * 2 + 1, gridRow: 1 }}
           onPointerDownCapture={() => { if (active) focusPane(pane.id); }} onFocusCapture={() => { if (active) focusPane(pane.id); }}>
-          {tab.kind === "agent" && remote ? (
+          {remote ? (
             <LazyTabBody active={active}>
               <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen}
                 backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} workspace={remote.cloud.removableWorkspace} />
             </LazyTabBody>
-          ) : tab.kind === "agent" ? (
+          ) : (
             <LazyTabBody active={active}>
               <EnvironmentNotice id={tab.tab.pane ?? `tab:${tab.id}`} active={active && tabViewIn(views.views, tab.tab) !== "terminal"} />
               <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen} workspace={localRemovableWorkspace(owner)} />
             </LazyTabBody>
-          ) : tab.kind === "terminal" && remote ? (
-            <RemoteTerminal cloud={remote.cloud} id={tab.id} active={active} />
-          ) : tab.kind === "terminal" ? <>
-            <TerminalView id={tab.id} visible={active} focused={active && pane.id === focused.id} moveToDock />
-            {tab.pane.exited && <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">Process exited{tab.pane.exitCode != null ? ` (${tab.pane.exitCode})` : ""}.</div>}
-          </> : tab.kind === "review" ? <Suspense fallback={null}><ReviewTab entry={peerEditor(tab)} visible={active} focused={active && pane.id === focused.id} embedded /></Suspense>
-          : active ? <Suspense fallback={null}><BrowserView session={session} page={tab.page} active={active} /></Suspense> : null}
+          )}
         </div>;
       })}
-      {!selected && !split && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
+      {!selected && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
     </div>
   );
 });

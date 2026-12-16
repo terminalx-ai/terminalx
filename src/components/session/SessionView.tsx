@@ -80,7 +80,7 @@ import { openForwardCount, usePortForwards } from "@/lib/portForwards";
 import { MachineSessionChip, MachineSessionStrips, MachineTerminalDock } from "@/components/machines/MachineSession";
 import { MachineRunMenu } from "@/components/machines/MachineRunPanes";
 import { selectCloudTerminal } from "@/lib/cloudTerminals";
-import { onPanelTab, rememberedPanelTab, showPanelTab, takePanelTab } from "@/lib/panelTab";
+import { onPanelTab, peekPanelTab, rememberedPanelTab, showPanelTab } from "@/lib/panelTab";
 import { useAccount } from "@/lib/account";
 import { isQuickChat, quickChatPlace, sessionProjectName, useSessionIsGit } from "@/lib/quickChats";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -371,9 +371,14 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
   // The tab says how many ports are forwarded here now ("Ports 3", 14.11; "Ports 1", 21.08).
   const { forwards } = usePortForwards(cloud.ports.connectionId, false);
   const portsCount = cloud.ports.offered ? openForwardCount(forwards) : 0;
+  const prefs = usePrefs();
   // Terminals for paired machines AND cloud VMs live in the Right Sidebar dock (never as center tabs).
-  const dock = cloud.machine ? <MachineTerminalDock cloud={cloud} /> : <CloudTerminalDock cloud={cloud} />;
-  const canOpenCloudTerminal = cloud.manage && !cloud.backend.readOnlyReason && (cloud.connected || cloud.canWakeForTerminal);
+  const renderDock = useCallback(
+    (onHideDock?: () => void) =>
+      cloud.machine ? <MachineTerminalDock cloud={cloud} onHideDock={onHideDock} /> : <CloudTerminalDock cloud={cloud} onHideDock={onHideDock} />,
+    [cloud],
+  );
+  const canOpenCloudTerminal = !cloud.backend.readOnlyReason && (cloud.connected ? cloud.manage : cloud.canWakeForTerminal);
   const openCloudTerminalInDock = useCallback(() => {
     setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
     if (canOpenCloudTerminal) {
@@ -392,18 +397,20 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
     [cloud.manage, chatTabId, session.id],
   );
   const [offlineDesktop, setOfflineDesktop] = useState(
-    () => !cloud.fileSource && !!cloudDesktop && rememberedPanelTab(session.id) === "computer",
+    () => !cloud.fileSource && !!cloudDesktop && (peekPanelTab() === "computer" || rememberedPanelTab(session.id) === "computer"),
   );
   useEffect(() => {
     if (cloud.fileSource || !cloudDesktop) return;
-    if (takePanelTab() === "computer") setOfflineDesktop(true);
+    if (peekPanelTab() === "computer") setOfflineDesktop(true);
     return onPanelTab((next) => setOfflineDesktop(next === "computer"));
   }, [cloud.fileSource, cloudDesktop]);
+  const showOfflineDock = prefs.panelTerminalDock !== false || prefs.panelTerminalOpen === true;
   if (!cloud.fileSource) {
     if (cloudDesktop && offlineDesktop) {
       return (
         <CloudPanelPlaceholder testId="cloud-panel-desktop">
           <div className="flex min-h-0 flex-1 flex-col">{cloudDesktop()}</div>
+          {showOfflineDock && renderDock()}
         </CloudPanelPlaceholder>
       );
     }
@@ -437,41 +444,40 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
             {ports(false)}
           </section>
         )}
-        {dock}
+        {showOfflineDock && renderDock()}
       </CloudPanelPlaceholder>
     );
   }
   return (
     <Suspense fallback={null}>
       <RightPanel
-        key={cloud.repository ?? "none"}
-      cwd={cloud.root}
-      isGit={!!cloud.gitSource}
-      branch={undefined}
-      events={tab ? log.events : undefined}
-      version={tab ? log.version : undefined}
-      live={live}
-      workingTree={!tab}
-      sessionId={session.id}
-      mentionTabId={chatTabId}
-      onSendCommentsToChat={sendToCloudChat}
-      onSendImageAnnotationsToChat={sendToCloudChat}
-      statusKey={session.tabs.map((item) => item.status).join(",")}
-      rootName={cloud.workspaceName}
-      gitSource={cloud.gitSource}
-      fileSource={cloud.fileSource}
-      onFixErrors={checkFix && tab && !isTerminalTab(tab) ? checkFix.fix : undefined}
-      fixBusy={checkFix?.busy}
-      machineWorkspace={cloud.machine ? cloud.removableWorkspace : undefined}
-      repositories={cloud.repositories && cloud.repositories.length > 1 ? { list: cloud.repositories.map((repo) => repo.repo), selected: cloud.repository, onSelect: cloud.selectRepository } : undefined}
-      readOnlyReason={cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
-      ports={ports ? () => ports(true) : undefined}
-      portsCount={portsCount}
-      computer={!!cloudDesktop}
-      cloudDesktop={cloudDesktop}
-      dock={dock}
-      onOpenExternalTerminal={canOpenCloudTerminal ? openCloudTerminalInDock : undefined}
-    />
+        cwd={cloud.root}
+        isGit={!!cloud.gitSource}
+        branch={undefined}
+        events={tab ? log.events : undefined}
+        version={tab ? log.version : undefined}
+        live={live}
+        workingTree={!tab}
+        sessionId={session.id}
+        mentionTabId={chatTabId}
+        onSendCommentsToChat={sendToCloudChat}
+        onSendImageAnnotationsToChat={sendToCloudChat}
+        statusKey={session.tabs.map((item) => item.status).join(",")}
+        rootName={cloud.workspaceName}
+        gitSource={cloud.gitSource}
+        fileSource={cloud.fileSource}
+        onFixErrors={checkFix && tab && !isTerminalTab(tab) ? checkFix.fix : undefined}
+        fixBusy={checkFix?.busy}
+        machineWorkspace={cloud.machine ? cloud.removableWorkspace : undefined}
+        repositories={cloud.repositories && cloud.repositories.length > 1 ? { list: cloud.repositories.map((repo) => repo.repo), selected: cloud.repository, onSelect: cloud.selectRepository } : undefined}
+        readOnlyReason={cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
+        ports={ports ? () => ports(true) : undefined}
+        portsCount={portsCount}
+        computer={!!cloudDesktop}
+        cloudDesktop={cloudDesktop}
+        renderDock={renderDock}
+        onOpenExternalTerminal={canOpenCloudTerminal ? openCloudTerminalInDock : undefined}
+      />
     </Suspense>
   );
 }
@@ -648,6 +654,7 @@ function CloudSessionEmpty({
 function CloudLocation({
   cloud,
   yields = false,
+  calm = false,
   onShowPorts,
   startLabel,
 }: {
@@ -655,6 +662,8 @@ function CloudLocation({
   startLabel?: string;
   /** Left out of a tight header (see the order above). */
   yields?: boolean;
+  /** In calm header mode, keep the breadcrumb uncluttered like Local PC (details & sync stay inside the dropdown menu). */
+  calm?: boolean;
   /** Opens the side panel's Ports tab; absent for anyone who may not use previews, and in a window with no panel. */
   onShowPorts?: () => void;
 }) {
@@ -690,7 +699,7 @@ function CloudLocation({
   }, [detailsRequest, detailsVisible]);
   return (
     <>
-      {item && !cloud.locked && <CloudWorkspaceDetails item={item} />}
+      {!calm && item && !cloud.locked && <CloudWorkspaceDetails item={item} />}
       {item || diagnosticsOffered || onShowPorts ? (
         <DropdownMenu {...menu.root}>
           <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -744,7 +753,7 @@ function CloudLocation({
       {request && (!detailsRequest || detailsVisible) && <WorkspaceLifecycleDialog request={request} onClose={() => setRequest(null)} />}
       {diagnostics && <CloudDiagnosticsDialog request={{ orgId: cloud.orgId, workspaceId: cloud.workspaceId }} onClose={() => setDiagnostics(false)} />}
       {mirror && mirrorOffered && <CloudMirrorDialog request={{ orgId: cloud.orgId, workspaceId: cloud.workspaceId, workspaceName: cloud.workspaceName }} onClose={() => setMirror(false)} />}
-      {mirrorOffered && <CloudMirrorChip orgId={cloud.orgId} workspaceId={cloud.workspaceId} onOpen={() => setMirror(true)} />}
+      {!calm && mirrorOffered && <CloudMirrorChip orgId={cloud.orgId} workspaceId={cloud.workspaceId} onOpen={() => setMirror(true)} />}
       {/* One connection chip (is it live) and one role chip (what this person may do); a locked session has no connection to report. */}
       {!cloud.locked && (
         <span
@@ -1334,7 +1343,7 @@ export const SessionView = memo(function SessionView({
                   : `Base ${session.worktreeBase.commit.slice(0, 7)}${session.worktreeBase.fetched ? " · fetched at creation" : ""}`}
               </span>
             )}
-            {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} onShowPorts={showPorts} startLabel={start?.label} />}
+            {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} calm={calmHeader} onShowPorts={showPorts} startLabel={start?.label} />}
             {renameError && (
               <span role="alert" className="ml-1 max-w-64 truncate text-2xs text-destructive" title={renameError}>
                 {renameError}
@@ -1558,7 +1567,6 @@ export const SessionView = memo(function SessionView({
                     </DropdownMenuItem>
                   </>
                 }
-                className="@max-[420px]/session-header:hidden"
               />
             )}
             {!compact && (
@@ -1571,7 +1579,7 @@ export const SessionView = memo(function SessionView({
                 local={local}
                 cloud={!!cloud}
                 calmHeader={calmHeader}
-                hasBrowser={(local && !cloud) || !!desktopScope}
+                hasBrowser={local && !cloud}
                 hasArtifacts={local && !cloud}
                 hasComputer={(local && !cloud) || !!desktopScope}
                 hasPorts={!!cloud?.ports.offered}
@@ -1759,7 +1767,9 @@ export const SessionView = memo(function SessionView({
                   A browser page belongs to the folder, so one another session there opened is listed in this row too, but it is
                   shown only when picked: until then this session's page is, with its closed tabs (#721). */}
               {!session.tabs.length && !shellPanes.length && !selected && !cloud && <EmptySession session={session} />}
-              {!session.tabs.length && !cloudTerminals.length && cloud && <CloudSessionEmpty cloud={cloud} />}
+              {!session.tabs.length && !cloudTerminals.length && cloud && (
+                <CloudSessionEmpty cloud={cloud} onStartWorkspace={startWorkspace} startingWorkspace={startingWorkspace} />
+              )}
               </>}
             </div>
             {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}

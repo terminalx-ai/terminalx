@@ -8,9 +8,11 @@ import {
   openAutomations,
   openBot,
   openBots,
+  openCloudVms,
   openCloudWorkspace,
   openHome,
   openIssues,
+  openPlans,
   openProjectOverview,
   openSkills,
   openWelcome,
@@ -228,6 +230,12 @@ function applyEntry(entry: NavigationEntry): boolean {
             break;
           case "bot":
             if (entry.botId) openBot(entry.botId);
+            break;
+          case "cloud":
+            openCloudVms();
+            break;
+          case "plans":
+            openPlans();
             break;
         }
         return true;

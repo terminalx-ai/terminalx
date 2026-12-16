@@ -2296,8 +2296,15 @@ export function TabView({
   // under the bars above and scrolls inside it. In a plain block it grew as
   // tall as its transcript and pushed the composer out of the window.
   // `@Name` chips in the transcript (PRO-141), for every reader: oneself included.
+  const showLeaseBar =
+    collabLive &&
+    !!shared?.client &&
+    (shared.you?.role !== "manager" ||
+      collab.participants.length > 1 ||
+      !!lease ||
+      (collab.notes[tab.id]?.notes.length ?? 0) > 0);
   const wrap = (body: React.ReactNode) => <MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
-    {collabLive && shared?.client && (
+    {showLeaseBar && shared?.client && (
       <LeaseBar
         collabKey={shared.key}
         client={shared.client}

@@ -8,6 +8,7 @@ import type { ChangeRange } from "./changes";
 import type { PrAssociation } from "./api";
 import { discardStashedBuffers } from "@/lib/workspaceFiles";
 import { clearSelectedReview, selectSessionTab } from "@/lib/terminal";
+import { isLocalKey } from "@/types/target";
 
 /**
  * A local session's files, diffs and pull requests are tabs of the session,
@@ -624,10 +625,10 @@ export function setActiveEditor(sessionId: string, id: string | null) {
   set({ active: { ...state.active, [sessionId]: id }, collapsed: { ...state.collapsed, [sessionId]: false } });
 }
 
-/** Called only after the backend's complete session list has arrived. */
+/** Called only after the backend's complete local session list has arrived; never prunes cloud or machine session editors. */
 export function pruneReviewTabs(sessions: readonly { id: string; worktreeRemoved?: boolean }[]) {
   const kept = new Set(sessions.filter((s) => !s.worktreeRemoved).map((s) => s.id));
-  dropEditors((e) => (isTabEditor(e) || isPanelEditor(e)) && !e.sessionId.startsWith("checkout:") && !kept.has(e.sessionId));
+  dropEditors((e) => (isTabEditor(e) || isPanelEditor(e)) && isLocalKey(e.sessionId) && !e.sessionId.startsWith("checkout:") && !kept.has(e.sessionId));
 }
 
 export function setEditorDirty(id: string, dirty: boolean) {

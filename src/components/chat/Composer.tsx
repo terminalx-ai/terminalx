@@ -684,7 +684,8 @@ export function Composer({
     void loadSnippets();
   }, []);
   const marketplacePlugins = useMarketplacePlugins();
-  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  // Local marketplace plugin slash commands apply only to local PC sessions, never leaking into remote/cloud composers.
+  const pluginCommands = useMemo(() => (modelsAreLocal ? getActivePluginSlashCommands(marketplacePlugins) : []), [marketplacePlugins, modelsAreLocal]);
   const hasAppCommands = !!onAppSlashCommand && (!availableAppCommands || availableAppCommands.length > 0);
   const pickerOpen =
     !!token &&

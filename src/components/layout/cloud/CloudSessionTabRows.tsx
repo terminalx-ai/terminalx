@@ -10,7 +10,7 @@ import type { CloudSessionTabRowsProps } from "@/lib/cloudSessionTabs";
  * and add no row markup of their own. A cloud tab is not closed from the
  * sidebar, so no row has a close button.
  */
-export function CloudSessionTabRows({ sessionTitle, tabs, sessionSelected, onOpen }: CloudSessionTabRowsProps) {
+export function CloudSessionTabRows({ sessionTitle, tabs, sessionSelected, onOpen, onClose }: CloudSessionTabRowsProps) {
   if (tabs.length === 0) return null;
   return (
     <div
@@ -31,6 +31,7 @@ export function CloudSessionTabRows({ sessionTitle, tabs, sessionSelected, onOpe
           terminalView={false}
           selected={sessionSelected && tab.front}
           onOpen={() => onOpen(tab.tabId)}
+          onClose={onClose ? () => onClose(tab.tabId) : undefined}
           data-testid="cloud-session-tab-row"
           data-tab={tab.tabId}
         />

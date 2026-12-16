@@ -50,9 +50,11 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
     }
   };
 
+  const canCreate = !starting && !cloud.backend.readOnlyReason && (cloud.connected ? cloud.manage : cloud.canWakeForTerminal);
+
   const toggle = () => {
     if (open) return setPrefs({ panelTerminalOpen: false });
-    if (!terminals.length && (cloud.connected || cloud.canWakeForTerminal) && cloud.manage) return void add();
+    if (!terminals.length && canCreate) return void add();
     setPrefs({ panelTerminalOpen: true });
   };
 
@@ -91,8 +93,6 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
     setHeight(next);
     setPrefs({ panelTerminalHeight: next });
   };
-
-  const canCreate = !starting && !cloud.backend.readOnlyReason && (cloud.connected ? cloud.manage : cloud.canWakeForTerminal);
 
   return (
     <section
@@ -216,9 +216,11 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
           )}
           {!cloud.connected && !terminals.length && (
             <p className="px-3 py-2 text-xs text-muted-foreground">
-              {cloud.asleep
-                ? "This workspace is stopped. Start it or send a message to open a terminal."
-                : `Terminals open once ${cloud.workspaceName} is connected.`}
+              {starting
+                ? `Starting ${cloud.workspaceName}…`
+                : cloud.asleep
+                  ? "This workspace is stopped. Start it or send a message to open a terminal."
+                  : `Terminals open once ${cloud.workspaceName} is connected.`}
             </p>
           )}
           {current && cloud.client && (

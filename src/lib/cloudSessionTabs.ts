@@ -55,6 +55,8 @@ export interface CloudSessionTabRowsProps {
   sessionSelected: boolean;
   /** A row was chosen: open the session with that tab in front. */
   onOpen: (tabId: string) => void;
+  /** Optional close handler so cloud tabs can be closed directly from the Left Sidebar like local tabs. */
+  onClose?: (tabId: string) => void;
 }
 
 /** One tab's own state; the same rule `cloudSessionStatus` folds over a session's tabs. */

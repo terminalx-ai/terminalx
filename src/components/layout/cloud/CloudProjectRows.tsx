@@ -8,7 +8,8 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -49,6 +50,7 @@ import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/clo
 import {
   cloudAgentRan,
   cloudSessionStatus,
+  closeCloudSessionTab,
   deleteCloudSession,
   NEEDS_SECOND_CONFIRMATION,
   updateCloudSession,
@@ -276,6 +278,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
   const extra = only ? extraRepositories(only.item) : null;
   const dashboard = useCloudDashboard();
   const onlyRunning = !!only && machineRunning(only.item) && only.item.workspace.you?.role !== "none";
+  const onlyShared = !!only && (only.item.workspace.accessMode === "organization" || (only.item.workspace.sharedWith ?? 0) > 0);
   const openDesktopFor = (node: CloudWorkspaceNode) =>
     openWorkspaceDesktop(
       node,
@@ -304,7 +307,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           {/* The project's picture stays (PRO-373); its fold is the chevron at the row's end. A project with no repository says so in its tooltip. */}
           <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-4 text-faint" /> : <FolderGit2 className="size-4 text-faint" />}</span>
           <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{project.fullName}</span>
-          {only?.item.workspace.number && (
+          {onlyShared && only?.item.workspace.number && (
             <Chip data-testid="cloud-workspace-identity">
               #{only.item.workspace.number}
               {workspaceOwner(only.item.workspace) ? ` · ${workspaceOwner(only.item.workspace)}` : ""}
@@ -320,9 +323,9 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
             </span>
           )}
         </button>
-        {only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
-        {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />}
-        <RowActions persistent open={menu.open} trailingInset="chevron">
+        {onlyShared && only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
+        {onlyShared && only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />}
+        <RowActions open={menu.open} trailingInset="chevron">
           {onlyRunning && only && (
             <Button
               variant="ghost"
@@ -820,6 +823,11 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
               if (event.detail > 0) event.currentTarget.blur();
               selectCloudSession(row.key);
             }}
+            onDoubleClick={() => {
+              if (!manage) return;
+              setTitle(row.title);
+              setRenaming(true);
+            }}
             aria-describedby={statusDescriptionId}
             aria-current={selected ? "true" : undefined}
             className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
@@ -828,7 +836,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
             <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
-            <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", mentioned && "font-semibold text-foreground")}>{row.title}</span>
+            <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "font-semibold text-foreground")}>{row.title}</span>
             {mentioned && (
               // 13.16: a teammate mentioned you here and it is not read yet.
               <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
@@ -870,6 +878,18 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
         <CloudSessionOwner node={node} />
         {manage && !renaming && (
           <RowActions open={menu.open}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
+              aria-label={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                void act(() => updateCloudSession(row, { archived: !row.archived }));
+              }}
+            >
+              {row.archived ? <ArchiveRestore /> : <Archive />}
+            </Button>
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>
@@ -888,10 +908,17 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
                 <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
                   <Pin /> {row.pinned ? "Unpin" : "Pin"}
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { archived: !row.archived }))}>
-                  <Archive /> {row.archived ? "Unarchive" : "Archive"}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void copyText(row.title)}>
+                  <Copy /> Copy name
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void copyText(row.sessionId)}>
+                  <Copy /> Copy session ID
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { archived: !row.archived }))}>
+                  {row.archived ? <ArchiveRestore /> : <Archive />} {row.archived ? "Unarchive" : "Archive"}
+                </DropdownMenuItem>
                 <DropdownMenuItem destructive onSelect={() => void remove()}>
                   <Trash2 /> Delete session…
                 </DropdownMenuItem>
@@ -900,7 +927,13 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
           </RowActions>
         )}
       </div>
-      <CloudSessionTabRows sessionTitle={row.title} tabs={tabRows} sessionSelected={selected} onOpen={(tabId) => openCloudSession(row.key, tabId)} />
+      <CloudSessionTabRows
+        sessionTitle={row.title}
+        tabs={tabRows}
+        sessionSelected={selected}
+        onOpen={(tabId) => openCloudSession(row.key, tabId)}
+        onClose={manage ? (tabId) => void act(() => closeCloudSessionTab(row, tabId)) : undefined}
+      />
       {error && <p className="ml-2 text-2xs text-destructive">{error}</p>}
     </li>
   );
