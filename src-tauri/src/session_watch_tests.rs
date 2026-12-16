@@ -6167,3 +6167,37 @@ fn adopt_tab_with_left_at_preserves_by_hand_tab_state() {
     assert!(rt.turn_open, "by-hand tab handed over via left_at must not be falsely aborted");
     assert_eq!(rt.status, TabStatus::InProgress);
 }
+
+/// The app ending an agent's process (quit, runtime shutdown, Stop) is not the
+/// agent failing: whatever code the ended process gets (Windows always gives 1,
+/// a signal becomes 1 through the terminal), the turn closes without the
+/// "exited unexpectedly" error or a recovery.
+#[test]
+fn an_agent_the_app_ends_while_stopping_is_not_a_failure() {
+    let rig = Rig::new();
+    rig.start_turn();
+    let pid = 4_242;
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.child_pid = Some(pid);
+        rt.stopping = true;
+    }
+    rig.manager.on_exit(&rig.rt, pid, Some(1));
+    assert_eq!(rig.recovery(), None);
+    assert!(
+        !rig.events().iter().any(|event| matches!(&event.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. })),
+        "no failed turn for an end the app asked for"
+    );
+}
+
+/// The same end with the app not stopping anything is a real failure.
+#[test]
+fn an_agent_that_exits_with_an_error_on_its_own_is_still_a_failure() {
+    let rig = Rig::new();
+    rig.start_turn();
+    let pid = 4_243;
+    rig.rt.lock().unwrap().child_pid = Some(pid);
+    rig.manager.on_exit(&rig.rt, pid, Some(1));
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Failed));
+    assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. })));
+}
