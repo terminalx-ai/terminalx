@@ -202,10 +202,13 @@ function rebuildSessionSwarmIndex(
     for (const sid of matchedSessions) {
       const entry = ensureEntry(sid);
       if (!entry.bestAny || updatedAt.localeCompare(entry.bestAny.updatedAt) > 0) {
-        entry.bestAny = { id: snapshot.swarmId, updatedAt };
+        if (!snapshot.supersededBy) entry.bestAny = { id: snapshot.swarmId, updatedAt };
       }
       if (hasActive && (!entry.bestActive || updatedAt.localeCompare(entry.bestActive.updatedAt) > 0)) {
-        entry.bestActive = { id: snapshot.swarmId, updatedAt };
+        if (!snapshot.supersededBy) entry.bestActive = { id: snapshot.swarmId, updatedAt };
+      }
+      if (!entry.bestAny) {
+        entry.bestAny = { id: snapshot.swarmId, updatedAt };
       }
       for (const member of members) {
         const tid = member.tabId?.trim();
@@ -245,6 +248,10 @@ function rebuildSessionSwarmIndex(
   if (nextInfo.size !== sessionInfoBySession.size) changed = true;
 
   const nextSuperseded = new Map<string, string>();
+  for (const record of snapshotCache.values()) {
+    const nextId = record.snapshot.supersededBy?.trim();
+    if (nextId) nextSuperseded.set(record.snapshot.swarmId, nextId);
+  }
   for (const list of coordinatorTabSwarms.values()) {
     if (list.length < 2) continue;
     const current = list
@@ -252,7 +259,7 @@ function rebuildSessionSwarmIndex(
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
     if (!current) continue;
     for (const s of list) {
-      if (s.id !== current.id && !s.live) nextSuperseded.set(s.id, current.id);
+      if (s.id !== current.id && !s.live && !nextSuperseded.has(s.id)) nextSuperseded.set(s.id, current.id);
     }
   }
 
@@ -348,8 +355,19 @@ export function resolveEffectiveSwarmId(
   if (!explicitOrActiveId) return sessionResolvedId;
   if (!sessionId || explicitOrActiveId === sessionResolvedId) return explicitOrActiveId;
   const chosenExplicitly = activeSwarmExplicit && explicitOrActiveId === activeSwarmId;
-  const replacement = chosenExplicitly ? undefined : supersededSwarmIds.get(explicitOrActiveId);
-  if (replacement && swarmSessionIds.get(replacement)?.has(sessionId)) return replacement;
+  if (!chosenExplicitly) {
+    let current = explicitOrActiveId;
+    const seen = new Set<string>([current]);
+    let matched: string | null = null;
+    while (true) {
+      const next = supersededSwarmIds.get(current);
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      current = next;
+      if (swarmSessionIds.get(current)?.has(sessionId)) matched = current;
+    }
+    if (matched) return matched;
+  }
   const boundSessions = swarmSessionIds.get(explicitOrActiveId);
   if (boundSessions && boundSessions.size > 0 && !boundSessions.has(sessionId)) {
     return sessionResolvedId;
@@ -515,6 +533,8 @@ export interface ParsedSwarmCommand {
   title?: string;
   /** Optional target directory / worktree override (`--dir`, `--cwd`, `--root`, `--worktree`). */
   rootDir?: string;
+  /** Run only this task in Swarm mode without enabling sticky session persistence (`--once`). */
+  once?: boolean;
 }
 
 export interface RunningAgentsBeforeSwarm {
@@ -662,6 +682,7 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   let machineTarget: SwarmMachineTarget | undefined;
   let title: string | undefined;
   let rootDir: string | undefined;
+  let once = false;
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
@@ -729,6 +750,11 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
       continue;
     }
 
+    if (flag === "--once") {
+      once = true;
+      continue;
+    }
+
     goalParts.push(token);
   }
 
@@ -742,6 +768,7 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   if (machineTarget !== undefined) result.machineTarget = machineTarget;
   if (title !== undefined) result.title = title;
   if (rootDir !== undefined) result.rootDir = rootDir;
+  if (once) result.once = true;
   return result;
 }
 
@@ -886,7 +913,7 @@ export async function bootstrapSwarmFromCommand(
   }
 
   const model = parsed.model ?? options.defaultModel;
-  const workspaceMode = parsed.workspaceMode ?? options.workspaceMode ?? "share";
+  const workspaceMode = parsed.workspaceMode ?? options.workspaceMode ?? "inherit";
 
   for (let i = 0; i < count; i += 1) {
     const workerName = `worker-${i + 1}`;

@@ -600,7 +600,7 @@ describe("Settings → Orchestrator → Swarm defaults (PRO-624)", () => {
     await waitFor(() => expect(coordInput.disabled).toBe(false));
     expect(coordInput.placeholder).toBe("Inherit active tab");
     expect(workerInput.placeholder).toBe("Inherit coordinator");
-    expect(workspaceSelect.value).toBe("share");
+    expect(workspaceSelect.value).toBe("inherit");
     // "share" works in the same checkout; only "branch" makes a worktree, from origin/main.
     expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
       ["inherit", "Coordinator's checkout (inherit)"],
