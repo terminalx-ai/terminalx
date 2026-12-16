@@ -254,11 +254,11 @@ pub struct OrchestratorSettings {
     pub routing: RoutingOverrides,
     /// Optional default model for a swarm coordinator (PRO-624); absent/null
     /// inherits the active tab's model.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
     pub swarm_coordinator_model: Option<String>,
     /// Optional default model for spawned swarm workers (PRO-624); absent/null
     /// inherits the coordinator's model.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
     pub swarm_worker_model: Option<String>,
     /// Default workspace mode for spawned swarm workers (`inherit`, `share`, or `branch`).
     #[serde(deserialize_with = "swarm_workspace_mode")]
@@ -266,9 +266,29 @@ pub struct OrchestratorSettings {
     /// Maximum number of live members (coordinator + workers) in one swarm (2..=16, default 6).
     #[serde(deserialize_with = "swarm_max_members")]
     pub swarm_max_members: u32,
+    /// Whether consecutive tasks / new chats default to Swarm mode at app scope (PRO-624).
+    #[serde(default, deserialize_with = "switch_off")]
+    pub swarm_enabled_by_default: bool,
+    /// Optional default worker count (`1..=15`) when launching swarms without `--workers`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_default_workers")]
+    pub swarm_default_workers: Option<u32>,
+    /// Optional default machine target token (`local`, `ssh:<id>`, `cloud-vm:<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_target")]
+    pub swarm_default_target: Option<String>,
     /// One project's own answers, by its path. A project without one, or
     /// without a value for a setting, follows the app-wide value.
     pub projects: std::collections::BTreeMap<String, ProjectOrchestratorSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSwarmDefaults {
+    pub enabled_by_default: bool,
+    pub default_workers: Option<u32>,
+    pub coordinator_model: Option<String>,
+    pub worker_model: Option<String>,
+    pub workspace_mode: String,
+    pub max_members: u32,
+    pub default_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -295,6 +315,20 @@ pub struct ProjectOrchestratorSettings {
     /// The project's own rows of the routing table; the rest follow the app's.
     #[serde(skip_serializing_if = "RoutingOverrides::is_empty")]
     pub routing: RoutingOverrides,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swarm_enabled_by_default: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_default_workers")]
+    pub swarm_default_workers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    pub swarm_coordinator_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
+    pub swarm_worker_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_workspace_mode")]
+    pub swarm_workspace_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_max_members")]
+    pub swarm_max_members: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_target")]
+    pub swarm_default_target: Option<String>,
 }
 
 impl ProjectOrchestratorSettings {
@@ -349,6 +383,11 @@ impl Default for AutoDecide {
 /// A switch a file holds as anything but `false` is on: only a person's Off turns one off.
 fn switch_on<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?.as_bool().unwrap_or(true))
+}
+
+/// A switch that defaults off unless explicitly `true`.
+fn switch_off<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool().unwrap_or(false))
 }
 
 /// Eight: a lead can still read eight reports and hold eight briefs apart;
@@ -433,10 +472,23 @@ pub const SWARM_WORKSPACE_MODES: [&str; 3] = ["inherit", "share", "branch"];
 pub const DEFAULT_SWARM_WORKSPACE_MODE: &str = "inherit";
 pub const MIN_SWARM_MAX_MEMBERS: u32 = 2;
 pub const MAX_SWARM_MAX_MEMBERS: u32 = 16;
+pub const MAX_SWARM_DEFAULT_WORKERS: u32 = MAX_SWARM_MAX_MEMBERS - 1;
 pub const DEFAULT_SWARM_MAX_MEMBERS: u32 = 6;
 
 pub fn valid_swarm_max_members(value: u32) -> bool {
     (MIN_SWARM_MAX_MEMBERS..=MAX_SWARM_MAX_MEMBERS).contains(&value)
+}
+
+pub fn valid_swarm_default_workers(value: u32) -> bool {
+    (1..=MAX_SWARM_DEFAULT_WORKERS).contains(&value)
+}
+
+pub fn valid_swarm_default_target(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed == "local"
+        || trimmed.strip_prefix("local:").is_some_and(|id| !id.trim().is_empty())
+        || trimmed.strip_prefix("ssh:").is_some_and(|id| !id.trim().is_empty())
+        || trimmed.strip_prefix("cloud-vm:").is_some_and(|id| !id.trim().is_empty())
 }
 
 /// A limit typed in Settings or a hand-edited file, when it is one.
@@ -551,6 +603,14 @@ fn optional_swarm_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> st
         .map(str::to_owned))
 }
 
+fn optional_swarm_target<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| valid_swarm_default_target(s))
+        .map(str::to_owned))
+}
+
 fn swarm_workspace_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
     let val = serde_json::Value::deserialize(deserializer)?;
     Ok(val
@@ -560,7 +620,16 @@ fn swarm_workspace_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> st
         .to_owned())
 }
 
+fn project_swarm_workspace_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .filter(|mode| SWARM_WORKSPACE_MODES.contains(mode))
+        .map(str::to_owned))
+}
+
 bounded!(swarm_max_members, u32, read_u32, valid_swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
+bounded!(project_swarm_max_members, u32, read_u32, valid_swarm_max_members);
+bounded!(project_swarm_default_workers, u32, read_u32, valid_swarm_default_workers);
 
 impl Default for OrchestratorSettings {
     fn default() -> Self {
@@ -587,12 +656,54 @@ impl Default for OrchestratorSettings {
             swarm_worker_model: None,
             swarm_workspace_mode: DEFAULT_SWARM_WORKSPACE_MODE.into(),
             swarm_max_members: DEFAULT_SWARM_MAX_MEMBERS,
+            swarm_enabled_by_default: false,
+            swarm_default_workers: None,
+            swarm_default_target: None,
             projects: Default::default(),
         }
     }
 }
 
 impl OrchestratorSettings {
+    /// Resolve Swarm defaults for `project_path` (project override -> global default).
+    pub fn resolved_swarm_for_project(&self, project_path: Option<&str>) -> ResolvedSwarmDefaults {
+        let project = project_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|path| {
+                self.projects.get(path).or_else(|| {
+                    let norm = path.replace('\\', "/").trim_end_matches('/').to_string();
+                    self.projects
+                        .iter()
+                        .find(|(k, _)| k.replace('\\', "/").trim_end_matches('/').eq_ignore_ascii_case(&norm))
+                        .map(|(_, v)| v)
+                })
+            });
+        ResolvedSwarmDefaults {
+            enabled_by_default: project
+                .and_then(|p| p.swarm_enabled_by_default)
+                .unwrap_or(self.swarm_enabled_by_default),
+            default_workers: project
+                .and_then(|p| p.swarm_default_workers)
+                .or(self.swarm_default_workers),
+            coordinator_model: project
+                .and_then(|p| p.swarm_coordinator_model.clone())
+                .or_else(|| self.swarm_coordinator_model.clone()),
+            worker_model: project
+                .and_then(|p| p.swarm_worker_model.clone())
+                .or_else(|| self.swarm_worker_model.clone()),
+            workspace_mode: project
+                .and_then(|p| p.swarm_workspace_mode.clone())
+                .unwrap_or_else(|| self.swarm_workspace_mode.clone()),
+            max_members: project
+                .and_then(|p| p.swarm_max_members)
+                .unwrap_or(self.swarm_max_members),
+            default_target: project
+                .and_then(|p| p.swarm_default_target.clone())
+                .or_else(|| self.swarm_default_target.clone()),
+        }
+    }
+
     /// What holds for the project at `path`: its own answer where it gave one.
     pub fn for_project(&self, path: &str) -> OrchestratorLimits {
         let project = self.projects.get(path);
@@ -1804,6 +1915,70 @@ mod tests {
             assert_eq!(damaged.swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
             assert_eq!(damaged.swarm_workspace_mode, DEFAULT_SWARM_WORKSPACE_MODE);
         }
+    }
+
+    #[test]
+    fn project_and_global_swarm_defaults_persist_and_resolve() {
+        let mut parsed: OrchestratorSettings = serde_json::from_value(serde_json::json!({
+            "swarmEnabledByDefault": true,
+            "swarmDefaultWorkers": 3,
+            "swarmDefaultTarget": "local",
+            "swarmCoordinatorModel": "global-coord",
+            "swarmWorkerModel": "global-worker",
+            "swarmWorkspaceMode": "branch",
+            "swarmMaxMembers": 8,
+            "projects": {
+                "/repo/a": {
+                    "swarmEnabledByDefault": false,
+                    "swarmDefaultWorkers": 5,
+                    "swarmCoordinatorModel": "project-coord",
+                    "swarmWorkerModel": "project-worker",
+                    "swarmWorkspaceMode": "share",
+                    "swarmMaxMembers": 10,
+                    "swarmDefaultTarget": "ssh:gpu-1"
+                }
+            }
+        }))
+        .unwrap();
+
+        assert!(parsed.swarm_enabled_by_default);
+        assert_eq!(parsed.swarm_default_workers, Some(3));
+        let proj = parsed.projects.get("/repo/a").unwrap();
+        assert_eq!(proj.swarm_enabled_by_default, Some(false));
+        assert_eq!(proj.swarm_default_workers, Some(5));
+        assert_eq!(proj.swarm_coordinator_model.as_deref(), Some("project-coord"));
+        assert_eq!(proj.swarm_worker_model.as_deref(), Some("project-worker"));
+        assert_eq!(proj.swarm_workspace_mode.as_deref(), Some("share"));
+        assert_eq!(proj.swarm_max_members, Some(10));
+        assert_eq!(proj.swarm_default_target.as_deref(), Some("ssh:gpu-1"));
+
+        let resolved_a = parsed.resolved_swarm_for_project(Some("/repo/a"));
+        assert!(!resolved_a.enabled_by_default);
+        assert_eq!(resolved_a.default_workers, Some(5));
+        assert_eq!(resolved_a.coordinator_model.as_deref(), Some("project-coord"));
+        assert_eq!(resolved_a.worker_model.as_deref(), Some("project-worker"));
+        assert_eq!(resolved_a.workspace_mode, "share");
+        assert_eq!(resolved_a.max_members, 10);
+        assert_eq!(resolved_a.default_target.as_deref(), Some("ssh:gpu-1"));
+
+        let resolved_other = parsed.resolved_swarm_for_project(Some("/repo/other"));
+        assert!(resolved_other.enabled_by_default);
+        assert_eq!(resolved_other.default_workers, Some(3));
+        assert_eq!(resolved_other.coordinator_model.as_deref(), Some("global-coord"));
+        assert_eq!(resolved_other.workspace_mode, "branch");
+        assert_eq!(resolved_other.max_members, 8);
+        assert_eq!(resolved_other.default_target.as_deref(), Some("local"));
+
+        assert!(valid_swarm_default_target("local"));
+        assert!(valid_swarm_default_target("ssh:gpu-1"));
+        assert!(valid_swarm_default_target("cloud-vm:ws-1"));
+        assert!(!valid_swarm_default_target("ssh:"));
+        assert!(!valid_swarm_default_target("invalid"));
+        assert!(!valid_swarm_default_workers(16));
+        assert!(valid_swarm_default_workers(15));
+
+        parsed.projects.clear();
+        assert!(parsed.swarm_enabled_by_default);
     }
 
     #[test]

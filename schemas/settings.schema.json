@@ -449,6 +449,58 @@
                 "description": "Changed rows of the orchestration routing table: which tier and effort a kind of piece starts on, per agent.",
                 "type": "object"
               },
+              "swarmCoordinatorModel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "swarmDefaultTarget": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "swarmDefaultWorkers": {
+                "maximum": 15,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "swarmEnabledByDefault": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "swarmMaxMembers": {
+                "maximum": 16,
+                "minimum": 2,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "swarmWorkerModel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "swarmWorkspaceMode": {
+                "enum": [
+                  "inherit",
+                  "share",
+                  "branch",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "triesPerPiece": {
                 "maximum": 6,
                 "minimum": 1,
@@ -522,6 +574,29 @@
           "description": "Leave empty to inherit the active tab's model when starting a /swarm.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "swarmDefaultTarget": {
+          "description": "Optional default machine target for spawned swarm workers (local, ssh:<id>, or cloud-vm:<id>).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarmDefaultWorkers": {
+          "description": "Leave empty so the coordinator chooses how many workers to spawn per task (1 to 15).",
+          "maximum": 15,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "swarmEnabledByDefault": {
+          "description": "Automatically start new chats and consecutive tasks in Swarm mode unless turned off per session.",
+          "type": [
+            "boolean",
             "null"
           ]
         },

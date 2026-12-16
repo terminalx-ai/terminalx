@@ -9010,15 +9010,21 @@ pub struct OrchestratorPatch {
     /// Take every override away: "Reset to defaults".
     #[serde(default)]
     reset_routing: bool,
-    /// Swarm defaults (PRO-624); app-wide only.
+    /// Swarm defaults (PRO-624); app-wide or per-project.
     #[serde(default, deserialize_with = "given")]
     swarm_coordinator_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
     swarm_worker_model: Option<Option<String>>,
-    #[serde(default)]
-    swarm_workspace_mode: Option<String>,
-    #[serde(default)]
-    swarm_max_members: Option<u32>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_workspace_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_max_members: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_enabled_by_default: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_default_workers: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_default_target: Option<Option<String>>,
 }
 
 /// A field that is present, even as `null`, is `Some`: absent is "leave it".
@@ -9078,7 +9084,7 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             return Err(format!("Workers cannot run in {mode}."));
         }
     }
-    if let Some(mode) = &patch.swarm_workspace_mode {
+    if let Some(Some(mode)) = &patch.swarm_workspace_mode {
         if !crate::store::settings::SWARM_WORKSPACE_MODES.contains(&mode.as_str()) {
             return Err(format!(
                 "Swarm worker workspace mode must be one of {}, not {mode}.",
@@ -9086,12 +9092,28 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             ));
         }
     }
-    if let Some(max_members) = patch.swarm_max_members {
+    if let Some(Some(max_members)) = patch.swarm_max_members {
         if !crate::store::settings::valid_swarm_max_members(max_members) {
             return Err(format!(
                 "Max swarm members must be from {} to {}, not {max_members}.",
                 crate::store::settings::MIN_SWARM_MAX_MEMBERS,
                 crate::store::settings::MAX_SWARM_MAX_MEMBERS,
+            ));
+        }
+    }
+    if let Some(Some(workers)) = patch.swarm_default_workers {
+        if !crate::store::settings::valid_swarm_default_workers(workers) {
+            return Err(format!(
+                "Default swarm workers must be from 1 to {}, not {workers}.",
+                crate::store::settings::MAX_SWARM_DEFAULT_WORKERS,
+            ));
+        }
+    }
+    if let Some(Some(ref raw_target)) = patch.swarm_default_target {
+        let trimmed = raw_target.trim();
+        if !trimmed.is_empty() && !crate::store::settings::valid_swarm_default_target(trimmed) {
+            return Err(format!(
+                "Default swarm target must be local, ssh:<id>, or cloud-vm:<id>, not {trimmed}."
             ));
         }
     }
@@ -9132,12 +9154,32 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if patch.reask_verifier.is_some() || patch.accept_base_failures.is_some() || patch.lead_when_ladder_ends.is_some() || patch.resume_after_reset.is_some() || patch.lead_takes_over.is_some() {
                 return Err("What a run decides on its own, and whether the lead takes blocked pieces over, are set for the whole app, not for one project.".into());
             }
-            if patch.swarm_coordinator_model.is_some()
-                || patch.swarm_worker_model.is_some()
-                || patch.swarm_workspace_mode.is_some()
-                || patch.swarm_max_members.is_some()
-            {
-                return Err("Swarm defaults are set for the whole app, not for one project.".into());
+            let trim_opt = |v: Option<String>| {
+                v.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                })
+            };
+            if let Some(value) = patch.swarm_coordinator_model {
+                project.swarm_coordinator_model = trim_opt(value);
+            }
+            if let Some(value) = patch.swarm_worker_model {
+                project.swarm_worker_model = trim_opt(value);
+            }
+            if let Some(value) = patch.swarm_workspace_mode {
+                project.swarm_workspace_mode = value;
+            }
+            if let Some(value) = patch.swarm_max_members {
+                project.swarm_max_members = value;
+            }
+            if let Some(value) = patch.swarm_enabled_by_default {
+                project.swarm_enabled_by_default = value;
+            }
+            if let Some(value) = patch.swarm_default_workers {
+                project.swarm_default_workers = value;
+            }
+            if let Some(value) = patch.swarm_default_target {
+                project.swarm_default_target = trim_opt(value);
             }
             if let Some(value) = patch.review_diff_lines { project.review_diff_lines = value; }
             if let Some(value) = patch.tries_per_piece { project.tries_per_piece = value; }
@@ -9179,8 +9221,24 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 });
             }
-            if let Some(value) = patch.swarm_workspace_mode { orchestrator.swarm_workspace_mode = value; }
-            if let Some(value) = patch.swarm_max_members { orchestrator.swarm_max_members = value; }
+            if let Some(value) = patch.swarm_workspace_mode {
+                orchestrator.swarm_workspace_mode = value.ok_or("Say which workspace mode swarm workers use.")?;
+            }
+            if let Some(value) = patch.swarm_max_members {
+                orchestrator.swarm_max_members = value.ok_or("Say max swarm members.")?;
+            }
+            if let Some(value) = patch.swarm_enabled_by_default {
+                orchestrator.swarm_enabled_by_default = value.ok_or("Say whether new sessions start in Swarm mode by default.")?;
+            }
+            if let Some(value) = patch.swarm_default_workers {
+                orchestrator.swarm_default_workers = value;
+            }
+            if let Some(value) = patch.swarm_default_target {
+                orchestrator.swarm_default_target = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
         }
     }
     store::settings::save(&settings).map_err(err)?;
