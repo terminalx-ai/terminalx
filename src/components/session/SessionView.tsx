@@ -639,8 +639,8 @@ function CloudSessionEmpty({
             <span data-testid="machine-session-loading">{machine.state.state === "offline" ? `${machine.name} isn't reachable.` : `Connecting to ${machine.name}…`}</span>
           ) : (
             <>
-              <span>No tabs in this session</span>
-              <span className="text-xs text-faint">Add an agent tab, or open a terminal on {machine.name} from the side panel.</span>
+              <span>No chats in this session</span>
+              <span className="text-xs text-faint">Start a new chat, or open a terminal on {machine.name} from the side panel.</span>
             </>
           )
         ) : cloud.asleep ? (
@@ -660,9 +660,9 @@ function CloudSessionEmpty({
           <span data-testid="cloud-session-loading">Loading the session…</span>
         ) : (
           <>
-            <span>No tabs in this session</span>
+            <span>No chats in this session</span>
             <span className="text-xs text-faint">
-              {cloud.manage ? "Start a new chat or open a terminal in the side panel." : "Only this workspace's creator or an organization owner or admin can add an agent tab or a terminal."}
+              {cloud.manage ? "Start a new chat or open a terminal in the side panel." : "Only this workspace's creator or an organization owner or admin can start a chat or open a terminal."}
             </span>
             {cloud.canAddTabs && cloud.manage && (
               <Button size="xs" variant="default" className="mt-2" disabled={startingTab} onClick={startNewChat} data-testid="cloud-session-new-chat">

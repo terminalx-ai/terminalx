@@ -259,6 +259,9 @@ function collapseRelative(parts: string[]): string | null {
 /** Resolve a chat file path inside a remote/cloud workspace without touching the local PC filesystem. */
 function resolveRemoteChatPath(destinationPath: string, context: ChatLinkContext): LocalPathInfo {
   const raw = normalizePosix(destinationPath).trim();
+  if (!raw || raw.includes("\0") || WINDOWS_ABSOLUTE.test(destinationPath.trim()) || UNC_PATH.test(destinationPath.trim())) {
+    throw new Error("This file is outside the workspace.");
+  }
   const rootPath = normalizePosix(context.cwd || "").replace(/\/+$/, "");
   const basePath = normalizePosix(context.basePath ?? context.cwd ?? "").replace(/\/+$/, "");
   const trailingSlash = raw.endsWith("/") && raw.length > 1;
@@ -422,6 +425,11 @@ export async function openChatLinkExternally(destination: ChatLinkDestination, c
   if (destination.kind === "web" || destination.kind === "application") return openUrl(destination.href);
   if (destination.kind !== "local") throw new Error(destination.kind === "rejected" ? destination.reason : "This destination cannot be opened externally.");
   const target = info ?? (await inspectChatFile(destination, context));
+  if (isRemoteChatContext(context)) {
+    if (canOpenInternally(target)) openChatFile(context, target.root, target.rel, destination.line ? { line: destination.line, col: destination.col } : undefined);
+    else showPanelTab("files");
+    return;
+  }
   if (isBlockedExternalPath(target.path)) throw new Error(BLOCKED_EXTERNAL_PATH_MESSAGE);
   await fs.openPath(target.path);
 }
@@ -433,6 +441,10 @@ export function chatLinkNeedsExternalOpen(info: LocalPathInfo): boolean {
 export async function revealChatLink(destination: ChatLinkDestination, context: ChatLinkContext, info?: LocalPathInfo): Promise<void> {
   if (destination.kind !== "local") throw new Error(`Only files can be revealed in ${fileManager}.`);
   const target = info ?? (await inspectChatFile(destination, context));
+  if (isRemoteChatContext(context)) {
+    showPanelTab("files");
+    return;
+  }
   await revealItemInDir(target.path);
 }
 

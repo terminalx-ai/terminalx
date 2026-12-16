@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { WorkspaceRpcError, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,7 +11,7 @@ import { continuationPrompt, type ContextMode, type ContinuationContext } from "
 import type { HandoffActions } from "@/lib/sessionBackend";
 import { useSessionStore } from "@/lib/sessions";
 import { launchSettingsOf, useSessionAgent, type LaunchSettings } from "@/lib/useSessionAgent";
-import type { TabEntry } from "@/types/session";
+import type { HarnessInfo, TabEntry } from "@/types/session";
 import { HandoffScene } from "./HandoffScene";
 import { SessionAgentControls } from "./SessionAgentControls";
 
@@ -41,11 +42,15 @@ export type RemoteHandoffPurpose =
  * never made again: a prompt the runtime could not send is said in its chat
  * and here, and the reader opens the tab rather than starting another.
  */
-export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpose, where, onClose }: {
+export function RemoteHandoffDialog({ handoff, source, agent, initialModel, initialEffort, modelClient, purpose, where, onClose }: {
   handoff: HandoffActions;
   source: TabEntry;
   /** The agent the new tab runs: the other one for a review or a handoff, the source's own for a retry. */
   agent: string;
+  /** Optional model preselected by the caller (e.g. CrossAgentSwitchDialog). */
+  initialModel?: string;
+  /** Optional effort preselected by the caller (e.g. CrossAgentSwitchDialog). */
+  initialEffort?: string | null;
   /** The runtime, for its models. */
   modelClient: WorkspaceRpcClient | null;
   purpose: RemoteHandoffPurpose;
@@ -55,17 +60,41 @@ export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpo
 }) {
   const review = purpose.kind === "review";
   const prompted = purpose.kind !== "continue";
-  // The runtime's agent: it offered it, so it is available there.
+  // The runtime's agent: it offered it, so it is available there. Fall back to a synthetic entry when the
+  // remote runtime offers a provider (e.g. Antigravity or Gemini) not registered in this PC's local harness list.
   const { harnesses: known } = useSessionStore();
-  const harnesses = useMemo(
-    () => known.filter((harness) => harness.id === agent).map((harness) => ({ ...harness, available: true })),
-    [known, agent],
-  );
-  // The source's settings; another agent's model is its own default, and a review only reads.
+  const harnesses = useMemo<HarnessInfo[]>(() => {
+    const matched = known.filter((harness) => harness.id === agent).map((harness) => ({ ...harness, available: true }));
+    if (matched.length > 0) return matched;
+    return [{
+      id: agent,
+      name: agentDisplayName(agent),
+      binary: agent,
+      available: true,
+      installHint: "",
+      installUrl: "",
+      caps: {
+        images: true,
+        steer: true,
+        permissionModes: true,
+        effort: true,
+        slashCommands: true,
+        atMentions: true,
+        fork: true,
+        resume: true,
+      },
+    }];
+  }, [known, agent]);
+  // The source's settings; another agent's model is its own default unless preselected, and a review only reads.
   const [launch, setLaunch] = useState<LaunchSettings>(() => {
     const own = launchSettingsOf(source);
     const same = agent === own.harness;
-    return { harness: agent, model: same ? own.model : "", effort: same ? own.effort : null, permissionMode: review ? "plan" : own.permissionMode };
+    return {
+      harness: agent,
+      model: initialModel ?? (same ? own.model : ""),
+      effort: initialEffort !== undefined ? initialEffort : (same ? own.effort : null),
+      permissionMode: review ? "plan" : own.permissionMode,
+    };
   });
   const selection = useSessionAgent(harnesses, false, modelClient, { value: launch, onChange: setLaunch });
   // Until the runtime has said its models, a start would take whatever the picker guessed.
@@ -143,19 +172,22 @@ export function RemoteHandoffDialog({ handoff, source, agent, modelClient, purpo
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentName = selection.harness?.name ?? "the agent";
-  const title = review ? "Second opinion" : purpose.kind === "retry" ? "Retry in a new tab" : `Hand off to ${agentName}`;
+  const title = review ? "Second opinion" : purpose.kind === "retry" ? "Retry in a new chat" : `Hand off to ${agentName}`;
   const description = review
-    ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new tab in this session on ${where}.`
+    ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new chat in this session on ${where}.`
     : purpose.kind === "retry"
-      ? `Sends the failed turn's prompt to ${agentName} again, in a new tab in this session on ${where}.`
-      : `Opens a new ${agentName} tab in this session on ${where} that carries over this tab's conversation, so the agent picks up where it left off. This tab stays open.`;
+      ? `Sends the failed turn's prompt to ${agentName} again, in a new chat in this session on ${where}.`
+      : `Opens a new ${agentName} chat in this session on ${where} that carries over this chat's conversation, so the agent picks up where it left off. This chat stays open.`;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !starting) close(); }}>
       <DialogContent width="max-w-[34rem]" className="max-h-[calc(100vh-2rem)] overflow-y-auto p-6" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
         <div data-testid="remote-handoff" className="contents">
         <HandoffScene className="mb-8 mt-6" />
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+            <AgentMark id={agent} className="size-4 shrink-0" decorative brand />
+            <span>{title}</span>
+          </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">{description}</DialogDescription>
         </DialogHeader>
         {prompted ? (

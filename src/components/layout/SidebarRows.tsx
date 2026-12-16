@@ -361,7 +361,7 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
     >
       <span role="img" aria-label={TAB_STATUS_LABEL[status]} className="sr-only" />
       <TabStatusMark status={status}>
-        <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
+        <AgentMark id={harness} className="size-3.5 shrink-0" decorative brand />
       </TabStatusMark>
       <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}

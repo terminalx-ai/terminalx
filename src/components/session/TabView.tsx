@@ -365,7 +365,7 @@ export function TabView({
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
   // The dialog keeps the actions it was opened with: a backend rebuilt meanwhile (a new outbox, a reconnect) neither reloads nor closes it.
-  const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
+  const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; model?: string; effort?: string | null; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
   const handOffTo = remoteCounterpart && handoff ? (purpose: RemoteHandoffPurpose) => setRemoteHandoff({ agent: remoteCounterpart.id, purpose, actions: handoff }) : undefined;
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
@@ -732,7 +732,7 @@ export function TabView({
     [backend, local, tab.id, tab.harness, tab.transport, send, setError],
   );
 
-  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
+  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string; carryDraft?: string }): Promise<boolean> => {
     const client = backend.modelClient;
     const canAdd =
       !!client &&
@@ -758,6 +758,10 @@ export function TabView({
     if (scope) {
       if (added.tab) applyLiveTab(scope, added.tab);
       else void syncLiveTabs(scope, client).catch(() => undefined);
+    }
+    if (params.carryDraft && added.tabId) {
+      setDraft(added.tabId, params.carryDraft);
+      if (params.replaceTabId) setDraft(params.replaceTabId, "");
     }
     selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
     // An empty tab switched to another agent is replaced, not left behind (P6).
@@ -1115,12 +1119,17 @@ export function TabView({
       replaceEmptyTab: boolean,
     ) => {
       const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
+      const carryDraft = replaceEmptyTab ? getDraft(tab.id) : "";
       try {
         if (local) {
           rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
           const created = await addTab(session.id, target.provider, target.model, target.effort, mode);
           if (target.provider === "claude" && target.fast && backend.setFastMode && created?.id) {
             void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+          }
+          if (carryDraft && created?.id) {
+            setDraft(created.id, carryDraft);
+            setDraft(tab.id, "");
           }
           if (replaceEmptyTab && created?.id) {
             void removeTab(session.id, tab.id).catch(() => {});
@@ -1132,7 +1141,7 @@ export function TabView({
             effort: target.effort,
             mode,
             // A remote tab with no conversation yet is replaced too, not left behind empty.
-            ...(replaceEmptyTab ? { replaceTabId: tab.id } : {}),
+            ...(replaceEmptyTab ? { replaceTabId: tab.id, carryDraft } : {}),
           });
           if (!opened) {
             setError(`Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`);
@@ -1230,6 +1239,13 @@ export function TabView({
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
+      } else if (runtimeAgents !== null && runtimeAgents.length > 0) {
+        if (!runtimeAgents.some((a) => a.id.trim().toLowerCase() === provider)) {
+          const why = `${providerDisplayName(provider)} is not installed or available on this workspace.`;
+          setError(why);
+          refuseSwitch(req, why);
+          return;
+        }
       }
 
       const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
@@ -1266,6 +1282,7 @@ export function TabView({
       recovery,
       refuseSwitch,
       rememberLocalLaunch,
+      runtimeAgents,
       runtimeModels,
       switchBlocker,
       tab.effort,
@@ -2420,6 +2437,8 @@ export function TabView({
         open
         fromAgent={agentLabel}
         toAgent={harnesses.find((h) => h.id.toLowerCase() === pendingCrossAgentSwitch.provider)?.name ?? agentName(pendingCrossAgentSwitch.provider)}
+        fromProvider={tab.harness}
+        toProvider={pendingCrossAgentSwitch.provider}
         toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
         canContinue={local ? mayHandOff : !!handoff}
         onContinue={() => {
@@ -2431,7 +2450,13 @@ export function TabView({
               effort: target.effort,
             });
           } else if (handoff) {
-            setRemoteHandoff({ agent: target.provider, purpose: { kind: "continue" }, actions: handoff });
+            setRemoteHandoff({
+              agent: target.provider,
+              model: target.model || undefined,
+              effort: target.effort,
+              purpose: { kind: "continue" },
+              actions: handoff,
+            });
           }
         }}
         onNewTab={() => {
@@ -2448,6 +2473,8 @@ export function TabView({
         handoff={remoteHandoff.actions}
         source={tab}
         agent={remoteHandoff.agent}
+        initialModel={remoteHandoff.model}
+        initialEffort={remoteHandoff.effort}
         modelClient={backend.modelClient ?? null}
         purpose={remoteHandoff.purpose}
         where={backend.key.startsWith("machine:") ? "the machine" : "the workspace"}

@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fs, type LocalPathInfo } from "@/lib/api";
 import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
 import { editorLinkContext, getEditors, openFile, openPanelFile } from "@/lib/editors";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { resetPanelTabs, takePanelFile, takePanelTab } from "@/lib/panelTab";
 import { getSessionStore, selectSession } from "@/lib/sessions";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
-import { openChatLink, parseChatLink } from "./chatLinks";
+import { openChatLink, openChatLinkExternally, parseChatLink, revealChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(async () => "panel-page"), focusBrowserPage: vi.fn(async () => undefined) }));
@@ -247,8 +247,18 @@ describe("chat link routing", () => {
     );
     expect(takePanelFile()).toBe(vi.mocked(openPanelFile).mock.results.at(-1)?.value);
 
-    // Path traversal outside workspace root is rejected safely
+    // Path traversal, Windows absolute, UNC, and null-byte paths are rejected safely on Cloud VMs
     await expect(openChatLink(parseChatLink("../../etc/passwd"), cloudContext)).rejects.toThrow("outside the workspace");
+    await expect(openChatLink(parseChatLink("src/../../etc/shadow"), cloudContext)).rejects.toThrow("outside the workspace");
+    await expect(openChatLink(parseChatLink("C:\\Windows\\System32\\cmd.exe"), cloudContext)).rejects.toThrow("outside the workspace");
+    await expect(openChatLink(parseChatLink("\\\\fileserver\\share\\secret.txt"), cloudContext)).rejects.toThrow("outside the workspace");
+
+    // External open and Reveal on Cloud VM route to the Right Sidebar and NEVER touch local OS handlers
+    await openChatLinkExternally(parseChatLink("src/App.tsx"), cloudContext);
+    expect(fs.openPath).not.toHaveBeenCalled();
+    await revealChatLink(parseChatLink("src/App.tsx"), cloudContext);
+    expect(revealItemInDir).not.toHaveBeenCalled();
+    expect(takePanelTab()).toBe("files");
 
     // In-app web links on Cloud VMs open the Right Sidebar Desktop & Browser pane
     setPrefs({ linkBrowser: "terminalx" });

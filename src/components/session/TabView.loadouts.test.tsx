@@ -40,6 +40,7 @@ import { refreshModels } from "@/lib/models";
 import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { addFavourite } from "@/lib/favourites";
+import { getDraft, setDraft } from "@/lib/drafts";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -579,5 +580,106 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       });
     });
     expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+  });
+
+  it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+
+    const baseInvoke = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "add_tab") {
+        return {
+          ...session.tabs[0],
+          id: "tab-new-codex",
+          harness: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+        };
+      }
+      return baseInvoke ? baseInvoke(cmd, args) : null;
+    });
+
+    setDraft(session.tabs[0].id, "Keep this carefully written prompt");
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "2", code: "Digit2", altKey: true });
+    await waitFor(() => {
+      expect(getDraft("tab-new-codex")).toBe("Keep this carefully written prompt");
+    });
+    expect(getDraft(session.tabs[0].id)).toBe("");
+  });
+
+  it("blocks unavailable remote providers before opening CrossAgentSwitchDialog on Cloud VM", async () => {
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "antigravity", model: "gemini-3.1-pro-high", effort: "high", fast: false });
+
+    const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-x" }));
+    const remoteClient = {
+      connection: { state: "connected" },
+      onState: () => () => {},
+      hasCapability: () => true,
+      addSessionTab,
+      listRuntimeAgents: vi.fn(async () => [
+        {
+          id: "claude",
+          name: "Claude Code",
+          models: MULTI_PROVIDER_MODELS.filter((m) => m.harness === "claude"),
+        },
+      ]),
+    };
+    const remoteBackend = {
+      key: "cloud:org-1:ws-unavail",
+      generation: 1,
+      logSessionId: session.id,
+      caps: { local: false, write: true, files: true, recovery: false, steer: false },
+      modelClient: remoteClient,
+      openTab: () => () => {},
+      send: vi.fn(),
+      stop: vi.fn(),
+      interrupt: vi.fn(),
+      setModel: vi.fn(),
+      setEffort: vi.fn(),
+      setPermissionMode: vi.fn(),
+      setTabStatus: vi.fn(),
+      patchTab: vi.fn(),
+      respondPermission: vi.fn(),
+      answerQuestion: vi.fn(),
+      resendUnsent: vi.fn(),
+      markRead: vi.fn(),
+    } as unknown as SessionBackend;
+
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} backend={remoteBackend} active />
+      </TooltipProvider>,
+    );
+
+    // Wait for remote runtime agents to finish loading.
+    await waitFor(() => expect(remoteClient.listRuntimeAgents).toHaveBeenCalled());
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "1", code: "Digit1", altKey: true });
+    await waitFor(() => {
+      expect(screen.getByText(/Antigravity is not installed or available on this workspace\./)).toBeTruthy();
+    });
+    expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull();
+    expect(addSessionTab).not.toHaveBeenCalled();
   });
 });

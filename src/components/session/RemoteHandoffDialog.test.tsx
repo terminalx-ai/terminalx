@@ -133,4 +133,37 @@ describe("a handoff on a remote session (#1327)", () => {
     await screen.findByTestId("agent-controls");
     expect(handoff.context).toHaveBeenCalledTimes(2);
   });
+
+  it("preserves preselected model/effort and supports remote-only providers (e.g. Antigravity)", async () => {
+    const handoff = actions();
+    const onClose = vi.fn();
+    render(
+      <RemoteHandoffDialog
+        handoff={handoff}
+        source={source}
+        agent="antigravity"
+        initialModel="gemini-3.1-pro-high"
+        initialEffort="high"
+        modelClient={client}
+        purpose={{ kind: "continue" }}
+        where="the workspace"
+        onClose={onClose}
+      />,
+    );
+    await screen.findByTestId("agent-controls");
+    expect(screen.getByText("Hand off to Antigravity")).toBeTruthy();
+    const logo = screen.getByTestId("remote-handoff").querySelector('svg[data-agent-id="antigravity"]');
+    expect(logo?.getAttribute("fill")).toBe("#4285F4");
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(handoff.open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: "antigravity",
+        model: "gemini-3.1-pro-high",
+        effort: "high",
+        mode: "acceptEdits",
+      }),
+    );
+  });
 });

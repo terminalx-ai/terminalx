@@ -248,7 +248,10 @@ export function cloudFileSource(
   const validatedInside = (rel: string) => (root ? inside(rel) : remotePath(rel, machine));
   const mutateFs = <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     const fn = typeof client.mutate === "function" ? client.mutate.bind(client) : client.call.bind(client);
-    return live(fn<T>(method, params));
+    return live(fn<T>(method, params)).then((result) => {
+      cachedFileList = null;
+      return result;
+    });
   };
   /** Ours for one of the runtime's; one outside the base is not ours (null). */
   const outside = (path: string) => root ? pathInFileRoot(root, path) : path;
@@ -278,6 +281,7 @@ export function cloudFileSource(
     const pending = client
       .watchFiles(root, (paths) => {
         if (disposed || epoch !== watchEpoch) return;
+        cachedFileList = null;
         const ours = paths === null ? null : paths.flatMap((path) => outside(path) ?? []);
         for (const listener of listeners) listener(ours);
       })
@@ -303,6 +307,7 @@ export function cloudFileSource(
     const paths: string[] = [];
     let truncated = false;
     const queue: string[] = [""];
+    const seenDirs = new Set<string>([""]);
     const maxDirs = 200;
     let visited = 0;
     while (queue.length > 0 && visited < maxDirs) {
@@ -321,8 +326,11 @@ export function cloudFileSource(
       for (const { dir, entries } of results) {
         for (const entry of entries) {
           if (CLOUD_SKIP_DIRS.has(entry.name)) continue;
+          if (entry.escapes) continue;
           const rel = outside(entry.path) ?? (dir ? `${dir}/${entry.name}` : entry.name);
           if (entry.kind === "directory") {
+            if (entry.symlink || seenDirs.has(rel)) continue;
+            seenDirs.add(rel);
             queue.push(rel);
           } else {
             paths.push(rel);
@@ -409,6 +417,7 @@ export function cloudFileSource(
     },
     writeText: async (rel, text, baseEtag) => {
       const written = await live(writeRemoteFile(client, inside(rel), text, baseEtag, scope));
+      cachedFileList = null;
       return { version: written.version ?? "", etag: written.etag };
     },
     stat: async (rel, options) => {
@@ -504,6 +513,7 @@ export function cloudFileSource(
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      cachedFileList = null;
       epoch++;
       for (const controller of controllers) controller.abort();
       controllers.clear();

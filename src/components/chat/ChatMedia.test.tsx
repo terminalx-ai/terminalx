@@ -51,4 +51,65 @@ describe("media in the chat", () => {
     expect(invoke).toHaveBeenCalledWith("close_media_file", { token: "t-shot.png" });
     expect(invoke).toHaveBeenCalledWith("close_media_file", { token: "t-clip.mp4" });
   });
+
+  it("renders inline PNG and XSS-safe SVG previews on Cloud VMs via remote FileSource and releases object URLs on unmount", async () => {
+    const { registerFileSource } = await import("@/lib/workspaceFiles");
+    const release = vi.fn();
+    const readMedia = vi.fn(async (rel: string) => ({
+      url: `blob:cloud/${rel}`,
+      state: { version: "1" },
+      release,
+    }));
+    const readText = vi.fn(async () => ({
+      content: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      size: 68,
+      binary: false,
+      truncated: false,
+      version: "1",
+    }));
+    const unregister = registerFileSource({
+      key: "cloud:org-1:ws-1:repo",
+      kind: "cloud",
+      readOnly: false,
+      listDir: vi.fn(async () => []),
+      readText,
+      writeText: vi.fn(async () => ({ version: "1" })),
+      stat: vi.fn(async () => null),
+      readMedia,
+    });
+    try {
+      const cloudContext = {
+        sessionId: "cloud:org-1:ws-1:sess-1",
+        cwd: "/var/lib/terminalx/workspace",
+        fileSourceKey: "cloud:org-1:ws-1:repo",
+        fileRoot: "cloud:org-1:ws-1",
+      };
+      const { unmount } = render(
+        <ChatMedia
+          paths={[
+            "/var/lib/terminalx/workspace/assets/shot.png",
+            "diagram.svg",
+            "../../etc/secret.png",
+            "/etc/passwd.png",
+          ]}
+          context={cloudContext}
+        />,
+      );
+      const png = await screen.findByRole("img", { name: "shot.png" });
+      expect(png.getAttribute("src")).toBe("blob:cloud/assets/shot.png");
+      const svg = await screen.findByRole("img", { name: "diagram.svg" });
+      // Rendered inside <img> as encoded data URL so embedded <script> never executes in the DOM.
+      expect(svg.tagName).toBe("IMG");
+      expect(svg.getAttribute("src")).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+      expect(document.querySelector("script")).toBeNull();
+      expect(screen.getAllByTestId("chat-media-item")).toHaveLength(2);
+      // Local Tauri fs commands are never touched for Cloud VM media.
+      expect(invoke).not.toHaveBeenCalled();
+
+      unmount();
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+    }
+  });
 });
