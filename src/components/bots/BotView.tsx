@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
+  ArrowRight,
   CalendarClock,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Circle,
   CircleAlert,
   Github,
   Hash,
@@ -39,11 +42,8 @@ import {
   botDoing,
   botPlaces,
   botSessionSource,
-  botSpentToday,
   openHomeChat,
-  spentTodayLabel,
   startBotChat,
-  usageKey,
   type BotPlace,
   type BotSessionSource,
 } from "@/lib/botChats";
@@ -59,23 +59,24 @@ import {
   useOpeningItem,
 } from "@/lib/botItems";
 import { heldLine, pausedBySentence, usePauseHeld } from "@/lib/botPause";
-import { dismissResume, pauseBot, resumeBot, useBotStore } from "@/lib/bots";
+import { dismissResume, resumeBot, useBotStore } from "@/lib/bots";
 import { clearBotInspectorRequest, showBotsTeam, useBotInspectorRequest, type BotInspectorTab } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
+import { goBack, goForward, useNavigationHistory } from "@/lib/navigationHistory";
 import { selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import type { Bot } from "@/types/bots";
 import type { NeedsYouEntry } from "@/types/botItems";
 import type { SessionEntry } from "@/types/session";
 import { BotAvatar } from "./BotAvatar";
+import { OrcaBotAvatar } from "./OrcaBotAvatar";
 import { botChatTitle } from "./BotChatRow";
 import { HandoffStrip, TeamBriefEditor } from "./BotHandoffs";
 import { BotInspectorPanel, startedRows, type InspectorDrawer } from "./BotInspectorPanel";
 import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
-import { BotSettings } from "./BotSettings";
+import { OrcaBotDetailSettings } from "@/components/settings/OrcaBotDetailSettings";
 import { waited } from "./NeedsYou";
-import { usePlaceName } from "./useBotPlace";
 
 export { startedRows };
 
@@ -114,7 +115,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
-  const [inspectorTab, setInspectorTab] = useState<BotInspectorTab>("work");
+  const [inspectorTab, setInspectorTab] = useState<BotInspectorTab>("home");
   const [openItem, setOpenItem] = useState<number | null>(null);
   const [drawer, setDrawer] = useState<InspectorDrawer | null>(null);
   const activeBotId = useRef(botId);
@@ -167,7 +168,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   useEffect(() => {
     if (opening === null) return;
     setInspectorOpen(true);
-    setInspectorTab("work");
+    setInspectorTab("home");
     setOpenItem(opening);
     tookOpening();
   }, [opening]);
@@ -193,21 +194,6 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
     );
     return () => { live = false; };
   }, [botId, botKnown, hasHome]);
-
-  // The day's spend, read again whenever one of its sessions records usage, and when the day changes.
-  const [spent, setSpent] = useState<{ usd: number; day: string } | null>(null);
-  const spentKey = useMemo(() => usageKey([...chats, ...startedBy, ...dutyRuns]), [chats, startedBy, dutyRuns]);
-  const [day, setDay] = useState(() => new Date().toDateString());
-  useEffect(() => {
-    const timer = window.setInterval(() => setDay(new Date().toDateString()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  useEffect(() => {
-    if (!botKnown) return;
-    let live = true;
-    botSpentToday(botId).then((value) => { if (live) setSpent(value); }, () => { if (live) setSpent(null); });
-    return () => { live = false; };
-  }, [botId, botKnown, spentKey, day]);
 
   const open = startedBy.find((chat) => chat.id === startedId) ?? [...chats, ...dutyRuns].find((chat) => chat.id === chatId) ?? chats[0] ?? null;
   const select = (chat: SessionEntry) => {
@@ -246,21 +232,19 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
 
   return (
     <main className="@container/bot-chat flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-chat" aria-label={`${bot.name}, ${bot.roleTitle}`}>
-      <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset} />
       <BotHeader
         bot={bot}
         openSession={open}
         working={working}
         asking={asking}
         trouble={trouble}
-        spent={spentTodayLabel(spent?.usd ?? null)}
-        harnessName={harnessName}
         busy={busy}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={onToggleSidebar}
+        titlebarInset={titlebarInset}
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen((value) => !value)}
         onNewChat={newChat}
-        onPause={() => act(() => pauseBot(bot.id))}
-        onResume={() => act(() => resumeBot(bot.id))}
       />
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="shrink-0 px-4 py-2 text-xs" />}
 
@@ -280,12 +264,12 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
               entries={askingEntries}
               onInspectItem={(number) => {
                 setInspectorOpen(true);
-                setInspectorTab("work");
+                setInspectorTab("home");
                 setOpenItem(number);
               }}
               onInspectWork={() => {
                 setInspectorOpen(true);
-                setInspectorTab("work");
+                setInspectorTab("home");
               }}
               onOpenSessionId={(sessionId) => selectSession(sessionId)}
             />
@@ -302,7 +286,14 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
                   chrome={{
                     compact: true,
                     noNewTab: true,
-                    leading: <span className="truncate px-1 text-sm text-foreground">{botChatTitle(open, !!open.bot?.home)}</span>,
+                    hideHeader: true,
+                    emptyState: (
+                      <BotHomeEmptyState
+                        bot={bot}
+                        harnessName={harnessName}
+                        working={working}
+                      />
+                    ),
                   }}
                 />
               </div>
@@ -320,9 +311,11 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
           <BotInspectorPanel
             bot={bot}
             bots={bots.bots}
+            working={working}
             tab={inspectorTab}
             onTabChange={setInspectorTab}
             onClose={() => setInspectorOpen(false)}
+            onDeleted={() => showBotsTeam(true)}
             sessions={store.sessions}
             chats={chats}
             startedBy={startedBy}
@@ -382,9 +375,9 @@ function TitleStrip({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: bool
 }
 
 /**
- * Slim single-row header (`h-11`):
- * Left: `← Bots`, BotAvatar, name / session title + source pill, subtle mono metadata.
- * Right: `+ New chat`, `Pause/Resume`, `BotMenu`, `Inspector` toggle with amber badge.
+ * Orca-style single-row top header (`h-10`):
+ * Left: sidebar toggle (when closed), `←` / `→` nav arrows, `[● avatar Home]` tab pill with hover info card, `+` new chat.
+ * Right: right-panel toggle (with amber badge when `asking > 0`) and window controls (when sidebar closed).
  */
 function BotHeader({
   bot,
@@ -392,114 +385,240 @@ function BotHeader({
   working,
   asking,
   trouble,
-  spent,
-  harnessName,
   busy,
+  sidebarOpen,
+  onToggleSidebar,
+  titlebarInset,
   inspectorOpen,
   onToggleInspector,
   onNewChat,
-  onPause,
-  onResume,
 }: {
   bot: Bot;
   openSession: SessionEntry | null;
   working: boolean;
   asking: number;
   trouble: string | null;
-  spent: string;
-  harnessName: string;
   busy: boolean;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  titlebarInset: number;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
   onNewChat: (org?: string) => void;
-  onPause: () => void;
-  onResume: () => void;
 }) {
-  const placeName = usePlaceName(bot.runsOn);
   const { status } = useAccount();
+  const { canGoBack, canGoForward } = useNavigationHistory();
+  const [tabHoverOpen, setTabHoverOpen] = useState(false);
   const places = botPlaces(bot, status.state === "signed-in" ? (status.organizations ?? []) : []);
+  const isHome = !openSession || !!openSession.bot?.home;
   const sessionTitle = openSession ? botChatTitle(openSession, !!openSession.bot?.home) : "Home chat";
+  const tabLabel = isHome ? "Home" : sessionTitle;
   const sourceKind: BotSessionSource = openSession ? botSessionSource(openSession) : "home";
   const sourceMeta = SOURCE_META[sourceKind];
   const SourceIcon = sourceMeta.icon;
-  const modelLabel = bot.model ? `${harnessName} · ${bot.model}` : harnessName;
+  const statusDotClass = bot.paused
+    ? "bg-warning"
+    : working
+      ? "bg-info animate-pulse"
+      : "bg-muted-foreground/75";
 
   return (
     <header
       data-tauri-drag-region="deep"
       data-testid="bot-header"
-      className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3"
+      className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-chat pr-2.5"
+      style={{ paddingLeft: sidebarOpen ? 10 : unscaledTitlebarInset(titlebarInset) }}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <Button variant="ghost" size="xs" onClick={() => showBotsTeam()} className="shrink-0 text-muted-foreground hover:text-foreground" data-testid="bot-back-team">
-          <ArrowLeft className="size-3.5" />
-          <span>Bots</span>
-        </Button>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {!sidebarOpen && (
+          <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Show sidebar"
+              onClick={onToggleSidebar}
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <PanelLeft className="size-3.5" />
+            </Button>
+          </WithTooltip>
+        )}
 
-        <BotAvatar roleTemplateId={bot.roleTemplateId} size="sm" paused={!!bot.paused} />
+        {/* Back & forward arrows matching Orca */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Bots"
+            title={canGoBack ? "Back" : "Back to Bots"}
+            onClick={() => (canGoBack ? goBack() : showBotsTeam())}
+            className="text-muted-foreground hover:text-foreground"
+            data-testid="bot-back-team"
+          >
+            <ArrowLeft className="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Forward"
+            title="Forward"
+            disabled={!canGoForward}
+            onClick={() => goForward()}
+            className="text-muted-foreground hover:text-foreground disabled:opacity-35"
+            data-testid="bot-nav-forward"
+          >
+            <ArrowRight className="size-3.5" />
+          </Button>
+        </div>
 
-        <div className="flex min-w-0 items-center gap-1.5">
-          <h1 className="shrink-0 truncate text-sm font-semibold text-foreground">{bot.name}</h1>
-          <span aria-hidden className="shrink-0 text-xs text-faint">/</span>
-          <span className="min-w-0 truncate text-xs text-foreground" title={sessionTitle} data-testid="bot-header-session">
-            {sessionTitle}
-          </span>
-          <Chip className="shrink-0" data-testid="bot-header-source">
-            <SourceIcon className="size-3" />
-            <span>{sourceMeta.label}</span>
-          </Chip>
-          {working && !bot.paused && (
-            <WorkingIndicator label="Working" data-testid="bot-header-working" />
+        <h1 className="sr-only">{bot.name}</h1>
+
+        {/* Orca-style [● avatar Home] tab pill with hover info card */}
+        <div
+          className="relative"
+          onMouseEnter={() => setTabHoverOpen(true)}
+          onMouseLeave={() => setTabHoverOpen(false)}
+          onFocus={() => setTabHoverOpen(true)}
+          onBlur={() => setTabHoverOpen(false)}
+        >
+          <button
+            type="button"
+            data-testid="bot-home-tab-pill"
+            className="flex h-7 min-w-[112px] max-w-[240px] items-center gap-2 rounded-lg bg-veil-strong px-2.5 text-left transition-colors outline-none hover:bg-veil-strong/90 focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            <span aria-hidden className={cn("size-2 shrink-0 rounded-full", statusDotClass)} />
+            <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
+            <span
+              className="min-w-0 truncate text-xs font-medium text-foreground"
+              data-testid="bot-header-session"
+            >
+              {tabLabel}
+            </span>
+            {sourceKind !== "home" && (
+              <Chip className="shrink-0" data-testid="bot-header-source">
+                <SourceIcon className="size-3" />
+                <span>{sourceMeta.label}</span>
+              </Chip>
+            )}
+            {working && !bot.paused && (
+              <WorkingIndicator label="Working" data-testid="bot-header-working" />
+            )}
+          </button>
+
+          {tabHoverOpen && (
+            <div
+              role="tooltip"
+              data-testid="bot-home-tab-popover"
+              className="pointer-events-none absolute top-full left-0 z-50 mt-1.5 w-[268px] rounded-xl border border-hairline-strong bg-popover p-3.5 text-left shadow-xl"
+            >
+              <p className="text-sm font-semibold text-foreground">{tabLabel}</p>
+              <div className="mt-2.5 flex items-start gap-2">
+                <span aria-hidden className={cn("mt-1.5 size-2 shrink-0 rounded-full", statusDotClass)} />
+                <div className="mt-0.5 shrink-0">
+                  <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
+                </div>
+                <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
+                  {isHome
+                    ? "Home: the bot's main chat. Its memory, automations and requests from others land here."
+                    : `${bot.name}'s ${sourceMeta.label.toLowerCase()} chat.`}
+                </p>
+              </div>
+            </div>
           )}
         </div>
 
-        <span
-          className="ml-1 hidden min-w-0 truncate font-mono text-2xs text-faint lg:inline"
-          title={`${modelLabel} · ${placeName} · ${spent}`}
-          data-testid="bot-header-meta"
-        >
-          {modelLabel} · {placeName} · {spent}
-        </span>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
+        {/* Inline '+' new chat button beside tab pill, matching Orca */}
         {places.length > 1 ? (
           <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} />
         ) : (
-          <Button size="xs" variant="outline" disabled={busy} onClick={() => onNewChat()} aria-label={`New chat with ${bot.name}`} data-testid="bot-new-chat">
-            <Plus />
-            <span className="hidden sm:inline">New chat</span>
+          <WithTooltip label={`New chat with ${bot.name}`}>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => onNewChat()}
+              aria-label={`New chat with ${bot.name}`}
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+              data-testid="bot-new-chat"
+            >
+              <Plus className="size-3.5" />
+            </Button>
+          </WithTooltip>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
+        {!inspectorOpen && <BotMenu bot={bot} onDeleted={() => showBotsTeam(true)} />}
+
+        <WithTooltip label={inspectorOpen ? "Hide right panel" : "Show right panel"}>
+          <Button
+            size="xs"
+            variant={inspectorOpen ? "secondary" : "ghost"}
+            aria-pressed={inspectorOpen}
+            aria-label="Inspector"
+            onClick={onToggleInspector}
+            data-testid="bot-inspector-toggle"
+            className="gap-1"
+          >
+            <PanelRight className="size-3.5" />
+            {trouble ? (
+              <span className="rounded-full bg-destructive/15 px-1 text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
+            ) : asking > 0 ? (
+              <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
+                {asking}
+              </span>
+            ) : null}
           </Button>
-        )}
+        </WithTooltip>
 
-        {bot.paused ? (
-          <Button size="xs" variant="outline" disabled={busy} onClick={onResume}><Play /> Resume</Button>
-        ) : (
-          <Button size="xs" variant="outline" disabled={busy} onClick={onPause}><Pause /> Pause</Button>
-        )}
-
-        <BotMenu bot={bot} onDeleted={() => showBotsTeam(true)} />
-
-        <Button
-          size="xs"
-          variant={inspectorOpen ? "secondary" : "outline"}
-          aria-pressed={inspectorOpen}
-          aria-label="Inspector"
-          onClick={onToggleInspector}
-          data-testid="bot-inspector-toggle"
-        >
-          <PanelRight className="size-3.5" />
-          <span className="hidden sm:inline">Inspector</span>
-          {trouble ? (
-            <span className="rounded-full bg-destructive/15 px-1 text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
-          ) : asking > 0 ? (
-            <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
-              {asking}
-            </span>
-          ) : null}
-        </Button>
+        {!sidebarOpen && <WindowControls />}
       </div>
     </header>
+  );
+}
+
+/**
+ * Orca-style centered empty state for a bot's chat before the first message:
+ * illustrated character avatar, bot name, harness caption, and 3-step startup checklist card.
+ */
+function BotHomeEmptyState({ bot, harnessName, working }: { bot: Bot; harnessName: string; working: boolean }) {
+  return (
+    <div
+      className="flex w-full max-w-[360px] flex-col items-center px-4 text-center"
+      data-testid="bot-home-empty-state"
+    >
+      <OrcaBotAvatar
+        botId={bot.id}
+        roleTemplateId={bot.roleTemplateId}
+        size="xl"
+        className="size-[72px] rounded-2xl shadow-sm"
+      />
+      <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">{bot.name}</h2>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Your new bot · runs your {harnessName}
+      </p>
+
+      <div className="mt-5 w-full rounded-xl border border-hairline bg-card/40 px-4 py-3.5 text-left">
+        <ul className="flex flex-col gap-2.5 text-xs">
+          <li className="flex items-center gap-2.5 text-foreground">
+            <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
+            <span>Create bot</span>
+          </li>
+          <li className="flex items-center gap-2.5 text-foreground">
+            <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
+            <span>Start {harnessName}</span>
+          </li>
+          <li className="flex items-center gap-2.5 text-foreground">
+            {working ? (
+              <ProcessingMark size="icon" tone="current" decorative className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <Circle className="size-4 shrink-0 text-muted-foreground/60" />
+            )}
+            <span>First message</span>
+          </li>
+        </ul>
+      </div>
+    </div>
   );
 }
 
@@ -748,7 +867,12 @@ function InspectorDrawerDialog({
           ) : (
             <div className="px-6 py-4" data-testid="bot-view-settings">
               <ErrorBoundary key={bot.id} label="the settings">
-                <BotSettings key={bot.id} bot={bot} />
+                <OrcaBotDetailSettings
+                  key={bot.id}
+                  bot={bot}
+                  onBack={onClose}
+                  onOpenChat={() => onClose()}
+                />
               </ErrorBoundary>
             </div>
           )}

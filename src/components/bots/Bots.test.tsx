@@ -39,7 +39,7 @@ const { useLeaveBotsWhenOff } = await import("@/lib/botsPage");
 const { conflictOf, resolveKeymap } = await import("@/lib/shortcuts");
 const { BotsView } = await import("./BotsView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
-const { BotsSidebarSection, NO_BOTS_TEXT } = await import("./BotsSidebarSection");
+const { BotsSidebarSection, NO_BOTS_TEXT, resetBotsSidebarSkipForTests } = await import("./BotsSidebarSection");
 const { groupRoles } = await import("./HireBot");
 const { accessLabel, botSlugPreview, roleDuties, worksInLabel } = await import("./botLabels");
 
@@ -92,6 +92,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetBotsForTests();
+  resetBotsSidebarSkipForTests();
 });
 
 describe("Bots: the sidebar section and the first-bot page (PRO-467)", () => {
@@ -384,12 +385,20 @@ describe("Bots: hiring (V2.1 Quick Hire)", () => {
     expect(main().getAllByTestId("bots-hire-role").map((row) => row.dataset.role)).toEqual(["security-auditor"]);
   });
 
-  it("the sidebar's + opens Hire a bot", async () => {
+  it("the sidebar's + opens the New bot modal, and Skip hides the empty Bots section", async () => {
     await boot(listOf(1, [bot("1", "Atlas")]));
     act(() => showBotsTeam());
     render(<Screen />);
-    fireEvent.click(sidebar().getByRole("button", { name: "Hire a bot" }));
-    expect(await main().findByTestId("bots-hire-page")).toBeTruthy();
+    fireEvent.click(sidebar().getByRole("button", { name: "New Bot" }));
+    expect(await main().findByTestId("new-bot-modal")).toBeTruthy();
+
+    cleanup();
+    resetBotsForTests();
+    await boot(listOf(2, []));
+    render(<Screen />);
+    expect(sidebar().getByTestId("bots-sidebar-empty-hire").textContent).toContain("New Bot");
+    fireEvent.click(sidebar().getByTestId("bots-sidebar-skip"));
+    expect(sidebar().queryByTestId("bots-sidebar-section")).toBeNull();
   });
 });
 
@@ -728,12 +737,9 @@ describe("Bots: the destination (PRO-467)", () => {
     return screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
   };
 
-  it("lists Bots before Automations only while the switch is on", async () => {
+  it("does not duplicate Bots above Automations in top destinations", async () => {
     const labels = await destinations();
-    expect(labels.indexOf("Bots")).toBeGreaterThan(-1);
-    expect(labels.indexOf("Bots")).toBe(labels.indexOf("Automations") - 1);
-    cleanup();
-    mocks.switches = { bots: false };
-    expect(await destinations()).not.toContain("Bots");
+    expect(labels).not.toContain("Bots");
+    expect(labels).toContain("Automations");
   });
 });

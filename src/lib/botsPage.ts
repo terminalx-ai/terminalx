@@ -9,8 +9,8 @@ import { openBot, openBots, openWelcome, useSessionStore } from "@/lib/sessions"
  */
 export type BotsPage = { page: "team"; focus?: boolean } | { page: "hire"; roleId: string | null } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "handoffs"; number?: number };
 
-/** Contextual Right Inspector tabs on `BotView`. */
-export type BotInspectorTab = "work" | "duties" | "setup";
+/** Contextual Right Inspector tabs on `BotView` (Orca 4-tab layout + legacy aliases). */
+export type BotInspectorTab = "home" | "connectors" | "chats" | "files" | "work" | "duties" | "setup";
 
 export interface BotInspectorRequest {
   botId: string;
@@ -87,6 +87,43 @@ export function showBotsTeam(focus = false) {
   openBots();
 }
 
+let newBotModal: { open: boolean; roleId: string | null } = { open: false, roleId: null };
+const modalListeners = new Set<() => void>();
+let globalModalHostMounted = false;
+const __subscribe_modal = (listener: () => void) => { modalListeners.add(listener); return () => { modalListeners.delete(listener); }; };
+
+function notifyModal() {
+  for (const listener of [...modalListeners]) listener();
+}
+
+export function setGlobalNewBotModalHost(mounted: boolean) {
+  globalModalHostMounted = mounted;
+}
+
+export function hasGlobalNewBotModalHost(): boolean {
+  return globalModalHostMounted;
+}
+
+/** Open the Orca-style New bot modal over the current screen without switching pages. */
+export function openNewBotModal(roleId: string | null = null) {
+  newBotModal = { open: true, roleId };
+  notifyModal();
+}
+
+export function closeNewBotModal() {
+  if (!newBotModal.open) return;
+  newBotModal = { open: false, roleId: null };
+  notifyModal();
+}
+
+export function getNewBotModal(): { open: boolean; roleId: string | null } {
+  return newBotModal;
+}
+
+export function useNewBotModal(): { open: boolean; roleId: string | null } {
+  return useSyncExternalStore(__subscribe_modal, () => newBotModal, () => newBotModal);
+}
+
 /** Hire a bot, with `roleId` picked (the first role when left out). */
 export function showHireBot(roleId: string | null = null) {
   set({ page: "hire", roleId });
@@ -147,4 +184,7 @@ export function resetBotsPageForTests() {
   inspectorRequest = null;
   inspectorSeq = 0;
   inspectorListeners.clear();
+  newBotModal = { open: false, roleId: null };
+  globalModalHostMounted = false;
+  modalListeners.clear();
 }

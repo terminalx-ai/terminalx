@@ -51,7 +51,8 @@ import { isMac } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { isEditable, openOverlays, useHotkey } from "@/lib/hotkeys";
-import { useSessionStore } from "@/lib/sessions";
+import { openBotInspector, showBotRoleMemory } from "@/lib/botsPage";
+import { openBot, useSessionStore } from "@/lib/sessions";
 import { userFileKeys } from "@/lib/settingSources";
 import {
   isRowLink,
@@ -75,6 +76,7 @@ import {
   roleManagesOrganizationPage,
   type OrganizationPage,
 } from "./OrganizationSettings";
+import { BotsSettingsTab } from "./BotsSettingsTab";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
 import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
 import { GiveFeedbackSettingsTab } from "./GiveFeedbackSettingsTab";
@@ -104,6 +106,7 @@ export type PrimarySettingsTab =
   | "models"
   | "environment"
   | "browser"
+  | "bots"
   | "project"
   | "conversations"
   | "feedback"
@@ -113,7 +116,7 @@ export type PrimarySettingsTab =
 export type SettingsTab = SettingsSection | SettingId | PrimarySettingsTab;
 export const DEFAULT_SETTINGS_TAB: SettingsTab = "general";
 
-type DedicatedView = "browser" | "conversations" | "feedback" | null;
+type DedicatedView = "browser" | "bots" | "conversations" | "feedback" | null;
 
 export interface PrimarySettingsTabSpec {
   id: PrimarySettingsTab;
@@ -133,6 +136,7 @@ export const PRIMARY_SETTINGS_TABS: readonly PrimarySettingsTabSpec[] = [
   { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
   { id: "environment", label: "Environment", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
   { id: "browser", label: "Browser", icon: Globe, defaultSection: "general", dedicated: "browser", sections: [] },
+  { id: "bots", label: "Bots", icon: Bot, defaultSection: "general", dedicated: "bots", sections: [] },
   { id: "project", label: "Project", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
   { id: "conversations", label: "Conversations", icon: MessageSquare, defaultSection: "general", dedicated: "conversations", sections: ["prompts"] },
   { id: "feedback", label: "Give Feedback", icon: MessageSquare, defaultSection: "general", dedicated: "feedback", sections: [] },
@@ -143,6 +147,10 @@ const DEDICATED_COPY: Record<Exclude<DedicatedView, null>, { title: string; subt
   browser: {
     title: "Browser",
     subtitle: "Built-in browser runtime, website link routing, link actions, and preview defaults.",
+  },
+  bots: {
+    title: "Bots",
+    subtitle: "Your AI teammate with a name, memory and automations.",
   },
   conversations: {
     title: "Conversations",
@@ -267,6 +275,7 @@ const MAIN_SETTINGS_TAB_IDS: readonly PrimarySettingsTab[] = [
   "models",
   "environment",
   "browser",
+  "bots",
 ];
 
 const navSectionHeadingClass = "px-2.5 pb-1.5 text-2xs font-semibold uppercase tracking-[0.06em] text-faint";
@@ -330,6 +339,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const dialogRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [narrowSearchOpen, setNarrowSearchOpen] = useState(false);
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  useEffect(() => {
+    if (dedicated !== "bots") setSelectedBotId(null);
+  }, [dedicated]);
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
@@ -1155,6 +1168,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
                   )}
                 >
+                  {!(dedicated === "bots" && selectedBotId) && (
                   <div className={cn(
                     "flex flex-wrap items-start justify-between gap-3 pr-8",
                     showSubTabs || (!dedicated && ((section === "repositories" && project) || section === "organizations")) ? "mb-4" : "mb-6",
@@ -1196,6 +1210,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     )}
                     <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
                   </div>
+                  )}
 
                   {showingProjectPages && project && (
                     <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
@@ -1340,6 +1355,25 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           <BrowserSettingsTab
                             onOpenProjectPreview={repositories[0] ? () => choose("repositories", { path: repositories[0].path, page: "general" }) : undefined}
                             onOpenPortForwarding={() => choose("integrations")}
+                          />
+                        ) : dedicated === "bots" ? (
+                          <BotsSettingsTab
+                            selectedBotId={selectedBotId}
+                            onSelectBot={setSelectedBotId}
+                            onOpenBot={(botId) => {
+                              onBack();
+                              openBot(botId);
+                            }}
+                            onOpenRoleMemory={(botId) => {
+                              onBack();
+                              showBotRoleMemory(botId);
+                            }}
+                            onOpenSetup={(botId) => {
+                              onBack();
+                              openBotInspector(botId, "setup");
+                            }}
+                            onManageHosts={() => choose("machines")}
+                            onOpenMcp={() => choose("mcp")}
                           />
                         ) : dedicated === "conversations" ? (
                           <ConversationsSettingsTab />

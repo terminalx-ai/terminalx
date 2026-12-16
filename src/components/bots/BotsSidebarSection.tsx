@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import {
   ArrowRightLeft,
   CalendarClock,
@@ -42,7 +42,7 @@ import {
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { pausedStatus, usePauseHeld } from "@/lib/botPause";
 import { pauseBot, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
-import { openBotInspector, showHireBot } from "@/lib/botsPage";
+import { openBotInspector, openNewBotModal } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
 import { openRenameSession } from "@/lib/dialogs";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -58,6 +58,49 @@ import { runsOnLabel, statusLine } from "./botLabels";
 
 /** What the sidebar says with no bots (SuperDesign 45.01). */
 export const NO_BOTS_TEXT = "No bots yet.";
+
+const BOTS_SIDEBAR_SKIPPED_KEY = "terminalx.bots.sidebarSkipped.v1";
+const skipListeners = new Set<() => void>();
+
+function readSkipped(): boolean {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    return window.localStorage.getItem(BOTS_SIDEBAR_SKIPPED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+let sidebarSkipped = readSkipped();
+
+function subscribeSkipped(listener: () => void) {
+  skipListeners.add(listener);
+  return () => {
+    skipListeners.delete(listener);
+  };
+}
+
+export function setBotsSidebarSkipped(skipped: boolean): void {
+  sidebarSkipped = skipped;
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (skipped) window.localStorage.setItem(BOTS_SIDEBAR_SKIPPED_KEY, "true");
+      else window.localStorage.removeItem(BOTS_SIDEBAR_SKIPPED_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  for (const listener of [...skipListeners]) listener();
+}
+
+export function useBotsSidebarSkipped(): boolean {
+  return useSyncExternalStore(subscribeSkipped, () => sidebarSkipped, () => sidebarSkipped);
+}
+
+export function resetBotsSidebarSkipForTests(): void {
+  sidebarSkipped = false;
+  skipListeners.clear();
+}
 
 /** "2 bots were saved by a newer TerminalX …": records exist that this build cannot show. */
 export function unreadableText(count: number): string {
@@ -93,7 +136,10 @@ export function BotSourceIcon({ source, className }: { source: BotSessionSource;
  */
 export function BotsSidebarSection() {
   const on = useExperimentalSettings()?.bots === true;
+  const skipped = useBotsSidebarSkipped();
+  const store = useBotStore();
   if (!on) return null;
+  if (skipped && store.bots.length === 0) return null;
   return <BotsList />;
 }
 
@@ -128,13 +174,13 @@ function BotsList() {
         </>
       }
       actions={
-        <WithTooltip label="Hire a bot">
+        <WithTooltip label="New Bot">
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label="Hire a bot"
+            aria-label="New Bot"
             className="text-faint"
-            onClick={() => showHireBot()}
+            onClick={() => openNewBotModal()}
             data-testid="bots-sidebar-hire"
           >
             <Plus />
@@ -144,19 +190,31 @@ function BotsList() {
     >
       {store.loaded && !store.error && store.bots.length === 0 && store.unreadable === 0 && (
         <div
-          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-faint"
+          className="flex flex-col gap-1.5 rounded-lg px-2 py-1.5 text-xs text-faint"
           data-testid="bots-sidebar-empty"
         >
-          <span className="min-w-0 flex-1 truncate">{NO_BOTS_TEXT}</span>
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => showHireBot()}
-            data-testid="bots-sidebar-empty-hire"
-            className="h-6 shrink-0 rounded-md px-2 text-xs font-medium text-foreground/90 hover:bg-surface-hover hover:text-foreground"
-          >
-            Hire a bot
-          </Button>
+          <span className="sr-only">{NO_BOTS_TEXT}</span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => openNewBotModal()}
+              data-testid="bots-sidebar-empty-hire"
+              className="h-7 flex-1 justify-start gap-1.5 rounded-lg border border-hairline bg-card/60 px-2.5 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-card"
+            >
+              <Plus className="size-3.5 shrink-0" />
+              <span>New Bot</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setBotsSidebarSkipped(true)}
+              data-testid="bots-sidebar-skip"
+              className="h-7 shrink-0 rounded-lg px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+            >
+              Skip
+            </Button>
+          </div>
         </div>
       )}
       {store.bots.length > 0 && (
@@ -261,10 +319,11 @@ function BotGroup({ bot }: { bot: Bot }) {
               data-bot={bot.id}
             >
               <BotAvatar
+                botId={bot.id}
                 roleTemplateId={bot.roleTemplateId}
                 size="xs"
                 paused={!!bot.paused}
-                className="size-5 rounded-md [&_svg]:size-3"
+                className="size-5 rounded-md"
               />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-baseline gap-1.5">

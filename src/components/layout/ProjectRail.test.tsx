@@ -33,7 +33,7 @@ afterEach(() => {
   resetExperimentalSettingsForTests();
 });
 
-it("defaults showBots to true and shows Bots between New session and Automations when experimental Bots is enabled", () => {
+it("defaults showBots to true for the sidebar section above Projects without duplicating Bots above Automations", () => {
   expect(DEFAULT_SIDEBAR_VISIBILITY.showBots).toBe(true);
   noteExperimentalSettings({
     nativeCodex: false,
@@ -57,7 +57,7 @@ it("defaults showBots to true and shows Bots between New session and Automations
     />,
   );
   const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "Cloud VMs", "Bots", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", "Cloud VMs", "Automations", "Plugins"]);
 });
 
 it("keeps streamlined default destinations (New session, Cloud VMs, Automations, Plugins) and hides Overview, Issues, and Bots when experimental Bots is off", () => {

@@ -763,6 +763,17 @@ pub fn agent_trust_hash(cwd: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Whether `cwd` contains any Claude/Codex repository config file that could
+/// execute hooks, MCP servers, or commands when trusted.
+pub fn has_agent_config_files(cwd: &Path) -> bool {
+    let (_, roots) = agent_trust_identity_and_roots(cwd);
+    roots.iter().any(|root| {
+        AGENT_TRUST_FILES
+            .iter()
+            .any(|rel| std::fs::symlink_metadata(root.join(rel)).is_ok())
+    })
+}
+
 /// Whether the user has explicitly granted hash-bound trust for Claude/Codex
 /// agent configuration in `cwd` (and no `.claude/*`, `.mcp.json`, or
 /// `.codex/*` file has changed since approval).
