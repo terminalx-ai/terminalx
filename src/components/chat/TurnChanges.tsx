@@ -107,7 +107,7 @@ export function TurnChanges({
       return c.path;
     });
     requestTurnReview({
-      sourceKey: effectiveCwd ? `local:${effectiveCwd}` : undefined,
+      sourceKey: linkContext?.gitSourceKey ?? (effectiveCwd ? `local:${effectiveCwd}` : undefined),
       sessionId: linkContext?.sessionId ?? checkpoint?.sessionId,
       checkpointId: checkpoint ? JSON.stringify([checkpoint.sessionId, checkpoint.tabId, checkpoint.seq]) : null,
       range,

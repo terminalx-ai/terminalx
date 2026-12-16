@@ -14,6 +14,7 @@ import { RenameBranchDialog } from "@/components/layout/RenameBranchDialog";
 import { api, errorMessage } from "@/lib/api";
 import { useAccount } from "@/lib/account";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { archiveCloudSessionByKey } from "@/lib/cloudSessions";
 import { workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { readChangesChoice } from "@/lib/changesScope";
 import type { CloudSessionModel } from "@/lib/cloudSession";
@@ -167,11 +168,14 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
       canManage: cloudModel.manage,
     });
   };
+  const cloudSessionKeyParsed = cloud && cloudModel && !cloudModel.machine ? parseCloudWorkspaceKey(session.id) : null;
+  const canManageCloudSession = Boolean(cloudSessionKeyParsed?.sessionId && cloudModel?.manage);
   const target = chosen ?? defaultBranch;
   const linkIssue = () => openLinkIssue(session.id);
   const copyLink = () => void copyShareLink(session.id).catch(failed("Could not copy a link to the session"));
   useShortcut("session.linkIssue", linkIssue, { enabled: !cloud && !quick && !session.issue });
   useShortcut("session.copyLink", copyLink, { enabled: !cloud && !privacy.enabled });
+  useShortcut("session.copyLink", copyCloudLink, { enabled: cloud && !!cloudModel && !cloudModel.machine && !!cloudWebUrl && !privacy.enabled });
   return (
     <>
       {mirror.on && <RepoMirrorButton mirror={mirror} />}
@@ -236,9 +240,15 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
           )}
           {cloud && cloudModel && !cloudModel.machine && (
             <>
+              {canManageCloudSession && (
+                <DropdownMenuItem data-row="rename-session" onSelect={() => openRenameSession(session.id)}>
+                  <Pencil /> Rename session…
+                </DropdownMenuItem>
+              )}
               {cloudWebUrl && (
                 <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyCloudLink}>
                   <Link /> Copy link
+                  {shortcut("session.copyLink")}
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={openCloudShare}>
@@ -284,6 +294,15 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
           )}
           {!cloud && (
             <DropdownMenuItem data-row="archive" onSelect={() => void archiveSession(session.id, true).catch(failed("Could not archive the session"))}>
+              <Archive /> Archive session
+              {shortcut("session.archive")}
+            </DropdownMenuItem>
+          )}
+          {canManageCloudSession && (
+            <DropdownMenuItem
+              data-row="archive"
+              onSelect={() => void archiveCloudSessionByKey(session.id).catch(failed("Could not archive the session"))}
+            >
               <Archive /> Archive session
               {shortcut("session.archive")}
             </DropdownMenuItem>

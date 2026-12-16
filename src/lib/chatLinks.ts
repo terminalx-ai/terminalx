@@ -17,6 +17,12 @@ export interface ChatLinkContext {
   cwd: string;
   /** Markdown previews resolve relative links beside the document; chat uses cwd. */
   basePath?: string;
+  /** Remote file source key (`cloud:...` or `machine:...`) so links open in the Right Sidebar instead of local `fs`. */
+  fileSourceKey?: string;
+  /** Remote workspace root passed to `openPanelFile` (e.g. `cloud.root`). */
+  fileRoot?: string;
+  /** Remote git source key (`cloud:...` or `machine:...`) for per-turn Review scope. */
+  gitSourceKey?: string;
 }
 
 export type ChatLinkDestination =
@@ -232,7 +238,72 @@ export function parseChatLink(href: string): ChatLinkDestination {
   return { kind: "local", href: trimmed, ...at };
 }
 
+function normalizePosix(raw: string): string {
+  return raw.replace(/\\/g, "/");
+}
+
+function collapseRelative(parts: string[]): string | null {
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack.join("/");
+}
+
+/** Resolve a chat file path inside a remote/cloud workspace without touching the local PC filesystem. */
+function resolveRemoteChatPath(destinationPath: string, context: ChatLinkContext): LocalPathInfo {
+  const raw = normalizePosix(destinationPath).trim();
+  const rootPath = normalizePosix(context.cwd || "").replace(/\/+$/, "");
+  const basePath = normalizePosix(context.basePath ?? context.cwd ?? "").replace(/\/+$/, "");
+  const trailingSlash = raw.endsWith("/") && raw.length > 1;
+  const cleanRaw = raw.replace(/\/+$/, "");
+
+  let rel: string | null = null;
+  if (cleanRaw.startsWith("/")) {
+    if (rootPath && rootPath !== "/") {
+      if (cleanRaw === rootPath) rel = "";
+      else if (cleanRaw.startsWith(`${rootPath}/`)) rel = collapseRelative(cleanRaw.slice(rootPath.length + 1).split("/"));
+      else throw new Error("This file is outside the workspace.");
+    } else {
+      rel = collapseRelative(cleanRaw.replace(/^\/+/, "").split("/"));
+    }
+  } else {
+    let baseRel = "";
+    if (basePath && rootPath && basePath !== rootPath && basePath.startsWith(`${rootPath}/`)) {
+      baseRel = basePath.slice(rootPath.length + 1);
+    }
+    const combined = baseRel ? `${baseRel}/${cleanRaw}` : cleanRaw;
+    rel = collapseRelative(combined.split("/"));
+  }
+
+  if (rel === null) throw new Error("This file is outside the workspace.");
+  const fullPath = rootPath ? (rel ? `${rootPath}/${rel}` : rootPath) : `/${rel}`;
+  const kind: "file" | "directory" = trailingSlash || !rel ? "directory" : "file";
+  const ext = rel.split(".").pop()?.toLowerCase() ?? "";
+  const text = kind === "file" && fileKind(rel) === "text" && !EXTERNAL_DOCUMENT_EXTENSIONS.has(ext);
+  return {
+    path: fullPath,
+    root: context.fileRoot ?? context.cwd,
+    rel,
+    kind,
+    text,
+  };
+}
+
+function isRemoteChatContext(context: ChatLinkContext): boolean {
+  return Boolean(context.fileSourceKey || !isLocalKey(context.sessionId));
+}
+
 export async function inspectChatFile(destination: Extract<ChatLinkDestination, { kind: "local" }>, context: ChatLinkContext): Promise<LocalPathInfo> {
+  if (isRemoteChatContext(context)) {
+    return resolveRemoteChatPath(destination.path, context);
+  }
   return fs.inspectPath(context.basePath ?? context.cwd, destination.path);
 }
 
@@ -287,10 +358,17 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
 
   const info = await inspectChatFile(destination, context);
   if (info.kind === "directory") {
+    if (isRemoteChatContext(context)) {
+      showPanelTab("files");
+      return;
+    }
     if (isBlockedExternalPath(info.path)) throw new Error(BLOCKED_EXTERNAL_PATH_MESSAGE);
     await fs.openPath(info.path);
   } else if (canOpenInternally(info)) {
     openChatFile(context, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined);
+  } else if (isRemoteChatContext(context)) {
+    // Remote non-text/binary documents cannot be launched with local OS handlers; open the Files sidebar instead.
+    showPanelTab("files");
   } else {
     if (isBlockedExternalPath(info.path)) throw new Error(BLOCKED_EXTERNAL_PATH_MESSAGE);
     await fs.openPath(info.path);
@@ -304,6 +382,11 @@ function isLocalSessionId(sessionId: string): boolean {
 export async function openChatLinkInBrowser(destination: ChatLinkDestination, context: ChatLinkContext, browser: "terminalx" | "system"): Promise<void> {
   if (destination.kind !== "web") throw new Error("This destination is not a website link.");
   if (browser !== "terminalx") return openUrl(destination.href);
+  if (!isLocalKey(context.sessionId)) {
+    // Cloud VM / remote sessions host their browser inside the Right Sidebar Desktop & Browser pane.
+    showPanelTab("computer");
+    return;
+  }
   if (!isLocalSessionId(context.sessionId)) {
     await openBrowserTab(context.sessionId, context.cwd, destination.href);
     return;
@@ -324,6 +407,10 @@ export async function openChatLinkInBrowser(destination: ChatLinkDestination, co
  * Local PC and Cloud VM sessions.
  */
 export function openChatFile(context: ChatLinkContext, root: string, rel: string, at?: { line: number; col?: number }) {
+  if (context.fileSourceKey || !isLocalKey(context.sessionId)) {
+    showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.fileRoot ?? context.cwd, context.fileSourceKey));
+    return;
+  }
   if (isLocalSessionId(context.sessionId)) {
     showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.cwd));
     return;

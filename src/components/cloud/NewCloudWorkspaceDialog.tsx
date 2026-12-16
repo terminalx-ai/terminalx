@@ -3,8 +3,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { CloudCreateWorkspace } from "./CloudCreateWorkspace";
 import { useAccount } from "@/lib/account";
 import { applyCloudSnapshot, defaultOrgId, refreshCloudCatalog } from "@/lib/cloudCatalog";
-import { selectCloudWorkspace } from "@/lib/sessions";
-import { cloudWorkspaceKey } from "@/types/target";
+import { openCloudSession, openCloudWorkspaceChat } from "@/lib/cloudDashboard";
+import { cloudSessionKey, cloudWorkspaceKey } from "@/types/target";
 
 let open = false;
 const listeners = new Set<() => void>();
@@ -60,7 +60,14 @@ function NewCloudWorkspaceDialog() {
           onProgress={(snapshot) => applyCloudSnapshot(snapshot)}
           onOpen={(item) => {
             close();
-            selectCloudWorkspace(cloudWorkspaceKey(item.workspace.orgId, item.workspace.id));
+            if (item.workspace.launch?.sessionId) {
+              openCloudSession(
+                cloudSessionKey(item.workspace.orgId, item.workspace.id, item.workspace.launch.sessionId),
+                item.workspace.launch.tabId ?? null,
+              );
+            } else {
+              openCloudWorkspaceChat(cloudWorkspaceKey(item.workspace.orgId, item.workspace.id));
+            }
           }}
         />
       </DialogContent>

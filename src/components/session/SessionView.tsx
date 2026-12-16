@@ -385,6 +385,18 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
       void cloud.openTerminal({ wake: cloud.canWakeForTerminal }).catch(() => {});
     }
   }, [cloud, canOpenCloudTerminal]);
+  const focusCloudTerminalDock = useCallback(() => {
+    setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+  }, []);
+  const externalBackgroundTasks = useMemo(
+    () =>
+      cloud.terminals.map((term, idx) => ({
+        id: term.id,
+        label: term.title?.trim() || `Shell ${idx + 1}`,
+        status: (term.exited ? (term.exitCode && term.exitCode !== 0 ? "error" : "done") : "running") as "running" | "done" | "error",
+      })),
+    [cloud.terminals],
+  );
   const chatTabId = activeChatTabIdForSession(session);
   const sendToCloudChat = useMemo(
     () =>
@@ -476,7 +488,9 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         computer={!!cloudDesktop}
         cloudDesktop={cloudDesktop}
         renderDock={renderDock}
+        externalBackgroundTasks={externalBackgroundTasks}
         onOpenExternalTerminal={canOpenCloudTerminal ? openCloudTerminalInDock : undefined}
+        onFocusExternalTerminal={focusCloudTerminalDock}
       />
     </Suspense>
   );
@@ -605,6 +619,13 @@ function CloudSessionEmpty({
   startingWorkspace?: boolean;
 }) {
   const machine = cloud.machine;
+  const [startingTab, setStartingTab] = useState(false);
+  const startNewChat = () => {
+    if (startingTab || !cloud.canAddTabs) return;
+    setStartingTab(true);
+    const agent = cloud.agents[0]?.id ?? "claude";
+    void cloud.addAgentTab({ agent }).finally(() => setStartingTab(false));
+  };
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
       {cloud.locked ? (
@@ -641,8 +662,13 @@ function CloudSessionEmpty({
           <>
             <span>No tabs in this session</span>
             <span className="text-xs text-faint">
-              {cloud.manage ? "Add an agent tab or a terminal on the VM." : "Only this workspace's creator or an organization owner or admin can add an agent tab or a terminal."}
+              {cloud.manage ? "Start a new chat or open a terminal in the side panel." : "Only this workspace's creator or an organization owner or admin can add an agent tab or a terminal."}
             </span>
+            {cloud.canAddTabs && cloud.manage && (
+              <Button size="xs" variant="default" className="mt-2" disabled={startingTab} onClick={startNewChat} data-testid="cloud-session-new-chat">
+                {startingTab ? "Starting chat…" : "New chat"}
+              </Button>
+            )}
           </>
         )
       )}
@@ -1699,6 +1725,8 @@ export const SessionView = memo(function SessionView({
                       active={isActive}
                       backend={cloud ? backend : undefined}
                       gitSource={cloud?.gitSource}
+                      fileSourceKey={cloud?.fileSource?.key}
+                      fileRoot={cloud?.root}
                       workspace={cloud ? cloud.removableWorkspace : localWorkspace}
                     />
                   </LazyTabBody>

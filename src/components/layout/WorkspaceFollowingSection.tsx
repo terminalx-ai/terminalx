@@ -1,6 +1,7 @@
 import { Eye } from "@/icons";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
-import { selectCloudWorkspace, useSessionStore } from "@/lib/sessions";
+import { openCloudWorkspaceChat } from "@/lib/cloudDashboard";
+import { useSessionStore } from "@/lib/sessions";
 import { useAccount } from "@/lib/account";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -23,7 +24,7 @@ export function WorkspaceFollowingSection({ orgId }: { orgId: string }) {
     <h3 className="flex h-7 items-center gap-1.5 pl-2.5 pr-2 text-xs font-medium text-faint"><Eye className="size-3" />Following <span className="ml-auto tabular-nums">{rows.length}</span></h3>
     <ul>{rows.map((item) => {
       const key = `cloud:${orgId}:${item.workspace.id}`;
-      const selected = store.selectedCloudWorkspace === key;
+      const selected = store.selectedCloudWorkspace === key || (store.selectedSessionId?.startsWith(`${key}:`) ?? false);
       return <li key={item.workspace.id} data-row-selected={selected ? "true" : undefined} className={cn("flex h-8 min-w-0 items-center gap-1 rounded-lg pl-2.5 pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}>
         <button
           type="button"
@@ -32,7 +33,7 @@ export function WorkspaceFollowingSection({ orgId }: { orgId: string }) {
           className={cn("flex h-full min-w-0 flex-1 items-center rounded-md text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", selected ? "text-foreground" : "text-foreground/90")}
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur();
-            selectCloudWorkspace(key);
+            openCloudWorkspaceChat(key);
           }}
         >
           <span className="min-w-0 flex-1 truncate">{item.workspace.name}</span>

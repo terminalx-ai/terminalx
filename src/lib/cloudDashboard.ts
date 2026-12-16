@@ -5,14 +5,14 @@ import type { DashboardSession, DashboardTab, DashboardTabStatus } from "@termin
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { getCloudAgents, loadCloudAgents, subscribeAllCloudAgents, type CloudAgentTab } from "@/lib/cloudAgents";
-import { blankIdentity, cloudOrganizations, getCloudCatalog, liveCloudOrgIds, repositoryOf, subscribeCloudCatalog, type CloudCatalogState } from "@/lib/cloudCatalog";
+import { blankIdentity, cloudOrganizations, findCloudWorkspace, getCloudCatalog, liveCloudOrgIds, repositoryOf, subscribeCloudCatalog, type CloudCatalogState } from "@/lib/cloudCatalog";
 import { cloudConnectionInfo, subscribeCloudConnections } from "@/lib/cloudConnections";
 import { isArchived } from "@/lib/cloudLifecycle";
 import { deriveCloudActivity } from "@/lib/cloudRowState";
 import { buildCloudSessions, liveCloudSessionList, subscribeCloudSessionLists } from "@/lib/cloudSessions";
-import { selectCloudSession } from "@/lib/sessions";
+import { selectCloudSession, selectCloudWorkspace } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
-import { cloudProjectKey, cloudWorkspaceKey } from "@/types/target";
+import { cloudProjectKey, cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 
 /**
  * Cloud sessions as the Agent Dashboard, the dock badge, notifications and
@@ -351,6 +351,45 @@ export function resetCloudDashboard() {
 export function openCloudSession(key: string, tabId?: string | null) {
   selectCloudSession(key);
   if (tabId) selectSessionTab(key, { kind: "agent", id: tabId });
+}
+
+/**
+ * Open a cloud workspace directly into its active Chat session (unified 3-pane
+ * experience, avoiding legacy `CloudWorkspaceMain` jumps whenever a session
+ * exists). Falls back to `selectCloudWorkspace` only when no session exists yet.
+ */
+export function openCloudWorkspaceChat(workspaceKey: string) {
+  const parsed = parseCloudWorkspaceKey(workspaceKey);
+  if (!parsed) {
+    selectCloudWorkspace(workspaceKey);
+    return;
+  }
+  const { orgId, workspaceId } = parsed;
+  if (unsubscribers.length > 0) {
+    const dashboardMatches = getCloudDashboard().filter(
+      (entry) => entry.orgId === orgId && entry.workspaceId === workspaceId,
+    );
+    if (dashboardMatches.length > 0) {
+      const primary = dashboardMatches[0];
+      openCloudSession(primary.key, attentionTab(primary)?.tabId ?? null);
+      return;
+    }
+  }
+  const catalog = getCloudCatalog();
+  const liveSessions = liveCloudSessionList(orgId, workspaceId);
+  const cachedSessions = catalog.orgs[orgId]?.sessions[workspaceId]?.sessions;
+  const known = (liveSessions ?? cachedSessions ?? []).filter((session) => !session.archived);
+  if (known.length > 0) {
+    const first = known[0];
+    openCloudSession(cloudSessionKey(orgId, workspaceId, first.id), first.activeTab ?? null);
+    return;
+  }
+  const launch = findCloudWorkspace(catalog, orgId, workspaceId)?.workspace.launch;
+  if (launch?.sessionId) {
+    openCloudSession(cloudSessionKey(orgId, workspaceId, launch.sessionId), launch.tabId ?? null);
+    return;
+  }
+  selectCloudWorkspace(workspaceKey);
 }
 
 /**

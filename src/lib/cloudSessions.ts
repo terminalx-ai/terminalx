@@ -636,6 +636,19 @@ export function closeCloudSessionTab(row: Pick<CloudSessionRow, "orgId" | "works
   });
 }
 
+/** Rename a cloud session by its composite `cloud:<org>:<ws>:<session>` key. */
+export function renameCloudSessionByKey(key: string, title: string): Promise<void> {
+  const parsed = parseCloudWorkspaceKey(key);
+  if (!parsed?.sessionId) return Promise.resolve();
+  const row = {
+    key: key as CloudKey,
+    orgId: parsed.orgId,
+    workspaceId: parsed.workspaceId,
+    sessionId: parsed.sessionId,
+  } as CloudSessionRow;
+  return updateCloudSession(row, { title });
+}
+
 /** Archive a cloud session by its composite `cloud:<org>:<ws>:<session>` key (e.g. from `session.archive` shortcut). */
 export function archiveCloudSessionByKey(key: string): Promise<void> {
   const parsed = parseCloudWorkspaceKey(key);

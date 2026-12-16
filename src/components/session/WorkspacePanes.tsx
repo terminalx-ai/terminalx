@@ -1074,6 +1074,8 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   continuationOpen={continuationOpen}
                   backend={remote.cloud.backend}
                   gitSource={remote.cloud.gitSource}
+                  fileSourceKey={remote.cloud.fileSource?.key}
+                  fileRoot={remote.cloud.root}
                   workspace={remote.cloud.removableWorkspace}
                 />
               ) : (
@@ -1202,7 +1204,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
           {remote ? (
             <LazyTabBody active={active}>
               <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen}
-                backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} workspace={remote.cloud.removableWorkspace} />
+                backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} fileSourceKey={remote.cloud.fileSource?.key} fileRoot={remote.cloud.root} workspace={remote.cloud.removableWorkspace} />
             </LazyTabBody>
           ) : (
             <LazyTabBody active={active}>

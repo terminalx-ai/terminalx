@@ -204,6 +204,8 @@ export function TabView({
   continuationOpen = false,
   backend: given,
   gitSource,
+  fileSourceKey,
+  fileRoot,
   workspace,
 }: {
   session: SessionEntry;
@@ -216,6 +218,10 @@ export function TabView({
   backend?: SessionBackend;
   /** A cloud session's Git, for the after-turn handoffs; a local one reads its checkout. */
   gitSource?: GitSource;
+  /** Remote file source key (`cloud:...` or `machine:...`) for Right Sidebar chat file links. */
+  fileSourceKey?: string;
+  /** Remote workspace root (e.g. `cloud.root`) for Right Sidebar chat file links. */
+  fileRoot?: string;
   /** The worktree the session runs in, on the host that owns it; absent in a project's main directory. */
   workspace?: RemovableWorkspace;
 }) {
@@ -1977,6 +1983,10 @@ export function TabView({
     <RecoveryReports.Provider value={reporter}>
     <Chat
       sessionId={backend.logSessionId}
+      linkSessionId={session.id}
+      fileSourceKey={fileSourceKey}
+      fileRoot={fileRoot}
+      gitSourceKey={gitSource?.key}
       tabId={tab.id}
       checkpointTabId={(turnActions || backend.checkpoints) && !readOnly ? tab.id : undefined}
       checkpoints={turnActions?.checkpoints ?? backend.checkpoints}

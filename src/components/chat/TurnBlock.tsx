@@ -87,6 +87,11 @@ interface TurnProps {
   swarmBoardId?: string | null;
   liveSteps?: ReturnType<typeof extractTurnSteps>;
   sessionId: string;
+  /** Composite session key (`cloud:...` / `machine:...`) for Right Sidebar file & review routing. */
+  linkSessionId?: string;
+  fileSourceKey?: string;
+  fileRoot?: string;
+  gitSourceKey?: string;
   tabId?: string;
   checkpointTabId?: string;
   /** Where the turn card reads its checkpoint: the runtime's for a remote tab (#1326); this computer's when absent. */
@@ -160,6 +165,10 @@ function TurnBody({
   swarmBoardId,
   liveSteps,
   sessionId,
+  linkSessionId,
+  fileSourceKey,
+  fileRoot,
+  gitSourceKey,
   tabId,
   checkpointTabId,
   checkpoints,
@@ -293,7 +302,19 @@ function TurnBody({
     if (swarmBoardId !== undefined) return swarmBoardId;
     return streamedSwarmId(streamText) ?? latestSwarmLink([turn])?.id;
   }, [turn, swarmBoardId, streamText]);
-  const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
+  const linkContext = useMemo(
+    () =>
+      cwd || fileSourceKey || gitSourceKey
+        ? {
+            sessionId: linkSessionId ?? sessionId,
+            cwd: cwd ?? fileRoot ?? "",
+            fileSourceKey,
+            fileRoot,
+            gitSourceKey,
+          }
+        : undefined,
+    [cwd, fileRoot, fileSourceKey, gitSourceKey, linkSessionId, sessionId],
+  );
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn, cwd) : []), [prefs.turnChanges, turn, cwd]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
   const effectiveOnReset = useMemo(

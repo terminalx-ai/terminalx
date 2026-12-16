@@ -134,6 +134,10 @@ function sanitizeRemoteTurn(turn: Turn): Turn {
 
 export const Chat = memo(function Chat({
   sessionId,
+  linkSessionId,
+  fileSourceKey,
+  fileRoot,
+  gitSourceKey,
   tabId,
   checkpointTabId,
   checkpoints,
@@ -185,6 +189,11 @@ export const Chat = memo(function Chat({
   webLinksOnly = false,
 }: {
   sessionId: string;
+  /** Composite session key (`cloud:...` / `machine:...`) used for Right Sidebar file links and turn review scope. */
+  linkSessionId?: string;
+  fileSourceKey?: string;
+  fileRoot?: string;
+  gitSourceKey?: string;
   tabId?: string;
   checkpointTabId?: string;
   /** Where turn cards read and review their checkpoints: the runtime's for a remote tab (#1326); this computer's when absent. */
@@ -947,6 +956,10 @@ export const Chat = memo(function Chat({
                 liveSteps={isLast && t.live ? liveSteps : undefined}
                 cwd={cwd}
                 sessionId={sessionId}
+                linkSessionId={linkSessionId}
+                fileSourceKey={fileSourceKey}
+                fileRoot={fileRoot}
+                gitSourceKey={gitSourceKey}
                 tabId={tabId}
                 checkpointTabId={checkpointTabId}
                 checkpoints={checkpoints}
@@ -1019,7 +1032,17 @@ export const Chat = memo(function Chat({
                   blockedReason={answerBlockedReason}
                   meta={askMeta}
                   takesKeys={takesKeys}
-                  linkContext={cwd ? { sessionId, cwd } : undefined}
+                  linkContext={
+                    cwd || fileSourceKey || gitSourceKey
+                      ? {
+                          sessionId: linkSessionId ?? sessionId,
+                          cwd: cwd ?? fileRoot ?? "",
+                          fileSourceKey,
+                          fileRoot,
+                          gitSourceKey,
+                        }
+                      : undefined
+                  }
                   onAnswer={(o, msg) => onAnswerPermission(ask.requestId, o, msg)}
                   onHandOff={onHandOffPlan}
                   onSavePlan={onSavePlan}

@@ -265,7 +265,9 @@ export const RightPanel = memo(function RightPanel({
   browser = false,
   dock,
   renderDock,
+  externalBackgroundTasks,
   onOpenExternalTerminal,
+  onFocusExternalTerminal,
   onClose,
 }: {
   cwd: string;
@@ -322,8 +324,12 @@ export const RightPanel = memo(function RightPanel({
   dock?: ReactNode;
   /** Render callback for an external terminal dock so its Hide button wires directly into RightPanel's dock state. */
   renderDock?: (onHideDock: () => void) => ReactNode;
+  /** Live remote terminals (e.g. Cloud VM shells) surfaced in the Right Panel Hub's Background Tasks section. */
+  externalBackgroundTasks?: readonly RightPanelBackgroundTask[];
   /** Open a new terminal in an external dock (e.g. Cloud VM or Paired Machine) from the Right Panel Hub. */
   onOpenExternalTerminal?: () => void;
+  /** Focus an existing terminal in an external dock (e.g. clicking a Cloud VM background task in the Hub). */
+  onFocusExternalTerminal?: (paneId: string) => void;
   /** Override for closing the panel when its open state is view-local rather than `prefs.panelOpen`. */
   onClose?: () => void;
 }) {
@@ -1259,15 +1265,19 @@ export const RightPanel = memo(function RightPanel({
   }, [swarmWorkers, openSubagents]);
 
   const backgroundTasks = useMemo<RightPanelBackgroundTask[]>(() => {
-    if (!sessionId) return [];
-    return terminalsState.panes
-      .filter((pane) => pane.sessionId === sessionId && !pane.hidden)
-      .map((pane, idx) => ({
-        id: pane.id,
-        label: pane.title?.trim() || `Shell ${idx + 1}`,
-        status: !pane.exited ? "running" : pane.exitCode && pane.exitCode !== 0 ? "error" : "done",
-      }));
-  }, [terminalsState.panes, sessionId]);
+    const localTasks: RightPanelBackgroundTask[] = sessionId
+      ? terminalsState.panes
+          .filter((pane) => pane.sessionId === sessionId && !pane.hidden)
+          .map((pane, idx) => ({
+            id: pane.id,
+            label: pane.title?.trim() || `Shell ${idx + 1}`,
+            status: !pane.exited ? "running" : pane.exitCode && pane.exitCode !== 0 ? "error" : "done",
+          }))
+      : [];
+    if (!externalBackgroundTasks?.length) return localTasks;
+    const seen = new Set(localTasks.map((task) => task.id));
+    return [...localTasks, ...externalBackgroundTasks.filter((task) => !seen.has(task.id))];
+  }, [terminalsState.panes, sessionId, externalBackgroundTasks]);
 
   const { artifacts: localArtifacts } = useLocalArtifacts(
     hasLocalArtifacts && sessionId ? sessionId : "",
@@ -2046,6 +2056,8 @@ export const RightPanel = memo(function RightPanel({
                   setActiveAuxTab(`terminal:${paneId}`);
                 } else if (canOpenLocalShell) {
                   handleOpenPanelTerminal();
+                } else if (onFocusExternalTerminal) {
+                  onFocusExternalTerminal(paneId);
                 } else if (onOpenExternalTerminal) {
                   onOpenExternalTerminal();
                 }

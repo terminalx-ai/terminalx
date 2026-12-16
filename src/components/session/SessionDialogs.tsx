@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { closeLinkIssue, closeLinkPr, closeMoveToProject, closeRenameSession, useDialogs } from "@/lib/dialogs";
 import { conversationTitle, moveQuickChatToProject, renameConversation, useSessionStore } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
+import { parseCloudWorkspaceKey } from "@/types/target";
 import { LocalSectionDialogs } from "./LocalSectionDialogs";
 import { TabDialogs } from "./TabDialogs";
 import { LinkIssueDialog } from "./LinkIssueDialog";
@@ -24,12 +25,25 @@ export function SessionDialogs() {
   const dialogs = useDialogs();
   const sessions = useSessionStore().sessions;
   const renaming = sessions.find((session) => session.id === dialogs.renameSession);
+  const renamingCloudKey = !renaming && dialogs.renameSession && parseCloudWorkspaceKey(dialogs.renameSession)?.sessionId
+    ? dialogs.renameSession
+    : null;
   const moving = sessions.find((session) => session.id === dialogs.moveToProject);
   const linking = sessions.find((session) => session.id === dialogs.linkIssue);
   const linkingPr = sessions.find((session) => session.id === dialogs.linkPr);
   return (
     <>
-      {renaming && <RenameSessionDialog key={renaming.id} session={renaming} onClose={closeRenameSession} />}
+      {renaming && (
+        <RenameSessionDialog
+          key={renaming.id}
+          shown={conversationTitle(renaming)}
+          onSave={(wanted) => renameConversation(renaming, wanted)}
+          onClose={closeRenameSession}
+        />
+      )}
+      {renamingCloudKey && (
+        <CloudRenameSessionDialog key={renamingCloudKey} sessionKey={renamingCloudKey} onClose={closeRenameSession} />
+      )}
       {moving && <MoveToProjectDialog key={moving.id} session={moving} onClose={closeMoveToProject} />}
       {linking && <LinkIssueDialog key={linking.id} session={linking} onClose={closeLinkIssue} />}
       {linkingPr && <LinkPrDialog key={linkingPr.id} session={linkingPr} onClose={closeLinkPr} />}
@@ -39,9 +53,45 @@ export function SessionDialogs() {
   );
 }
 
-function RenameSessionDialog({ session, onClose }: { session: SessionEntry; onClose: () => void }) {
-  // The name the sidebar shows, which is the agent tab's title once it has one.
-  const shown = conversationTitle(session);
+function CloudRenameSessionDialog({ sessionKey, onClose }: { sessionKey: string; onClose: () => void }) {
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    const parsed = parseCloudWorkspaceKey(sessionKey);
+    if (!parsed?.sessionId) {
+      setShown("Untitled session");
+      return;
+    }
+    void Promise.all([import("@/lib/cloudSessions"), import("@/lib/cloudCatalog")]).then(([cs, cc]) => {
+      if (!active) return;
+      const fromLive = cs.liveCloudSessionList(parsed.orgId, parsed.workspaceId)?.find((entry) => entry.id === parsed.sessionId);
+      const fromCache = cc.getCloudCatalog().orgs[parsed.orgId]?.sessions[parsed.workspaceId]?.sessions.find((entry) => entry.id === parsed.sessionId);
+      setShown(fromLive?.title ?? fromCache?.title ?? "Untitled session");
+    });
+    return () => { active = false; };
+  }, [sessionKey]);
+  if (shown === null) return null;
+  return (
+    <RenameSessionDialog
+      shown={shown}
+      onSave={async (wanted) => {
+        const { renameCloudSessionByKey } = await import("@/lib/cloudSessions");
+        await renameCloudSessionByKey(sessionKey, wanted);
+      }}
+      onClose={onClose}
+    />
+  );
+}
+
+function RenameSessionDialog({
+  shown,
+  onSave,
+  onClose,
+}: {
+  shown: string;
+  onSave: (title: string) => Promise<void>;
+  onClose: () => void;
+}) {
   const [title, setTitle] = useState(shown);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -56,7 +106,7 @@ function RenameSessionDialog({ session, onClose }: { session: SessionEntry; onCl
     setSaving(true);
     setError(null);
     try {
-      await renameConversation(session, wanted);
+      await onSave(wanted);
       onClose();
     } catch (e) {
       setError(errorMessage(e));

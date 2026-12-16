@@ -225,4 +225,35 @@ describe("chat link routing", () => {
     // Unrecognized terminalx:// sub-paths remain rejected
     expect(parseChatLink("terminalx://unknown/foo")).toMatchObject({ kind: "rejected" });
   });
+
+  it("opens Cloud VM chat file links directly in the Right Sidebar without touching local fs", async () => {
+    const cloudContext = {
+      sessionId: "cloud:org-1:ws-1:sess-1",
+      cwd: "/var/lib/terminalx/workspace",
+      fileSourceKey: "cloud:org-1:ws-1:repo",
+      fileRoot: "cloud:org-1:ws-1",
+      gitSourceKey: "cloud:org-1:ws-1:git",
+    };
+
+    await openChatLink(parseChatLink("/var/lib/terminalx/workspace/src/App.tsx:42:5"), cloudContext);
+    expect(fs.inspectPath).not.toHaveBeenCalled();
+    expect(openPanelFile).toHaveBeenCalledWith(
+      "cloud:org-1:ws-1:sess-1",
+      "cloud:org-1:ws-1",
+      "src/App.tsx",
+      { line: 42, col: 5 },
+      "cloud:org-1:ws-1",
+      "cloud:org-1:ws-1:repo",
+    );
+    expect(takePanelFile()).toBe(vi.mocked(openPanelFile).mock.results.at(-1)?.value);
+
+    // Path traversal outside workspace root is rejected safely
+    await expect(openChatLink(parseChatLink("../../etc/passwd"), cloudContext)).rejects.toThrow("outside the workspace");
+
+    // In-app web links on Cloud VMs open the Right Sidebar Desktop & Browser pane
+    setPrefs({ linkBrowser: "terminalx" });
+    await openChatLink(parseChatLink("https://example.test/cloud"), cloudContext);
+    expect(takePanelTab()).toBe("computer");
+    expect(openBrowserTab).not.toHaveBeenCalled();
+  });
 });
