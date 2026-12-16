@@ -234,6 +234,7 @@ export interface RightPanelNewTabHubProps {
   portsCount: number;
   hasComputer: boolean;
   isCloudDesktop?: boolean;
+  isRemote?: boolean;
   hasTerminals: boolean;
   canOpenLocalShell?: boolean;
   showLegacyBottomDock?: boolean;
@@ -340,6 +341,7 @@ export function RightPanelNewTabHub({
   portsCount,
   hasComputer,
   isCloudDesktop = false,
+  isRemote = false,
   hasTerminals,
   canOpenLocalShell = false,
   showLegacyBottomDock = false,
@@ -413,8 +415,8 @@ export function RightPanelNewTabHub({
           ? [{
               id: "computer",
               testId: "hub-open-computer",
-              label: "Desktop",
-              keywords: "computer desktop vm screen browser vnc",
+              label: "Desktop & Browser",
+              keywords: "computer desktop vm screen browser vnc web url",
               icon: Monitor,
               onSelect: () => onOpenCoreTab("computer"),
             }]
@@ -428,24 +430,28 @@ export function RightPanelNewTabHub({
           disabled: !canOpenLocalShell || !onOpenTerminal,
           onSelect: () => onOpenTerminal?.(),
         },
-        {
-          id: "browser",
-          testId: "hub-open-browser",
-          label: "Browser",
-          keywords: "browser preview web url localhost",
-          icon: Globe,
-          disabled: !hasBrowser,
-          onSelect: () => onOpenCoreTab("browser"),
-        },
-        {
-          id: "simulator",
-          testId: "hub-open-simulator",
-          label: "Simulator",
-          keywords: "simulator emulator ios iphone ipad android mobile device phone",
-          icon: Smartphone,
-          disabled: !hasBrowser,
-          onSelect: () => onOpenCoreTab("simulator"),
-        },
+        ...(!isCloudDesktop
+          ? [{
+              id: "browser",
+              testId: "hub-open-browser",
+              label: "Browser",
+              keywords: "browser preview web url localhost",
+              icon: Globe,
+              disabled: !hasBrowser,
+              onSelect: () => onOpenCoreTab("browser"),
+            }]
+          : []),
+        ...(!isCloudDesktop && !isRemote
+          ? [{
+              id: "simulator",
+              testId: "hub-open-simulator",
+              label: "Simulator",
+              keywords: "simulator emulator ios iphone ipad android mobile device phone",
+              icon: Smartphone,
+              disabled: !hasBrowser,
+              onSelect: () => onOpenCoreTab("simulator"),
+            }]
+          : []),
         {
           id: "side-question",
           testId: "hub-open-side-question",
@@ -454,15 +460,17 @@ export function RightPanelNewTabHub({
           icon: MessageCircleQuestion,
           onSelect: () => onOpenHubTab("side-question"),
         },
-        {
-          id: "swarm",
-          testId: "hub-open-swarm",
-          label: "Swarm",
-          keywords: "swarm hive workers agents board",
-          icon: Network,
-          dot: activeSwarmId ? "accent" : undefined,
-          onSelect: () => onOpenCoreTab("swarm"),
-        },
+        ...(!isRemote
+          ? [{
+              id: "swarm",
+              testId: "hub-open-swarm",
+              label: "Swarm",
+              keywords: "swarm hive workers agents board",
+              icon: Network,
+              dot: activeSwarmId ? "accent" as const : undefined,
+              onSelect: () => onOpenCoreTab("swarm"),
+            }]
+          : []),
         {
           id: "plugins",
           testId: "hub-open-plugins",
@@ -475,22 +483,11 @@ export function RightPanelNewTabHub({
       ];
       return items;
     },
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, isRemote, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
   const secondaryActions = useMemo<LauncherActionRow[]>(() => {
-    const items: LauncherActionRow[] = [
-      {
-        id: "plugins",
-        testId: "hub-open-plugins",
-        label: "Plugins",
-        keywords: "plugins skills mcp customizations extensions",
-        icon: Puzzle,
-        trailingChevron: true,
-        secondary: true,
-        onSelect: () => onOpenHubTab("plugins"),
-      },
-    ];
+    const items: LauncherActionRow[] = [];
     if (isGit) {
       items.push({
         id: "branch",
@@ -736,8 +733,8 @@ export function RightPanelNewTabHub({
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search or enter a URL"
-            aria-label="Search or enter a URL"
+            placeholder={hasBrowser && !isCloudDesktop ? "Search or enter a URL" : "Search actions and files"}
+            aria-label={hasBrowser && !isCloudDesktop ? "Search or enter a URL" : "Search actions and files"}
             data-testid="hub-search-input"
             className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-placeholder outline-none"
           />
@@ -755,7 +752,7 @@ export function RightPanelNewTabHub({
       </form>
 
       {/* Quick URL open row when typing a URL */}
-      {launchUrl && hasBrowser && (
+      {launchUrl && hasBrowser && !isCloudDesktop && (
         <button
           type="button"
           data-testid="hub-open-url"
@@ -1206,6 +1203,7 @@ function formatSnapshotChars(count: number): string {
 export function RightPanelSideQuestionTab({
   sessionId,
   cwd,
+  rootName,
   events = [],
   version = 0,
   live = false,
@@ -1214,6 +1212,7 @@ export function RightPanelSideQuestionTab({
 }: {
   sessionId?: string;
   cwd: string;
+  rootName?: string;
   events?: AgentEvent[];
   version?: number;
   live?: boolean;
@@ -1326,7 +1325,7 @@ export function RightPanelSideQuestionTab({
         <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
           {live ? "Main turn keeps running · " : "Ephemeral thread · "}
           Forked from{" "}
-          <span className="font-mono text-foreground">{cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span> without
+          <span className="font-mono text-foreground">{rootName?.trim() || cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span> without
           polluting your main chat.
         </p>
       </div>
@@ -1655,7 +1654,7 @@ export function RightPanelPluginsTab({
             data-testid="hub-plugins-open-customizations"
             onClick={handleOpenCustomizations}
           >
-            Plugins
+            Manage…
           </Button>
         </div>
 

@@ -9,14 +9,14 @@ import { getAccount } from "@/lib/account";
 import { api } from "@/lib/api";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { SSH_EDITORS } from "@/lib/cloudSsh";
-import { EditorButtonNote, EditorOpenStatus, forwardingNote, openInEditor, useEditorOpen } from "@/components/cloud/CloudEditorOpen";
+import { cancelEditorOpen, EditorButtonNote, EditorOpenStatus, forwardingNote, openInEditor, useEditorOpen } from "@/components/cloud/CloudEditorOpen";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { isWindows, thisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { workspaceAuthority } from "@/lib/cloudCollab";
 import type { SessionEntry } from "@/types/session";
 import type { CloudSessionModel } from "@/lib/cloudSession";
-import { importCloudWorkspace, readCloudTransfer, readTransferPreview, type TransferPreview } from "@/lib/cloudWorkspaceTransfer";
+import { importCloudWorkspace, readCloudTransfer, readTransferPreview, type TransferPreview, type TransferProgress } from "@/lib/cloudWorkspaceTransfer";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
@@ -26,7 +26,9 @@ type Then = "archive" | "keep";
 
 interface TransferState {
   opened: boolean;
-  busy: boolean;
+  importing: boolean;
+  archiving: boolean;
+  progress: TransferProgress | null;
   notice: string | null;
   imported: Imported | null;
   archiveChosen: boolean;
@@ -38,7 +40,7 @@ interface TransferState {
 }
 
 const EMPTY: TransferState = {
-  opened: false, busy: false, notice: null, imported: null, archiveChosen: false,
+  opened: false, importing: false, archiving: false, progress: null, notice: null, imported: null, archiveChosen: false,
   preview: null, projectPath: null, then: "keep", confirming: false,
 };
 const transfers = new Map<string, TransferState>();
@@ -57,7 +59,7 @@ function updateTransfer(key: string, patch: Partial<TransferState>) {
   transfers.set(key, next);
   for (const [candidate, state] of transfers) {
     if (transfers.size <= 16) break;
-    if (candidate !== key && !state.busy) transfers.delete(candidate);
+    if (candidate !== key && !state.importing && !state.archiving) transfers.delete(candidate);
   }
   for (const listener of listeners) listener();
 }
@@ -82,9 +84,25 @@ function rememberProject(repository: string, path: string) {
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-function homeRelative(path: string) {
-  const home = /^\/Users\/[^/]+/.exec(path)?.[0];
-  return home ? `~${path.slice(home.length)}` : path;
+export function homeRelative(path: string) {
+  const cleaned = path.replace(/[\\/]+$/, "");
+  const unixHome = /^\/(?:Users|home)\/[^/]+/.exec(cleaned)?.[0];
+  if (unixHome) return `~${cleaned.slice(unixHome.length)}`;
+  const winHome = /^[A-Za-z]:[\\/]Users[\\/][^\\/]+/.exec(cleaned)?.[0];
+  if (winHome) return `~${cleaned.slice(winHome.length)}`;
+  return cleaned;
+}
+
+export function worktreePreviewPath(projectPath: string): string {
+  const display = homeRelative(projectPath);
+  const sep = projectPath.includes("\\") ? "\\" : "/";
+  return `${display}${sep}.raccoon${sep}worktrees${sep}…`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**
@@ -103,7 +121,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
   const { client, workspaceId, orgId } = cloud;
   const key = JSON.stringify([accountRevision, orgId, workspaceId, sessionId, tabId]);
   const state = useSyncExternalStore(subscribe, () => transfers.get(key) ?? EMPTY);
-  const { opened, busy, notice, imported, archiveChosen, preview } = state;
+  const { opened, importing, archiving, progress, notice, imported, archiveChosen, preview } = state;
   const repository = cloud.projectName || workspaceId;
   const catalog = useCloudCatalog();
   const org = catalog.orgs[orgId];
@@ -152,7 +170,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
   };
 
   const archive = async (from: Imported) => {
-    update({ archiveChosen: true, busy: true });
+    update({ archiveChosen: true, archiving: true, notice: `Moved to ${thisComputer}. Archiving ${cloud.workspaceName}…` });
     try {
       let result = await from.archiveCloudCopy();
       if (result.status === "queued") {
@@ -178,12 +196,12 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
     } catch {
       update({ notice: `Moved to ${thisComputer}. Archiving the cloud workspace could not be confirmed.` });
     } finally {
-      update({ busy: false });
+      update({ archiving: false });
     }
   };
 
   const move = async (confirmed = false) => {
-    if (!client || !current() || transfers.get(key)?.busy) return;
+    if (!client || !current() || transfers.get(key)?.importing) return;
     if (needsConfirmation && !confirmed) {
       update({ confirming: true });
       return;
@@ -197,11 +215,16 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
     }
     if (!current()) return;
     const chosen = then;
-    update({ busy: true, notice: null, projectPath: target });
+    update({ importing: true, progress: null, notice: null, projectPath: target });
     let done: Imported | null = null;
     try {
       const transfer = await importCloudWorkspace({ id: workspaceId, orgId }, async () => {
-        const snapshot = await readCloudTransfer(client, { sessionId, tabId }, () => current() && client.connection.state === "connected");
+        const snapshot = await readCloudTransfer(
+          client,
+          { sessionId, tabId },
+          () => current() && client.connection.state === "connected",
+          (nextProgress) => update({ progress: nextProgress }),
+        );
         const local = await invoke<SessionEntry>("cloud_transfer_import", {
           input: { ...snapshot, orgId, accountRevision, projectPath: target },
         });
@@ -218,7 +241,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
       update({ notice: code === "transfer_too_large" ? "This workspace is too large to move."
         : code === "transfer_fetch_first" ? `${detail} Then try again.` : detail });
     } finally {
-      update({ busy: false });
+      update({ importing: false, progress: null });
     }
     if (done && chosen === "archive" && current()) await archive(done);
   };
@@ -237,7 +260,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
     },
     {
       title: "Create a local worktree",
-      detail: projectPath ? `${homeRelative(projectPath)}/.raccoon/worktrees/…` : "In a local Git project you choose",
+      detail: projectPath ? worktreePreviewPath(projectPath) : "In a local Git project you choose",
     },
     {
       title: "Open it as a local session",
@@ -257,7 +280,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
 
   return <>
     <Button size="sm" variant="ghost" onClick={() => update({ opened: true, preview: imported ? preview : null })}>Move to {thisComputer}…</Button>
-    <Dialog open={opened} onOpenChange={(next) => { if (!busy) update({ opened: next }); }}>
+    <Dialog open={opened} onOpenChange={(next) => { if (!importing) update({ opened: next }); }}>
       <DialogContent width="max-w-[38rem]" layout="pinned" className="gap-0 p-0">
         <DialogHeader className="mb-0 flex-row items-start gap-3 border-b border-hairline px-5 py-4">
           <Download className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -281,7 +304,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
                 <span className="truncate text-xs text-muted-foreground">{step.detail}</span>
               </div>
               {index === 2 && !imported && (
-                <Button size="sm" variant="ghost" className="ml-auto h-6 shrink-0" disabled={busy} onClick={() => void chooseProject()}>
+                <Button size="sm" variant="ghost" className="ml-auto h-6 shrink-0" disabled={importing} onClick={() => void chooseProject()}>
                   {projectPath ? "Change…" : "Choose…"}
                 </Button>
               )}
@@ -289,15 +312,24 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           ))}
         </ol>
         {!imported && (
-          <fieldset className="flex flex-col gap-2 px-5 py-4" disabled={busy} aria-labelledby={`${key}-then`}>
+          <fieldset className="flex flex-col gap-2 px-5 py-4" disabled={importing} aria-labelledby={`${key}-then`}>
             <p id={`${key}-then`} className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">Then, in the cloud</p>
             {([
               ...(mayArchive ? [["archive", `Archive ${workspaceName}`, archiveDetail] as const] : []),
               ["keep", "Keep it running", "Both copies exist; changes don't sync between them."] as const,
             ]).map(([value, title, detail]) => (
-              <label key={value} className={cn("flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5",
-                then === value ? "border-foreground/40 bg-muted/60" : "border-hairline")}>
-                <input type="radio" name={`cloud-move-then-${key}`} className="mt-1" checked={then === value} onChange={() => update({ then: value, confirming: false })} />
+              <label key={value} className={cn("flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors",
+                then === value ? "border-foreground/40 bg-muted/60" : "border-hairline hover:bg-well/40")}>
+                <span className="relative mt-0.5 grid size-4 shrink-0 place-items-center">
+                  <input
+                    type="radio"
+                    name={`cloud-move-then-${key}`}
+                    className="peer size-4 appearance-none rounded-full border border-muted-foreground/60 bg-well outline-none transition-colors checked:border-accent focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+                    checked={then === value}
+                    onChange={() => update({ then: value, confirming: false })}
+                  />
+                  <span aria-hidden className="pointer-events-none absolute size-2 rounded-full bg-accent opacity-0 transition-opacity peer-checked:opacity-100" />
+                </span>
                 <span className="flex flex-col">
                   <span className="text-sm">{title}</span>
                   <span className="text-xs text-muted-foreground">{detail}</span>
@@ -318,7 +350,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
             <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
             <div className="grid grid-cols-3 gap-2">
               {SSH_EDITORS.map(({ id, label }) => (
-                <Button key={id} variant="outline" className="h-auto justify-between py-2" disabled={busy || editorOpening}
+                <Button key={id} variant="outline" className="h-auto justify-between py-2" disabled={importing || editorOpening}
                   aria-busy={editorOpening && editorState?.editor === id}
                   onClick={() => void openInEditor({ orgId, workspaceId, path: cloud.checkoutPath ?? null }, id)}>
                   <span>{editorOpening && editorState?.editor === id ? `Opening ${label}…` : label}</span>
@@ -327,7 +359,23 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
               ))}
             </div>
             <p className="text-xs text-muted-foreground">{forwardingNote}</p>
-            <EditorOpenStatus state={editorState} />
+            <EditorOpenStatus state={editorState} onCancel={() => cancelEditorOpen(workspaceId)} />
+          </div>
+        )}
+        {importing && progress && progress.totalBytes > 0 && (
+          <div className="flex flex-col gap-1.5 px-5 pt-3" role="status" data-testid="cloud-transfer-progress">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Transferring {progress.part === "bundle" ? "Git bundle" : "conversation"}…</span>
+              <span className="font-mono tabular-nums">
+                {formatBytes(progress.bytes)} / {formatBytes(progress.totalBytes)}
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-well">
+              <div
+                className="h-full rounded-full bg-accent transition-[width]"
+                style={{ width: `${Math.min(100, Math.round((progress.bytes / progress.totalBytes) * 100))}%` }}
+              />
+            </div>
           </div>
         )}
         {notice && <p role="status" className="px-5 pt-3 text-sm">{notice}</p>}
@@ -339,22 +387,24 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
               : uncommitted === 0 ? "Uncommitted files: none"
               : `Uncommitted files: ${uncommitted} (they stay in the cloud)`}
           </span>
-          <Button variant="outline" disabled={busy} onClick={() => update({ opened: false })}>{imported ? "Close" : "Cancel"}</Button>
+          <Button variant="outline" disabled={importing} onClick={() => update({ opened: false })}>{imported ? "Close" : "Cancel"}</Button>
           {imported && localAvailable && mayArchive && !archiveChosen && then === "keep" && (
-            <Button variant="outline" disabled={busy} onClick={() => void archive(imported)}>Archive cloud workspace</Button>
+            <Button variant="outline" disabled={importing || archiving} onClick={() => void archive(imported)}>
+              {archiving ? <><ProcessingMark size="icon" tone="current" decorative /> Archiving…</> : "Archive cloud workspace"}
+            </Button>
           )}
           {imported && localAvailable && (
-            <Button disabled={busy} onClick={() => { update({ opened: false }); selectSession(imported.local.sessionId); }}>Open local session</Button>
+            <Button disabled={importing} onClick={() => { update({ opened: false }); selectSession(imported.local.sessionId); }}>Open local session</Button>
           )}
           {!imported && state.confirming && (
-            <Button variant="outline" disabled={busy} onClick={() => update({ confirming: false })}>Back</Button>
+            <Button variant="outline" disabled={importing} onClick={() => update({ confirming: false })}>Back</Button>
           )}
           {!imported && state.confirming && (
-            <Button variant="destructive" disabled={busy} onClick={() => void move(true)}>Archive and move</Button>
+            <Button variant="destructive" disabled={importing} onClick={() => void move(true)}>Archive and move</Button>
           )}
           {!imported && !state.confirming && (
-            <Button disabled={busy || preview === "loading"} onClick={() => void move()}>
-              {busy ? <><ProcessingMark size="icon" tone="current" decorative /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
+            <Button disabled={importing || preview === "loading"} onClick={() => void move()}>
+              {importing ? <><ProcessingMark size="icon" tone="current" decorative /> Moving…</> : <><Download aria-hidden /> Move to {thisComputer}</>}
             </Button>
           )}
         </DialogFooter>

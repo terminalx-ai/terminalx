@@ -1308,3 +1308,66 @@ fn writable_synced_folder_preserves_script_executable_bit_while_keeping_safety_g
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "synced-ok");
     }
 }
+
+#[test]
+fn keep_both_deduplicates_cloud_copies_and_rejects_missing_sides() {
+    let mut f = Fixture::new();
+    f.mirror.set_writable(true).unwrap();
+    f.remote_write("note.txt", "v1\n");
+    f.sync().unwrap();
+
+    // Create a conflict where both sides exist and resolve with KeepBoth twice.
+    f.write_local("note.txt", "local-v2\n");
+    f.remote_write("note.txt", "cloud-v2\n");
+    f.sync().unwrap();
+
+    let first = f
+        .mirror
+        .resolve_conflict(
+            "note.txt",
+            ConflictChoice::KeepBoth,
+            Some(b"cloud-v2\n"),
+            Some(&etag(b"cloud-v2\n")),
+            Some("v2"),
+            Some(&etag(b"local-v2\n")),
+            Some("v3"),
+            Some(9),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(first.cloud_copy_path.as_deref(), Some("note.txt.cloud"));
+    assert_eq!(f.local("note.txt.cloud").as_deref(), Some("cloud-v2\n"));
+
+    // Second KeepBoth must not overwrite `note.txt.cloud`; it picks `note.txt.2.cloud`.
+    let second = f
+        .mirror
+        .resolve_conflict(
+            "note.txt",
+            ConflictChoice::KeepBoth,
+            Some(b"cloud-v4\n"),
+            Some(&etag(b"cloud-v4\n")),
+            Some("v4"),
+            Some(&etag(b"local-v2\n")),
+            Some("v5"),
+            Some(9),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(second.cloud_copy_path.as_deref(), Some("note.txt.2.cloud"));
+    assert_eq!(f.local("note.txt.cloud").as_deref(), Some("cloud-v2\n"));
+    assert_eq!(f.local("note.txt.2.cloud").as_deref(), Some("cloud-v4\n"));
+    assert!(crate::mirror_rules::transient_local("note.txt.2.cloud"));
+
+    // Missing cloud side or missing local side must be rejected instead of looping.
+    assert!(f
+        .mirror
+        .resolve_conflict("note.txt", ConflictChoice::KeepBoth, None, None, None, Some("e"), Some("v6"), Some(9), false, false)
+        .is_err());
+    std::fs::remove_file(f.files().join("note.txt")).unwrap();
+    assert!(f
+        .mirror
+        .resolve_conflict("note.txt", ConflictChoice::KeepBoth, Some(b"cloud\n"), Some("e"), Some("v7"), None, None, None, false, false)
+        .is_err());
+}

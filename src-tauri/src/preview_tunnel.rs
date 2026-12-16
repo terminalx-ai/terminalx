@@ -46,6 +46,7 @@ const READ_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 const MAX_TUNNEL_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REQ_BODY_BYTES: usize = 32 * 1024 * 1024;
+const REQ_BODY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -229,8 +230,47 @@ fn send_runtime_msg(tx: &mpsc::UnboundedSender<OutboundFrame>, msg: &RuntimeMess
     }
 }
 
-fn sanitize_http_path(path: &str) -> &str {
-    if path.starts_with('/') { path } else { "/" }
+fn validate_http_method(method: &str) -> Result<&str> {
+    if method.is_empty() || method.len() > 64 {
+        bail!("invalid HTTP method");
+    }
+    let valid = method.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+    });
+    if !valid {
+        bail!("invalid HTTP method");
+    }
+    Ok(method)
+}
+
+fn sanitize_http_path(path: &str) -> Result<&str> {
+    if path.is_empty() {
+        return Ok("/");
+    }
+    if !path.starts_with('/') {
+        bail!("HTTP path must start with '/'");
+    }
+    if path.bytes().any(|b| b <= 0x20 || b == 0x7f) || path.chars().any(char::is_whitespace) {
+        bail!("HTTP path contains disallowed control or whitespace characters");
+    }
+    Ok(path)
 }
 
 fn is_hop_by_hop_header(name: &str) -> bool {
@@ -251,23 +291,25 @@ fn sanitize_header_value(value: &str) -> String {
     value.replace(['\r', '\n'], "")
 }
 
-async fn read_http_head_inner<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
+async fn read_http_head_from<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> Result<Vec<u8>> {
     let mut tmp = [0u8; 4096];
     loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = buf[..pos].to_vec();
+            buf.drain(..pos + 4);
+            return Ok(head);
+        }
+        if buf.len() > MAX_RESPONSE_HEAD_BYTES {
+            bail!("HTTP response headers exceeded limit");
+        }
         let n = reader.read(&mut tmp).await?;
         if n == 0 {
             bail!("local server closed before sending HTTP response headers");
         }
         buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = buf[..pos].to_vec();
-            let rest = buf[pos + 4..].to_vec();
-            return Ok((head, rest));
-        }
-        if buf.len() > MAX_RESPONSE_HEAD_BYTES {
-            bail!("HTTP response headers exceeded limit");
-        }
     }
 }
 
@@ -275,13 +317,40 @@ async fn read_http_head_with_timeout<R: AsyncRead + Unpin>(
     reader: &mut R,
     timeout: Duration,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    tokio::time::timeout(timeout, read_http_head_inner(reader))
+    let mut buf = Vec::with_capacity(4096);
+    let head = tokio::time::timeout(timeout, read_http_head_from(reader, &mut buf))
         .await
-        .map_err(|_| anyhow!("timed out waiting for local HTTP response headers after {}s", timeout.as_secs()))?
+        .map_err(|_| anyhow!("timed out waiting for local HTTP response headers after {}s", timeout.as_secs()))??;
+    Ok((head, buf))
 }
 
+#[cfg(test)]
 async fn read_http_head<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>)> {
     read_http_head_with_timeout(reader, HTTP_HEAD_READ_TIMEOUT).await
+}
+
+/// Read HTTP response headers, skipping any `1xx` interim responses (such as
+/// `100 Continue` or `103 Early Hints`) except `101 Switching Protocols`.
+async fn read_final_http_response<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(4096);
+    for _ in 0..8 {
+        let raw_head = tokio::time::timeout(HTTP_HEAD_READ_TIMEOUT, read_http_head_from(reader, &mut buf))
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "timed out waiting for local HTTP response headers after {}s",
+                    HTTP_HEAD_READ_TIMEOUT.as_secs()
+                )
+            })??;
+        let (status, headers) = parse_http_response_head(&raw_head)?;
+        if (100..200).contains(&status) && status != 101 {
+            continue;
+        }
+        return Ok((status, headers, buf));
+    }
+    bail!("too many 1xx interim HTTP responses");
 }
 
 fn parse_http_response_head(head: &[u8]) -> Result<(u16, Vec<(String, String)>)> {
@@ -382,13 +451,19 @@ async fn handle_http_stream(
     streams: Arc<Mutex<HashMap<String, StreamHandle>>>,
 ) {
     let result: Result<()> = async {
+        let clean_method = validate_http_method(&method)?;
+        let clean_path = sanitize_http_path(&path)?;
         let mut tcp = connect_loopback(port).await?;
 
         let mut req_body = Vec::new();
         if has_body {
+            let deadline = tokio::time::Instant::now() + REQ_BODY_TIMEOUT;
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep_until(deadline) => {
+                        bail!("HTTP request body timed out");
+                    }
                     msg = in_rx.recv() => match msg {
                         Some(StreamInput::BodyChunk(chunk)) => {
                             if req_body.len().saturating_add(chunk.len()) > MAX_REQ_BODY_BYTES {
@@ -403,8 +478,7 @@ async fn handle_http_stream(
             }
         }
 
-        let clean_path = sanitize_http_path(&path);
-        let mut head = format!("{method} {clean_path} HTTP/1.1\r\n");
+        let mut head = format!("{clean_method} {clean_path} HTTP/1.1\r\n");
         let mut saw_host = false;
         for (k, v) in &headers {
             let lower = k.to_ascii_lowercase();
@@ -431,8 +505,7 @@ async fn handle_http_stream(
         tcp.write_all(&wire).await?;
         tcp.flush().await?;
 
-        let (raw_head, rest) = read_http_head(&mut tcp).await?;
-        let (status, resp_headers) = parse_http_response_head(&raw_head)?;
+        let (status, resp_headers, rest) = read_final_http_response(&mut tcp).await?;
 
         let is_chunked = resp_headers
             .iter()
@@ -535,39 +608,15 @@ async fn handle_ws_stream(
     cancel: CancellationToken,
     streams: Arc<Mutex<HashMap<String, StreamHandle>>>,
 ) {
-    let clean_path = sanitize_http_path(&path);
-    let build_ws_request = |host: &str| -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
-        let url = format!("ws://{host}:{port}{clean_path}");
-        let mut req = url.into_client_request().map_err(|e| e.to_string())?;
-        for (k, v) in &headers {
-            let lower = k.to_ascii_lowercase();
-            if lower == "host" || is_hop_by_hop_header(&lower) || lower.starts_with("sec-websocket-") {
-                continue;
-            }
-            if let (Ok(name), Ok(val)) = (
-                tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(v),
-            ) {
-                req.headers_mut().append(name, val);
-            }
-        }
-        if !protocols.is_empty() {
-            if let Ok(val) = HeaderValue::from_str(&protocols.join(", ")) {
-                req.headers_mut().insert("sec-websocket-protocol", val);
-            }
-        }
-        Ok(req)
-    };
-
-    let v4_req = match build_ws_request("127.0.0.1") {
-        Ok(req) => req,
+    let clean_path = match sanitize_http_path(&path) {
+        Ok(clean) => clean,
         Err(error) => {
             send_runtime_msg(
                 &out_tx,
                 &RuntimeMessage::WsError {
                     stream_id: stream_id.clone(),
-                    code: "error".into(),
-                    message: error,
+                    code: "invalid_request".into(),
+                    message: error.to_string(),
                 },
             );
             streams.lock().unwrap().remove(&stream_id);
@@ -575,25 +624,66 @@ async fn handle_ws_stream(
         }
     };
 
-    let connected = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(v4_req)).await {
-        Ok(Ok(pair)) => Ok(Ok(pair)),
-        _ => match build_ws_request("[::1]") {
-            Ok(v6_req) => tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(v6_req)).await,
-            Err(error) => {
-                send_runtime_msg(
-                    &out_tx,
-                    &RuntimeMessage::WsError {
-                        stream_id: stream_id.clone(),
-                        code: "error".into(),
-                        message: error,
-                    },
-                );
-                streams.lock().unwrap().remove(&stream_id);
-                return;
-            }
-        },
+    let tcp = match connect_loopback(port).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            send_runtime_msg(
+                &out_tx,
+                &RuntimeMessage::WsError {
+                    stream_id: stream_id.clone(),
+                    code: "port_unreachable".into(),
+                    message: format!("{error:#}"),
+                },
+            );
+            streams.lock().unwrap().remove(&stream_id);
+            return;
+        }
     };
-    let (local_ws, response) = match connected {
+
+    let host = match tcp.peer_addr() {
+        Ok(addr) if addr.is_ipv6() => "[::1]",
+        _ => "127.0.0.1",
+    };
+    let url = format!("ws://{host}:{port}{clean_path}");
+    let mut req = match url.into_client_request() {
+        Ok(req) => req,
+        Err(error) => {
+            send_runtime_msg(
+                &out_tx,
+                &RuntimeMessage::WsError {
+                    stream_id: stream_id.clone(),
+                    code: "error".into(),
+                    message: error.to_string(),
+                },
+            );
+            streams.lock().unwrap().remove(&stream_id);
+            return;
+        }
+    };
+    for (k, v) in &headers {
+        let lower = k.to_ascii_lowercase();
+        if lower == "host" || is_hop_by_hop_header(&lower) || lower.starts_with("sec-websocket-") {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            req.headers_mut().append(name, val);
+        }
+    }
+    if !protocols.is_empty() {
+        if let Ok(val) = HeaderValue::from_str(&protocols.join(", ")) {
+            req.headers_mut().insert("sec-websocket-protocol", val);
+        }
+    }
+
+    let (local_ws, response) = match tokio::time::timeout(
+        LOCAL_CONNECT_TIMEOUT,
+        tokio_tungstenite::client_async(req, tcp),
+    )
+    .await
+    {
         Ok(Ok(pair)) => pair,
         Ok(Err(error)) => {
             send_runtime_msg(
@@ -613,7 +703,7 @@ async fn handle_ws_stream(
                 &RuntimeMessage::WsError {
                     stream_id: stream_id.clone(),
                     code: "port_unreachable".into(),
-                    message: "local WebSocket connect timed out".into(),
+                    message: "local WebSocket handshake timed out".into(),
                 },
             );
             streams.lock().unwrap().remove(&stream_id);
@@ -1090,6 +1180,94 @@ mod tests {
 
         ingress_task.await.unwrap();
         tunnel_task.await.unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_http_method_and_crlf_paths() {
+        assert_eq!(validate_http_method("GET").unwrap(), "GET");
+        assert_eq!(validate_http_method("POST").unwrap(), "POST");
+        assert_eq!(validate_http_method("MKCOL").unwrap(), "MKCOL");
+        assert!(validate_http_method("").is_err());
+        assert!(validate_http_method("GET / HTTP/1.1\r\n").is_err());
+        assert!(validate_http_method("GE T").is_err());
+
+        assert_eq!(sanitize_http_path("").unwrap(), "/");
+        assert_eq!(sanitize_http_path("/api/v1?x=1&y=2").unwrap(), "/api/v1?x=1&y=2");
+        assert!(sanitize_http_path("/ok\r\nX-Injected: 1").is_err());
+        assert!(sanitize_http_path("/ok\nnext").is_err());
+        assert!(sanitize_http_path("/path with space").is_err());
+        assert!(sanitize_http_path("/tab\there").is_err());
+        assert!(sanitize_http_path("http://evil.example/foo").is_err());
+    }
+
+    #[tokio::test]
+    async fn skips_100_continue_and_reads_final_200_response() {
+        let mut wire: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        let (status, headers, rest) = read_final_http_response(&mut wire).await.unwrap();
+        assert_eq!(status, 200);
+        assert!(headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-length") && v == "5"));
+        assert_eq!(rest, b"hello");
+
+        let mut upgrade_wire: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+        let (status, _, _) = read_final_http_response(&mut upgrade_wire).await.unwrap();
+        assert_eq!(status, 101);
+    }
+
+    #[tokio::test]
+    async fn proxies_ws_over_ipv6_loopback() {
+        let Ok(ws_v6_listener) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else {
+            return;
+        };
+        let ws_v6_port = ws_v6_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((sock, _)) = ws_v6_listener.accept().await {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await {
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if let Message::Text(t) = msg {
+                            let _ = ws.send(Message::Text(format!("v6-hmr:{t}").into())).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let streams: Arc<Mutex<HashMap<String, StreamHandle>>> = Arc::new(Mutex::new(HashMap::new()));
+        let handle = tokio::spawn(handle_ws_stream(
+            "s-v6".into(),
+            ws_v6_port,
+            "/__vite_hmr".into(),
+            vec![],
+            vec![],
+            in_rx,
+            out_tx,
+            cancel.clone(),
+            streams,
+        ));
+
+        let opened = match out_rx.recv().await.unwrap() {
+            OutboundFrame::Text(t) => serde_json::from_str::<serde_json::Value>(&t).unwrap(),
+            OutboundFrame::Binary(_) => panic!("expected ws_opened text frame"),
+        };
+        assert_eq!(opened["type"], "ws_opened");
+        assert_eq!(opened["streamId"], "s-v6");
+
+        in_tx.send(StreamInput::WsText(b"reload".to_vec())).unwrap();
+        let echoed = match out_rx.recv().await.unwrap() {
+            OutboundFrame::Binary(b) => {
+                let (kind, sid, payload) = decode_binary_frame(&b).unwrap();
+                assert_eq!(kind, FRAME_KIND_WS_TEXT);
+                assert_eq!(sid, "s-v6");
+                String::from_utf8(payload.to_vec()).unwrap()
+            }
+            OutboundFrame::Text(t) => panic!("expected ws text binary frame, got {t}"),
+        };
+        assert_eq!(echoed, "v6-hmr:reload");
+
+        cancel.cancel();
+        let _ = handle.await;
     }
 
     #[tokio::test]

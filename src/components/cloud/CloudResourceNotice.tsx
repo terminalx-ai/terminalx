@@ -33,12 +33,17 @@ export function CloudResourceNotice({ workspaceKey, turn = false, manage = false
 function Notice({ testId, level, alert, children }: { testId: string; level: "low" | "full"; alert: boolean; children: string }) {
   return (
     <div
-      className={cn("flex shrink-0 items-start gap-2 border-b border-hairline bg-well px-4 py-1.5 text-xs", alert ? "text-destructive" : "text-muted-foreground")}
+      className={cn(
+        "flex shrink-0 items-start gap-2 border-b px-4 py-1.5 text-xs",
+        level === "full"
+          ? "border-destructive/30 bg-destructive/10 text-destructive"
+          : "border-warning/30 bg-warning/10 text-foreground",
+      )}
       role={alert ? "alert" : "status"}
       data-testid={testId}
       data-level={level}
     >
-      <AlertTriangle className={cn("mt-0.5 size-3.5 shrink-0", !alert && "text-warning")} />
+      <AlertTriangle aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", level === "low" && "text-warning")} />
       <span className="min-w-0">{children}</span>
     </div>
   );

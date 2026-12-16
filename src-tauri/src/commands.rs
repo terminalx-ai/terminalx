@@ -679,10 +679,10 @@ pub async fn cloud_provider(
 }
 
 enum ProviderPromptError {
-    // Only the AppKit secure dialog can be cancelled or submit an empty field.
-    #[cfg(target_os = "macos")]
+    // Only native macOS and Windows secure dialogs can be cancelled or submit an empty field.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     Cancelled,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     Empty,
     Unavailable,
 }
@@ -690,9 +690,9 @@ enum ProviderPromptError {
 impl ProviderPromptError {
     fn client_error(self) -> crate::cloud_workspaces::CloudWorkspaceClientError {
         let code = match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Cancelled => "cloud_provider_entry_cancelled",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Empty => "cloud_provider_credential_required",
             Self::Unavailable => "cloud_provider_secure_input_unavailable",
         };
@@ -835,12 +835,26 @@ pub async fn cloud_provider_connect(
         .map_err(|_| crate::cloud_workspaces::CloudWorkspaceClientError::task_failed(crate::cloud_workspaces::RequestRisk::Mutation))?
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn secure_prompt(title: &str, text: &str, placeholder: &str) -> Result<zeroize::Zeroizing<String>, ProviderPromptError> {
+    field_prompt(title, text, placeholder, true)
+}
+
+#[cfg(target_os = "windows")]
+fn field_prompt(title: &str, text: &str, placeholder: &str, secure: bool) -> Result<zeroize::Zeroizing<String>, ProviderPromptError> {
+    crate::win::dialog::field_prompt(title, text, placeholder, secure).map_err(|error| match error {
+        crate::win::dialog::DialogPromptError::Cancelled => ProviderPromptError::Cancelled,
+        crate::win::dialog::DialogPromptError::Empty => ProviderPromptError::Empty,
+        crate::win::dialog::DialogPromptError::Unavailable => ProviderPromptError::Unavailable,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn secure_prompt(_title: &str, _text: &str, _placeholder: &str) -> Result<zeroize::Zeroizing<String>, ProviderPromptError> {
     Err(ProviderPromptError::Unavailable)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn field_prompt(_title: &str, _text: &str, _placeholder: &str, _secure: bool) -> Result<zeroize::Zeroizing<String>, ProviderPromptError> {
     Err(ProviderPromptError::Unavailable)
 }
@@ -1157,7 +1171,12 @@ fn native_confirm(title: &str, text: &str, confirm: &str) -> Option<bool> {
     Some(alert.runModal() == NSAlertSecondButtonReturn)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn native_confirm(title: &str, text: &str, confirm: &str) -> Option<bool> {
+    crate::win::dialog::native_confirm(title, text, confirm)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn native_confirm(_title: &str, _text: &str, _confirm: &str) -> Option<bool> {
     None
 }

@@ -37,6 +37,8 @@ import { LeaseBar, NotesPanel, useNowUntil } from "@/components/cloud/CloudColla
 import { SETTINGS_IGNORED_REASON, SETTINGS_LOCKED_REASON, SETTINGS_WITH_NEXT_MESSAGE, TERMINAL_APPROVAL_REASON, presenceTyping, tabGate, useCollab } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
+import { PriorProviderTimeline, SessionProviderBar } from "@/components/chat/SessionProviderTimeline";
+import { continuationPrompt, launchContinuation, type ContextMode } from "@/lib/continuation";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
@@ -72,7 +74,7 @@ import { cn } from "@/lib/cn";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
-import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
+import { addTab, removeTab, setActiveTab, useSessionStore } from "@/lib/sessions";
 import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
@@ -204,6 +206,8 @@ export function TabView({
   continuationOpen = false,
   backend: given,
   gitSource,
+  fileSourceKey,
+  fileRoot,
   workspace,
   emptyState,
 }: {
@@ -217,6 +221,10 @@ export function TabView({
   backend?: SessionBackend;
   /** A cloud session's Git, for the after-turn handoffs; a local one reads its checkout. */
   gitSource?: GitSource;
+  /** Remote file source key (`cloud:...` or `machine:...`) for Right Sidebar chat file links. */
+  fileSourceKey?: string;
+  /** Remote workspace root (e.g. `cloud.root`) for Right Sidebar chat file links. */
+  fileRoot?: string;
   /** The worktree the session runs in, on the host that owns it; absent in a project's main directory. */
   workspace?: RemovableWorkspace;
   /** Custom empty-state content rendered when the chat has no messages yet. */
@@ -362,7 +370,7 @@ export function TabView({
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
   // The dialog keeps the actions it was opened with: a backend rebuilt meanwhile (a new outbox, a reconnect) neither reloads nor closes it.
-  const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
+  const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; model?: string; effort?: string | null; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
   const handOffTo = remoteCounterpart && handoff ? (purpose: RemoteHandoffPurpose) => setRemoteHandoff({ agent: remoteCounterpart.id, purpose, actions: handoff }) : undefined;
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
@@ -493,8 +501,21 @@ export function TabView({
   // Actively running a turn: the composer's working placeholder, TurnTrackPill (Steer/Queue/Interrupt),
   // and Stop button belong only to an in-progress turn, never to a stopped/waiting/Needs-attention tab.
   const working = !readOnly && tab.status === "in_progress" && !recovery;
-  // Fork from a turn (PRO-379): native fork stays gated to Claude and Codex PTY sessions.
-  const canFork = canReset && !tab.transport && (tab.harness === "claude" || tab.harness === "codex");
+  // Fork from a turn (PRO-379): supported for Claude and Codex PTY sessions locally, or cloud runtimes with fork.
+  const forkSupportedAgent = tab.harness === "claude" || tab.harness === "codex";
+  const canFork = canReset && forkSupportedAgent && (local ? !tab.transport : !!turnActions?.fork);
+  const chatUnavailable = useMemo(() => {
+    if (readOnly) return undefined;
+    if (!canFork && canReset && !backend.unavailable?.fork) {
+      return {
+        ...backend.unavailable,
+        fork: !forkSupportedAgent
+          ? `Forking a turn isn't available for ${agentLabel} tabs.`
+          : "Forking a turn isn't supported for this tab transport.",
+      };
+    }
+    return backend.unavailable;
+  }, [readOnly, canFork, canReset, backend.unavailable, forkSupportedAgent, agentLabel]);
   const turnSettings = useMemo(() => ({ effort: tab.effort, permissionMode: tab.permissionMode }), [tab.effort, tab.permissionMode]);
   // Switch account (#980): this computer's accounts, so a local tab's only, and not while it is only read.
   const accountSwitch = useAccountSwitch(session, tab, local && !readOnly);
@@ -556,9 +577,9 @@ export function TabView({
   blockedRef.current = gate?.blocked ?? null;
   // The composer has already put the message in the chat and taken it back
   // out of the draft (#727); a failure puts it back there.
-  const { followUps } = usePrefs();
+  const { followUps, chatProviderIcons } = usePrefs();
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
-  const remoteFollowUps = useMemo(() => backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS, [backend.outbox, tab.id]);
+  const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
@@ -707,12 +728,16 @@ export function TabView({
         return;
       }
 
+      if (!local && track === "interrupt" && files?.length && backend.caps.interrupt) {
+        await backend.interrupt(tab.id).catch(() => undefined);
+      }
+
       await send(text, images, track === "interrupt", files);
     },
     [backend, local, tab.id, tab.harness, tab.transport, send, setError],
   );
 
-  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
+  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string; carryDraft?: string }): Promise<boolean> => {
     const client = backend.modelClient;
     const canAdd =
       !!client &&
@@ -738,6 +763,10 @@ export function TabView({
     if (scope) {
       if (added.tab) applyLiveTab(scope, added.tab);
       else void syncLiveTabs(scope, client).catch(() => undefined);
+    }
+    if (params.carryDraft && added.tabId) {
+      setDraft(added.tabId, params.carryDraft);
+      if (params.replaceTabId) setDraft(params.replaceTabId, "");
     }
     selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
     // An empty tab switched to another agent is replaced, not left behind (P6).
@@ -1088,6 +1117,74 @@ export function TabView({
     effort: string | null;
     fast: boolean;
   } | null>(null);
+  const [crossAgentContextMode, setCrossAgentContextMode] = useState<ContextMode>("focused");
+  const [crossAgentBusy, setCrossAgentBusy] = useState(false);
+  const [crossAgentError, setCrossAgentError] = useState<string | null>(null);
+  const crossAgentRequestIdRef = useRef<string | null>(null);
+
+  const selectSiblingTab = useCallback((targetTabId: string) => {
+    selectSessionTab(session.id, { kind: "agent", id: targetTabId });
+    if (local && session.activeTab !== targetTabId) {
+      void setActiveTab(session.id, targetTabId);
+    }
+  }, [local, session.activeTab, session.id]);
+
+  const continueCrossAgentDirect = useCallback(async () => {
+    const target = pendingCrossAgentSwitch;
+    if (!target || crossAgentBusy) return;
+    setCrossAgentBusy(true);
+    setCrossAgentError(null);
+    const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
+    try {
+      if (local) {
+        rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
+        const ctx = await agentApi.prepareContinuation(session.id, tab.id);
+        const effectiveMode: ContextMode = crossAgentContextMode === "full" && !ctx.transcriptPath ? "focused" : crossAgentContextMode;
+        const prompt = continuationPrompt(ctx, effectiveMode);
+        const result = await launchContinuation(
+          ctx,
+          {
+            harness: target.provider,
+            model: target.model,
+            effort: target.effort,
+            permissionMode: mode,
+          },
+          prompt,
+          () => {},
+        );
+        if (result.stage === "delivered" || result.stage === "input") {
+          setPendingCrossAgentSwitch(null);
+        } else {
+          setCrossAgentError(result.error);
+        }
+      } else if (handoff) {
+        const ctx = await handoff.context(tab.id);
+        const effectiveMode: ContextMode = crossAgentContextMode === "full" && !ctx.transcriptPath ? "focused" : crossAgentContextMode;
+        const prompt = continuationPrompt(ctx, effectiveMode);
+        if (!crossAgentRequestIdRef.current) {
+          crossAgentRequestIdRef.current = `handoff-${crypto.randomUUID()}`;
+        }
+        const opened = await handoff.open({
+          agent: target.provider,
+          model: target.model || undefined,
+          effort: target.effort,
+          mode,
+          prompt,
+          requestId: crossAgentRequestIdRef.current,
+        });
+        if (opened.startError) {
+          setCrossAgentError(opened.startError);
+        } else {
+          crossAgentRequestIdRef.current = null;
+          setPendingCrossAgentSwitch(null);
+        }
+      }
+    } catch (e) {
+      setCrossAgentError(errorMessage(e));
+    } finally {
+      setCrossAgentBusy(false);
+    }
+  }, [crossAgentBusy, crossAgentContextMode, handoff, local, pendingCrossAgentSwitch, rememberLocalLaunch, session.id, tab.id, tab.permissionMode]);
 
   const openCrossAgentTab = useCallback(
     async (
@@ -1095,12 +1192,17 @@ export function TabView({
       replaceEmptyTab: boolean,
     ) => {
       const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
+      const carryDraft = replaceEmptyTab ? getDraft(tab.id) : "";
       try {
         if (local) {
           rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
           const created = await addTab(session.id, target.provider, target.model, target.effort, mode);
           if (target.provider === "claude" && target.fast && backend.setFastMode && created?.id) {
             void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+          }
+          if (carryDraft && created?.id) {
+            setDraft(created.id, carryDraft);
+            setDraft(tab.id, "");
           }
           if (replaceEmptyTab && created?.id) {
             void removeTab(session.id, tab.id).catch(() => {});
@@ -1112,7 +1214,7 @@ export function TabView({
             effort: target.effort,
             mode,
             // A remote tab with no conversation yet is replaced too, not left behind empty.
-            ...(replaceEmptyTab ? { replaceTabId: tab.id } : {}),
+            ...(replaceEmptyTab ? { replaceTabId: tab.id, carryDraft } : {}),
           });
           if (!opened) {
             setError(`Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`);
@@ -1210,6 +1312,13 @@ export function TabView({
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
+      } else if (runtimeAgents !== null && runtimeAgents.length > 0) {
+        if (!runtimeAgents.some((a) => a.id.trim().toLowerCase() === provider)) {
+          const why = `${providerDisplayName(provider)} is not installed or available on this workspace.`;
+          setError(why);
+          refuseSwitch(req, why);
+          return;
+        }
       }
 
       const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
@@ -1229,6 +1338,9 @@ export function TabView({
       };
 
       if (transcript.turns.length > 0 || live) {
+        setCrossAgentError(null);
+        setCrossAgentContextMode("focused");
+        crossAgentRequestIdRef.current = null;
         setPendingCrossAgentSwitch(target);
         return;
       }
@@ -1246,6 +1358,7 @@ export function TabView({
       recovery,
       refuseSwitch,
       rememberLocalLaunch,
+      runtimeAgents,
       runtimeModels,
       switchBlocker,
       tab.effort,
@@ -1425,12 +1538,12 @@ export function TabView({
     if (!text || goalCommand(text) !== null) return;
     setError(null);
     try {
-      await backend.steer(tab.id, text);
+      await sendWithTrack("steer", text, []);
       setDraft(tab.id, "");
     } catch (e) {
       setError(commandError(e));
     }
-  }, [backend, tab.id]);
+  }, [sendWithTrack, tab.id]);
   const byHandNote = byHand
     ? `${agentLabel} was started by hand in this tab's terminal. ${handLock.model ? "Its model, effort and permission mode are" : "Its permission mode is"} changed there: TerminalX only restarts an agent it launched.`
     : null;
@@ -1443,7 +1556,7 @@ export function TabView({
   // A cloud tab's agent with no way to sign in in its workspace (PRO-78).
   const signIn = backend.signIn?.(tab.id) ?? null;
   // What Up and Down recall in the composer: this tab's own messages, plus a cloud tab's commands still on their way.
-  const outboxEntries = useMemo(() => outbox?.entries(tab.id) ?? NO_ENTRIES, [outbox, tab.id]);
+  const outboxEntries = outbox?.entries(tab.id) ?? NO_ENTRIES;
   const outboxFollowUps = remoteFollowUps;
   // Held messages are in the tray when the runtime takes changes to them (#1328), not drawn again in the chat.
   const heldInTray = !!backend.changeHeldQueue;
@@ -1471,6 +1584,11 @@ export function TabView({
     if (!outbox) return;
     setError(null);
     void outbox.remove(entry).catch((e) => setError(commandError(e)));
+  }, [outbox]);
+  const dismissCommand = useCallback((entry: OutboxEntry) => {
+    if (!outbox?.dismiss) return;
+    setError(null);
+    void outbox.dismiss(entry).catch((e) => setError(commandError(e)));
   }, [outbox]);
   const deciding = transcript.pendingAsks.some(ask => log.permissionResponses?.get(ask.requestId) === "sending" || outbox?.deciding(ask.requestId));
 
@@ -1710,6 +1828,8 @@ export function TabView({
       notifyDraftInjected(tab.id);
       focusDraftEnd();
     }
+    // Remote VM attachment paths do not exist on this desktop disk; never invoke local file reads on them.
+    if (!local) return;
     const restored: Attachment[] = [];
     if (prompt.images?.length) {
       for (const image of prompt.images) {
@@ -1741,12 +1861,21 @@ export function TabView({
     if (restored.length) {
       attachmentDraft.setAttachments((list) => (list.length === 0 ? restored : list));
     }
-  }, [tab.id, attachmentDraft, focusDraftEnd]);
+  }, [local, tab.id, attachmentDraft, focusDraftEnd]);
   const sendEditedMessage = useCallback(async (request: EditMessageRequest) => {
     if (blockedRef.current) throw new Error(blockedRef.current);
     setError(null);
     setBusyRefused(null);
     setStopped(false);
+    if (!local) {
+      if (!request.text.trim()) {
+        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud workspace.");
+      }
+      const out = await backend.send(tab.id, request.text, []);
+      for (const ev of out.events) applyEvent(ev);
+      if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+      return;
+    }
     const images: ImageInput[] = [];
     if (request.images?.length) {
       for (const image of request.images) {
@@ -1762,9 +1891,7 @@ export function TabView({
     const pressedAt = Date.now();
     const out = fileInputs?.length
       ? await backend.send(tab.id, request.text, images, { pressedAt, files: fileInputs })
-      : local
-        ? await backend.send(tab.id, request.text, images, { pressedAt })
-        : await backend.send(tab.id, request.text, images);
+      : await backend.send(tab.id, request.text, images, { pressedAt });
     for (const ev of out.events) applyEvent(ev);
     if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
   }, [backend, local, tab.id, setError]);
@@ -1836,7 +1963,7 @@ export function TabView({
   }, [session, tab]);
   const handleRemoteRetryInNewChat = useCallback((turn: Transcript["turns"][number]) => {
     if (!turn.prompt || !handoff) return;
-    if (turn.prompt.images?.length || turn.prompt.files?.length) showError("Couldn't retry in a new tab", RESEND_ATTACHMENTS);
+    if (turn.prompt.images?.length || turn.prompt.files?.length) showError("Couldn't retry in a new chat", RESEND_ATTACHMENTS);
     else setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: turn.prompt.text }, actions: handoff });
   }, [tab.harness, handoff]);
   const onRetryInNewChat = local && mayHandOff ? handleLocalRetryInNewChat : handoff ? handleRemoteRetryInNewChat : undefined;
@@ -1949,6 +2076,10 @@ export function TabView({
     <RecoveryReports.Provider value={reporter}>
     <Chat
       sessionId={backend.logSessionId}
+      linkSessionId={session.id}
+      fileSourceKey={fileSourceKey}
+      fileRoot={fileRoot}
+      gitSourceKey={gitSource?.key}
       tabId={tab.id}
       checkpointTabId={(turnActions || backend.checkpoints) && !readOnly ? tab.id : undefined}
       checkpoints={turnActions?.checkpoints ?? backend.checkpoints}
@@ -1959,19 +2090,26 @@ export function TabView({
       askMeta={askMeta}
       answerBlockedReason={backend.approveBlockedReason ?? null}
       stream={log.stream}
-      cwd={local ? session.cwd : undefined}
+      cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
+      remote={!local}
       live={live}
       // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
-      loading={!readOnly && (!!tab.loadingHistory || (local && !log.loaded))}
-      // A local tab whose saved conversation could not be read says so, and can read it again.
-      loadError={!readOnly && local ? (log.loadError ?? null) : null}
-      onRetryLoad={!readOnly && local ? () => void retryLoadTab(backend.logSessionId, tab.id) : undefined}
+      loading={!readOnly && !(local ? log.loadError : backend.historyError?.(tab.id)) && (!!tab.loadingHistory || (local && !log.loaded))}
+      // A local or cloud tab whose conversation could not be read says so, and can read it again.
+      loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
+      onRetryLoad={!readOnly ? (local ? () => void retryLoadTab(backend.logSessionId, tab.id) : backend.retryLoad ? () => void backend.retryLoad!(tab.id) : undefined) : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
       onAnswerQuestions={answerQuestions}
       onCancelAsk={interrupts ? interrupt : undefined}
-      onHandOffPlan={local && mayHandOff ? handleHandOffPlan : undefined}
+      onHandOffPlan={
+        local && mayHandOff
+          ? handleHandOffPlan
+          : !local && handoff
+            ? (plan) => setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff })
+            : undefined
+      }
       onSavePlan={backend.storeFiles ? handleSavePlan : undefined}
       onLeavePlanMode={handleLeavePlanMode}
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
@@ -1985,6 +2123,7 @@ export function TabView({
           nameOf={nameOf}
           onSendAgain={!readOnly && !gate?.blocked ? resendCommand : undefined}
           onRemove={!readOnly ? removeCommand : undefined}
+          onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined}
           // Escape for the running turn; the runtime then sends what it holds.
           onSendNow={interrupts && working && !readOnly && !gate?.blocked ? interrupt : undefined}
         />
@@ -2001,9 +2140,21 @@ export function TabView({
       onFork={canFork && turnActions ? handleFork : undefined}
       onSaveSnippet={setSnippetPrompt}
       // What a local tab offers and this one cannot, shown off with why (#1289).
-      unavailable={readOnly ? undefined : backend.unavailable}
+      unavailable={chatUnavailable}
       turnSettings={turnSettings}
       agent={chatAgent}
+      showProviderBadge={chatProviderIcons && session.tabs.length > 1}
+      beforeTurns={
+        !readOnly && session.tabs.length > 1 ? (
+          <PriorProviderTimeline
+            logSessionId={backend.logSessionId}
+            tabs={session.tabs}
+            activeTab={tab}
+            showIcons={chatProviderIcons}
+            onOpenTab={selectSiblingTab}
+          />
+        ) : undefined
+      }
       emptyState={emptyState}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
@@ -2111,10 +2262,21 @@ export function TabView({
               // Not patched in here either: the tab's mode is the one the agent is in (#417).
               void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
             },
-            onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode ? () => {
-              if ((gate && !gate.mayConfigure) || optimistic) return;
-              void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
-            } : undefined,
+            onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode
+              ? () => {
+                  if ((gate && !gate.mayConfigure) || optimistic) return;
+                  void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
+                }
+              : !local
+                ? () => {
+                    if ((gate && !gate.mayConfigure) || optimistic) return;
+                    const cycle = ["manual", "acceptEdits", "auto", "plan"] as const;
+                    const current = pickerMode(tab.permissionMode)?.id ?? tab.permissionMode;
+                    const idx = cycle.indexOf(current as (typeof cycle)[number]);
+                    const next = cycle[(idx + 1) % cycle.length];
+                    void backend.setPermissionMode(tab.id, next).catch((e) => setError(commandError(e)));
+                  }
+                : undefined,
             onSetFastMode: tab.harness === "claude" && backend.setFastMode ? (enabled) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
               void backend.setFastMode!(tab.id, enabled).catch((e) => setError(local ? safeError(e) : commandError(e)));
@@ -2250,8 +2412,23 @@ export function TabView({
   // under the bars above and scrolls inside it. In a plain block it grew as
   // tall as its transcript and pushed the composer out of the window.
   // `@Name` chips in the transcript (PRO-141), for every reader: oneself included.
+  const showLeaseBar =
+    collabLive &&
+    !!shared?.client &&
+    (shared.you?.role !== "manager" ||
+      collab.participants.length > 1 ||
+      !!lease ||
+      (collab.notes[tab.id]?.notes.length ?? 0) > 0);
   const wrap = (body: React.ReactNode) => <MentionPeopleContext.Provider value={transcriptPeople}><div className="flex h-full min-h-0 flex-col bg-chat">
-    {collabLive && shared?.client && (
+    {chatProviderIcons && session.tabs.length > 1 && (
+      <SessionProviderBar
+        tabs={session.tabs}
+        activeTabId={tab.id}
+        onSelectTab={selectSiblingTab}
+        onCloseTab={local ? (id) => void removeTab(session.id, id).catch((e) => showError("Couldn't close chat", e)) : undefined}
+      />
+    )}
+    {showLeaseBar && shared?.client && (
       <LeaseBar
         collabKey={shared.key}
         client={shared.client}
@@ -2287,7 +2464,7 @@ export function TabView({
     ) : (
       <SignInNotice info={{ harness: tab.harness, signIn: signIn.signIn }} organizationId={signIn.organizationId} />
     ))}
-    {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} />}
+    {outbox && <CloudOutbox entries={outbox.entries(tab.id)} nameOf={nameOf} onSendAgain={resendCommand} onDismiss={!readOnly && outbox.dismiss ? dismissCommand : undefined} />}
     {earlier.length > 0 && (
       // The tab held other conversations before this one: another agent was run in its terminal, or the same one on something else.
       <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-1.5 text-xs text-muted-foreground" data-testid="tab-conversations">
@@ -2357,26 +2534,26 @@ export function TabView({
         open
         fromAgent={agentLabel}
         toAgent={harnesses.find((h) => h.id.toLowerCase() === pendingCrossAgentSwitch.provider)?.name ?? agentName(pendingCrossAgentSwitch.provider)}
+        fromProvider={tab.harness}
+        toProvider={pendingCrossAgentSwitch.provider}
         toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
         canContinue={local ? mayHandOff : !!handoff}
-        onContinue={() => {
-          const target = pendingCrossAgentSwitch;
-          setPendingCrossAgentSwitch(null);
-          if (local) {
-            openAgentHandoff(session, tab, target.provider, undefined, undefined, undefined, {
-              model: target.model || undefined,
-              effort: target.effort,
-            });
-          } else if (handoff) {
-            setRemoteHandoff({ agent: target.provider, purpose: { kind: "continue" }, actions: handoff });
-          }
-        }}
+        contextMode={crossAgentContextMode}
+        onContextModeChange={setCrossAgentContextMode}
+        busy={crossAgentBusy}
+        error={crossAgentError}
+        onContinue={() => void continueCrossAgentDirect()}
         onNewTab={() => {
           const target = pendingCrossAgentSwitch;
           setPendingCrossAgentSwitch(null);
+          setCrossAgentError(null);
           void openCrossAgentTab(target, false);
         }}
-        onCancel={() => setPendingCrossAgentSwitch(null)}
+        onCancel={() => {
+          if (crossAgentBusy) return;
+          setPendingCrossAgentSwitch(null);
+          setCrossAgentError(null);
+        }}
       />
     )}
     {remoteHandoff && (
@@ -2385,6 +2562,8 @@ export function TabView({
         handoff={remoteHandoff.actions}
         source={tab}
         agent={remoteHandoff.agent}
+        initialModel={remoteHandoff.model}
+        initialEffort={remoteHandoff.effort}
         modelClient={backend.modelClient ?? null}
         purpose={remoteHandoff.purpose}
         where={backend.key.startsWith("machine:") ? "the machine" : "the workspace"}
@@ -2479,7 +2658,7 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
 }) {
   const draft = useDraft(tabId);
   const liveFollowUps = usePrefs().followUps;
-  const showSteer = canSteer && liveFollowUps !== "now";
+  const showSteer = canSteer && composerProps.followUps === undefined && liveFollowUps !== "now";
   // A /goal or /swarm is checked as it is sent: it never goes as a steer, which would pass it to the agent as words.
   const steerable = goalCommand(draft) === null && parseSwarmCommand(draft) === null;
   return (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PLATFORM_PROFILES, detectPlatform, hostFamily, profile, profileFor, thisComputer } from "./platform";
+import { PLATFORM_PROFILES, detectPlatform, hasSecureDialogFor, hostFamily, profile, profileFor, thisComputer } from "./platform";
 
 describe("the computer's platform", () => {
   it("takes the system the desktop app names over what the browser reports", () => {
@@ -35,5 +35,12 @@ describe("the computer's platform", () => {
     expect(hostFamily).toBeNull();
     expect(profile).toBe(PLATFORM_PROFILES.linux);
     expect(thisComputer).toBe("this computer");
+  });
+
+  it("enables the native secure system dialog on macOS and Windows only", () => {
+    expect(hasSecureDialogFor("macos")).toBe(true);
+    expect(hasSecureDialogFor("windows")).toBe(true);
+    expect(hasSecureDialogFor("linux")).toBe(false);
+    expect(hasSecureDialogFor(null)).toBe(false);
   });
 });

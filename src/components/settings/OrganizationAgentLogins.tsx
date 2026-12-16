@@ -10,7 +10,8 @@ import { phase2Ready } from "@/lib/phase2Readiness";
 import { DisconnectCloudLoginDialog } from "./DisconnectCloudLoginDialog";
 import { BedrockLoginDialog, DisconnectBedrockDialog } from "./BedrockLoginDialog";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
-import { onOpenOrganizationSettings, takeAgentLoginsRequest, takeAgentLoginsSignIn } from "@/lib/settingsLinks";
+import { notifyAgentLoginChanged, onOpenOrganizationSettings, takeAgentLoginsRequest, takeAgentLoginsSignIn } from "@/lib/settingsLinks";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { api, type AgentLogin, type AgentLoginConsent, type AgentLoginProvider, type AgentLoginSource, type BedrockSettings, type BedrockTestFailure, type ClaudeLoginOutcome, type CodexLoginStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 
@@ -593,6 +594,7 @@ export function OrganizationAgentLogins({
       }
       await load();
       if (result.done) {
+        notifyAgentLoginChanged(organizationId, "claude", true);
         refreshWorkspaces();
         setNotice(result.text);
       }
@@ -655,12 +657,13 @@ export function OrganizationAgentLogins({
       );
       if (state === "unconfirmed") void load();
       if (state === "complete") {
+        notifyAgentLoginChanged(organizationId, "codex", true);
         refreshWorkspaces();
         setPending(null);
         void load().then(() => setNotice(`${connectedNotice("Codex", result.credential)} The account service keeps this login and renews it.`));
       }
     },
-    [load, refreshWorkspaces],
+    [load, organizationId, refreshWorkspaces],
   );
 
   // While the code is shown, ask how the sign-in is going; once Codex has finished, that stores the login.
@@ -722,13 +725,14 @@ export function OrganizationAgentLogins({
     if (done) setPending(null);
   };
 
-  const run = async <T,>(action: () => Promise<T>, done: string | ((result: T) => string), agent?: AgentLoginProvider) => {
+  const run = async <T,>(action: () => Promise<T>, done: string | ((result: T) => string), agent?: AgentLoginProvider, connected?: boolean) => {
     if (busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const result = await action();
+      if (agent && connected !== undefined) notifyAgentLoginChanged(organizationId, agent, connected);
       refreshWorkspaces();
       setPending(null);
       await load();
@@ -753,6 +757,7 @@ export function OrganizationAgentLogins({
     setBedrockFailure(null);
     try {
       await api.cloudAgentBedrockConnect(settings, { contextRevision, organizationSharing: true, machineInstallation: true, replaceExisting: stored, organizationId });
+      notifyAgentLoginChanged(organizationId, "claude", true);
       refreshWorkspaces();
       setPending(null);
       await load();
@@ -948,7 +953,19 @@ export function OrganizationAgentLogins({
                         you out at the provider.
                       </p>
                       {/* Only Codex's sign-in needs no secure system dialog: a key, a lent sign-in and Claude's code all go through one. */}
-                      {!hasSecureDialog && !(open.source === "sign-in" && agent.id === "codex") && <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>}
+                      {!hasSecureDialog && !(open.source === "sign-in" && agent.id === "codex") && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => void openExternalWebUrl("https://console.terminalx.ai").catch(() => undefined)}
+                          >
+                            Open web console
+                          </Button>
+                        </div>
+                      )}
                       <div className="flex gap-1.5">
                         <Button
                           size="xs"
@@ -969,6 +986,7 @@ export function OrganizationAgentLogins({
                                 }),
                               (saved) => connectedNotice(agent.name, saved),
                               agent.id,
+                              true,
                             )
                           }
                         >
@@ -999,7 +1017,7 @@ export function OrganizationAgentLogins({
                       organization={organization}
                       busy={busy}
                       onClose={() => choose(null)}
-                      onConfirm={() => void run(() => api.cloudAgentLoginRemove("claude", contextRevision, organizationId), `Amazon Bedrock is disconnected from ${organization}.`)}
+                      onConfirm={() => void run(() => api.cloudAgentLoginRemove("claude", contextRevision, organizationId), `Amazon Bedrock is disconnected from ${organization}.`, "claude", false)}
                     />
                   )}
                   {open?.source === "disconnect-preview" && previewReady && login?.version === open.loginVersion && (
@@ -1019,7 +1037,7 @@ export function OrganizationAgentLogins({
                           choose(null);
                           return;
                         }
-                        void run(() => api.cloudAgentLoginRemove(agent.id, contextRevision, organizationId), `${agent.name} is disconnected from ${organization}.`);
+                        void run(() => api.cloudAgentLoginRemove(agent.id, contextRevision, organizationId), `${agent.name} is disconnected from ${organization}.`, agent.id, false);
                       }}
                     />
                   )}
@@ -1036,7 +1054,7 @@ export function OrganizationAgentLogins({
                           size="xs"
                           variant="destructive"
                           disabled={busy}
-                          onClick={() => void run(() => api.cloudAgentLoginRemove(agent.id, contextRevision, organizationId), `${agent.name} is disconnected from ${organization}.`)}
+                          onClick={() => void run(() => api.cloudAgentLoginRemove(agent.id, contextRevision, organizationId), `${agent.name} is disconnected from ${organization}.`, agent.id, false)}
                         >
                           {busy && <ProcessingMark size="icon" tone="current" decorative />}
                           Disconnect {agent.name}

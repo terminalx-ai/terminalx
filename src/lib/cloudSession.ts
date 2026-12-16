@@ -751,24 +751,30 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     lease.release();
   }, [orgId, workspaceId]);
 
+  // Keep fast-changing tab & outbox snapshots in a ref so streaming turns and outbox polls
+  // never recreate the backend object and thrash Composer/TabView callbacks.
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const readOutbox = useCallback(() => agentsRef.current.outbox, []);
   const followUps = useCallback(
-    (tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [],
-    [agents.tabs],
+    (tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [],
+    [],
   );
   const settingsNotice = useCallback(
     (tabId: string) => {
-      const tab = agents.tabs.find((candidate) => candidate.tabId === tabId);
+      const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
       return tab?.settingsIgnored ? ("ignored" as const) : tab?.pendingConfig ? ("pending" as const) : null;
     },
-    [agents.tabs],
+    [],
   );
   // PRO-86: whether the runtime serves agent terminals; its last word outlives the connection.
   const agentPty = agentPtyServed(workspaceKey, connected && client ? client.hasCapability("agent-pty/1") : null);
-  const agentProcess = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.process ?? null, [agents.tabs]);
+  const agentProcess = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.process ?? null, []);
   // PRO-110: what the runtime says of the tab's agent's sign-in, for the notice over the tab.
-  const signIn = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, [agents.tabs]);
+  const signIn = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, []);
   // PRO-200: which login the tab's agent started with, for the usage-limit card.
-  const agentLogin = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.login ?? null, [agents.tabs]);
+  const agentLogin = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.login ?? null, []);
+  const historyError = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.historyError ?? null, []);
   const backend = useMemo(
     () =>
       cloudSessionBackend({
@@ -780,7 +786,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         client,
         workspaceState,
         authority,
-        outbox: agents.outbox,
+        outbox: readOutbox,
         followUps,
         mailboxKinds,
         workspaceStatus,
@@ -794,8 +800,10 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         agentProcess,
         signIn,
         agentLogin,
+        historyError,
+        checkoutPath: worktreePath || null,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, agents.outbox, followUps, mailboxKinds, workspaceStatus, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, mailboxKinds, workspaceStatus, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
   );
 
   const ownTabs = useMemo(() => {

@@ -24,7 +24,7 @@ function ArchiveNoticeCard({ notice }: { notice: ArchiveNotice }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Brought back some other way, or deleted: there is nothing left to restore.
-  if (!session || (!session.archived && !busy)) return null;
+  if (!notice.restore && (!session || (!session.archived && !busy))) return null;
   const restore = () => {
     setBusy(true);
     setError(null);

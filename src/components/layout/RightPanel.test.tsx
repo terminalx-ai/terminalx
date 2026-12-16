@@ -589,8 +589,7 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   expect(screen.queryByText("Open shell terminal")).toBeNull();
 
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
-  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
-  fireEvent.click(await screen.findByTestId("hub-menu-plugins"));
+  fireEvent.click(screen.getByTestId("hub-open-plugins"));
   expect(screen.getByTestId("panel-hub-plugins")).toBeTruthy();
 
   // Close right panel
@@ -1207,6 +1206,27 @@ it("labels the computer tab Desktop and renders cloudDesktop when provided on a 
   expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
   expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Cloud VM Desktop");
   expect(computerPanel).not.toHaveBeenCalled();
+});
+
+it("keeps cloudDesktop mounted with hidden class while switching to another right-panel tab", () => {
+  showPanelTab("computer");
+  render(
+    <RightPanel
+      cwd="/repo"
+      isGit
+      branch="main"
+      sessionId="sess-cloud-keep-mounted"
+      computer
+      cloudDesktop={() => <div data-testid="live-cloud-desktop-body">Persistent VNC</div>}
+    />,
+  );
+  const desktopWrap = screen.getByTestId("panel-cloud-desktop");
+  expect(desktopWrap.className).not.toContain("hidden");
+
+  act(() => showPanelTab("files"));
+  const hiddenWrap = screen.getByTestId("panel-cloud-desktop");
+  expect(hiddenWrap.className).toContain("hidden");
+  expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Persistent VNC");
 });
 
 it("restores remembered Swarm tab across session switches and remounts when swarm is active", () => {

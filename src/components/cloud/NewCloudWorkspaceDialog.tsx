@@ -2,9 +2,9 @@ import { useSyncExternalStore } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { CloudCreateWorkspace } from "./CloudCreateWorkspace";
 import { useAccount } from "@/lib/account";
-import { applyCloudSnapshot, refreshCloudCatalog } from "@/lib/cloudCatalog";
-import { selectCloudWorkspace } from "@/lib/sessions";
-import { cloudWorkspaceKey } from "@/types/target";
+import { applyCloudSnapshot, defaultOrgId, refreshCloudCatalog } from "@/lib/cloudCatalog";
+import { openCloudSession, openCloudWorkspaceChat } from "@/lib/cloudDashboard";
+import { cloudSessionKey, cloudWorkspaceKey } from "@/types/target";
 
 let open = false;
 const listeners = new Set<() => void>();
@@ -35,6 +35,7 @@ function NewCloudWorkspaceDialog() {
   const { status } = useAccount();
   if (status.state !== "signed-in") return null;
   const scope = status.context?.scope ?? "signed-in";
+  const organizationId = defaultOrgId(status) ?? "";
   const refresh = () => void refreshCloudCatalog();
   const close = () => {
     openNewCloudWorkspace(false);
@@ -42,19 +43,31 @@ function NewCloudWorkspaceDialog() {
   };
   return (
     <Dialog open onOpenChange={(next) => !next && close()}>
-      <DialogContent width="max-w-[40rem]" className="max-h-[85dvh] overflow-y-auto" data-testid="cloud-new-workspace-dialog">
+      <DialogContent
+        width="max-w-[40rem]"
+        layout="pinned"
+        className="max-h-[min(85dvh,calc(100dvh-2rem))] overflow-hidden"
+        data-testid="cloud-new-workspace-dialog"
+      >
         <DialogHeader>
           <DialogTitle>New cloud workspace</DialogTitle>
           <DialogDescription>A new machine in {status.identity?.organization ?? "your default organization"}, with its price shown before anything is created.</DialogDescription>
         </DialogHeader>
         <CloudCreateWorkspace
           key={scope}
-          organizationId={scope}
+          organizationId={organizationId}
           onChanged={refresh}
           onProgress={(snapshot) => applyCloudSnapshot(snapshot)}
           onOpen={(item) => {
             close();
-            selectCloudWorkspace(cloudWorkspaceKey(item.workspace.orgId, item.workspace.id));
+            if (item.workspace.launch?.sessionId) {
+              openCloudSession(
+                cloudSessionKey(item.workspace.orgId, item.workspace.id, item.workspace.launch.sessionId),
+                item.workspace.launch.tabId ?? null,
+              );
+            } else {
+              openCloudWorkspaceChat(cloudWorkspaceKey(item.workspace.orgId, item.workspace.id));
+            }
           }}
         />
       </DialogContent>

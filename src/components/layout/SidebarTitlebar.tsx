@@ -21,6 +21,7 @@ import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
 import { isUnread } from "@/lib/dashboard";
 import { reportError } from "@/lib/errorToasts";
+import { ThisComputer } from "@/lib/platform";
 import { SIDEBAR_FILTERS, setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import {
   effectiveSidebarGroupBy,
@@ -272,7 +273,7 @@ const LAST_ACTIVITY_OPTIONS: readonly { id: SidebarLastActivity; label: string }
 
 const ENVIRONMENT_OPTIONS: readonly { id: SidebarEnvironmentFilter; label: string }[] = [
   { id: "all", label: "All" },
-  { id: "local", label: "This Computer" },
+  { id: "local", label: ThisComputer },
   { id: "remote", label: "Remote" },
 ];
 

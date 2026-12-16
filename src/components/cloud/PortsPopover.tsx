@@ -1,4 +1,3 @@
-import { ariaKeyShortcut, bindingText } from "@/lib/shortcuts";
 import { useId, useState } from "react";
 import { thisComputer } from "@/lib/platform";
 import { ChevronsRight, Plug, PlugZap, Plus } from "@/icons";
@@ -7,6 +6,7 @@ import { Switch } from "@/components/ui/controls";
 import { Button } from "@/components/ui/button";
 import { AUTO_FORWARD_SKIPPED } from "@/lib/api";
 import { openSettingRow } from "@/lib/settingsLinks";
+import { ariaKeyShortcut, bindingText } from "@/lib/shortcuts";
 import { FORWARDING_OFF, INVALID_PORT, PREVIEW_LINK_COPIED_TOAST, PREVIEW_LINK_EXPLANATORY_NOTE, SSH_PORT_RESERVED, PortInput, PortRows, PortsEmpty, PortsUnavailable, RangeExhaustedError, StopOtherWorkspaceDialog, usePorts, validPort, type PortsInputs, type PortsModel } from "./CloudPorts";
 import { PortSection } from "./PortRow";
 

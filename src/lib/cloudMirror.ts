@@ -124,6 +124,8 @@ const running = new Map<string, Running>();
 const listeners = new Set<() => void>();
 /** Workspaces the user explicitly turned off during this session (never auto-re-enabled). */
 const explicitlyDisabled = new Set<string>();
+/** Last cloud etag observed while previewing a conflict, for optimistic concurrency on Keep local. */
+const conflictPreviewEtags = new Map<string, string | null>();
 
 function publish(key: string, patch: Partial<CloudMirrorState>) {
   states.set(key, { ...(states.get(key) ?? OFF), ...patch });
@@ -740,6 +742,7 @@ export async function loadCloudConflictPreview(target: CloudTarget, conflict: Cl
       if (errorCodeOf(error) !== "not_found") throw error;
     }
   }
+  conflictPreviewEtags.set(`${key}\0${conflict.path}`, cloud.exists ? cloud.etag : null);
   return { path: conflict.path, kind: conflict.kind, local, cloud };
 }
 
@@ -756,10 +759,13 @@ export async function applyCloudConflictChoices(
   const client = connectedCloudClient(key) ?? run?.client ?? null;
   if (!client) throw new Error("Connect to the workspace to apply conflict choices.");
   const manifestEntries = new Map(run?.manifest?.entries.map((entry) => [entry.path, entry]) ?? []);
+  const conflictsByPath = new Map(cloudMirrorState(key).conflicts.map((conflict) => [conflict.path, conflict]));
   const cloudCopies: string[] = [];
   let remaining = cloudMirrorState(key).conflicts;
 
   for (const [path, choice] of Object.entries(choices)) {
+    const conflict = conflictsByPath.get(path);
+    const previewKey = `${key}\0${path}`;
     const executable = manifestEntries.get(path)?.executable === true;
     if (choice === "keep-local") {
       const local = await api.cloudSyncReadConflictLocal(target.orgId, target.workspaceId, path);
@@ -773,8 +779,24 @@ export async function applyCloudConflictChoices(
         remaining = resolved.conflicts;
       } else {
         const payload = await api.cloudSyncReadUpload(target.orgId, target.workspaceId, path);
+        let expectedEtag: string | null;
+        if (conflict?.kind === "deleted-in-cloud-edited-here") {
+          expectedEtag = null;
+        } else if (conflict?.cloudEtag) {
+          expectedEtag = conflict.cloudEtag;
+        } else if (conflictPreviewEtags.has(previewKey)) {
+          expectedEtag = conflictPreviewEtags.get(previewKey) ?? null;
+        } else {
+          try {
+            const stat = await statRemote(client, path, { etag: true });
+            expectedEtag = stat.etag ?? null;
+          } catch (error) {
+            if (errorCodeOf(error) === "not_found") expectedEtag = null;
+            else throw error;
+          }
+        }
         await ensureRemoteParents(client, path);
-        const written = await writeRemoteFile(client, path, decodeBase64(payload.dataB64), undefined);
+        const written = await writeRemoteFile(client, path, decodeBase64(payload.dataB64), expectedEtag);
         const resolved = await api.cloudSyncResolveConflict(target.orgId, target.workspaceId, path, "keep-local", {
           uploadedEtag: written.etag,
           uploadedVersion: written.version,
@@ -782,6 +804,7 @@ export async function applyCloudConflictChoices(
         });
         remaining = resolved.conflicts;
       }
+      conflictPreviewEtags.delete(previewKey);
     } else if (choice === "keep-cloud") {
       let remote: Awaited<ReturnType<typeof readRemoteFile>> | null = null;
       try {
@@ -796,6 +819,7 @@ export async function applyCloudConflictChoices(
         executable,
       });
       remaining = resolved.conflicts;
+      conflictPreviewEtags.delete(previewKey);
     } else {
       // `keep-both`: save cloud copy next to local as `<path>.cloud`, and push local version to cloud.
       let remote: Awaited<ReturnType<typeof readRemoteFile>> | null = null;
@@ -804,29 +828,25 @@ export async function applyCloudConflictChoices(
       } catch (error) {
         if (errorCodeOf(error) !== "not_found") throw error;
       }
-      let uploadedEtag: string | null = null;
-      let uploadedVersion: string | null = null;
-      let size: number | null = null;
       const local = await api.cloudSyncReadConflictLocal(target.orgId, target.workspaceId, path);
-      if (local.exists) {
-        const payload = await api.cloudSyncReadUpload(target.orgId, target.workspaceId, path);
-        await ensureRemoteParents(client, path);
-        const written = await writeRemoteFile(client, path, decodeBase64(payload.dataB64), undefined);
-        uploadedEtag = written.etag;
-        uploadedVersion = written.version;
-        size = written.size;
+      if (!remote || !local.exists) {
+        throw new Error("Keep both requires both a local file and a cloud file; choose Keep local or Keep cloud instead.");
       }
+      const payload = await api.cloudSyncReadUpload(target.orgId, target.workspaceId, path);
+      await ensureRemoteParents(client, path);
+      const written = await writeRemoteFile(client, path, decodeBase64(payload.dataB64), remote.etag ?? conflict?.cloudEtag ?? null);
       const resolved = await api.cloudSyncResolveConflict(target.orgId, target.workspaceId, path, "keep-both", {
-        cloudDataB64: remote ? base64(remote.bytes) : null,
-        cloudEtag: remote?.etag ?? null,
-        cloudVersion: remote?.version ?? null,
-        uploadedEtag,
-        uploadedVersion,
-        size,
+        cloudDataB64: base64(remote.bytes),
+        cloudEtag: remote.etag ?? null,
+        cloudVersion: remote.version ?? null,
+        uploadedEtag: written.etag,
+        uploadedVersion: written.version,
+        size: written.size,
         executable,
       });
       remaining = resolved.conflicts;
       if (resolved.cloudCopyPath) cloudCopies.push(resolved.cloudCopyPath);
+      conflictPreviewEtags.delete(previewKey);
     }
   }
 
@@ -947,6 +967,7 @@ export function resetCloudMirrors(): void {
   unreadableNoted = false;
   claiming += 1;
   explicitlyDisabled.clear();
+  conflictPreviewEtags.clear();
   connected.clear();
   for (const key of [...running.keys()]) stop(key);
   booted?.();

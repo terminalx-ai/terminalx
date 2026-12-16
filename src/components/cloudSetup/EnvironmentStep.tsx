@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactN
 import { Bot, Check, Circle, CircleCheck, CircleX, Copy, FolderGit2, Pencil, RotateCcw, Square } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { OnyxSelect } from "@/components/ui/select";
 import { api, type CloudWorkspaceProviderId, type CloudWorkspaceSetup } from "@/lib/api";
 import { listedProviders } from "@/lib/hiddenProviders";
 import { cloudProviderIsPlatform } from "@/lib/cloudProviders";
@@ -876,24 +877,23 @@ export function EnvironmentStep(props: StepProps) {
             </Button>
           </div>
         ) : setup && sources.length > 1 ? (
-          <label className="mt-3 flex items-center gap-3 text-xs">
+          <div className="mt-3 flex items-center gap-3 text-xs">
             <span className="font-medium">Base image</span>
-            <select
+            <OnyxSelect
               aria-label="Base image"
-              className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2 text-xs"
+              variant="pill"
+              className="h-8 min-w-36 rounded-md bg-card px-2 text-xs"
               value={sourceId}
-              onChange={(event) => chooseSource(event.target.value)}
-            >
-              {sources.map((source) => (
-                <option key={source.id} value={source.id}>
-                  {source.label}
-                </option>
-              ))}
-            </select>
+              onValueChange={(next) => chooseSource(next)}
+              options={sources.map((source) => ({
+                value: source.id,
+                label: source.label,
+              }))}
+            />
             {sources.find((source) => source.id === sourceId)?.description && (
               <span className="min-w-0 truncate text-xs text-muted-foreground">{sources.find((source) => source.id === sourceId)!.description}</span>
             )}
-          </label>
+          </div>
         ) : setup && sources.length === 1 ? (
           <p className="mt-3 text-xs">
             <span className="font-medium">Base image</span> <span className="text-muted-foreground">· {sources[0]!.label}</span>

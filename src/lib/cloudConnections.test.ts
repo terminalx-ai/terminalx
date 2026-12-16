@@ -118,6 +118,21 @@ describe("leases", () => {
     expect(opened.get("w2")!.close).toHaveBeenCalledTimes(1);
     expect(manager.liveCloudConnections().sort()).toEqual(["cloud:org:w1", "cloud:org:w3", "cloud:org:w4", "cloud:org:w5"]);
   });
+
+  it("never silently evicts held connections (refs > 0) when opening beyond MAX_CONNECTIONS", async () => {
+    let now = 0;
+    manager.setCloudConnectionClock(() => now);
+    const leases = [];
+    for (const id of ["w1", "w2", "w3", "w4", "w5"]) {
+      now += 10;
+      leases.push(await manager.retainCloudConnection(target(id)));
+    }
+    for (const id of ["w1", "w2", "w3", "w4", "w5"]) {
+      expect(opened.get(id)!.close).not.toHaveBeenCalled();
+    }
+    expect(manager.liveCloudConnections().sort()).toEqual(["cloud:org:w1", "cloud:org:w2", "cloud:org:w3", "cloud:org:w4", "cloud:org:w5"]);
+    for (const lease of leases) lease.release();
+  });
 });
 
 describe("wake", () => {

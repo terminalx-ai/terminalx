@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -29,7 +29,8 @@ vi.mock("@/lib/models", async (original) => ({
   ],
   useModels: () => [],
 }));
-import { CloudAgentSessions, agentSessionRows, signInAgain, signInMessage } from "./CloudAgents";
+import { notifyAgentLoginChanged } from "@/lib/settingsLinks";
+import { CloudAgentSessions, SignInNotice, agentSessionRows, signInAgain, signInMessage } from "./CloudAgents";
 import { resetCloudAgents } from "@/lib/cloudAgents";
 import { resetCollab } from "@/lib/cloudCollab";
 import { resetPeople } from "@/lib/cloudPeople";
@@ -434,6 +435,46 @@ describe("a workspace's agent sessions (#1289)", () => {
     expect(signInMessage(info("route-template-unsupported"), false)).toContain("does not apply its route's endpoint type");
     expect(signInMessage(info("route-unavailable"), false)).toContain("could not be read");
   });
+
+  it("clears a stale org sign-in banner immediately when that organization's login is connected in Settings", () => {
+    const { rerender } = render(
+      <SignInNotice
+        info={{ harness: "claude", signIn: { provider: "claude", state: "not-connected", reason: null } }}
+        organizationId="org-1"
+      />,
+    );
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+
+    // Unrelated org or provider does not dismiss it.
+    act(() => {
+      notifyAgentLoginChanged("org-other", "claude", true);
+      notifyAgentLoginChanged("org-1", "codex", true);
+    });
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+
+    // Connecting Claude for org-1 clears the stale banner right away.
+    act(() => {
+      notifyAgentLoginChanged("org-1", "claude", true);
+    });
+    expect(screen.queryByTestId("cloud-agent-sign-in")).toBeNull();
+
+    // Disconnecting restores it, while a personal route error is never hidden by an org login event.
+    act(() => {
+      notifyAgentLoginChanged("org-1", "claude", false);
+    });
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+
+    rerender(
+      <SignInNotice
+        info={{ harness: "claude", signIn: { provider: "claude", state: "unavailable", reason: "route-shared-workspace" } }}
+        organizationId="org-1"
+      />,
+    );
+    act(() => {
+      notifyAgentLoginChanged("org-1", "claude", true);
+    });
+    expect(screen.getByTestId("cloud-agent-sign-in")).toBeTruthy();
+  });
 });
 
 describe("a new agent tab's launch settings (#554)", () => {
@@ -703,5 +744,40 @@ describe("unified WorkspaceRpcClient routing (PRO-614)", () => {
     await waitFor(() => expect(unifiedRequest).toHaveBeenCalledWith("session.tabs", {}));
     expect(legacyCall).not.toHaveBeenCalled();
     expect(await screen.findByText("Unified session")).toBeTruthy();
+  });
+
+  it("wires CloudOutbox Dismiss for terminal failed/expired entries and renders tabsError as a flex div (P0-8, P0-9)", async () => {
+    const { CloudOutbox } = await import("./CloudAgents");
+    const onDismiss = vi.fn();
+    render(
+      <CloudOutbox
+        entries={[
+          {
+            clientCommandId: "stop-1",
+            tabId: "t-1",
+            kind: "stop",
+            state: "rejected",
+            category: "access-revoked",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
+            clientCommandId: "dec-1",
+            tabId: "t-1",
+            kind: "permission-decision",
+            state: "expired",
+            createdAt: 2,
+            updatedAt: 2,
+          },
+        ]}
+        nameOf={() => "Alex"}
+        onSendAgain={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+    const dismissButtons = screen.getAllByTestId("cloud-outbox-dismiss");
+    expect(dismissButtons).toHaveLength(2);
+    fireEvent.click(dismissButtons[0]!);
+    expect(onDismiss).toHaveBeenCalledWith(expect.objectContaining({ clientCommandId: "stop-1" }));
   });
 });

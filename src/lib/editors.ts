@@ -3,11 +3,12 @@ import { recordRecentFile } from "@/lib/recentFiles";
 import { confirmInApp } from "@/lib/confirm";
 import mediaTypes from "./mediaTypes.json";
 import { extOf, fileName, isAbsolute } from "@/lib/paths";
-import { isLocalKey } from "@/types/target";
+import { showPanelFile } from "@/lib/panelTab";
 import type { ChangeRange } from "./changes";
 import type { PrAssociation } from "./api";
 import { discardStashedBuffers } from "@/lib/workspaceFiles";
-import { clearSelectedReview, getTerminalState, selectSessionTab } from "@/lib/terminal";
+import { clearSelectedReview, selectSessionTab } from "@/lib/terminal";
+import { isLocalKey } from "@/types/target";
 
 /**
  * A local session's files, diffs and pull requests are tabs of the session,
@@ -55,6 +56,11 @@ export interface FileEditorEntry extends EditorBase {
    * rather than the center workspace tab strip or center `EditorSplit` pane.
    */
   placement?: "panel";
+  /**
+   * Optional direct image source (`data:`, `blob:`, `http(s):`, or `asset:`) for
+   * previewing inline chat images in the Right Panel without requiring a workspace file path.
+   */
+  previewSrc?: string;
   /**
    * A file attached to a sent message (PRO-290, screen 03.22): read-only,
    * with Copy and Download in place of Save. `root` is the session's
@@ -154,12 +160,11 @@ export function isReviewEditor(entry: EditorEntry): entry is ReviewEditorEntry {
 }
 
 /**
- * Whether files opened under this id are tabs of a local session: not a checkout with no
- * session, and not a cloud, machine or guest session, whose files keep their own pane.
+ * Files always open inside the Right Sidebar (`RightPanel`), never as center
+ * chat tabs, consistently across both Local PC and Cloud VM sessions.
  */
-/** Whether a session opens files as tabs of its own (a local session), rather than in the editor pane. */
-export function hasFileTabs(sessionId: string): boolean {
-  return !sessionId.startsWith("checkout:") && isLocalKey(sessionId);
+export function hasFileTabs(_sessionId: string): boolean {
+  return false;
 }
 
 /** Whether an editor entry belongs to the right side panel's top tab strip. */
@@ -323,52 +328,13 @@ export function isMarkdown(rel: string): boolean {
 
 let nonce = 0;
 /**
- * Open (or focus) a file. In a local session it is a tab of the session,
- * beside the chat tab; a cloud workspace's file (`source`) and a checkout's
- * open in the editor pane. A jump target implies the reader wants a line,
- * which only source can show, so it forces source mode.
+ * Open (or focus) a file in the Right Sidebar (`RightPanel`) so files never
+ * replace or create tabs in the center Chat pane (unified across Local PC & Cloud VM).
+ * A jump target implies the reader wants a line, which only source can show, so it forces source mode.
  */
 export function openFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
-  recordRecentFile(source ?? `local:${root}`, rel);
-  const existing = state.editors.find((e) => !isReviewEditor(e) && !isPanelEditor(e) && !e.attachment && e.sessionId === sessionId && e.root === root && e.rel === rel);
-  const tab = !source && hasFileTabs(sessionId);
-  const selected = getTerminalState().selected[sessionId];
-  if (!tab && selected?.kind === "review") clearSelectedReview(sessionId, selected.id);
-  // A session's file tab is shown by selecting it, like any tab of the session.
-  const show = (id: string) => {
-    if (!tab) return;
-    selectSessionTab(sessionId, { kind: "review", id });
-    setLastFocused("editor");
-  };
-  const kind = fileKind(rel);
-  const jump = at && kind === "text" ? { ...at, nonce: ++nonce } : undefined;
-  const collapsed = { ...state.collapsed, [sessionId]: false };
-  if (existing) {
-    set({
-      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode } : e)),
-      active: { ...state.active, [sessionId]: existing.id },
-      collapsed,
-    });
-    show(existing.id);
-    return existing.id;
-  }
-  const id = JSON.stringify([sessionId, root, rel]);
-  const entry: EditorEntry = {
-    id,
-    ...(tab ? { created: new Date().toISOString() } : {}),
-    sessionId,
-    workspaceRoot,
-    root,
-    ...(source ? { source } : {}),
-    rel,
-    name: fileName(rel),
-    dirty: false,
-    kind,
-    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
-    jump,
-  };
-  set({ editors: [...state.editors, entry], active: { ...state.active, [sessionId]: id }, collapsed });
-  show(id);
+  const id = openPanelFile(sessionId, root, rel, at, workspaceRoot, source);
+  showPanelFile(id);
   return id;
 }
 
@@ -403,6 +369,80 @@ export function openPanelFile(sessionId: string, root: string, rel: string, at?:
     jump,
   };
   set({ editors: [...state.editors, entry] });
+  return id;
+}
+
+/**
+ * Open (or focus) a file inside a standalone `EditorSplit` pane (such as Cloud Workspace Files)
+ * rather than the Right Sidebar's `"panel"` tab strip.
+ */
+export function openSplitFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
+  recordRecentFile(source ?? `local:${root}`, rel);
+  const existing = state.editors.find((e) => !isPanelEditor(e) && !isReviewEditor(e) && e.sessionId === sessionId && e.root === root && e.rel === rel);
+  const kind = fileKind(rel);
+  const jump = at && kind === "text" ? { ...at, nonce: ++nonce } : undefined;
+  if (existing) {
+    set({
+      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode } : e)),
+      active: { ...state.active, [sessionId]: existing.id },
+      collapsed: { ...state.collapsed, [sessionId]: false },
+    });
+    return existing.id;
+  }
+  const id = JSON.stringify([sessionId, root, rel]);
+  const entry: FileEditorEntry = {
+    id,
+    sessionId,
+    workspaceRoot,
+    root,
+    ...(source ? { source } : {}),
+    rel,
+    name: fileName(rel),
+    dirty: false,
+    kind,
+    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
+    jump,
+  };
+  set({
+    editors: [...state.editors, entry],
+    active: { ...state.active, [sessionId]: id },
+    collapsed: { ...state.collapsed, [sessionId]: false },
+  });
+  return id;
+}
+
+/**
+ * Open (or focus) an inline chat image (data URL, blob URL, external URL, or SVG)
+ * directly in the Right Sidebar's media preview tab so images open side-by-side just like code files.
+ */
+export function openPanelImage(
+  sessionId: string,
+  image: { src: string; name?: string; root?: string; rel?: string; source?: string },
+) {
+  const rel = image.rel?.trim() || image.name?.trim() || "image.png";
+  const root = image.root ?? "";
+  const id = JSON.stringify(["panel-image", sessionId, image.src]);
+  const existing = state.editors.find((e) => e.id === id);
+  if (existing) {
+    showPanelFile(existing.id);
+    return existing.id;
+  }
+  const entry: FileEditorEntry = {
+    id,
+    sessionId,
+    workspaceRoot: root,
+    root,
+    ...(image.source ? { source: image.source } : {}),
+    rel,
+    name: fileName(rel),
+    dirty: false,
+    kind: "image",
+    placement: "panel",
+    viewMode: "preview",
+    previewSrc: image.src,
+  };
+  set({ editors: [...state.editors, entry] });
+  showPanelFile(id);
   return id;
 }
 
@@ -629,9 +669,9 @@ export async function closeEditor(id: string) {
   return true;
 }
 
-/** Close every center editor of a session, asking once if any is unsaved. */
+/** Close every editor of a session (or only file editors when `filesOnly` is true), asking once if any is unsaved. */
 export async function closeAllEditors(sessionId: string, filesOnly = false) {
-  const mine = state.editors.filter((x) => x.sessionId === sessionId && !isPanelEditor(x) && (!filesOnly || !isReviewEditor(x)));
+  const mine = state.editors.filter((x) => x.sessionId === sessionId && (!filesOnly || !isReviewEditor(x)));
   if (!mine.length) return;
   if (!(await confirmDiscard(mine.filter((x) => x.dirty).map((x) => x.name)))) return;
   discardStashedBuffers(mine.map((x) => x.id));
@@ -664,10 +704,10 @@ export function setActiveEditor(sessionId: string, id: string | null) {
   set({ active: { ...state.active, [sessionId]: id }, collapsed: { ...state.collapsed, [sessionId]: false } });
 }
 
-/** Called only after the backend's complete session list has arrived. */
+/** Called only after the backend's complete local session list has arrived; never prunes cloud or machine session editors. */
 export function pruneReviewTabs(sessions: readonly { id: string; worktreeRemoved?: boolean }[]) {
   const kept = new Set(sessions.filter((s) => !s.worktreeRemoved).map((s) => s.id));
-  dropEditors((e) => (isTabEditor(e) || isPanelEditor(e)) && !e.sessionId.startsWith("checkout:") && !kept.has(e.sessionId));
+  dropEditors((e) => (isTabEditor(e) || isPanelEditor(e)) && isLocalKey(e.sessionId) && !e.sessionId.startsWith("checkout:") && !kept.has(e.sessionId));
 }
 
 export function setEditorDirty(id: string, dirty: boolean) {

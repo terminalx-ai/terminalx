@@ -10,14 +10,15 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const WRITE_QUEUE_CAPACITY: usize = 64;
 
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
 
 pub(crate) struct Cdp {
-    write: Mutex<std::fs::File>,
+    write: mpsc::Sender<Vec<u8>>,
     pending: Arc<Pending>,
     next: AtomicU64,
     closed: Arc<AtomicBool>,
@@ -85,7 +86,19 @@ impl ChromePipes {
             ended.store(true, Ordering::SeqCst);
             answers.lock().unwrap().clear();
         }).expect("start the DevTools reader");
-        Arc::new(Cdp { write: Mutex::new(std::fs::File::from(ours_write)), pending, next: AtomicU64::new(1), closed })
+        let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE_CAPACITY);
+        let (write_answers, write_ended) = (pending.clone(), closed.clone());
+        std::thread::Builder::new().name("cloud-browser-cdp-write".into()).spawn(move || {
+            let mut writer = std::fs::File::from(ours_write);
+            while let Some(bytes) = write_rx.blocking_recv() {
+                if writer.write_all(&bytes).is_err() {
+                    write_ended.store(true, Ordering::SeqCst);
+                    write_answers.lock().unwrap().clear();
+                    break;
+                }
+            }
+        }).expect("start the DevTools writer");
+        Arc::new(Cdp { write: write_tx, pending, next: AtomicU64::new(1), closed })
     }
 }
 
@@ -108,11 +121,19 @@ impl Cdp {
         }
         let mut bytes = message.to_string().into_bytes();
         bytes.push(0);
-        if self.write.lock().unwrap().write_all(&bytes).is_err() {
-            self.pending.lock().unwrap().remove(&id);
-            return Err("Chrome on the cloud desktop has closed.".into());
+        let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
+        match tokio::time::timeout_at(deadline, self.write.send(bytes)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                self.pending.lock().unwrap().remove(&id);
+                return Err("Chrome on the cloud desktop has closed.".into());
+            }
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(format!("Chrome did not answer {method} in time."));
+            }
         }
-        match tokio::time::timeout(CALL_TIMEOUT, wait).await {
+        match tokio::time::timeout_at(deadline, wait).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("Chrome on the cloud desktop has closed.".into()),
             Err(_) => {

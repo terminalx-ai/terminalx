@@ -40,6 +40,7 @@ const { backend, FEATURE, session: sessionEntry, tab } = await import("@/test/ta
 const { bootSessions, refreshEverything, getSessionStore } = await import("@/lib/sessions");
 const { setPrefs } = await import("@/lib/prefs");
 const { SessionView } = await import("./SessionView");
+const { TerminalViewSwitch } = await import("./WorkspacePanes");
 
 const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { button: 0, ctrlKey: false, pointerType: "mouse" });
@@ -101,11 +102,38 @@ describe("PRO-606: Settings → Experimental gate for Chat↔Terminal handoff", 
     expect(menu.querySelector('[data-row="terminal-view"]')).not.toBeNull();
   });
 
-  it("gates the tab strip switch too while keeping normal shell terminal actions available", async () => {
+  it("never renders a center tab strip even if legacy tabStrip pref is set, and gates the header switch uniformly", async () => {
     await renderSession(true);
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+    expect(screen.queryByTestId("strip-terminal-view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show terminal view" })).toBeNull();
+
+    // Toggling Experimental ON reveals the header switch immediately without bringing back a center tab strip.
+    act(() => {
+      noteExperimentalSettings({
+        nativeCodex: false,
+        experimentalChatTerminalHandoff: true,
+      });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show terminal view" })).toBeTruthy());
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+
+    // Toggling Experimental back OFF hides it again.
+    act(() => {
+      noteExperimentalSettings({
+        nativeCodex: false,
+        experimentalChatTerminalHandoff: false,
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Show terminal view" })).toBeNull());
+  });
+
+  it("gates remote/cloud TerminalViewSwitch uniformly when Experimental is OFF and reveals it when ON", async () => {
+    const s = sessionEntry("gate-cloud", FEATURE, [tab("ct1", 1)], { title: "Cloud chat", branch: "main" });
+    const onToggle = vi.fn();
+    render(<TerminalViewSwitch session={s} tab={s.tabs[0]} onToggle={onToggle} />);
     expect(screen.queryByTestId("strip-terminal-view")).toBeNull();
 
-    // Toggling Experimental ON reveals the strip switch immediately.
     act(() => {
       noteExperimentalSettings({
         nativeCodex: false,
@@ -114,7 +142,6 @@ describe("PRO-606: Settings → Experimental gate for Chat↔Terminal handoff", 
     });
     await waitFor(() => expect(screen.getByTestId("strip-terminal-view")).toBeTruthy());
 
-    // Toggling Experimental back OFF hides it again.
     act(() => {
       noteExperimentalSettings({
         nativeCodex: false,

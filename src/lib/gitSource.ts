@@ -260,6 +260,36 @@ export function cloudGitSource(input: { workspaceKey: string; remote: RemoteGit;
     cloud: true,
     canWrite: input.canWrite,
     workingChanges: (hideWhitespace) => remote.workingChanges(hideWhitespace).then(({ head, files }) => ({ head, files })),
+    workingChangeSets: async (hideWhitespace) => {
+      const [{ head, files }, st] = await Promise.all([
+        remote.workingChanges(hideWhitespace),
+        remote.status().catch(() => null),
+      ]);
+      const statusByPath = new Map((st?.files ?? []).map((entry) => [entry.path, entry]));
+      const staged: ChangedFile[] = [];
+      const unstaged: ChangedFile[] = [];
+      for (const file of files) {
+        const entry = statusByPath.get(file.path);
+        if (!entry) {
+          unstaged.push(file);
+          continue;
+        }
+        const isStaged = entry.index !== " " && entry.index !== "?";
+        const isUnstaged = entry.worktree !== " " || entry.index === "?";
+        if (isStaged) staged.push(file);
+        if (isUnstaged || !isStaged) unstaged.push(file);
+      }
+      return { head, index: null, staged, unstaged };
+    },
+    ...(input.canWrite && {
+      stagePaths: (paths: string[]) => remote.stage(paths).then(() => undefined),
+      unstagePaths: (paths: string[]) => remote.unstage(paths).then(() => undefined),
+      unstageAll: async () => {
+        const st = await remote.status();
+        const stagedPaths = st.files.filter((entry) => entry.index !== " " && entry.index !== "?").map((entry) => entry.path);
+        if (stagedPaths.length > 0) await remote.unstage(stagedPaths);
+      },
+    }),
     reviewRange: (target, uncommitted) => remote.reviewRange(target, uncommitted),
     changesBetween: (base, head, hideWhitespace) => remote.changesBetween(base, head, hideWhitespace).then((answer) => {
       if (answer.truncated) throw new WorkspaceRpcError("response_truncated", "Too many changed files to load a complete comparison.", "git.changesBetween");
@@ -291,7 +321,10 @@ export function cloudGitSource(input: { workspaceKey: string; remote: RemoteGit;
     commit: async (message) => {
       const author = await input.author();
       if (!author) throw new MissingIdentityError();
-      await remote.commit(message, author);
+      const st = await remote.status().catch(() => null);
+      const hasStaged = Boolean(st?.files.some((entry) => entry.index !== " " && entry.index !== "?"));
+      if (hasStaged) await remote.commit(message, author, { staged: true });
+      else await remote.commit(message, author);
       return null;
     },
     commitForPush: async (message, branch, head) => {

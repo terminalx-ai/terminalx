@@ -32,8 +32,8 @@ use crate::relay_e2ee::{E2eeClientHandshake, E2eeSession, PayloadKind};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const TICKET_MARGIN_MS: i64 = 10_000;
-const PING_INTERVAL: Duration = Duration::from_secs(20);
-const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+const PING_INTERVAL: Duration = Duration::from_secs(10);
+const SILENCE_LIMIT: Duration = Duration::from_secs(25);
 
 /// The relay half of a pairing offer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -758,7 +758,7 @@ async fn pump(
 /// Frames both ways on an established connection until it ends: `frames`
 /// go out sealed as they come (none left means stop), and every message the
 /// runtime sends goes to `deliver`. Pings keep a quiet link checked; one
-/// silent for a minute is over. Shared by every route of every runtime.
+/// silent past `SILENCE_LIMIT` is over. Shared by every route of every runtime.
 pub(super) async fn pump_frames(
     mut connection: Connection,
     frames: &mut mpsc::UnboundedReceiver<Value>,
@@ -1195,5 +1195,12 @@ mod tests {
             panic!("ready")
         };
         assert!(legacy.ticket.is_none());
+    }
+
+    #[test]
+    fn keepalive_bounds_detect_silent_relay_promptly() {
+        assert_eq!(PING_INTERVAL, Duration::from_secs(10));
+        assert_eq!(SILENCE_LIMIT, Duration::from_secs(25));
+        assert!(SILENCE_LIMIT > PING_INTERVAL * 2);
     }
 }

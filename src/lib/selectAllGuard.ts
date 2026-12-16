@@ -21,13 +21,18 @@ function isBrowserSurfaceElement(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest('[data-testid="browser-surface"]');
 }
 
+/** True when focus is inside an interactive VNC surface where keys belong to the remote desktop. */
+export function inVnc(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[data-testid="vnc-view"][data-interactive="true"]');
+}
+
 /**
  * True where ⌘A / Ctrl+A should keep its normal select-all behaviour (PRO-138):
- * text inputs/textareas/contenteditable fields, terminals, the code editor, and
- * the embedded browser surface.
+ * text inputs/textareas/contenteditable fields, terminals, the code editor,
+ * interactive VNC surfaces, and the embedded browser surface.
  */
 export function allowSelectAll(target: EventTarget | null): boolean {
-  return isEditableElement(target) || isTerminalElement(target) || isEditorElement(target) || isBrowserSurfaceElement(target);
+  return isEditableElement(target) || isTerminalElement(target) || isEditorElement(target) || isBrowserSurfaceElement(target) || inVnc(target);
 }
 
 /**

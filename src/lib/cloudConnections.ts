@@ -19,7 +19,7 @@ import { cloudWorkspaceKey } from "@/types/target";
  * - **Idle close.** A connection nobody holds closes 5 minutes after the
  *   last release; retaining it again in time keeps it.
  * - **At most 4.** Opening a fifth closes the least recently used one that
- *   nobody holds (or, failing that, the oldest), never the selected one.
+ *   nobody holds; held connections (`refs > 0`) and the selected one are never evicted.
  * - **Looking never costs money.** Nothing here runs on render: a lease is
  *   taken only when a surface asks for one.
  * - **Follows the workspace back.** A connection whose workspace stopped is
@@ -469,13 +469,13 @@ function live(): Entry[] {
   return [...entries.values()].filter((entry) => entry.connection || entry.pending);
 }
 
-/** Beyond `MAX_CONNECTIONS`, close the least recently used one: unheld first, never the selected one or `keep`. */
+/** Beyond `MAX_CONNECTIONS`, close the least recently used unheld one; never evict held connections (`refs > 0`), the selected one, or `keep`. */
 function evict(keep: Entry) {
   const open = live();
   if (open.length <= MAX_CONNECTIONS) return;
   const candidates = open
-    .filter((entry) => entry !== keep && entry.key !== selectedKey)
-    .sort((a, b) => Number(a.refs > 0) - Number(b.refs > 0) || a.lastUsed - b.lastUsed);
+    .filter((entry) => entry !== keep && entry.key !== selectedKey && entry.refs === 0)
+    .sort((a, b) => a.lastUsed - b.lastUsed);
   for (const entry of candidates.slice(0, open.length - MAX_CONNECTIONS)) drop(entry);
 }
 

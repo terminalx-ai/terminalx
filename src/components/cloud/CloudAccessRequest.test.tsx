@@ -109,4 +109,16 @@ describe("the locked workspace access request", () => {
     expect(screen.queryByRole("button", { name: "Who has access" })).toBeNull();
     expect(mock.readShares).not.toHaveBeenCalled();
   });
+
+  it("marks the outer pane as status and offers InlineError with Retry when loading shares fails", async () => {
+    mock.readShares.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce({ shares: [{ userId: "member-a", name: "Morgan", role: "viewer" }] });
+    render(<NotSharedNotice requestTarget={target} />);
+    expect(screen.getByTestId("cloud-not-shared").getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByRole("button", { name: "Who has access" }));
+    const dialog = await screen.findByRole("dialog", { name: "Who has access" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("The access list is unavailable.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(dialog).findByText("Morgan · Read")).toBeTruthy();
+  });
 });

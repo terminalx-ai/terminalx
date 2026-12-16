@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { fs } from "@/lib/api";
 import { fileName } from "@/lib/paths";
 import { chatMediaKind, isSafeWorkspaceMediaPath, type ChatMediaKind } from "@/lib/chatMedia";
-import type { ChatLinkContext } from "@/lib/chatLinks";
-import { openImageViewer } from "@/lib/imageViewer";
+import { inspectChatFile, type ChatLinkContext } from "@/lib/chatLinks";
+import { openFile, openPanelImage } from "@/lib/editors";
+import { useFileSource } from "@/lib/workspaceFiles";
 
 /** An SVG larger than this is left as its link. */
 const SVG_MOST = 2 * 1024 * 1024;
@@ -24,12 +25,15 @@ export function ChatMedia({ paths, context }: { paths: string[]; context: ChatLi
 }
 
 function MediaItem({ path, context }: { path: string; context: ChatLinkContext }) {
-  const [shown, setShown] = useState<{ kind: ChatMediaKind; src: string } | null>(null);
+  const [shown, setShown] = useState<{ kind: ChatMediaKind; src: string; root?: string; rel?: string } | null>(null);
   const base = context.basePath ?? context.cwd;
+  const { sessionId, cwd, fileSourceKey, fileRoot } = context;
+  const remoteSource = useFileSource(fileSourceKey, fileRoot ?? base);
 
   useEffect(() => {
     let cancelled = false;
     let token: string | undefined;
+    let releaseRemote: (() => void) | undefined;
     setShown(null);
     if (path.startsWith("data:image/")) {
       setShown({ kind: "image", src: path });
@@ -37,6 +41,32 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
     }
     const kind = chatMediaKind(path);
     if (!kind || !base || !isSafeWorkspaceMediaPath(path, base)) return;
+    if (fileSourceKey) {
+      if (!remoteSource) return;
+      void (async () => {
+        const info = await inspectChatFile(
+          { kind: "local", href: path, path },
+          { sessionId, cwd, basePath: base, fileSourceKey, fileRoot },
+        );
+        if (info.kind !== "file" || cancelled) return;
+        if (kind === "svg") {
+          const file = await remoteSource.readText(info.rel);
+          if (!cancelled && !file.binary && !file.truncated && file.size <= SVG_MOST) {
+            setShown({ kind, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}`, root: info.root, rel: info.rel });
+          }
+          return;
+        }
+        if (!remoteSource.readMedia) return;
+        const media = await remoteSource.readMedia(info.rel);
+        releaseRemote = media.release;
+        if (cancelled) media.release();
+        else setShown({ kind, src: media.url, root: info.root, rel: info.rel });
+      })().catch(() => {});
+      return () => {
+        cancelled = true;
+        releaseRemote?.();
+      };
+    }
     void (async () => {
       const info = await fs.inspectPath(base, path);
       if (info.kind !== "file" || cancelled) return;
@@ -45,23 +75,36 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
         // Drawn as an image, so a script in it never runs.
         const file = await fs.readText(info.path);
         if (!cancelled && !file.binary && !file.truncated && file.size <= SVG_MOST) {
-          setShown({ kind, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}` });
+          setShown({ kind, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}`, root: info.root, rel: info.rel });
         }
         return;
       }
       const media = await fs.openMedia(info.root, info.rel);
       token = media.token;
       if (cancelled) void fs.closeMedia(media.token).catch(() => {});
-      else setShown({ kind, src: media.url });
+      else setShown({ kind, src: media.url, root: info.root, rel: info.rel });
     })().catch(() => {});
     return () => {
       cancelled = true;
       if (token) void fs.closeMedia(token).catch(() => {});
     };
-  }, [base, path]);
+  }, [base, path, sessionId, cwd, fileSourceKey, fileRoot, remoteSource]);
 
   if (!shown) return null;
   const name = path.startsWith("data:") ? "Image" : fileName(path);
+  const openInSidePanel = () => {
+    if (shown.kind !== "svg" && shown.root && shown.rel) {
+      openFile(sessionId, shown.root, shown.rel, undefined, fileRoot ?? cwd, fileSourceKey);
+      return;
+    }
+    openPanelImage(sessionId, {
+      src: shown.src,
+      name,
+      root: shown.root ?? fileRoot ?? cwd,
+      rel: shown.rel ?? name,
+      source: fileSourceKey,
+    });
+  };
   return (
     <figure className="m-0 max-w-full" data-testid="chat-media-item">
       {shown.kind === "video" ? (
@@ -69,7 +112,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
       ) : shown.kind === "audio" ? (
         <audio src={shown.src} controls preload="metadata" className="max-w-full" />
       ) : (
-        <button type="button" onClick={() => openImageViewer([{ src: shown.src, name, path: path.startsWith("data:") || shown.kind === "svg" ? undefined : path }])} aria-label={`View ${name}`} className="block max-w-full cursor-zoom-in rounded-lg">
+        <button type="button" onClick={openInSidePanel} aria-label={`View ${name}`} className="block max-w-full cursor-pointer rounded-lg">
           <PrivacyImage src={shown.src} alt={name} className="max-h-96 max-w-full rounded-lg object-contain hairline" />
         </button>
       )}

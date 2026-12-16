@@ -184,7 +184,7 @@ describe("the floating chat window", () => {
     const view = await screen.findByTestId("session-view");
     expect(view.getAttribute("data-session")).toBe("chat-2");
     expect(view.getAttribute("data-compact")).toBe("true");
-    expect(view.getAttribute("data-tab-strip")).toBe("true");
+    expect(view.getAttribute("data-tab-strip")).toBe("false");
     expect(screen.getByTestId("quick-chat-switcher").textContent).toContain("Regex help");
     await waitFor(() => expect(localStorage.getItem("raccoon.floating.session")).toBe("chat-2"));
     cleanup();

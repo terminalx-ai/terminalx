@@ -10,9 +10,22 @@ export function cloudStartProgressReady(status: AccountStatus, orgId: string): b
   return status.state === "signed-in" && Array.isArray(features) && features.includes(CLOUD_START_PROGRESS);
 }
 
+function isActiveResumeOperation(item: CloudWorkspaceListItem | null): boolean {
+  const operation = item?.latestOperation;
+  return (
+    operation?.workspaceId === item?.workspace.id &&
+    operation?.action === "resume" &&
+    operation.transportAction !== "restart" &&
+    (operation.state === "queued" || operation.state === "running" || operation.state === "cancel-requested")
+  );
+}
+
 export function cloudStartOperation(item: CloudWorkspaceListItem | null) {
   const operation = item?.latestOperation;
-  return operation?.workspaceId === item?.workspace.id && operation?.type === "create" && !operation.action && !operation.transportAction ? operation : null;
+  if (!operation || operation.workspaceId !== item?.workspace.id) return null;
+  if (operation.type === "create" && !operation.action && !operation.transportAction) return operation;
+  if (isActiveResumeOperation(item)) return operation;
+  return null;
 }
 
 export function cloudStartPhase(item: CloudWorkspaceListItem) {
@@ -21,6 +34,7 @@ export function cloudStartPhase(item: CloudWorkspaceListItem) {
   // The launch view calls cancel-requested "canceled" while compute is still being cleaned up.
   if (operation?.state === "cancel-requested") return "canceling";
   if (operation?.state === "canceled") return "canceled";
+  if (isActiveResumeOperation(item)) return "resuming" as const;
   if (workspace.state !== "provisioning" && workspace.state !== "ready") return null;
   if (!workspace.launch && !(workspace.state === "provisioning" && operation)) return null;
   const phase = workspace.launch?.phase ?? phaseOf(item);
@@ -58,10 +72,25 @@ export function cloudStartSteps(item: CloudWorkspaceListItem, phase: NonNullable
         const elapsed = step?.durationMs;
         const duration = step?.finishedAt != null && elapsed != null && Number.isSafeInteger(elapsed) && elapsed >= 0
           ? formatDuration(elapsed) : null;
-        const done = duration !== null;
+        const done = step?.finishedAt != null;
         return [{ label, detail, duration, state: done ? "done" : step?.startedAt != null ? "current" : "waiting" }];
       }),
       ...(launch ? [{ label: steps[4].label, detail: agentDetail, duration: null, state: current === 4 ? "current" : "waiting" }] : []),
+    ];
+  }
+  if (phase === "resuming") {
+    const stage = item.latestOperation?.stage;
+    const wakeDone = stage === "connecting-relay" || stage === "ready";
+    const relayDone = stage === "ready";
+    return [
+      { label: "Wake the cloud machine", detail: provider, duration: null, state: wakeDone ? "done" : "current" },
+      {
+        label: "Connect the runtime through Relay",
+        detail: workspace.runtime?.protocol ? `Runtime protocol ${workspace.runtime.protocol}` : null,
+        duration: null,
+        state: relayDone ? "done" : wakeDone ? "current" : "waiting",
+      },
+      { label: "Restore workspace session", detail: null, duration: null, state: relayDone ? "current" : "waiting" },
     ];
   }
   return steps.flatMap(({ label, detail, at }, index) => {

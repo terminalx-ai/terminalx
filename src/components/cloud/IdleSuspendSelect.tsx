@@ -1,3 +1,4 @@
+import { OnyxSelect } from "@/components/ui/select";
 import { idleSuspendCapNote, idleSuspendLabel } from "@/lib/idleSuspend";
 
 /**
@@ -23,22 +24,22 @@ export function IdleSuspendSelect({
   const note = idleSuspendCapNote(cap, choices);
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-        Stop when idle
-        <select
-          className="h-7 rounded-md border border-hairline bg-background px-1 text-xs text-foreground"
-          value={value}
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span>Stop when idle</span>
+        <OnyxSelect
+          aria-label="Stop when idle"
+          variant="pill"
+          className="h-7 min-w-28 rounded-md bg-background px-2 text-xs text-foreground"
+          value={String(value)}
           disabled={disabled}
           data-testid={testId}
-          onChange={(event) => onChange(Number(event.target.value))}
-        >
-          {choices.map((minutes) => (
-            <option key={minutes} value={minutes}>
-              {idleSuspendLabel(minutes)}
-            </option>
-          ))}
-        </select>
-      </label>
+          onValueChange={(next) => onChange(Number(next))}
+          options={choices.map((minutes) => ({
+            value: String(minutes),
+            label: idleSuspendLabel(minutes),
+          }))}
+        />
+      </div>
       {note && (
         <span className="text-2xs text-faint" data-testid={`${testId}-cap`}>
           {note}

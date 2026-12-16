@@ -40,6 +40,7 @@ import { refreshModels } from "@/lib/models";
 import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { addFavourite } from "@/lib/favourites";
+import { getDraft, setDraft } from "@/lib/drafts";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -507,7 +508,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(getPrefs().lastEffort.claude).toBeUndefined();
   });
 
-  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off with preselected model/effort (P6)", async () => {
+  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off in 1 click without opening a 2nd modal (P6)", async () => {
     closeAgentHandoff();
     setPrefs({ favourites: [], favouritesMigrated: true });
     addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
@@ -528,6 +529,24 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
           },
         ];
       }
+      if (cmd === "prepare_continuation") {
+        return {
+          sessionId: session.id,
+          tabId: session.tabs[0].id,
+          title: session.title,
+          cwd: session.cwd,
+          provider: "claude",
+          providerSessionId: null,
+          sourceActive: false,
+          transcriptPath: "/workspace/.raccoon/transcript.jsonl",
+          fullUnavailableReason: null,
+          lastPrompt: "Hello there",
+          lastUpdate: null,
+          partialCapture: null,
+        };
+      }
+      if (cmd === "ensure_tab_started") return null;
+      if (cmd === "send_message") return { events: [], inInput: false };
       return baseInvoke ? baseInvoke(cmd, args) : null;
     });
 
@@ -554,16 +573,31 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     const dialog = await screen.findByTestId("cross-agent-switch-dialog");
     expect(dialog.textContent).toContain("Switch to Codex · GPT-5.4?");
+    expect(screen.getByTestId("cross-agent-context-mode")).toBeTruthy();
     expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
 
-    // Clicking "Continue this chat..." opens agent handoff with model + effort preselected.
+    // Clicking "Continue this chat..." runs handoff directly in 1 click without opening a 2nd handoff modal.
     fireEvent.click(screen.getByTestId("cross-agent-continue"));
     await waitFor(() => {
-      expect(screen.getByTestId("handoff-probe").textContent).toBe("codex|gpt-5.4|high");
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", {
+        sessionId: session.id,
+        tabId: session.tabs[0].id,
+      });
+      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
+        sessionId: session.id,
+        tab: {
+          harness: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+          permissionMode: "manual",
+        },
+      });
+      expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id }));
     });
-    closeAgentHandoff();
+    expect(screen.getByTestId("handoff-probe").textContent).toBe("none");
 
-    // Pressing Alt+2 again and choosing "New empty Codex tab" calls add_tab without removing the current tab.
+    // Pressing Alt+2 again and choosing "New empty Codex chat" calls add_tab without removing the current tab.
+    mocks.invoke.mockClear();
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     await screen.findByTestId("cross-agent-switch-dialog");
     fireEvent.click(screen.getByTestId("cross-agent-new-tab"));
@@ -579,5 +613,106 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       });
     });
     expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+  });
+
+  it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+
+    const baseInvoke = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "add_tab") {
+        return {
+          ...session.tabs[0],
+          id: "tab-new-codex",
+          harness: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+        };
+      }
+      return baseInvoke ? baseInvoke(cmd, args) : null;
+    });
+
+    setDraft(session.tabs[0].id, "Keep this carefully written prompt");
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "2", code: "Digit2", altKey: true });
+    await waitFor(() => {
+      expect(getDraft("tab-new-codex")).toBe("Keep this carefully written prompt");
+    });
+    expect(getDraft(session.tabs[0].id)).toBe("");
+  });
+
+  it("blocks unavailable remote providers before opening CrossAgentSwitchDialog on Cloud VM", async () => {
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "antigravity", model: "gemini-3.1-pro-high", effort: "high", fast: false });
+
+    const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-x" }));
+    const remoteClient = {
+      connection: { state: "connected" },
+      onState: () => () => {},
+      hasCapability: () => true,
+      addSessionTab,
+      listRuntimeAgents: vi.fn(async () => [
+        {
+          id: "claude",
+          name: "Claude Code",
+          models: MULTI_PROVIDER_MODELS.filter((m) => m.harness === "claude"),
+        },
+      ]),
+    };
+    const remoteBackend = {
+      key: "cloud:org-1:ws-unavail",
+      generation: 1,
+      logSessionId: session.id,
+      caps: { local: false, write: true, files: true, recovery: false, steer: false },
+      modelClient: remoteClient,
+      openTab: () => () => {},
+      send: vi.fn(),
+      stop: vi.fn(),
+      interrupt: vi.fn(),
+      setModel: vi.fn(),
+      setEffort: vi.fn(),
+      setPermissionMode: vi.fn(),
+      setTabStatus: vi.fn(),
+      patchTab: vi.fn(),
+      respondPermission: vi.fn(),
+      answerQuestion: vi.fn(),
+      resendUnsent: vi.fn(),
+      markRead: vi.fn(),
+    } as unknown as SessionBackend;
+
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} backend={remoteBackend} active />
+      </TooltipProvider>,
+    );
+
+    // Wait for remote runtime agents to finish loading.
+    await waitFor(() => expect(remoteClient.listRuntimeAgents).toHaveBeenCalled());
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "1", code: "Digit1", altKey: true });
+    await waitFor(() => {
+      expect(screen.getByText(/Antigravity is not installed or available on this workspace\./)).toBeTruthy();
+    });
+    expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull();
+    expect(addSessionTab).not.toHaveBeenCalled();
   });
 });

@@ -38,6 +38,8 @@ const mocks = vi.hoisted(() => {
     } as CloudCatalogState,
     dashboardSessions: [] as CloudDashboardSession[],
     refreshCloudCatalog: vi.fn(async () => undefined),
+    refreshCloudFeed: vi.fn(async () => undefined),
+    usesCatalogFeed: vi.fn(() => false),
     resumeCloudWorkspace: vi.fn(async () => undefined),
     openNewCloudWorkspace: vi.fn(),
     openCloudSetup: vi.fn(),
@@ -70,6 +72,8 @@ vi.mock("@/lib/cloudCatalog", async (importOriginal) => {
     useCloudCatalog: () => mocks.catalog,
     getCloudCatalog: () => mocks.catalog,
     refreshCloudCatalog: mocks.refreshCloudCatalog,
+    refreshCloudFeed: mocks.refreshCloudFeed,
+    usesCatalogFeed: mocks.usesCatalogFeed,
     resumeCloudWorkspace: mocks.resumeCloudWorkspace,
   };
 });
@@ -247,6 +251,7 @@ beforeEach(() => {
   mocks.desktopPaneProps.length = 0;
   mocks.shareDialogProps.length = 0;
   mocks.lifecycleDialogProps.length = 0;
+  mocks.usesCatalogFeed.mockReturnValue(false);
   vi.clearAllMocks();
 });
 
@@ -370,9 +375,11 @@ describe("CloudVmsView", () => {
     fireEvent.click(screen.getByTestId("cloud-vms-filter-suspended"));
     expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
 
-    // Reset to All and scope to org-2
+    // Reset to All and scope to org-2 via OnyxSelect
     fireEvent.click(screen.getByTestId("cloud-vms-filter-all"));
-    fireEvent.change(screen.getByTestId("cloud-vms-org-scope"), { target: { value: "org-2" } });
+    expect(document.querySelectorAll("select")).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("cloud-vms-org-scope"));
+    fireEvent.click(screen.getByRole("option", { name: "Labs" }));
     expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
   });
 
@@ -494,5 +501,106 @@ describe("CloudVmsView", () => {
     expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
     fireEvent.click(screen.getByTestId("cloud-vm-desktop-close"));
     expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
+  });
+
+  it("gates Wake & Desktop on lifecycle authority for non-managers and surfaces wake failure with Retry inside the drawer", async () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as AccountStatus;
+
+    const viewerSuspended = makeWorkspace({
+      id: "ws-viewer",
+      name: "viewer-vm",
+      state: "suspended",
+      authority: "participate",
+      you: { role: "viewer", canApprove: false },
+    });
+    const managerSuspended = makeWorkspace({
+      id: "ws-mgr",
+      name: "mgr-vm",
+      state: "suspended",
+      authority: "manage",
+      you: { role: "manager", canApprove: true },
+    });
+
+    mocks.catalog.orgs = {
+      "org-1": {
+        orgId: "org-1",
+        workspaces: [viewerSuspended, managerSuspended],
+        repositories: null,
+        repositoriesAt: null,
+        quota: null,
+        fetchedAt: Date.now(),
+        source: "live",
+        error: null,
+        sessions: {},
+      },
+    };
+
+    renderView();
+    const cards = screen.getAllByTestId("cloud-vm-card");
+    const viewerCard = cards.find((el) => el.getAttribute("data-workspace") === "ws-viewer")!;
+    const mgrCard = cards.find((el) => el.getAttribute("data-workspace") === "ws-mgr")!;
+
+    const viewerDesktop = within(viewerCard).getByTestId("cloud-vm-desktop") as HTMLButtonElement;
+    expect(viewerDesktop.disabled).toBe(true);
+    expect(viewerDesktop.title).toContain("managers");
+
+    // Manager wake failure surfaces inside drawer with Retry instead of sticking on Waking...
+    mocks.resumeCloudWorkspace.mockRejectedValueOnce({ code: "cloud_provider_unavailable" }).mockResolvedValueOnce(undefined);
+    await act(async () => {
+      fireEvent.click(within(mgrCard).getByTestId("cloud-vm-desktop"));
+    });
+    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Wake failed");
+    const drawerError = screen.getByTestId("cloud-vm-desktop-error");
+    expect(drawerError.textContent).toContain("Retry");
+    expect(screen.getByTestId("cloud-vm-desktop-backdrop").className).not.toContain("bg-black/25");
+
+    await act(async () => {
+      fireEvent.click(within(drawerError).getByRole("button", { name: "Retry" }));
+    });
+    expect(mocks.resumeCloudWorkspace).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("cloud-vm-desktop-error")).toBeNull();
+  });
+
+  it("supports keyboard arrow navigation on filter tabs, uses refreshCloudFeed when active, and clears drawer if VM disappears", async () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as AccountStatus;
+    const vm = makeWorkspace({ id: "ws-1", name: "alpha-dev", state: "ready" });
+    mocks.catalog.orgs = {
+      "org-1": { orgId: "org-1", workspaces: [vm], repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
+    };
+    mocks.usesCatalogFeed.mockReturnValue(true);
+
+    const view = renderView();
+
+    // Refresh routes through refreshCloudFeed when feed is active.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("cloud-vms-refresh"));
+    });
+    expect(mocks.refreshCloudFeed).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshCloudCatalog).not.toHaveBeenCalled();
+
+    // Arrow key navigation + roving tabindex on filter tablist.
+    const tablist = screen.getByTestId("cloud-vms-filters");
+    const allTab = screen.getByTestId("cloud-vms-filter-all");
+    const runningTab = screen.getByTestId("cloud-vms-filter-running");
+    expect(allTab.getAttribute("tabindex")).toBe("0");
+    expect(runningTab.getAttribute("tabindex")).toBe("-1");
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    expect(runningTab.getAttribute("aria-selected")).toBe("true");
+    expect(runningTab.getAttribute("tabindex")).toBe("0");
+
+    // Open desktop drawer, then remove VM from catalog -> drawer closes automatically.
+    fireEvent.click(screen.getByTestId("cloud-vm-desktop"));
+    expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
+    mocks.catalog = { ...mocks.catalog, orgs: { "org-1": { ...mocks.catalog.orgs["org-1"], workspaces: [] } } };
+    view.rerender(<TooltipProvider><CloudVmsView /></TooltipProvider>);
+    await waitFor(() => expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull());
   });
 });

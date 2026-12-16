@@ -607,3 +607,52 @@ describe("unified WorkspaceRpcClient routing in CloudPortsView (PRO-614)", () =>
     await waitFor(() => expect(row(4173)).toBeTruthy());
   });
 });
+
+describe("CloudPorts desktop parity fixes", () => {
+  it("shows Forward new ports automatically switch, Settings link, and blocks port 22 in CloudPortsView", async () => {
+    const { client } = setup();
+    draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
+    await waitFor(() => expect(screen.getAllByTestId("cloud-port")).toHaveLength(2));
+    expect(screen.getByRole("switch", { name: "Forward new ports automatically" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Manage in Settings › Connections" })).toBeTruthy();
+
+    const input = screen.getByRole("textbox", { name: "Workspace port" });
+    fireEvent.change(input, { target: { value: "22" } });
+    fireEvent.submit(screen.getByTestId("cloud-port-input"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Port 22 is kept for SSH");
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "cloud_port_forward")).toBe(false);
+  });
+
+  it("offers an Open button on hosted preview links and strips Windows trailing backslashes in forwardsBrowserWorkspace", async () => {
+    const { forwardsBrowserWorkspace } = await import("@/lib/portForwards");
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "chats_dir") return "C:\\Users\\Shree\\.raccoon\\Chats\\";
+      if (command === "cloud_workspace_preview_links") {
+        return {
+          links: [
+            {
+              id: "preview_3000",
+              workspaceId: "ws-preview-1",
+              organizationId: "org-1",
+              port: 3000,
+              hostname: "3000.preview.terminalx.ai",
+              url: "https://3000.preview.terminalx.ai",
+              createdBy: "user-1",
+              createdAt: "2026-11-28T00:00:00.000Z",
+            },
+          ],
+          canManage: true,
+        };
+      }
+      return base(command, args);
+    });
+    expect(await forwardsBrowserWorkspace()).toBe("C:\\Users\\Shree\\.raccoon\\Chats/.forwarded-ports");
+
+    const { client } = setup();
+    draw(<CloudPortsView workspaceKey="cloud:org-1:ws-preview-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
+    const openBtn = await waitFor(() => within(row(3000)).getByRole("button", { name: "Open" }));
+    fireEvent.click(openBtn);
+    await waitFor(() => expect(mocks.openUrl).toHaveBeenCalledWith("https://3000.preview.terminalx.ai"));
+  });
+});

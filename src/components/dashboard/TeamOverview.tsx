@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { cn } from "@/lib/cn";
 import { thisComputer } from "@/lib/platform";
 import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -172,11 +173,11 @@ function useReadyPresence(orgId: string) {
   return !privacy.enabled && phase2Ready(status, orgId, "presence") ? snapshot : { state: "unavailable" as const };
 }
 /** `quiet` renders nothing unless presence is live and someone is there (a table cell beside other text). */
-export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact = false, quiet = false }: { orgId: string; workspaceId?: string; othersOnly?: boolean; compact?: boolean; quiet?: boolean }) {
+export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact = false, quiet = false, className }: { orgId: string; workspaceId?: string; othersOnly?: boolean; compact?: boolean; quiet?: boolean; className?: string }) {
   const presence = useReadyPresence(orgId);
   const { roster, error } = useOrganizationRoster(orgId, presence.state === "live");
   const catalog = useCloudCatalog();
-  const unavailable = (label: string) => quiet ? null : <span className="shrink-0 text-2xs text-faint" aria-label={compact ? label : undefined} title={compact ? label : undefined}>{compact ? "—" : label}</span>;
+  const unavailable = (label: string) => quiet ? null : <span className={cn("shrink-0 text-2xs text-faint", className)} aria-label={compact ? label : undefined} title={compact ? label : undefined}>{compact ? "—" : label}</span>;
   if (presence.state !== "live") return unavailable(presence.state === "loading" ? "Loading presence…" : presence.state === "stale" ? "Presence stale" : "Presence unavailable");
   const people = (workspaceId ? presence.workspaces.find((row) => row.workspaceId === workspaceId)?.activeMembers : presence.activeMembers);
   if (!people) return unavailable("Presence unavailable");
@@ -184,7 +185,7 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
   if (quiet && !visible.length) return null;
   const limit = compact || quiet ? 3 : visible.length;
   const extra = visible.length - limit;
-  return <span className={compact || quiet ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap" : "inline-flex min-w-0 flex-wrap items-center gap-1"} aria-label={workspaceId ? "People here" : "Active now"}>
+  return <span className={cn(compact || quiet ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap" : "inline-flex min-w-0 flex-wrap items-center gap-1", className)} aria-label={workspaceId ? "People here" : "Active now"}>
     {!workspaceId && <span className="mr-1 text-xs text-faint">Active now</span>}
     {visible.slice(0, limit).map((person: PresencePerson) => {
       const member = (!error ? roster?.members.find((member) => member.userId === person.userId) : undefined) ?? { userId: person.userId, displayName: person.displayName ?? undefined, photoUrl: person.photoUrl ?? undefined, email: "", role: "" };

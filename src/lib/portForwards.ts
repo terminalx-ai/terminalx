@@ -111,10 +111,11 @@ export async function forwardPort(
   connectionId: string,
   port: number,
   samePort: boolean,
-  options?: { replaceOtherWorkspaces?: boolean },
+  options?: { localPort?: number; replaceOtherWorkspaces?: boolean },
 ): Promise<CloudPortForward> {
+  const explicit = options?.localPort !== undefined;
   const forward = await api.cloudPortForward(connectionId, port, {
-    ...(samePort ? { localPort: port, exact: true } : {}),
+    ...(explicit ? { localPort: options.localPort, exact: true } : samePort ? { localPort: port, exact: true } : {}),
     ...(options?.replaceOtherWorkspaces ? { replaceOtherWorkspaces: true } : {}),
   });
   bump(connectionId);
@@ -215,7 +216,7 @@ export function copyForwardUrl(localPort: number): Promise<void> {
 let previewWorkspace: Promise<string> | null = null;
 export function forwardsBrowserWorkspace(): Promise<string> {
   previewWorkspace ??= api.chatsDir().then(
-    (chats) => `${chats.replace(/\/+$/, "")}/.forwarded-ports`,
+    (chats) => `${chats.replace(/[\\/]+$/, "")}/.forwarded-ports`,
     (error: unknown) => {
       previewWorkspace = null;
       throw error;

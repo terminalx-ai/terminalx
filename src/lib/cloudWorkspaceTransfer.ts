@@ -99,10 +99,17 @@ export async function readTransferPreview(client: TransferRpc, scope: { sessionI
   };
 }
 
+export interface TransferProgress {
+  bytes: number;
+  totalBytes: number;
+  part: "transcript" | "bundle";
+}
+
 export async function readCloudTransfer(
   client: TransferRpc,
   scope: { sessionId: string; tabId: string },
   current: () => boolean,
+  onProgress?: (progress: TransferProgress) => void,
 ) {
   function checkScope() {
     if (!current()) throw Error("The cloud account or workspace connection changed.");
@@ -110,6 +117,9 @@ export async function readCloudTransfer(
   checkScope();
   const manifest = await client.call<TransferManifest>("transfer.open", { ...scope, requestId: crypto.randomUUID() });
   const request = { ...scope, transferId: manifest.transferId };
+  const totalBytes = manifest.transcriptBytes + (manifest.bundleBytes ?? 0);
+  let transferredBytes = 0;
+  onProgress?.({ bytes: 0, totalBytes, part: "transcript" });
   async function read(part: "bundle" | "transcript", size: number, maximum: number) {
     if (!Number.isSafeInteger(size) || size <= 0 || size > maximum) throw Error("The export reported an invalid size.");
     let binary = "";
@@ -123,6 +133,8 @@ export async function readCloudTransfer(
       const decoded = atob(chunk.data);
       if (decoded.length === 0 || decoded.length > CHUNK_BYTES || binary.length + decoded.length > size) throw Error("The export returned an invalid chunk.");
       binary += decoded;
+      transferredBytes += decoded.length;
+      onProgress?.({ bytes: transferredBytes, totalBytes, part });
     }
     return btoa(binary);
   }

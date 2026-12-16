@@ -1,11 +1,12 @@
 import { revealInFileManager } from "@/lib/platform";
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AtSign, Check, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
-  ListFilter, Search, Undo2, X,
+  AtSign, Check, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderPlus, FolderSearch, FolderTree,
+  ListFilter, Pencil, Search, Trash2, Undo2, X,
 } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useWorkingChanges } from "@/lib/changes";
+import { confirmInApp } from "@/lib/confirm";
 import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 import { openDiff, openFile, useEditors } from "@/lib/editors";
 import { showError } from "@/lib/errorToasts";
@@ -190,7 +191,8 @@ function RootedFileTreeView({
   const [filter, setFilter] = useState("");
   // The filter field shows only while the header's filter button is on.
   const [filterOpen, setFilterOpen] = useState(false);
-  const [creating, setCreating] = useState<{ parent: string; name: string; error: string | null; busy: boolean } | null>(null);
+  const [creating, setCreating] = useState<{ kind: "file" | "folder"; parent: string; name: string; error: string | null; busy: boolean } | null>(null);
+  const [renaming, setRenaming] = useState<{ path: string; isDir: boolean; name: string; error: string | null; busy: boolean } | null>(null);
   const [discarding, setDiscarding] = useState<DiscardTarget | null>(null);
   // The whole list for the filter, by the tree's own rules; `truncated` when the cap cut it.
   const [allFiles, setAllFiles] = useState<{ paths: string[]; truncated: boolean } | null>(null);
@@ -454,12 +456,11 @@ function RootedFileTreeView({
       }
       return;
     }
-    // ⌥⌘C (Ctrl+Alt+C elsewhere) copies the focused row's path, as the menu says; scoped to the tree.
+    // ⌥⌘C (Ctrl+Alt+C elsewhere) copies the focused row's path (relative path on cloud), as the menu says; scoped to the tree.
     if ((isMac ? e.metaKey : e.ctrlKey) && e.altKey && !e.shiftKey && e.code === "KeyC") {
-      if (source) return;
       e.preventDefault();
       e.stopPropagation();
-      copy(abs(row.path));
+      copy(source ? row.path : abs(row.path));
       return;
     }
     // ⌘O opens the focused file or folder in the default external app (PRO-247).
@@ -564,19 +565,20 @@ function RootedFileTreeView({
     if (filterOpen) filterInput.current?.focus();
   }, [filterOpen]);
 
-  // New file: in the focused folder, or beside the focused file.
+  // New file or folder: in the focused folder, or beside the focused file.
   const canCreate = !reader.readOnly;
-  const startCreate = () => {
-    const row = rows.find((r) => r.path === focus);
-    const parent = !row ? "" : row.isDir ? row.path : row.path.includes("/") ? row.path.slice(0, row.path.lastIndexOf("/")) : "";
-    setCreating({ parent, name: "", error: null, busy: false });
+  const parentOf = (row?: Row) => (!row ? "" : row.isDir ? row.path : row.path.includes("/") ? row.path.slice(0, row.path.lastIndexOf("/")) : "");
+  const startCreate = (kind: "file" | "folder" = "file", explicitParent?: string) => {
+    const parent = explicitParent ?? parentOf(rows.find((r) => r.path === focus));
+    setRenaming(null);
+    setCreating({ kind, parent, name: "", error: null, busy: false });
   };
   const create = async () => {
     if (!creating || creating.busy) return;
     const name = creating.name.trim();
     const parts = name.split("/");
     if (!name || name.startsWith("/") || parts.some((part) => part === "" || part === "." || part === "..")) {
-      setCreating({ ...creating, error: "Type a file name inside this folder." });
+      setCreating({ ...creating, error: creating.kind === "folder" ? "Type a folder name inside this folder." : "Type a file name inside this folder." });
       return;
     }
     const rel = creating.parent ? `${creating.parent}/${name}` : name;
@@ -586,20 +588,83 @@ function RootedFileTreeView({
         setCreating({ ...creating, busy: false, error: `${name} already exists.` });
         return;
       }
-      await reader.writeText(rel, "", null);
+      if (creating.kind === "folder") {
+        if (!reader.mkdir) return;
+        await reader.mkdir(rel);
+      } else {
+        await reader.writeText(rel, "", null);
+      }
     } catch (error) {
       setCreating({ ...creating, busy: false, error: source ? fileErrorText(error) : String(error) });
       return;
     }
+    const wasFolder = creating.kind === "folder";
     setCreating(null);
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
     const chain = dir ? dir.split("/").map((_, n, all) => all.slice(0, n + 1).join("/")) : [];
-    setExpanded((x) => new Set([...x, ...chain]));
-    for (const rel of ["", ...chain]) void load(rel);
+    setExpanded((x) => new Set([...x, ...chain, ...(wasFolder ? [rel] : [])]));
+    for (const parentRel of ["", ...chain, ...(wasFolder ? [rel] : [])]) void load(parentRel);
     setFocus(rel);
     setTick((t) => t + 1);
-    if (onOpenFile) onOpenFile(rel);
-    else openFile(sessionId, root, rel, undefined, root, source?.key);
+    if (!wasFolder) {
+      if (onOpenFile) onOpenFile(rel);
+      else openFile(sessionId, root, rel, undefined, root, source?.key);
+    }
+  };
+
+  const startRename = (row: Row) => {
+    if (!reader.rename || reader.readOnly || row.escapes) return;
+    setCreating(null);
+    setRenaming({ path: row.path, isDir: row.isDir, name: row.name, error: null, busy: false });
+  };
+  const submitRename = async () => {
+    if (!renaming || renaming.busy || !reader.rename) return;
+    const name = renaming.name.trim();
+    const parts = name.split("/");
+    if (!name || name.startsWith("/") || parts.some((part) => part === "" || part === "." || part === "..")) {
+      setRenaming({ ...renaming, error: "Type a valid name." });
+      return;
+    }
+    const parent = renaming.path.includes("/") ? renaming.path.slice(0, renaming.path.lastIndexOf("/")) : "";
+    const nextRel = parent ? `${parent}/${name}` : name;
+    if (nextRel === renaming.path) {
+      setRenaming(null);
+      return;
+    }
+    setRenaming({ ...renaming, busy: true, error: null });
+    try {
+      await reader.rename(renaming.path, nextRel);
+    } catch (error) {
+      setRenaming({ ...renaming, busy: false, error: source ? fileErrorText(error) : String(error) });
+      return;
+    }
+    setRenaming(null);
+    for (const rel of expandedRef.current) void load(rel);
+    setFocus(nextRel);
+    setTick((t) => t + 1);
+  };
+  const deleteEntry = async (row: Row) => {
+    if (!reader.delete || reader.readOnly || row.escapes) return;
+    const ok = await confirmInApp({
+      title: `Delete ${row.name}?`,
+      body: row.isDir
+        ? `This deletes the folder "${row.path}" and its contents from the workspace.`
+        : `This permanently deletes "${row.path}" from the workspace.`,
+      action: "Delete",
+      cancel: "Cancel",
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await reader.delete(row.path);
+      for (const rel of expandedRef.current) {
+        if (rel === row.path || rel.startsWith(`${row.path}/`)) continue;
+        void load(rel);
+      }
+      setTick((t) => t + 1);
+    } catch (error) {
+      showError(`Couldn’t delete ${row.name}`, source ? fileErrorText(error) : error);
+    }
   };
 
   const headerButton = "grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-1.5 text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50";
@@ -631,11 +696,16 @@ function RootedFileTreeView({
             </button>
           )}
           {canCreate && (
-            <button type="button" aria-label="New file" title="New file" onClick={startCreate} className={headerButton}>
+            <button type="button" aria-label="New file" title="New file" onClick={() => startCreate("file")} className={headerButton}>
               <FilePlus className="size-3.5" />
             </button>
           )}
-          {!source && (
+          {canCreate && reader.mkdir && (
+            <button type="button" aria-label="New folder" title="New folder" onClick={() => startCreate("folder")} className={headerButton}>
+              <FolderPlus className="size-3.5" />
+            </button>
+          )}
+          {Boolean(reader.findFiles) && (
             <button
               type="button"
               aria-label="Open file by name"
@@ -699,15 +769,15 @@ function RootedFileTreeView({
       {creating && (
         <div className="shrink-0 border-b border-hairline bg-card px-3 py-2" data-testid="file-tree-new-file">
           <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
-            <FilePlus className="size-3.5 shrink-0 text-faint" />
+            {creating.kind === "folder" ? <FolderPlus className="size-3.5 shrink-0 text-faint" /> : <FilePlus className="size-3.5 shrink-0 text-faint" />}
             {creating.parent && <span className="max-w-[40%] shrink-0 truncate font-mono text-faint">{creating.parent}/</span>}
             <input
               autoFocus
               type="text"
               spellCheck={false}
               autoComplete="off"
-              aria-label="New file name"
-              placeholder="New file name"
+              aria-label={creating.kind === "folder" ? "New folder name" : "New file name"}
+              placeholder={creating.kind === "folder" ? "New folder name" : "New file name"}
               value={creating.name}
               disabled={creating.busy}
               onChange={(e) => setCreating({ ...creating, name: e.target.value, error: null })}
@@ -729,6 +799,42 @@ function RootedFileTreeView({
           {creating.error && (
             <div role="alert" className="mt-1 text-xs text-destructive">
               {creating.error}
+            </div>
+          )}
+        </div>
+      )}
+      {renaming && (
+        <div className="shrink-0 border-b border-hairline bg-card px-3 py-2" data-testid="file-tree-rename">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+            <Pencil className="size-3.5 shrink-0 text-faint" />
+            <input
+              autoFocus
+              type="text"
+              spellCheck={false}
+              autoComplete="off"
+              aria-label={`Rename ${renaming.path}`}
+              placeholder="New name"
+              value={renaming.name}
+              disabled={renaming.busy}
+              onChange={(e) => setRenaming({ ...renaming, name: e.target.value, error: null })}
+              onBlur={() => !renaming.busy && setRenaming(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void submitRename();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRenaming(null);
+                  container.current?.focus();
+                }
+              }}
+              className="min-w-0 flex-1 bg-transparent font-mono text-foreground outline-none placeholder:font-sans placeholder:text-faint"
+            />
+          </div>
+          {renaming.error && (
+            <div role="alert" className="mt-1 text-xs text-destructive">
+              {renaming.error}
             </div>
           )}
         </div>
@@ -940,11 +1046,32 @@ function RootedFileTreeView({
                   )}
                   <ContextMenuItem onSelect={() => copy(row.path)}>
                     <Copy /> Copy relative path
+                    {source && <Keys text={bindingText("mod+alt+c")} />}
                   </ContextMenuItem>
                   {!source && (
                     <ContextMenuItem onSelect={() => void revealItemInDir(abs(row.path)).catch((e) => showError(`Couldn’t reveal ${row.name}`, e))}>
                       <FolderSearch /> {revealInFileManager}
                     </ContextMenuItem>
+                  )}
+                  {canCreate && !row.escapes && (reader.mkdir || reader.rename || reader.delete) && (
+                    <>
+                      <ContextMenuSeparator />
+                      {reader.mkdir && (
+                        <ContextMenuItem onSelect={() => startCreate("folder", parentOf(row))}>
+                          <FolderPlus /> New folder
+                        </ContextMenuItem>
+                      )}
+                      {reader.rename && (
+                        <ContextMenuItem onSelect={() => startRename(row)}>
+                          <Pencil /> Rename
+                        </ContextMenuItem>
+                      )}
+                      {reader.delete && (
+                        <ContextMenuItem destructive onSelect={() => void deleteEntry(row)}>
+                          <Trash2 /> Delete
+                        </ContextMenuItem>
+                      )}
+                    </>
                   )}
                   {!row.isDir && git?.discard && (
                     <>

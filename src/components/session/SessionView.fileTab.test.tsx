@@ -42,14 +42,10 @@ vi.mock("@/components/chat/Composer", () => ({ Composer: () => <div data-testid=
 vi.mock("@/components/chat/Markdown", () => ({ Markdown: ({ text }: { text: string }) => <div data-testid="preview">{text}</div> }));
 
 const { backend, MAIN, session: sessionEntry, tab } = await import("@/test/tabsBackend");
-const { bootSessions, refreshEverything, getSessionStore, selectSession, useSessionStore } = await import("@/lib/sessions");
-const { closePeer, workspaceRow } = await import("@/lib/sessionTabs");
-const { reopenClosedTab } = await import("@/lib/tabActions");
+const { bootSessions, refreshEverything, selectSession, useSessionStore } = await import("@/lib/sessions");
 const { setPrefs } = await import("@/lib/prefs");
 const { resetTabLayouts } = await import("@/lib/tabLayouts");
-const { dropEditors, flushReviewTabsPersistence, getEditors, openFile, restoreReviewTabs, setEditorDirty } = await import("@/lib/editors");
-const { getTerminalState } = await import("@/lib/terminal");
-const { runShortcut } = await import("@/lib/hotkeys");
+const { dropEditors, getEditors, openFile, setEditorDirty } = await import("@/lib/editors");
 const { SessionView } = await import("./SessionView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 
@@ -71,10 +67,6 @@ async function show() {
   await flush();
 }
 
-const strip = () => screen.getByRole("tablist", { name: "Workspace tabs" });
-const tabs = () => within(strip()).getAllByRole("tab");
-const names = () => tabs().map((item) => item.getAttribute("aria-label"));
-const selected = () => tabs().find((item) => item.getAttribute("aria-selected") === "true")?.getAttribute("aria-label");
 const open = async (rel: string) => {
   let id = "";
   act(() => { id = openFile("work", MAIN, rel); });
@@ -99,31 +91,18 @@ afterEach(() => {
 });
 
 describe("a file opened in a local session", () => {
-  it("is a tab in the session's tab strip beside the chat tab, which stays and can be selected", async () => {
+  it("opens in the Right Sidebar beside the active chat and never creates a center tab strip", async () => {
     await show();
-    // Single active chat tab hides the redundant second tab bar until a second tab opens.
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     const id = await open("docs/scripts.md");
-    expect(names()).toEqual(["Per-project scripts", "scripts.md"]);
-    expect(selected()).toBe("scripts.md");
-    expect(tabs()[1].getAttribute("aria-description")).toContain("File");
-    // One strip of tabs: the editor pane and its "Open files" strip are not drawn in a session.
-    expect(screen.getAllByRole("tablist")).toHaveLength(1);
-    expect(document.querySelector('[role="tablist"][aria-label="Open files"]')).toBeNull();
-    expect(screen.queryByRole("button", { name: "Hide editor pane" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Close all files" })).toBeNull();
+    // Files open in the Right Sidebar (`placement: "panel"`), leaving center Chat tab-free.
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+    expect(await screen.findByTestId("panel-file-tab-docs/scripts.md")).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("preview").textContent).toBe("# Scripts\n"));
-    // The chat tab is still there, and selecting it shows the chat with the file left open.
-    fireEvent.click(tabs()[0]);
-    await flush();
-    expect(selected()).toBe("Per-project scripts");
-    expect(names()).toEqual(["Per-project scripts", "scripts.md"]);
-    expect(document.getElementById(tabs()[0].getAttribute("aria-controls")!)?.getAttribute("aria-hidden")).toBe("false");
     expect(getEditors().editors.map((entry) => entry.id)).toEqual([id]);
-    // Opening it again goes back to its tab; it is not opened twice.
+    // Opening it again focuses the existing Right Sidebar file tab without duplicating it.
     expect(await open("docs/scripts.md")).toBe(id);
-    expect(names()).toEqual(["Per-project scripts", "scripts.md"]);
-    expect(selected()).toBe("scripts.md");
+    expect(getEditors().editors.map((entry) => entry.id)).toEqual([id]);
   });
 
   it("shows its path as a breadcrumb with the name in mono, and a status badge with line counts only when it changed", async () => {
@@ -147,47 +126,18 @@ describe("a file opened in a local session", () => {
     expect(within(other).queryByTestId("file-status")).toBeNull();
   });
 
-  it("marks unsaved changes on its tab, closes with a middle click, and Close All Files leaves the chat", async () => {
+  it("marks unsaved changes on its Right Sidebar tab and closes cleanly via middle click", async () => {
     await show();
     const first = await open("docs/scripts.md");
     await open("src/app.ts");
     act(() => setEditorDirty(first, true));
-    expect(within(tabs()[1]).getByLabelText("Unsaved")).toBeTruthy();
-    // Middle click closes the tab it is on; the dirty one asks first (the dialog answers yes here).
-    fireEvent(tabs()[2].closest("[data-tab-key]")!, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    const firstTab = await screen.findByTestId("panel-file-tab-docs/scripts.md");
+    expect(within(firstTab).getByLabelText("Unsaved")).toBeTruthy();
+    const secondTab = await screen.findByTestId("panel-file-tab-src/app.ts");
+    fireEvent(secondTab, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     await flush();
-    expect(names()).toEqual(["Per-project scripts", "scripts.md"]);
-    await open("src/app.ts");
-    await act(async () => { runShortcut("files.closeAll"); });
-    await flush();
-    // Returning to a single active chat tab collapses the redundant second tab strip again.
+    expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull();
+    expect(screen.getByTestId("panel-file-tab-docs/scripts.md")).toBeTruthy();
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
-    expect(getTerminalState().selected.work?.kind).not.toBe("review");
-  });
-
-  it("is put back where it was by Reopen Closed Tab, and comes back after a restart", async () => {
-    await show();
-    const id = await open("docs/scripts.md");
-    flushReviewTabsPersistence();
-    // What a restart reads: the tab's place, not its text.
-    expect(restoreReviewTabs(localStorage.getItem("terminalx:review-tabs:v1")).editors.map((entry) => entry.id)).toEqual([id]);
-    const row = workspaceRow(getSessionStore().sessions.find((entry) => entry.id === "work")!);
-    await act(async () => { await closePeer("work", row.tabs[1], row.tabs, getTerminalState().selected.work); });
-    await flush();
-    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
-    expect(getEditors().editors).toEqual([]);
-    await act(async () => { await reopenClosedTab(workspaceRow(getSessionStore().sessions.find((entry) => entry.id === "work")!)); });
-    await flush();
-    expect(names()).toEqual(["Per-project scripts", "scripts.md"]);
-    expect(selected()).toBe("scripts.md");
-    expect(getEditors().editors.map((entry) => entry.id)).toEqual([id]);
-  });
-
-  it("toggles Preview and Source for the file tab on screen", async () => {
-    await show();
-    const id = await open("docs/scripts.md");
-    expect(getEditors().editors.find((entry) => entry.id === id)?.viewMode).toBe("preview");
-    act(() => { runShortcut("files.togglePreview"); });
-    expect(getEditors().editors.find((entry) => entry.id === id)?.viewMode).toBe("source");
   });
 });

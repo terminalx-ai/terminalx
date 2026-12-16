@@ -18,7 +18,7 @@ import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { highlightSelectionMatches, openSearchPanel, searchKeymap } from "@codemirror/search";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle } from "@/icons";
+import { AlertTriangle, Download } from "@/icons";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
 import { api, fs } from "@/lib/api";
@@ -152,6 +152,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const headDoc = useRef<string | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "binary" | "error" | "offline">("loading");
   const [error, setError] = useState<string | null>(null);
+  const [tooLarge, setTooLarge] = useState(false);
   const [changedOnDisk, setChangedOnDisk] = useState(false);
   // A cloud save was refused: the file changed since the buffer was read.
   const [conflict, setConflict] = useState(false);
@@ -279,18 +280,24 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
    */
   const download = useCallback(async () => {
     const view = viewRef.current;
-    if (!source || !view) return;
+    if (!source) return;
+    if (!view && !(tooLarge && source.kind === "cloud" && source.readBytes)) return;
     const to = await saveDialog({ title: `Download ${downloadName(entry.rel)}`, defaultPath: downloadName(entry.rel) }).catch(() => null);
     if (!to) return;
     try {
-      const unsaved = !docEqualsString(view.state.doc, savedDoc.current);
-      await fs.exportFile(to, source.kind === "local" && (!unsaved || truncated) ? { from: abs } : { content: view.state.doc.toString() });
+      if (!view && source.readBytes) {
+        const { bytes } = await source.readBytes(entry.rel);
+        await fs.exportFile(to, { content: new TextDecoder().decode(bytes) });
+      } else if (view) {
+        const unsaved = !docEqualsString(view.state.doc, savedDoc.current);
+        await fs.exportFile(to, source.kind === "local" && (!unsaved || truncated) ? { from: abs } : { content: view.state.doc.toString() });
+      }
       setError(null);
       flash(`Saved a copy to ${to}`);
     } catch (e) {
       setError(`Could not download the file: ${describeError(e)}`);
     }
-  }, [source, entry.rel, abs, truncated, flash, describeError]);
+  }, [source, entry.rel, abs, truncated, tooLarge, flash, describeError]);
 
   // ⌥⌘C acts on the file tab that has the focus, in Preview as in Source.
   const copyFocused = useCallback(() => (status === "ready" && paneRef.current?.contains(document.activeElement) ? (void copyContents(), true) : false), [status, copyContents]);
@@ -359,6 +366,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     let markTimer: number | undefined;
     let textTimer: number | undefined;
     let unregister: (() => void) | undefined;
+    setTooLarge(false);
     (async () => {
       try {
         const stash = source.kind === "cloud" || embedded || entry.placement === "panel" ? takeStashedBuffer(entry.id) : undefined;
@@ -508,6 +516,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         }
       } catch (e) {
         if (!cancelled) {
+          const code = typeof e === "object" && e && "code" in e ? String((e as { code: unknown }).code) : null;
+          setTooLarge(code === "too_large");
           setStatus("error");
           setError(describeError(e));
         }
@@ -675,6 +685,14 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         </div>
       )}
       {error && <div className="shrink-0 px-3 py-1.5 text-xs text-destructive">{error}</div>}
+      {tooLarge && cloud && source?.readBytes && (
+        <div className="flex shrink-0 items-center gap-2 px-4 py-3 text-sm text-muted-foreground" data-testid="editor-too-large-download">
+          <span>Files over 4 MB cannot be edited in place.</span>
+          <Button variant="outline" size="sm" onClick={() => void download()}>
+            <Download className="size-3.5" /> Download copy
+          </Button>
+        </div>
+      )}
       {notice && !error && <div role="status" className="shrink-0 truncate px-3 py-1.5 text-xs text-muted-foreground" data-testid="editor-notice">{notice}</div>}
       {status === "binary" && (
         <div className="p-4 text-sm text-muted-foreground">

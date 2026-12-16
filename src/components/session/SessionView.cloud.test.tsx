@@ -1,7 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { accessibilityPress, mouseClick } from "@/test/press";
+import { mouseClick } from "@/test/press";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { AgentTabInfo, RuntimeSession, WorkspaceConnectionState, WorkspaceTransport } from "@terminalx/portable/workspace";
 import type { RpcWireRequest } from "@terminalx/portable/rpc";
@@ -14,7 +14,8 @@ const mocks = vi.hoisted(() => ({
   guard: null as unknown as ReturnType<typeof import("@/test/guardedApi").guardedApi>,
   workspaceConnection: vi.fn(),
   catalog: { owner: "a@b.c", revision: "r", loaded: true, orgs: {} as Record<string, unknown>, createMemory: {}, notices: [] },
-  prefs: { panelOpen: true, panelWidth: 360, sidebarOpen: true, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", useWorktree: true },
+  prefs: { panelOpen: true, panelWidth: 360, panelTerminalOpen: false, panelTerminalDock: true, panelTerminalHeight: 260, sidebarOpen: true, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", useWorktree: true } as Record<string, unknown>,
+  prefListeners: new Set<() => void>(),
   /** This account's role in the session's organization. */
   role: "member",
   readiness: {} as Record<string, string[]>,
@@ -44,7 +45,15 @@ vi.mock("@/lib/dataPrivacy", async (original) => ({
   useDataPrivacy: () => ({ enabled: false, ready: mocks.privacyReady, managed: false }),
 }));
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "dark" }) }));
-vi.mock("@/lib/prefs", () => ({ usePrefs: () => mocks.prefs, getPrefs: () => mocks.prefs, setPrefs: vi.fn(), subscribePrefs: () => () => {} }));
+vi.mock("@/lib/prefs", () => ({
+  usePrefs: () => useSyncExternalStore((cb) => { mocks.prefListeners.add(cb); return () => mocks.prefListeners.delete(cb); }, () => mocks.prefs, () => mocks.prefs),
+  getPrefs: () => mocks.prefs,
+  setPrefs: vi.fn((patch: Record<string, unknown>) => {
+    mocks.prefs = { ...mocks.prefs, ...patch };
+    for (const cb of mocks.prefListeners) cb();
+  }),
+  subscribePrefs: (cb: () => void) => { mocks.prefListeners.add(cb); return () => mocks.prefListeners.delete(cb); },
+}));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@/lib/mobileDriver", () => ({ useMobileDrivenTabs: () => new Set<string>() }));
 vi.mock("@/lib/models", async (original) => ({
@@ -458,7 +467,7 @@ beforeEach(() => {
   activate = vi.fn(async () => undefined);
   mocks.workspaceConnection.mockReset();
   mocks.workspaceConnection.mockImplementation(async () => ({ target: { kind: "cloud", organizationId: ORG, workspaceId: WS }, client, activate, close: vi.fn() }));
-  mocks.prefs.panelOpen = true;
+  mocks.prefs = { ...mocks.prefs, panelOpen: true, panelTerminalOpen: false, panelTerminalDock: true };
   mocks.refreshCatalog.mockClear();
   mocks.role = "member";
   mocks.readiness = {};
@@ -495,49 +504,57 @@ async function openConnected(authority: "manage" | "participate" = "manage", opt
   await screen.findByText("Fix login redirect");
 }
 
-describe("cloud desktop center tab", () => {
-  it("stays held until data privacy readiness is known, and offers Desktop by default once ready", async () => {
+describe("cloud desktop in the Right Sidebar", () => {
+  it("stays held until data privacy readiness is known, and never renders a center Session/Desktop tab bar", async () => {
     mocks.privacyReady = false;
     mocks.readiness = { "other-org": ["cloud.desktop.v1"] };
     await openConnected();
-    expect(screen.queryByRole("tab", { name: "Desktop" })).toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Cloud workspace view" })).toBeNull();
+    expect(screen.queryByTestId("hub-open-computer")).toBeNull();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 
-  it("shows Desktop by default for Cloud VMs even without org phase2 readiness and stays opt-in until clicked", async () => {
+  it("offers Desktop in the Right Sidebar Hub by default without a center tab bar and stays opt-in until clicked", async () => {
     mocks.privacyReady = true;
     mocks.readiness = {};
     await openConnected();
-    expect(screen.getByRole("tab", { name: "Desktop" })).toBeTruthy();
-    expect(screen.getByTestId("cloud-desktop-side-by-side-btn")).toBeTruthy();
+    expect(screen.queryByRole("tablist", { name: "Cloud workspace view" })).toBeNull();
+    expect(screen.queryByTestId("cloud-desktop-side-by-side-btn")).toBeNull();
+    const computerHubRow = await screen.findByTestId("hub-open-computer");
+    expect(computerHubRow.textContent).toContain("Desktop & Browser");
+    expect(screen.queryByTestId("hub-open-browser")).toBeNull();
+    expect(screen.queryByTestId("hub-open-swarm")).toBeNull();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 
-  it("keeps the pending Desktop stream across center-tab switches", async () => {
+  it("opens Cloud Desktop in the Right Sidebar beside active chat and keeps the stream across right-panel tab switches", async () => {
     mocks.privacyReady = true;
     mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
     runtime.pendingDesktopOpen = true;
     await openConnected();
 
-    const desktop = screen.getByRole("tab", { name: "Desktop" });
-    fireEvent.click(desktop);
+    fireEvent.click(await screen.findByTestId("hub-open-computer"));
+    expect(screen.getByTestId("panel-core-tab-computer").textContent).toBe("Desktop");
+    expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
     await waitFor(() => expect(runtime.sent.filter(({ method }) => method === "desktop.open")).toHaveLength(1));
     const rfb = screen.getByTestId("fixture-desktop-vnc");
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(rfb.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
-    fireEvent.click(desktop);
+    // Switching Right Panel tabs preserves the mounted Desktop VNC stream.
+    fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+    fireEvent.click(screen.getByTestId("hub-open-files"));
+    expect(screen.getByTestId("panel-cloud-desktop").className).toContain("hidden");
+    fireEvent.click(screen.getByTestId("panel-core-tab-computer"));
     expect(screen.getByTestId("fixture-desktop-vnc")).toBe(rfb);
     expect(runtime.sent.filter(({ method }) => method === "desktop.open")).toHaveLength(1);
   });
 
-  it("starts Desktop on a late offer and replaces hidden control with watch after a downgrade", async () => {
+  it("starts Desktop in the Right Sidebar on a late offer and replaces control with watch after a downgrade", async () => {
     mocks.privacyReady = true;
     mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
     render(wrap(<CloudHarness />));
     await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
     await act(async () => runtime.connectShared({ userId: "u-me", role: "driver", canApprove: true }));
     await screen.findByText("Fix login redirect");
-    fireEvent.click(screen.getByRole("tab", { name: "Desktop" }));
+    fireEvent.click(await screen.findByTestId("hub-open-computer"));
     expect(screen.getByText("Cloud desktop is unavailable in this runtime.")).toBeTruthy();
     await act(async () => runtime.notify("desktop.available", {
       runtimeGeneration: runtime.generation - 1,
@@ -550,7 +567,6 @@ describe("cloud desktop center tab", () => {
     }));
     await waitFor(() => expect(runtime.methods("desktop.open").map((frame) => frame.params)).toEqual([{ control: true }]));
     const initial = screen.getByTestId("fixture-desktop-vnc");
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
 
     const you = { userId: "u-me", role: "viewer", canApprove: false, listed: true };
     runtime.collab!.you = you;
@@ -561,58 +577,17 @@ describe("cloud desktop center tab", () => {
     expect(runtime.methods("desktop.close").map((frame) => frame.params)).toContainEqual({ streamId: "desktop-1" });
     const watch = screen.getByTestId("fixture-desktop-vnc");
     expect(watch).not.toBe(initial);
-    expect(watch.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
   });
 
   it("is opt-in and shows an older runtime without starting a display", async () => {
     mocks.privacyReady = true;
     mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
     await openConnected();
-    const desktop = screen.getByRole("tab", { name: "Desktop" });
-    expect(desktop.getAttribute("aria-selected")).toBe("false");
     expect(screen.queryByTestId("cloud-desktop")).toBeNull();
-    fireEvent.click(desktop);
+    fireEvent.click(await screen.findByTestId("hub-open-computer"));
     expect(await screen.findByText("Cloud desktop is unavailable in this runtime.")).toBeTruthy();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
-    const pane = screen.getByTestId("cloud-desktop");
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(pane.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true);
-    fireEvent.click(desktop);
-    expect(screen.getByTestId("cloud-desktop")).toBe(pane);
-  });
-
-  it("opens Cloud Desktop side-by-side beside active chat and keeps only one VNC stream across Expand and Side-by-side switches", async () => {
-    mocks.privacyReady = true;
-    mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };
-    runtime.pendingDesktopOpen = true;
-    await openConnected();
-
-    // Wait for the cloud right panel to be mounted with its fileSource.
-    await screen.findByTestId("right-panel-new-tab-hub");
-    expect(screen.queryByTestId("cloud-desktop")).toBeNull();
-
-    // Open live Desktop side-by-side beside the active chat.
-    fireEvent.click(screen.getByTestId("cloud-desktop-side-by-side-btn"));
-    expect(screen.getByTestId("panel-core-tab-computer").textContent).toBe("Desktop");
-    expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
-    await waitFor(() => expect(runtime.methods("desktop.open")).toHaveLength(1));
-    expect(screen.getAllByTestId("cloud-desktop")).toHaveLength(1);
-    expect(screen.getAllByTestId("fixture-desktop-vnc")).toHaveLength(1);
-
-    // Expand from Right Panel to full-canvas Desktop tab: only one CloudDesktopPane stays mounted.
-    fireEvent.click(screen.getByTestId("cloud-desktop-expand-toggle"));
-    expect(screen.getByTestId("cloud-desktop-expanded-notice")).toBeTruthy();
-    expect(screen.getAllByTestId("cloud-desktop")).toHaveLength(1);
-    expect(screen.getAllByTestId("fixture-desktop-vnc")).toHaveLength(1);
-    await waitFor(() => expect(runtime.methods("desktop.open")).toHaveLength(2));
-
-    // Switch back to Side-by-side from the full-canvas control bar: center unmounts and Right Panel mounts one stream.
-    fireEvent.click(screen.getByTestId("cloud-desktop-expand-toggle"));
-    expect(screen.queryByTestId("cloud-desktop-expanded-notice")).toBeNull();
-    expect(screen.getByTestId("panel-cloud-desktop")).toBeTruthy();
-    expect(screen.getAllByTestId("cloud-desktop")).toHaveLength(1);
-    expect(screen.getAllByTestId("fixture-desktop-vnc")).toHaveLength(1);
-    await waitFor(() => expect(runtime.methods("desktop.open")).toHaveLength(3));
+    expect(screen.getByTestId("cloud-desktop")).toBeTruthy();
   });
 });
 
@@ -716,18 +691,19 @@ describe("the same SessionView for local and cloud sessions", () => {
     expect(guard.violations).toEqual([]);
   });
 
-  it("shows the session's cloud terminals as tabs, and not the workspace's other terminals", async () => {
+  it("shows the session's cloud terminals in the Right Sidebar dock, and not the workspace's other terminals", async () => {
     await openConnected();
     await waitFor(() => expect(runtime.methods("pty.list").length).toBeGreaterThan(0));
-    act(() => selectSessionTab(KEY, { kind: "terminal", id: `cloud:cloud:${ORG}:${WS}:p1` }));
-    expect((await screen.findByTestId("xterm")).textContent).toBe(`cloud:cloud:${ORG}:${WS}:p1`);
-    expect(document.getElementById(`session-terminal-panel-${encodeURIComponent(`cloud:cloud:${ORG}:${WS}:p2`)}`)).toBeNull();
+    const dock = await screen.findByTestId("cloud-terminal-dock");
+    fireEvent.click(within(dock).getByRole("tab", { name: "Terminal 1" }));
+    expect((await within(dock).findByTestId("xterm")).textContent).toBe(`cloud:cloud:${ORG}:${WS}:p1`);
+    expect(within(dock).queryByRole("tab", { name: "Terminal 2" })).toBeNull();
     expect(guard.violations).toEqual([]);
   });
 });
 
 describe("cloud session actions", () => {
-  it("shows a terminal someone else opens in the session without reopening it", async () => {
+  it("shows a terminal someone else opens in the session inside the Right Sidebar dock without reopening it", async () => {
     // Only the poll's interval is faked: everything else runs as it does.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
@@ -741,9 +717,9 @@ describe("cloud session actions", () => {
       });
       await waitFor(() => expect(getCloudSessionTerminals()).toEqual(["Terminal 1", "Terminal 3"]));
       expect(runtime.methods("pty.list").length).toBe(lists + 1);
-      // It is a tab of the session view like the first one.
-      act(() => selectSessionTab(KEY, { kind: "terminal", id: `cloud:cloud:${ORG}:${WS}:p3` }));
-      expect((await screen.findByTestId("xterm")).textContent).toBe(`cloud:cloud:${ORG}:${WS}:p3`);
+      const dock = await screen.findByTestId("cloud-terminal-dock");
+      fireEvent.click(within(dock).getByRole("tab", { name: "Terminal 3" }));
+      expect((await within(dock).findByTestId("xterm")).textContent).toBe(`cloud:cloud:${ORG}:${WS}:p3`);
     } finally {
       vi.useRealTimers();
     }
@@ -2038,40 +2014,13 @@ describe("a cloud tab whose agent has no way to sign in", () => {
   });
 });
 
-// The header's "+" opened its menu with Return but not with a mouse click.
-describe("the session header's New tab menu", () => {
-  // hidden: an open modal menu hides the rest of the page from the accessibility tree.
-  const plus = () => screen.getByRole("button", { name: "New tab", hidden: true });
-
-  it("opens on a real mouse click, and a second click closes it", async () => {
+describe("center tab bar removal on cloud sessions", () => {
+  it("never renders a center New tab button or center tab strip (sessions live in the left sidebar)", async () => {
     await openConnected();
-    mouseClick(plus());
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByText("New tab")).toBeTruthy();
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
-      "Claude Code",
-      "Cloud terminalon the VM",
-      "Local terminalsynced folder",
-      "Ports and previewsside panel",
-    ]);
-    expect(plus().getAttribute("aria-expanded")).toBe("true");
-    // The tooltip around it must not mark the open menu's trigger closed.
-    expect(plus().getAttribute("data-state")).toBe("open");
-    mouseClick(plus());
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(plus().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "New tab", hidden: true })).toBeNull();
+    expect(screen.queryByTestId("header-tab-actions")).toBeNull();
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
   });
-
-  it("opens on an accessibility press (a click with no pointerdown) and with Return", async () => {
-    await openConnected();
-    accessibilityPress(plus());
-    expect(await screen.findByRole("menu")).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    fireEvent.keyDown(plus(), { key: "Enter" });
-    expect(await screen.findByRole("menu")).toBeTruthy();
-  });
-
 });
 
 describe("a shared cloud workspace in SessionView (PRO-30)", () => {
@@ -2199,21 +2148,21 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
     expect(enqueued).toEqual([]);
   });
 
-  it("PRO-88: a driver takes control of a terminal only with the right to approve permissions", async () => {
+  it("PRO-88: a driver takes control of a terminal in the Right Sidebar dock only with the right to approve permissions", async () => {
     names();
     runtime.terminals = [{ ...runtime.terminals[0]!, control: "other", controllerId: "u-alice" }];
-    const terminal = { kind: "terminal" as const, id: `cloud:cloud:${ORG}:${WS}:p1` };
     setCatalog(shared("driver"));
     runtime.collab = { you: ME, participants: [], leases: [] };
     await openShared(ME);
     await waitFor(() => expect(runtime.methods("pty.list").length).toBeGreaterThan(0));
-    act(() => selectSessionTab(KEY, terminal));
-    const viewer = await screen.findByTestId("cloud-terminal-viewer");
+    const dock = await screen.findByTestId("cloud-terminal-dock");
+    fireEvent.click(within(dock).getByRole("tab", { name: "Terminal 1" }));
+    const viewer = await within(dock).findByTestId("cloud-terminal-viewer");
     expect(viewer.textContent).toContain("You can watch; typing in a terminal needs the right to approve permissions");
-    expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
+    expect(within(dock).queryByRole("button", { name: "Take control" })).toBeNull();
     // The runtime says they may approve now: the same view offers control.
     await act(async () => runtime.notify("collab.you", { you: { ...ME, canApprove: true } }));
-    expect(await screen.findByRole("button", { name: "Take control" })).toBeTruthy();
+    expect(await within(dock).findByRole("button", { name: "Take control" })).toBeTruthy();
     expect(runtime.methods("pty.control")).toEqual([]);
   });
 
@@ -2257,7 +2206,7 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
     expect(screen.queryByTestId("settings-locked")).toBeNull();
   });
 
-  it("gives a demoted admin's manage attachment no writes, terminals or new tabs", async () => {
+  it("gives a demoted admin's manage attachment no writes or terminal creation", async () => {
     names();
     setCatalog(shared("viewer"));
     runtime.collab = { you: { ...ME, role: "viewer" }, participants: [], leases: [] };
@@ -2270,18 +2219,14 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
     // Git and files: read-only with the reason.
     expect((await screen.findByTestId("panel-read-only")).textContent).toMatch(/View only|driver access/);
     await waitFor(() => expect(runtime.methods("pty.list").length).toBeGreaterThan(0));
-    act(() => selectSessionTab(KEY, { kind: "terminal", id: `cloud:cloud:${ORG}:${WS}:p1` }));
-    await screen.findByTestId("xterm");
-    expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
-    // The New tab menu stays, with every item disabled and the reason.
-    mouseClick(screen.getByRole("button", { name: "New tab" }));
-    const menu = await screen.findByRole("menu");
-    const items = within(menu).getAllByRole("menuitem");
-    expect(items.length).toBeGreaterThan(0);
-    expect(items.every((item) => item.getAttribute("aria-disabled") === "true" || item.hasAttribute("data-disabled"))).toBe(true);
+    const dock = await screen.findByTestId("cloud-terminal-dock");
+    fireEvent.click(within(dock).getByRole("tab", { name: "Terminal 1" }));
+    await within(dock).findByTestId("xterm");
+    expect(within(dock).queryByRole("button", { name: "Take control" })).toBeNull();
+    expect((within(dock).getByRole("button", { name: /New terminal/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("offers the waking Terminal on a stopped workspace only to someone who would manage it", async () => {
+  it("offers the waking Terminal dock action on a stopped workspace only to someone who would manage it", async () => {
     const asleep = async (role: "manager" | "driver" | "viewer") => {
       resetCloudConnections();
       const item = shared(role, role !== "viewer", "suspended");
@@ -2290,18 +2235,15 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
       render(wrap(<CloudHarness />));
       await act(async () => runtime.emit({ state: "suspended" }));
       await screen.findByTestId("session-connection");
-      mouseClick(screen.getByRole("button", { name: "New tab" }));
-      return screen.findByRole("menu");
+      return screen.findByTestId("cloud-terminal-dock");
     };
     for (const role of ["driver", "viewer"] as const) {
-      const menu = await asleep(role);
-      // Terminals are a manager's: no wake is offered that would end in a refusal.
-      expect(within(menu).queryByRole("menuitem", { name: /wakes the workspace/ })).toBeNull();
-      expect(within(menu).getByRole("menuitem", { name: /Cloud terminal/ }).getAttribute("aria-disabled")).toBe("true");
+      const dock = await asleep(role);
+      expect((within(dock).getByRole("button", { name: /New terminal/ }) as HTMLButtonElement).disabled).toBe(true);
       cleanup();
     }
-    const menu = await asleep("manager");
-    expect(within(menu).getByRole("menuitem", { name: "Cloud terminal on the VM: wakes the workspace" })).toBeTruthy();
+    const dock = await asleep("manager");
+    expect((within(dock).getByRole("button", { name: /New terminal/ }) as HTMLButtonElement).disabled).toBe(false);
     expect(activate).not.toHaveBeenCalled();
   });
 });
@@ -2317,22 +2259,18 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     return item;
   };
   const panelTab = () => screen.queryByTestId("panel-core-tab-ports");
-  async function newTabMenu() {
-    mouseClick(screen.getByRole("button", { name: "New tab", hidden: true }));
-    return screen.findByRole("menu");
-  }
   async function chipMenu() {
     mouseClick(screen.getByTestId("session-location"));
     return screen.findByRole("menu");
   }
 
-  it("opens on demand in the open-tabs-only side panel and appears in the New tab and workspace menus for a manager", async () => {
+  it("opens on demand in the open-tabs-only side panel and appears in the workspace menu for a manager", async () => {
     await openConnected();
     // Open-tabs-only side panel does not statically mount Ports until requested.
     expect(panelTab()).toBeNull();
     expect(screen.queryByTestId("panel-ports")).toBeNull();
-    const menu = await newTabMenu();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /Ports and previews/ }));
+    const workspace = await chipMenu();
+    fireEvent.click(within(workspace).getByRole("menuitem", { name: /Ports and previews/ }));
     // The panel opens and selects Ports; this runtime has no ports/1, and the panel says so.
     expect(await screen.findByTestId("panel-ports")).toBeTruthy();
     expect(panelTab()).toBeTruthy();
@@ -2340,8 +2278,8 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     fireEvent.click(screen.getByTestId("right-panel-new-tab"));
     fireEvent.click(screen.getByTestId("hub-open-files"));
     await waitFor(() => expect(screen.queryByTestId("panel-ports")).toBeNull());
-    const workspace = await chipMenu();
-    fireEvent.click(within(workspace).getByRole("menuitem", { name: /Ports and previews/ }));
+    const workspaceAgain = await chipMenu();
+    fireEvent.click(within(workspaceAgain).getByRole("menuitem", { name: /Ports and previews/ }));
     expect(await screen.findByTestId("panel-ports")).toBeTruthy();
   });
 
@@ -2353,7 +2291,7 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
     await act(async () => runtime.connectShared({ ...ME, canApprove: true }));
     await screen.findByText("Fix login redirect");
-    const menu = await newTabMenu();
+    const menu = await chipMenu();
     const portsItem = within(menu).getByRole("menuitem", { name: /Ports and previews/ });
     expect(portsItem).toBeTruthy();
     fireEvent.click(portsItem);
@@ -2375,10 +2313,6 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
       await screen.findByText("Fix login redirect");
       await waitFor(() => expect(runtime.methods("collab.state").length).toBeGreaterThan(0));
       expect(panelTab()).toBeNull();
-      const menu = await newTabMenu();
-      expect(within(menu).queryByRole("menuitem", { name: /Ports and previews/ })).toBeNull();
-      fireEvent.keyDown(menu, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       const workspace = await chipMenu();
       expect(within(workspace).queryByRole("menuitem", { name: /Ports and previews/ })).toBeNull();
       cleanup();
@@ -2388,7 +2322,7 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
   // Found in the live run: after a stop and resume the panel came back on Changes, so the closed preview went unseen.
   it("keeps the side panel on Ports when the connection drops and comes back", async () => {
     await openConnected();
-    const menu = await newTabMenu();
+    const menu = await chipMenu();
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Ports and previews/ }));
     expect(await screen.findByTestId("panel-ports")).toBeTruthy();
     await act(async () => runtime.emit({ state: "reconnecting", attempt: 1, reason: "closed", retryInMs: 1000 }));
@@ -2404,7 +2338,7 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     await act(async () => runtime.emit({ state: "suspended" }));
     const ports = await screen.findByTestId("cloud-panel-offline-ports");
     expect(within(ports).getByTestId("cloud-ports-stopped").textContent).toContain("Looking here never starts it");
-    const menu = await newTabMenu();
+    const menu = await chipMenu();
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Ports and previews/ }));
     expect(activate).not.toHaveBeenCalled();
   });

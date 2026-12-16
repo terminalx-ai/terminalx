@@ -6,6 +6,8 @@ import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopover
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
+import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
+import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -25,6 +27,7 @@ import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { ChatLink } from "./ChatLink";
+import type { ChatLinkContext } from "@/lib/chatLinks";
 import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { swarmMcpToolName } from "./tools/SwarmToolCards";
@@ -87,6 +90,11 @@ interface TurnProps {
   swarmBoardId?: string | null;
   liveSteps?: ReturnType<typeof extractTurnSteps>;
   sessionId: string;
+  /** Composite session key (`cloud:...` / `machine:...`) for Right Sidebar file & review routing. */
+  linkSessionId?: string;
+  fileSourceKey?: string;
+  fileRoot?: string;
+  gitSourceKey?: string;
   tabId?: string;
   checkpointTabId?: string;
   /** Where the turn card reads its checkpoint: the runtime's for a remote tab (#1326); this computer's when absent. */
@@ -130,6 +138,8 @@ interface TurnProps {
   turnIndex?: number;
   /** The agent's name, for what a message taken mid-turn says ("Codex reads it at its next tool call"). */
   agent?: { id: string; name: string };
+  /** Show a subtle provider brand icon + model badge in the turn footer (for multi-provider sessions). */
+  showProviderBadge?: boolean;
   /** When the agent started working on the running turn (ms): the working line counts up from it. */
   workingSince?: number;
   /** Send a failed turn's prompt again, as a new message; absent where that cannot be done. */
@@ -156,10 +166,15 @@ interface TurnProps {
 
 function TurnBody({
   agent,
+  showProviderBadge = false,
   turn,
   swarmBoardId,
   liveSteps,
   sessionId,
+  linkSessionId,
+  fileSourceKey,
+  fileRoot,
+  gitSourceKey,
   tabId,
   checkpointTabId,
   checkpoints,
@@ -293,7 +308,19 @@ function TurnBody({
     if (swarmBoardId !== undefined) return swarmBoardId;
     return streamedSwarmId(streamText) ?? latestSwarmLink([turn])?.id;
   }, [turn, swarmBoardId, streamText]);
-  const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
+  const linkContext = useMemo(
+    () =>
+      cwd || fileSourceKey || gitSourceKey
+        ? {
+            sessionId: linkSessionId ?? sessionId,
+            cwd: cwd ?? fileRoot ?? "",
+            fileSourceKey,
+            fileRoot,
+            gitSourceKey,
+          }
+        : undefined,
+    [cwd, fileRoot, fileSourceKey, gitSourceKey, linkSessionId, sessionId],
+  );
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn, cwd) : []), [prefs.turnChanges, turn, cwd]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
   const effectiveOnReset = useMemo(
@@ -779,7 +806,7 @@ function TurnBody({
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} agentId={agent?.id} showProviderBadge={showProviderBadge} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
       </div>
     </div>
@@ -894,11 +921,11 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
           ) : (
             <>
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
-              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new tab</Button>}
+              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
               {freshOff && (
                 // A disabled button takes no hover, so the reason is on a wrapper that does.
                 <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new tab: ${freshOff}`}>Retry in a new tab</Button>
+                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
                 </span>
               )}
             </>
@@ -959,10 +986,12 @@ function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
  * and output speed (PRO-378), a copy of the answer, read aloud on hover, a "…" menu with what can be done from this
  * turn (PRO-379), and a second opinion.
  */
-function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
+function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, agentId, showProviderBadge = false, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
   showSecondOpinionButton: boolean;
   hasWorkedHeader: boolean;
   turn: Turn;
+  agentId?: string;
+  showProviderBadge?: boolean;
   sessionId: string;
   tabId?: string;
   outcome: Outcome | null;
@@ -1015,8 +1044,21 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
   const label = [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
+  const turnProvider = turn.agent || agentId || null;
+  const turnModel = turnProvider && turn.model ? modelLabel(turnProvider, turn.model) : null;
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
+      {showProviderBadge && turnProvider && (
+        <span
+          data-testid="turn-provider-badge"
+          data-provider={turnProvider}
+          className="inline-flex items-center gap-1 rounded-full bg-veil-raised/80 px-1.5 py-0.5 text-2xs text-muted-foreground"
+        >
+          <AgentMark id={turnProvider} className="size-3 shrink-0" decorative brand />
+          <span className="font-medium text-foreground/90">{agentDisplayName(turnProvider)}</span>
+          {turnModel && <span className="text-faint">· {turnModel}</span>}
+        </span>
+      )}
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
           {outcome && !quiet && <OutcomeIcon tone={outcome.tone} />}
@@ -1415,7 +1457,7 @@ function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: {
   );
 }
 
-function MentionedMedia({ text, linkContext }: { text: string; linkContext: { sessionId: string; cwd: string } }) {
+function MentionedMedia({ text, linkContext }: { text: string; linkContext: ChatLinkContext }) {
   const paths = useMemo(() => mediaMentions(text, linkContext.cwd), [text, linkContext.cwd]);
   return <ChatMedia paths={paths} context={linkContext} />;
 }

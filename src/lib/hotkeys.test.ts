@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPrefs } from "./prefs";
-import { HOLD_DELAY_MS, registerHeldShortcut, registerHotkey, registerShortcut, runShortcut, shortcutKeys, suspendHotkeys, useShortcutKeycaps, useShortcutKeys } from "./hotkeys";
+import { HOLD_DELAY_MS, inVnc, registerHeldShortcut, registerHotkey, registerShortcut, runShortcut, shortcutKeys, suspendHotkeys, useShortcutKeycaps, useShortcutKeys } from "./hotkeys";
+import { shouldPreventSelectAll } from "./selectAllGuard";
 import { saveShortcut } from "./shortcuts";
 
 // jsdom is not a Mac: `mod` is Ctrl, and holding Right Alt is not a default.
@@ -391,5 +392,71 @@ describe("Overview versus the first session tab", () => {
     expect(overview).toHaveBeenCalledOnce();
     press({ key: "A", code: "KeyA", ctrlKey: true, shiftKey: true }, target);
     expect(overview).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("interactive VNC keyboard isolation (P0-2)", () => {
+  function vncCanvas(interactive: boolean): HTMLCanvasElement {
+    const host = document.createElement("div");
+    host.setAttribute("data-testid", "vnc-view");
+    host.setAttribute("data-interactive", interactive ? "true" : "false");
+    const canvas = document.createElement("canvas");
+    host.append(canvas);
+    document.body.append(host);
+    cleanups.push(() => host.remove());
+    return canvas;
+  }
+
+  it("bypasses global shortcuts, select-all guard, Escape, and held modifiers while interactive VNC is focused", () => {
+    setPrefs({ shortcuts: MAC_DICTATION });
+    const newTab = vi.fn();
+    const closeTab = vi.fn();
+    const palette = vi.fn();
+    const escapeHotkey = vi.fn();
+    const { onStart } = held();
+    cleanups.push(
+      registerShortcut("session.newTab", newTab),
+      registerShortcut("app.commandPalette", palette),
+      registerHotkey("mod+w", closeTab, { global: true }),
+      registerHotkey("escape", escapeHotkey, { global: true }),
+    );
+
+    const canvas = vncCanvas(true);
+    expect(inVnc(canvas)).toBe(true);
+
+    const selectAll = press({ key: "a", code: "KeyA", ctrlKey: true }, canvas);
+    expect(shouldPreventSelectAll(selectAll, false)).toBe(false);
+    expect(selectAll.defaultPrevented).toBe(false);
+
+    const ctrlT = press({ key: "t", code: "KeyT", ctrlKey: true }, canvas);
+    const ctrlW = press({ key: "w", code: "KeyW", ctrlKey: true }, canvas);
+    const ctrlK = press({ key: "k", code: "KeyK", ctrlKey: true }, canvas);
+    const esc = press({ key: "Escape", code: "Escape" }, canvas);
+    expect(newTab).not.toHaveBeenCalled();
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(palette).not.toHaveBeenCalled();
+    expect(escapeHotkey).not.toHaveBeenCalled();
+    expect(ctrlT.defaultPrevented).toBe(false);
+    expect(ctrlW.defaultPrevented).toBe(false);
+    expect(ctrlK.defaultPrevented).toBe(false);
+    expect(esc.defaultPrevented).toBe(false);
+
+    press(rightOption, canvas);
+    vi.advanceTimersByTime(HOLD_DELAY_MS * 4);
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it("still runs app shortcuts and select-all guard in watch-only VNC", () => {
+    const newTab = vi.fn();
+    cleanups.push(registerShortcut("session.newTab", newTab));
+    const watchCanvas = vncCanvas(false);
+    expect(inVnc(watchCanvas)).toBe(false);
+
+    const selectAll = press({ key: "a", code: "KeyA", ctrlKey: true }, watchCanvas);
+    expect(shouldPreventSelectAll(selectAll, false)).toBe(true);
+    expect(selectAll.defaultPrevented).toBe(true);
+
+    press({ key: "t", code: "KeyT", ctrlKey: true }, watchCanvas);
+    expect(newTab).toHaveBeenCalledTimes(1);
   });
 });

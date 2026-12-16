@@ -3,6 +3,8 @@ import { CircleCheck, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
 import { api, errorMessage, type CloudProviderConnection, type CloudProviderSummary, type CloudWorkspaceProviderId, type CloudWorkspaceSetup } from "@/lib/api";
 import { refreshAccount } from "@/lib/account";
 import { COMPUTER_COLORS, COMPUTER_NAME, computerColorCss, computerNameOf, saveComputerIdentity, type ComputerColor } from "@/lib/computerIdentity";
@@ -425,20 +427,21 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </div>
             <div>
               <FieldLabel htmlFor="cloud-setup-region">Region</FieldLabel>
-              <select
+              <OnyxSelect
                 id="cloud-setup-region"
-                className="h-9 w-full rounded-md border border-hairline bg-card px-2.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+                aria-label="Region"
+                className="h-9 rounded-md bg-card px-2.5 text-xs"
                 disabled={!offered || provider.capabilities.locationSelection === "automatic" || busy === "save"}
                 value={locationId ?? ""}
-                onChange={(event) => onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, locationId: event.target.value, ...(machineClassId ? { machineClassId } : {}) } })}
-              >
-                {!offered && <option value="">{connected ? "Loading…" : platform ? "Unavailable" : "After connecting"}</option>}
-                {offered?.locations.map((location) => (
-                  <option key={location.id} value={location.id}>
-                    {location.label.toLowerCase().includes(location.id.toLowerCase()) ? location.label : `${location.label} · ${location.id}`}
-                  </option>
-                ))}
-              </select>
+                placeholder={connected ? "Loading…" : platform ? "Unavailable" : "After connecting"}
+                onValueChange={(next) =>
+                  onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, locationId: next, ...(machineClassId ? { machineClassId } : {}) } })
+                }
+                options={(offered?.locations ?? []).map((location) => ({
+                  value: location.id,
+                  label: location.label.toLowerCase().includes(location.id.toLowerCase()) ? location.label : `${location.label} · ${location.id}`,
+                }))}
+              />
             </div>
           </div>
 
@@ -477,13 +480,30 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 A secure system dialog asks for the key, so it never passes through this window. It is saved only after {provider.displayName} accepts it
                 {connection.state !== "not-connected" ? ", and only for the same provider account" : ""}.
               </p>
-              {!hasSecureDialog && <p role="note" className="mt-2 text-xs leading-[19px] text-warning">{SECURE_DIALOG_OFF}</p>}
-              <label className="mt-2.5 flex items-start gap-2 text-xs leading-[19px]">
-                <input type="checkbox" className="mt-[3px]" checked={consented} disabled={busy === "connect"} onChange={(event) => setConsented(event.target.checked)} />
+              {!hasSecureDialog && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <p role="note" className="text-xs leading-[19px] text-warning">{SECURE_DIALOG_OFF}</p>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void openExternalWebUrl("https://console.terminalx.ai").catch(() => undefined)}
+                  >
+                    Open web console
+                  </Button>
+                </div>
+              )}
+              <Checkbox
+                checked={consented}
+                disabled={busy === "connect"}
+                onChange={setConsented}
+                label={`I understand ${provider.displayName} bills ${organization.name}'s provider account directly`}
+                className="mt-2.5 items-start gap-2 text-xs leading-[19px] text-foreground [&>span:first-child]:mt-[3px]"
+              >
                 <span>
                   I understand {provider.displayName} bills {organization.name}'s provider account directly, and that everyone in {organization.name} can start workspaces with this connection.
                 </span>
-              </label>
+              </Checkbox>
               <div className="mt-3 flex gap-2">
                 <Button size="sm" disabled={!consented || Boolean(busy) || !hasSecureDialog} onClick={() => void connect()}>
                   {busy === "connect" && <ProcessingMark size="icon" tone="current" decorative />}

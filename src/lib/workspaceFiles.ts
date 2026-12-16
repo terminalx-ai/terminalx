@@ -67,6 +67,14 @@ export interface FileSource {
   replaceText?(input: ReplaceInput): Promise<ReplaceReport>;
   /** A media file as an object URL; release it when done. */
   readMedia?(rel: string): Promise<{ url: string; state: FileState; release(): void }>;
+  /** Raw bytes of a file (up to 32 MB on cloud), used for downloading large text or media files. */
+  readBytes?(rel: string, options?: { maxBytes?: number }): Promise<{ bytes: Uint8Array; mediaType?: string | null; version: string; etag?: string }>;
+  /** Delete a file or folder. */
+  delete?(rel: string): Promise<void>;
+  /** Rename or move a file or folder. */
+  rename?(from: string, to: string): Promise<void>;
+  /** Create a directory. */
+  mkdir?(rel: string): Promise<void>;
 }
 
 export interface SearchQuery {
@@ -236,6 +244,15 @@ export function cloudFileSource(
     const suffix = rel.split("/").filter((part) => part !== ".").join("/");
     return remoteFilePath(`${root}/${suffix}`, true);
   };
+  /** The runtime's validated path for mutations (`fs.delete`, `fs.rename`, `fs.mkdir`). */
+  const validatedInside = (rel: string) => (root ? inside(rel) : remotePath(rel, machine));
+  const mutateFs = <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const fn = typeof client.mutate === "function" ? client.mutate.bind(client) : client.call.bind(client);
+    return live(fn<T>(method, params)).then((result) => {
+      cachedFileList = null;
+      return result;
+    });
+  };
   /** Ours for one of the runtime's; one outside the base is not ours (null). */
   const outside = (path: string) => root ? pathInFileRoot(root, path) : path;
   let disposed = false;
@@ -264,6 +281,7 @@ export function cloudFileSource(
     const pending = client
       .watchFiles(root, (paths) => {
         if (disposed || epoch !== watchEpoch) return;
+        cachedFileList = null;
         const ours = paths === null ? null : paths.flatMap((path) => outside(path) ?? []);
         for (const listener of listeners) listener(ours);
       })
@@ -276,6 +294,60 @@ export function cloudFileSource(
         if (watching === pending) watching = null;
       });
     watching = pending;
+  };
+
+  const CLOUD_SKIP_DIRS = new Set([".git", ".DS_Store", "node_modules", "target", "dist", "build", ".next", ".venv", "__pycache__"]);
+  let cachedFileList: { at: number; list: FileList } | null = null;
+  const CLOUD_LIST_TTL_MS = 10_000;
+  const listCloudFiles = async (limit = 2_000): Promise<FileList> => {
+    const now = Date.now();
+    if (cachedFileList && now - cachedFileList.at < CLOUD_LIST_TTL_MS && (!cachedFileList.list.truncated || cachedFileList.list.paths.length >= limit)) {
+      return cachedFileList.list;
+    }
+    const paths: string[] = [];
+    let truncated = false;
+    const queue: string[] = [""];
+    const seenDirs = new Set<string>([""]);
+    const maxDirs = 200;
+    let visited = 0;
+    while (queue.length > 0 && visited < maxDirs) {
+      const batch = queue.splice(0, 6);
+      visited += batch.length;
+      const results = await Promise.all(
+        batch.map(async (dir) => {
+          try {
+            const listing = await live(listRemoteDir(client, inside(dir), scope));
+            return { dir, entries: listing.entries };
+          } catch {
+            return { dir, entries: [] };
+          }
+        }),
+      );
+      for (const { dir, entries } of results) {
+        for (const entry of entries) {
+          if (CLOUD_SKIP_DIRS.has(entry.name)) continue;
+          if (entry.escapes) continue;
+          const rel = outside(entry.path) ?? (dir ? `${dir}/${entry.name}` : entry.name);
+          if (entry.kind === "directory") {
+            if (entry.symlink || seenDirs.has(rel)) continue;
+            seenDirs.add(rel);
+            queue.push(rel);
+          } else {
+            paths.push(rel);
+            if (paths.length >= limit) {
+              truncated = true;
+              break;
+            }
+          }
+        }
+        if (truncated) break;
+      }
+      if (truncated) break;
+    }
+    if (queue.length > 0) truncated = true;
+    const list: FileList = { paths, truncated };
+    cachedFileList = { at: Date.now(), list };
+    return list;
   };
 
   const source: CloudFileSource = {
@@ -295,6 +367,43 @@ export function cloudFileSource(
           }))
           .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
       ),
+    listFiles: (limit) => listCloudFiles(limit),
+    countFiles: async () => {
+      const list = await listCloudFiles();
+      return { files: list.paths.length, truncated: list.truncated };
+    },
+    findFiles: async (query, limit = 40) => {
+      const list = await listCloudFiles();
+      const needle = query.trim().toLowerCase();
+      if (!needle) {
+        return list.paths.slice(0, limit).map((path) => ({
+          path,
+          name: path.split("/").pop() ?? path,
+          score: 0,
+        }));
+      }
+      const hits: FileHit[] = [];
+      for (const path of list.paths) {
+        const name = path.split("/").pop() ?? path;
+        const lowerName = name.toLowerCase();
+        const lowerPath = path.toLowerCase();
+        let score = -1;
+        if (lowerName === needle) score = 1000;
+        else if (lowerName.startsWith(needle)) score = 800 - name.length;
+        else if (lowerName.includes(needle)) score = 600 - name.length;
+        else if (lowerPath.includes(needle)) score = 400 - path.length;
+        else {
+          let qi = 0;
+          for (let i = 0; i < lowerPath.length && qi < needle.length; i += 1) {
+            if (lowerPath[i] === needle[qi]) qi += 1;
+          }
+          if (qi === needle.length) score = 200 - path.length;
+        }
+        if (score >= 0) hits.push({ path, name, score });
+      }
+      hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+      return hits.slice(0, limit);
+    },
     readText: async (rel) => {
       const file = await live(readRemoteFile(client, inside(rel), { maxBytes: CLOUD_TEXT_LIMIT, ...scope }));
       return {
@@ -308,6 +417,7 @@ export function cloudFileSource(
     },
     writeText: async (rel, text, baseEtag) => {
       const written = await live(writeRemoteFile(client, inside(rel), text, baseEtag, scope));
+      cachedFileList = null;
       return { version: written.version ?? "", etag: written.etag };
     },
     stat: async (rel, options) => {
@@ -387,9 +497,23 @@ export function cloudFileSource(
       const url = URL.createObjectURL(blob);
       return { url, state: { version: file.version, etag: file.etag }, release: () => URL.revokeObjectURL(url) };
     },
+    readBytes: async (rel, options) => {
+      const file = await live(readRemoteFile(client, inside(rel), { maxBytes: options?.maxBytes ?? CLOUD_MEDIA_LIMIT, ...scope }));
+      return { bytes: file.bytes, mediaType: file.mediaType, version: file.version, etag: file.etag };
+    },
+    delete: async (rel) => {
+      await mutateFs("fs.delete", { path: validatedInside(rel) });
+    },
+    rename: async (from, to) => {
+      await mutateFs("fs.rename", { from: validatedInside(from), to: validatedInside(to) });
+    },
+    mkdir: async (rel) => {
+      await mutateFs("fs.mkdir", { path: validatedInside(rel) });
+    },
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      cachedFileList = null;
       epoch++;
       for (const controller of controllers) controller.abort();
       controllers.clear();

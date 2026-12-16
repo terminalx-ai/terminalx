@@ -822,3 +822,72 @@ it("draws the approval pill, sub-agent badge and cloud browser tag without an ou
   expect(outlineClasses(tag)).toEqual([]);
   expect(tag.className).toContain("bg-veil-strong");
 });
+
+it("protects interactive Cloud Desktop VNC focus and Backspace from incoming PermissionCard (P0-6)", () => {
+  const vnc = document.createElement("div");
+  vnc.dataset.testid = "vnc-view";
+  vnc.dataset.interactive = "true";
+  const canvas = document.createElement("canvas");
+  canvas.tabIndex = 0;
+  vnc.appendChild(canvas);
+  document.body.appendChild(vnc);
+  canvas.focus();
+
+  const answer = vi.fn();
+  render(<PermissionCard ask={threeWay} onAnswer={answer} takesKeys />);
+  expect(document.activeElement).toBe(canvas);
+
+  fireEvent.keyDown(canvas, { key: "Backspace" });
+  expect(answer).not.toHaveBeenCalled();
+
+  vnc.remove();
+});
+
+it("approves CloudBrowserCard on Enter, keeps Deny beside aside, opens Desktop side-by-side, and truncates long URLs (P0-6)", () => {
+  const answer = vi.fn();
+  const details: unknown[] = [];
+  const onOpen = (e: Event) => details.push((e as CustomEvent).detail);
+  window.addEventListener("terminalx:open-cloud-desktop", onOpen);
+
+  const longUrl = `https://example.com/${"segment-".repeat(30)}login`;
+  render(
+    <PermissionCard
+      ask={{
+        requestId: "cb-1",
+        toolUseId: "",
+        seq: 1,
+        kind: "permission",
+        toolName: "mcp__cloud_browser__open",
+        input: { url: longUrl, agent: "Claude Code" },
+        options: [
+          { id: "allow", label: "Allow for this browser session", kind: "allow_once" },
+          { id: "deny", label: "Deny", kind: "deny" },
+        ],
+      }}
+      aside={<button type="button">Stop session</button>}
+      onAnswer={answer}
+      takesKeys
+    />,
+  );
+
+  // Both Stop session (aside) and Deny remain present in DOM (never dropped inside RecoveryBanner).
+  expect(screen.getByRole("button", { name: "Stop session" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Deny/ })).toBeTruthy();
+
+  // Long URL code pill constrains width so narrow panes never overflow.
+  const urlEl = screen.getByText(longUrl);
+  expect(urlEl.className).toContain("min-w-0");
+  expect(urlEl.className).toContain("max-w-full");
+
+  // Open Desktop tab requests side-by-side layout to preserve card visibility.
+  fireEvent.click(screen.getByRole("button", { name: /Open Desktop tab/ }));
+  expect(details).toEqual([{ sideBySide: true }]);
+
+  // Pressing Enter on focused card container approves primary option.
+  const card = document.querySelector<HTMLElement>("[data-ask-card]")!;
+  card.focus();
+  fireEvent.keyDown(card, { key: "Enter" });
+  expect(answer).toHaveBeenCalledWith("allow");
+
+  window.removeEventListener("terminalx:open-cloud-desktop", onOpen);
+});

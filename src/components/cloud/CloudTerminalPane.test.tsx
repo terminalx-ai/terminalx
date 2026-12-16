@@ -155,4 +155,49 @@ describe("a file dropped on a cloud terminal", () => {
     expect(err.className).not.toContain("text-red-500");
     resetCloudTerminals();
   });
+
+  it("shows the cloud shell title and Clear button, and hides Clear on agent tab terminals", () => {
+    const { rerender } = render(
+      <CloudTerminalPane
+        workspace="w1"
+        terminal={terminal({ title: "Terminal 2", tabId: null })}
+        client={{ write } as never}
+        connected
+        manage
+        base={base}
+      />,
+    );
+    expect(screen.getByTestId("terminal-title").textContent).toContain("Terminal 2");
+    expect(screen.getByRole("button", { name: /Clear/i })).toBeTruthy();
+
+    rerender(
+      <CloudTerminalPane
+        workspace="w1"
+        terminal={terminal({ id: "cloud:w1:agent1", ptyId: "agent1", title: "Agent", tabId: "tab-1" })}
+        client={{ write } as never}
+        connected
+        manage
+        base={base}
+      />,
+    );
+    expect(screen.getByTestId("terminal-title").textContent).toContain("Agent");
+    expect(screen.queryByRole("button", { name: /Clear/i })).toBeNull();
+    disposeInstance("cloud:w1:agent1");
+  });
+
+  it("forwards visible={false} to TerminalView without attaching drag drop", () => {
+    render(
+      <CloudTerminalPane
+        workspace="w1"
+        terminal={terminal()}
+        client={{ write } as never}
+        connected
+        manage
+        visible={false}
+        focused={false}
+        base={base}
+      />,
+    );
+    expect(dragDropListener).not.toHaveBeenCalled();
+  });
 });

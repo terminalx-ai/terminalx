@@ -173,7 +173,8 @@ describe("WorkspacePanes SplitPaneTree integration", () => {
 
     const host = screen.getByTestId("workspace-panes");
     expect(host.getAttribute("data-split-mode")).toBeNull();
-    expect(screen.getByTestId("split-pane-trigger")).toBeTruthy();
+    // Center tab strip is removed; split pane trigger lives in the session header instead.
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     expect(screen.getByTestId("mock-tab-view-tab-chat-1")).toBeTruthy();
   });
 

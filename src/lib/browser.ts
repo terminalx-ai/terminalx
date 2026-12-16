@@ -477,17 +477,18 @@ export async function refreshBrowserPages() {
   receivePages(await browserApi.pages());
 }
 
-/** Open a page in the session's workspace and select it. */
+/** Open a page in the workspace's Right Sidebar browser panel (never as a center chat tab). */
 export async function openBrowserTab(
-  sessionId: string,
+  _sessionId: string,
   cwd: string,
   url?: string | null,
   profile?: string | null,
 ): Promise<string> {
   await bootBrowser();
   const opened = await browserApi.openTab(cwd, url ?? null, profile ?? null);
-  unmarkPanelBrowserPage(opened.browserPageId);
-  setSelectedBrowser(sessionId, opened.browserPageId);
+  showPanelBrowserPage(opened.browserPageId);
+  showPanelTab("browser");
+  await refreshBrowserPages().catch(() => undefined);
   return opened.browserPageId;
 }
 

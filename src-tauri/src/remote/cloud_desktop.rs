@@ -853,7 +853,6 @@ impl Desktop {
                         "-localhost",
                         "-norc",
                         "-nopw",
-                        "-nosel",
                         "-novncconnect",
                         "-noremote",
                         "-nocmds",
@@ -866,12 +865,15 @@ impl Desktop {
                         "0",
                         "-ncache",
                         "0",
+                        "-nodpms",
+                        "-cursor",
+                        "most",
                     ])
                     .env("HOME", self.files.path())
                     .stdin(Stdio::from(input))
                     .stdout(Stdio::from(output));
                 if access == DesktopAccess::Watch {
-                    process.arg("-viewonly");
+                    process.args(["-viewonly", "-nosel"]);
                 }
                 let server = Process::spawn(&mut process, Some(self.files.clone()))?;
                 Ok(DesktopConnection {
@@ -2018,7 +2020,10 @@ mod tests {
             assert!(flags.contains("-defer\n5\n"));
             assert!(flags.contains("-sb\n0\n"));
             assert!(flags.contains("-ncache\n0\n"));
+            assert!(flags.lines().any(|arg| arg == "-nodpms"));
+            assert!(flags.contains("-cursor\nmost\n"));
             assert_eq!(flags.lines().any(|arg| arg == "-viewonly"), view_only);
+            assert_eq!(flags.lines().any(|arg| arg == "-nosel"), view_only);
         }
     }
 

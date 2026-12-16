@@ -43,20 +43,25 @@ vi.mock("@/lib/api", () => ({
     listHarnesses: vi.fn(),
   },
 }));
-const account = vi.hoisted(() => ({ multiOrg: false, role: null as "owner" | "admin" | "member" | null }));
-vi.mock("@/lib/account", async (original) => ({
-  ...(await original<typeof import("@/lib/account")>()),
-  getAccount: () => ({
+const account = vi.hoisted(() => {
+  const state = { multiOrg: false, role: null as "owner" | "admin" | "member" | null };
+  const snapshot = () => ({
     status: {
-      state: "signed-in",
+      state: "signed-in" as const,
       identity: { email: "a@example.com", organizationId: "org-1" },
-      multiOrg: account.multiOrg,
+      multiOrg: state.multiOrg,
       context: { scope: "org-1", revision: "rev-1" },
-      organizations: account.role ? [{ id: "org-1", name: "Acme", role: account.role }] : undefined,
+      organizations: state.role ? [{ id: "org-1", name: "Acme", role: state.role }] : undefined,
     },
     ready: true,
     busy: false,
-  }),
+  });
+  return Object.assign(state, { snapshot });
+});
+vi.mock("@/lib/account", async (original) => ({
+  ...(await original<typeof import("@/lib/account")>()),
+  getAccount: account.snapshot,
+  useAccount: account.snapshot,
 }));
 const catalog = vi.hoisted(() => ({ models: [] as ModelInfo[] }));
 vi.mock("@/lib/models", async (original) => ({
@@ -141,6 +146,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function selectOnyxOption(trigger: HTMLElement, optionName: string | RegExp) {
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("option", { name: optionName }));
+}
+
 async function fill() {
   // The bypass confirmation is the app's, mounted beside the form as AppShell mounts it.
   render(
@@ -149,9 +159,9 @@ async function fill() {
       <BypassDialog />
     </>,
   );
-  await screen.findByRole("option", { name: "acme/app" });
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "https://github.com/acme/app.git" } });
-  fireEvent.change(screen.getByLabelText("Additional repository"), { target: { value: "https://github.com/acme/lib.git" } });
+  const repoPicker = await screen.findByRole("combobox", { name: "Repository" });
+  await selectOnyxOption(repoPicker, "acme/app");
+  await selectOnyxOption(screen.getByRole("combobox", { name: "Additional repository" }), "acme/lib");
   fireEvent.change(screen.getByLabelText("Base branch of acme/app"), { target: { value: "feature/login" } });
   fireEvent.change(screen.getByLabelText("Initial prompt"), { target: { value: "Fix the login" } });
   fireEvent.click(screen.getByRole("radio", { name: "Organization" }));
@@ -182,9 +192,16 @@ describe("CloudCreateWorkspace", () => {
   it("lists the organization's repositories and creates with branches, prompt, agent settings and visibility", async () => {
     mocked.cloudWorkspaceCreate.mockResolvedValue(snapshot("allocating"));
     await fill();
-    expect(screen.getByRole("option", { name: /acme\/gone/ })).toHaveProperty("disabled", true);
+    // Open the additional repository picker to verify inaccessible repos stay disabled.
+    fireEvent.click(screen.getByRole("combobox", { name: "Additional repository" }));
+    expect((await screen.findByRole("option", { name: /acme\/gone/ })).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     expect((screen.getByLabelText("Workspace name") as HTMLInputElement).value).toBe("app");
-    expect((screen.getByLabelText("Base branch of acme/lib") as HTMLInputElement).placeholder).toBe("trunk");
+    const branchInput = screen.getByLabelText("Base branch of acme/lib") as HTMLInputElement;
+    expect(branchInput.placeholder).toBe("trunk");
+    expect(branchInput.className).toContain("text-xs");
+    expect(branchInput.className).not.toContain("text-sm");
+    expect(document.querySelectorAll("select")).toHaveLength(0);
     await create();
 
     await screen.findByTestId("cloud-create-progress");
@@ -231,12 +248,14 @@ describe("CloudCreateWorkspace", () => {
     mocked.cloudWorkspaceSetup.mockResolvedValue(setup);
     mocked.cloudWorkspaceQuote.mockResolvedValue({ ...QUOTE, configuration: { ...QUOTE.configuration, idleSuspendMinutes: 0 } });
     await fill();
-    const select = (await screen.findByTestId("cloud-create-idle")) as HTMLSelectElement;
+    const select = await screen.findByTestId("cloud-create-idle");
     // The provider's default first, the windows shortest first, Never last.
-    expect(select.value).toBe("15");
-    expect([...select.options].map((option) => option.textContent)).toEqual(["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "Never"]);
+    expect(select.getAttribute("data-value")).toBe("15");
     expect(screen.queryByTestId("cloud-create-idle-cap")).toBeNull();
-    fireEvent.change(select, { target: { value: "0" } });
+    fireEvent.click(select);
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "Never"]);
+    fireEvent.click(screen.getByRole("option", { name: "Never" }));
     fireEvent.click(screen.getByRole("button", { name: /Show price/ }));
     const price = await screen.findByTestId("cloud-create-quote-price");
     expect(mocked.cloudWorkspaceQuote).toHaveBeenCalledWith(expect.objectContaining({ provider: "box", idleSuspendMinutes: 0 }), null);
@@ -250,8 +269,11 @@ describe("CloudCreateWorkspace", () => {
       maxIdleSuspendMinutes: 12,
     });
     await fill();
-    const select = (await screen.findByTestId("cloud-create-idle")) as HTMLSelectElement;
-    expect([...select.options].map((option) => option.value)).toEqual(["5", "10"]);
+    const select = await screen.findByTestId("cloud-create-idle");
+    fireEvent.click(select);
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["5 minutes", "10 minutes"]);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     expect(screen.getByTestId("cloud-create-idle-cap").textContent).toBe("Your organization stops idle workspaces after at most 12 minutes, so Never is not offered.");
     fireEvent.click(screen.getByRole("button", { name: /Show price/ }));
     await screen.findByTestId("cloud-create-quote-price");
@@ -298,8 +320,7 @@ describe("CloudCreateWorkspace", () => {
         snapshot("running", { operation: { state: "succeeded", stage: "ready", cancelable: false }, workspace: { state: "ready" }, launch: { state: "started", tabId: "tab-1", timings: { ...timings, runningAt: 7400 } } }),
       );
     render(<CloudCreateWorkspace organizationId="org-1" onOpen={onOpen} />);
-    await screen.findByRole("option", { name: "acme/app" });
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "https://github.com/acme/app.git" } });
+    await selectOnyxOption(await screen.findByRole("combobox", { name: "Repository" }), "acme/app");
     await create();
     const progress = await screen.findByTestId("cloud-create-progress");
     expect(progress.dataset.phase).toBe("allocating");
@@ -378,8 +399,7 @@ describe("CloudCreateWorkspace", () => {
     mocked.cloudWorkspaceCreate.mockResolvedValue(stuck);
     mocked.cloudWorkspaceOperation.mockResolvedValue(stuck);
     render(<CloudCreateWorkspace organizationId="org-1" onOpen={onOpen} onProgress={onProgress} />);
-    await screen.findByRole("option", { name: "acme/app" });
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "https://github.com/acme/app.git" } });
+    await selectOnyxOption(await screen.findByRole("combobox", { name: "Repository" }), "acme/app");
     await create();
     const progress = await screen.findByTestId("cloud-create-progress");
     expect(progress.dataset.phase).toBe("authenticating-runtime");
@@ -493,7 +513,7 @@ describe("CloudCreateWorkspace repository list", () => {
     expect(alert.textContent).toContain("cloud_workspace_unavailable");
     expect(screen.queryByText(/No repositories are selected/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByRole("option", { name: "acme/app" });
+    await screen.findByRole("combobox", { name: "Repository" });
   });
 
   it("forgets an unconfirmed create older than a day, prompt included", async () => {
@@ -645,5 +665,21 @@ describe("CloudCreateWorkspace providers that fail to load (3.7)", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(mocked.cloudProviders.mock.calls.length).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByText(/Cloud workspaces are unavailable/)).toBeNull());
+  });
+
+  it("threads organizationId into setup, repositories, quote and create on multi-org servers and keeps footer pinned", async () => {
+    account.multiOrg = true;
+    mocked.cloudWorkspaceCreate.mockResolvedValue(snapshot("allocating"));
+    await fill();
+    expect(mocked.cloudWorkspaceRepositories).toHaveBeenCalledWith("org-1");
+    expect(mocked.cloudWorkspaceSetup).toHaveBeenCalledWith("box", "org-1");
+    const scrollArea = document.querySelector("[data-dialog-scroll-area]");
+    const footer = screen.getByTestId("cloud-create-footer");
+    expect(scrollArea).toBeTruthy();
+    expect(scrollArea!.contains(footer)).toBe(false);
+    await create();
+    await screen.findByTestId("cloud-create-progress");
+    expect(mocked.cloudWorkspaceQuote).toHaveBeenCalledWith(expect.objectContaining({ provider: "box" }), "org-1");
+    expect(mocked.cloudWorkspaceCreate).toHaveBeenCalledWith(expect.any(Object), "org-1");
   });
 });

@@ -118,9 +118,14 @@ describe("a provider TerminalX provides", () => {
     expect(api.cloudProvider).not.toHaveBeenCalled();
     expect(api.cloudProviderConnect).not.toHaveBeenCalled();
     expect(api.cloudWorkspaceSetup).toHaveBeenCalledWith("terminalx-cloud", "org-1");
-    const region = screen.getByLabelText("Region") as HTMLSelectElement;
+    expect(document.querySelectorAll("select")).toHaveLength(0);
+    const region = screen.getByLabelText("Region") as HTMLButtonElement;
     expect(region.disabled).toBe(false);
-    expect([...region.options].map((option) => option.value)).toEqual(["fra1", "iad1"]);
+    expect(region.getAttribute("data-value")).toBe("fra1");
+    fireEvent.click(region);
+    const regionOptions = await screen.findAllByRole("option");
+    expect(regionOptions.map((option) => option.textContent)).toEqual(["Frankfurt · fra1", "Ashburn · iad1"]);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     await waitFor(() => expect(onRecord).toHaveBeenLastCalledWith(expect.objectContaining({ machine: { provider: "terminalx-cloud", locationId: "fra1", machineClassId: "small" } })));
 
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
@@ -189,7 +194,7 @@ describe("a provider TerminalX provides", () => {
     expect(card("terminalx-cloud").textContent).toContain("Needs attention");
     expect(screen.queryByRole("button", { name: KEY_CONTROLS })).toBeNull();
     expect(screen.queryByTestId("cloud-setup-provider-connect")).toBeNull();
-    expect([...(screen.getByLabelText("Region") as HTMLSelectElement).options].map((option) => option.textContent)).toEqual(["Unavailable"]);
+    expect(screen.getByLabelText("Region").textContent).toContain("Unavailable");
     expect(api.cloudWorkspaceSetup).not.toHaveBeenCalled();
     expect(api.cloudProvider).not.toHaveBeenCalled();
   });
@@ -210,7 +215,7 @@ describe("a provider the organization connects", () => {
     expect(connectionRow().textContent).toContain("Not connected");
     expect(screen.getByText("Hetzner API token")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Where to get the Hetzner API token" })).toBeTruthy();
-    expect([...(screen.getByLabelText("Region") as HTMLSelectElement).options].map((option) => option.textContent)).toEqual(["After connecting"]);
+    expect(screen.getByLabelText("Region").textContent).toContain("After connecting");
     expect(api.cloudWorkspaceSetup).not.toHaveBeenCalled();
 
     // The key is asked for only after the billing consent.
@@ -225,14 +230,18 @@ describe("a provider the organization connects", () => {
 });
 
 describe("a provider key on a computer with no secure system dialog", () => {
-  it("keeps Connect off and says where to enter the key", async () => {
+  it("keeps Connect off, says where to enter the key, and offers an Open web console button", async () => {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
     platform.secureDialog = false;
     try {
       listed = [summary("hetzner", { availability: "not-connected", descriptor: describedAs("hetzner") })];
       vi.mocked(api.cloudProvider).mockImplementation(async (provider) => connection(provider, { state: "not-connected", credentialFingerprint: null, connectedAt: null, lastValidatedAt: null }));
       mount();
       const connect = await screen.findByTestId("cloud-setup-provider-connect");
-      expect(within(connect).getByRole("note").textContent).toContain("macOS only");
+      expect(within(connect).getByRole("note").textContent).toContain("macOS and Windows only");
+      const consoleButton = within(connect).getByRole("button", { name: "Open web console" });
+      fireEvent.click(consoleButton);
+      await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://console.terminalx.ai/"));
       fireEvent.click(within(connect).getByRole("checkbox"));
       expect((within(connect).getByRole("button", { name: "Connect Hetzner Cloud" }) as HTMLButtonElement).disabled).toBe(true);
     } finally {

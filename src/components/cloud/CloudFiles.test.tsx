@@ -134,6 +134,70 @@ describe("search on a cloud workspace", () => {
     fireEvent.click(await screen.findByText((_, element) => element?.tagName === "SPAN" && element.textContent === "  new"));
     expect(getEditors().editors[0]).toMatchObject({ rel: "fresh.ts", source: KEY, jump: { line: 4, col: 2 } });
   });
+
+  it("supports whole-word toggle, highlights matches with mark, and persists results when hidden and re-shown", async () => {
+    const search = vi.fn(async () => ({
+      hits: [{ path: "app.ts", line: 10, col: 4, text: "let foo = 1", matches: [[4, 7]] as [number, number][] }],
+      files: 1,
+      capped: false,
+    }));
+    const source = fakeSource({ search });
+    const { rerender } = render(
+      <TooltipProvider>
+        <CloudSearch source={source} sessionId={KEY} root={ROOT} active />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Match whole word" }));
+    fireEvent.change(screen.getByLabelText("Search the workspace"), { target: { value: "foo" } });
+    await waitFor(() => expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "foo", wholeWord: true }), expect.any(AbortSignal)));
+    const mark = await screen.findByText("foo", { selector: "mark" });
+    expect(mark.textContent).toBe("foo");
+
+    // Switching away to Files tab and back must keep existing results without re-running search.
+    rerender(
+      <TooltipProvider>
+        <CloudSearch source={source} sessionId={KEY} root={ROOT} active={false} />
+      </TooltipProvider>,
+    );
+    rerender(
+      <TooltipProvider>
+        <CloudSearch source={source} sessionId={KEY} root={ROOT} active />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText("app.ts")).toBeTruthy();
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("cloud file mutations and copy shortcut", () => {
+  it("exposes delete, rename, and mkdir on cloudFileSource and wires them in FileTreeView", async () => {
+    const mutate = vi.fn(async () => ({}));
+    const client = { call: vi.fn(async () => ({})), mutate, watchFiles: vi.fn(async () => () => {}) };
+    const cloudSrc = cloudFileSource(KEY, client as never, false);
+    await cloudSrc.mkdir!("src/new");
+    await cloudSrc.rename!("a.txt", "b.txt");
+    await cloudSrc.delete!("b.txt");
+    expect(mutate).toHaveBeenCalledWith("fs.mkdir", { path: "src/new" });
+    expect(mutate).toHaveBeenCalledWith("fs.rename", { from: "a.txt", to: "b.txt" });
+    expect(mutate).toHaveBeenCalledWith("fs.delete", { path: "b.txt" });
+
+    const del = vi.fn(async () => {});
+    const ren = vi.fn(async () => {});
+    const mk = vi.fn(async () => {});
+    const source = fakeSource({
+      listDir: async () => [{ name: "README.md", path: "README.md", isDir: false }],
+      delete: del,
+      rename: ren,
+      mkdir: mk,
+    });
+    render(<FileTreeView sessionId={KEY} root={ROOT} rootName="ws-1" active source={source} />);
+    await screen.findByText("README.md");
+    fireEvent.contextMenu(screen.getByText("README.md"));
+    expect(await screen.findByRole("menuitem", { name: "New folder" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("README.md"));
+  });
 });
 
 describe("a cloud file source", () => {

@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { openWorkspaceInEditor, SSH_EDITORS, type SshEditor } from "@/lib/cloudSsh";
+import { cancelWorkspaceEditorOpen, openWorkspaceInEditor, SSH_EDITORS, type SshEditor } from "@/lib/cloudSsh";
+import { showError } from "@/lib/errorToasts";
 
 /**
  * Opening a cloud workspace in an editor over SSH (PRO-215, 14.06 and 14.16):
@@ -24,9 +25,15 @@ export type EditorOpenState =
   | { editor: SshEditor; phase: "failed"; message: string };
 
 const states = new Map<string, EditorOpenState>();
+const controllers = new Map<string, AbortController>();
+const dismissedMidOpen = new Set<string>();
 const listeners = new Set<() => void>();
 const changed = () => { for (const listener of [...listeners]) listener(); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
 
 export const editorLabel = (editor: SshEditor) => SSH_EDITORS.find((entry) => entry.id === editor)?.label ?? editor;
 
@@ -45,15 +52,46 @@ export function useEditorOpen(workspaceId: string): EditorOpenState | null {
 /** Starts an open unless one is already running for the workspace. */
 export async function openInEditor(target: EditorOpenTarget, editor: SshEditor): Promise<void> {
   if (states.get(target.workspaceId)?.phase === "opening") return;
+  dismissedMidOpen.delete(target.workspaceId);
+  const controller = new AbortController();
+  controllers.set(target.workspaceId, controller);
   states.set(target.workspaceId, { editor, phase: "opening" });
   changed();
   try {
     await openWorkspaceInEditor({ orgId: target.orgId, workspaceId: target.workspaceId }, editor, target.path, target.preferredRepo);
+    if (controller.signal.aborted) return;
+    dismissedMidOpen.delete(target.workspaceId);
     states.set(target.workspaceId, { editor, phase: "opened" });
   } catch (error) {
-    states.set(target.workspaceId, { editor, phase: "failed", message: editorErrorMessage(error) });
+    const wasDismissed = dismissedMidOpen.delete(target.workspaceId);
+    if (controller.signal.aborted || isAbortError(error)) {
+      if (states.get(target.workspaceId)?.phase === "opening") states.delete(target.workspaceId);
+    } else {
+      const message = editorErrorMessage(error);
+      states.set(target.workspaceId, { editor, phase: "failed", message });
+      if (wasDismissed && dialogTarget?.workspaceId !== target.workspaceId) {
+        showError(`Couldn’t open ${editorLabel(editor)}: ${message}`);
+      }
+    }
+  } finally {
+    if (controllers.get(target.workspaceId) === controller) controllers.delete(target.workspaceId);
   }
   changed();
+}
+
+/** Cancels an in-flight editor open for `workspaceId` (aborting the SSH connect loop). */
+export function cancelEditorOpen(workspaceId: string) {
+  dismissedMidOpen.delete(workspaceId);
+  const controller = controllers.get(workspaceId);
+  if (controller) {
+    controller.abort();
+    controllers.delete(workspaceId);
+  }
+  cancelWorkspaceEditorOpen?.(workspaceId);
+  if (states.get(workspaceId)?.phase === "opening") {
+    states.delete(workspaceId);
+    changed();
+  }
 }
 
 export function clearEditorOpen(workspaceId: string) {
@@ -62,11 +100,20 @@ export function clearEditorOpen(workspaceId: string) {
 }
 
 /** The open's progress or its error, for wherever the editors are offered. */
-export function EditorOpenStatus({ state }: { state: EditorOpenState | null }) {
+export function EditorOpenStatus({ state, onCancel }: { state: EditorOpenState | null; onCancel?: () => void }) {
   if (!state) return null;
   const label = editorLabel(state.editor);
   if (state.phase === "opening") {
-    return <p role="status" className="text-xs text-muted-foreground">Setting up SSH and opening {label}… This can take up to half a minute.</p>;
+    return (
+      <div role="status" className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>Setting up SSH and opening {label}… This can take up to half a minute.</span>
+        {onCancel && (
+          <Button size="xs" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    );
   }
   if (state.phase === "opened") return <p role="status" className="text-xs text-muted-foreground">Opened in {label}.</p>;
   return <p role="alert" className="text-xs text-destructive">{state.message}</p>;
@@ -100,7 +147,18 @@ export function CloudEditorOpenHost() {
     () => null,
   );
   if (!target) return null;
-  return <CloudEditorOpenDialog target={target} onClose={() => { clearEditorOpen(target.workspaceId); openEditorDialog(null); }} />;
+  return (
+    <CloudEditorOpenDialog
+      target={target}
+      onClose={() => {
+        if (states.get(target.workspaceId)?.phase === "opening") {
+          dismissedMidOpen.add(target.workspaceId);
+        }
+        clearEditorOpen(target.workspaceId);
+        openEditorDialog(null);
+      }}
+    />
+  );
 }
 
 function CloudEditorOpenDialog({ target, onClose }: { target: EditorOpenTarget & { name: string }; onClose: () => void }) {
@@ -127,6 +185,11 @@ function CloudEditorOpenDialog({ target, onClose }: { target: EditorOpenTarget &
           <EditorOpenStatus state={state} />
         </div>
         <DialogFooter>
+          {opening && (
+            <Button variant="outline" onClick={() => cancelEditorOpen(target.workspaceId)}>
+              Cancel
+            </Button>
+          )}
           <Button variant="outline" onClick={onClose}>{state?.phase === "opened" ? "Done" : "Close"}</Button>
         </DialogFooter>
       </DialogContent>

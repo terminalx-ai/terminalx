@@ -38,7 +38,7 @@ export function AllowNewMachines({ providers, onAllowed }: { providers: readonly
         ))}
       </div>
       {error && (
-        <p className="text-red-500" role="alert">
+        <p className="text-destructive" role="alert">
           {error}
         </p>
       )}

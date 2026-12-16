@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, Send, Trash2 } from "@/icons";
+import { CircleAlert, Send, Trash2, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { QueuedCard } from "@/components/chat/TurnBlock";
@@ -25,6 +25,7 @@ const STATE_TEXT: Record<string, string> = {
   rejected: "Not delivered",
   cancelled: "Cancelled",
   "outcome-unknown": "May not have been sent",
+  expired: "Not sent: expired before reaching the workspace",
 };
 
 /**
@@ -62,6 +63,11 @@ export function outboxStateText(entry: OutboxEntry, nameOf: (userId: string | nu
  */
 const tracksByTab = new Map<string, Map<string, PendingTrack>>();
 
+/** Inspect or clear tracked tab count (for tests / pruning verification). */
+export function pendingTracksCount(): number {
+  return tracksByTab.size;
+}
+
 /** The cloud messages to draw as Queued cards for a tab, followed until the conversation has each (#1291). */
 export function usePendingCloudMessages(
   /** The tab, by a key unique across workspaces. */
@@ -73,15 +79,36 @@ export function usePendingCloudMessages(
   historyRead: boolean,
 ): PendingCloudMessage[] {
   const now = Date.now();
-  let tracks = tracksByTab.get(tabKey);
-  if (!tracks) tracksByTab.set(tabKey, (tracks = new Map()));
-  // Idempotent: a message is noted once, when first seen on its way, and once when first seen typed.
-  // Until the history is read nothing is noted: what waits is drawn, and none of it is taken for delivered.
-  if (historyRead) trackPending(tracks, entries, followUps, events.at(-1)?.seq ?? 0, now);
-  const messages = pendingCloudMessages(entries, followUps, events, tracks, now);
+  const newestSeq = events.at(-1)?.seq ?? 0;
+  // Derive an immutable snapshot for render without mutating `tracksByTab` during render.
+  const stored = tracksByTab.get(tabKey);
+  const derivedTracks = new Map<string, PendingTrack>();
+  if (stored) {
+    for (const [id, track] of stored) derivedTracks.set(id, { ...track });
+  }
+  if (historyRead) trackPending(derivedTracks, entries, followUps, newestSeq, now);
+  const messages = pendingCloudMessages(entries, followUps, events, derivedTracks, now);
+  // Commit track updates in an effect (StrictMode-safe) and prune empty tab entries.
+  useEffect(() => {
+    if (!historyRead) return;
+    let tracks = tracksByTab.get(tabKey);
+    if (!tracks) {
+      if (entries.length === 0 && followUps.length === 0) return;
+      tracks = new Map();
+      tracksByTab.set(tabKey, tracks);
+    }
+    trackPending(tracks, entries, followUps, newestSeq, Date.now());
+    if (tracks.size === 0) tracksByTab.delete(tabKey);
+  }, [tabKey, historyRead, entries, followUps, newestSeq]);
+  useEffect(() => {
+    return () => {
+      const tracks = tracksByTab.get(tabKey);
+      if (tracks && tracks.size === 0) tracksByTab.delete(tabKey);
+    };
+  }, [tabKey]);
   // A typed message whose event never comes goes when its grace runs out: look again then.
   const [, setTick] = useState(0);
-  const next = nextGraceEnd(messages, tracks);
+  const next = nextGraceEnd(messages, derivedTracks);
   useEffect(() => {
     if (next === null) return;
     const timer = setTimeout(() => setTick((tick) => tick + 1), Math.max(0, next - Date.now()) + 20);
@@ -107,6 +134,7 @@ export function CloudPendingMessages({
   onSendAgain,
   onSendNow,
   onRemove,
+  onDismiss,
 }: {
   messages: readonly PendingCloudMessage[];
   workspace: WorkspaceStatus;
@@ -114,8 +142,10 @@ export function CloudPendingMessages({
   onSendAgain?: (entry: OutboxEntry) => void;
   /** Interrupt the running turn so the runtime's held follow-ups go now; absent where the runtime cannot. */
   onSendNow?: () => void;
-  /** Cancel a message its workspace cannot take (#1582), so it never goes later; absent where this person may not. */
+  /** Cancel a message its workspace cannot take (#1582) or an unsent offline message; absent where this person may not. */
   onRemove?: (entry: OutboxEntry) => void;
+  /** Dismiss a settled failed/expired outbox message locally so it no longer stays pinned in chat. */
+  onDismiss?: (entry: OutboxEntry) => void;
 }) {
   if (!messages.length) return null;
   return (
@@ -125,13 +155,50 @@ export function CloudPendingMessages({
         const stuck = !failed && undeliverable(message, workspace);
         const line = failed ? outboxStateText(message.entry!, nameOf) : waitingLine(message, workspace);
         const moving = !failed && !stuck && line.endsWith("…");
+        const attachmentParts: string[] = [];
+        if (message.images) attachmentParts.push(message.images === 1 ? "1 image" : `${message.images} images`);
+        if (message.files) attachmentParts.push(message.files === 1 ? "1 file" : `${message.files} files`);
+        const attachmentSummary = attachmentParts.length ? <span className="text-xs">{attachmentParts.join(" · ")}</span> : null;
+        if (failed) {
+          return (
+            <div
+              key={message.id}
+              className="my-3 rounded-panel border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-xs text-muted-foreground"
+              data-testid="queued-message"
+              data-cloud-command={message.id}
+              data-phase={message.phase}
+              data-state={message.entry?.state}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+                {message.actorId && <span className="min-w-0 wrap-anywhere" data-user-id={message.actorId}>{nameOf(message.actorId)}:</span>}
+                {attachmentSummary}
+              </div>
+              {message.text && <p className="mt-1.5 whitespace-pre-wrap wrap-anywhere text-sm text-foreground/85">{message.text}</p>}
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="queued-status" data-category={message.entry!.category ?? undefined}>
+                <span className="min-w-0 flex-1 break-words">{line}</span>
+                {onSendAgain && !refusedForGood(message.entry!) && (
+                  <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(message.entry!)}>
+                    <Send /> Send again
+                  </Button>
+                )}
+                {onDismiss && (
+                  <Button size="xs" variant="ghost" className="shrink-0" onClick={() => onDismiss(message.entry!)} data-testid="queued-dismiss">
+                    <X /> Dismiss
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        }
+        const canCancelUnsent = !stuck && message.entry?.state === "unsent" && !!onRemove;
         return (
           <QueuedCard
             key={message.id}
-            label={failed || stuck ? null : message.kind === "steer" ? "Steer" : "Queued"}
+            label={stuck ? null : message.kind === "steer" ? "Steer" : "Queued"}
             author={message.actorId ? { userId: message.actorId, displayName: nameOf(message.actorId) } : null}
             text={message.text}
-            files={message.images ? <span className="text-xs">{message.images === 1 ? "1 image" : `${message.images} images`}</span> : null}
+            files={attachmentSummary}
             onSendNow={message.phase === "held" ? onSendNow : undefined}
             data-cloud-command={message.id}
             data-phase={message.phase}
@@ -147,21 +214,16 @@ export function CloudPendingMessages({
                   </Button>
                 )}
               </div>
-            ) : failed ? (
-              <div className={"mt-2 flex flex-wrap items-center gap-2 text-xs text-warning"} role="status" data-testid="queued-status" data-category={message.entry!.category ?? undefined}>
-                <CircleAlert className="size-3.5 shrink-0" />
+            ) : (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-faint" role="status" data-testid="queued-status">
+                {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                 <span className="min-w-0 flex-1 break-words">{line}</span>
-                {onSendAgain && !refusedForGood(message.entry!) && (
-                  <Button size="xs" variant="outline" className="shrink-0" onClick={() => onSendAgain(message.entry!)}>
-                    <Send /> Send again
+                {canCancelUnsent && (
+                  <Button size="xs" variant="ghost" className="shrink-0" onClick={() => onRemove!(message.entry!)} data-testid="queued-cancel-unsent">
+                    <Trash2 /> Cancel
                   </Button>
                 )}
               </div>
-            ) : (
-              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-faint" role="status" data-testid="queued-status">
-                {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
-                <span className="min-w-0 break-words">{line}</span>
-              </p>
             )}
           </QueuedCard>
         );

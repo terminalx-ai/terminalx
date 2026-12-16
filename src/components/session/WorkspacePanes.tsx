@@ -2,9 +2,9 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useS
 import { joinKeycaps, bindingText } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
-import { openRowTab, peerEditor, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
-import { moveTabToNewPane, moveTabToPane, nextPane } from "@/lib/tabActions";
-import { MAX_PANES, minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
+import { openRowTab, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type TabRow } from "@/lib/sessionTabs";
+import { moveTabToPane, nextPane } from "@/lib/tabActions";
+import { minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
 import { activeChatTabIdForSession, isTerminalTab, tabViewIn } from "@/lib/tabFront";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -73,11 +73,8 @@ import {
 } from "@/lib/workspaceSplitTree";
 import { EmptySession } from "./EmptySession";
 import { TabView } from "./TabView";
-import { TabActions } from "./TabStrip";
-import { WorkspaceTabStrip, stripTabId } from "./WorkspaceTabStrip";
 
 const BrowserView = lazy(() => import("@/components/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
-const ReviewTab = lazy(() => import("@/components/editor/EditorSplit").then((m) => ({ default: m.ReviewTab })));
 const ChangesPanel = lazy(() => import("@/components/changes/ChangesPanel").then((m) => ({ default: m.ChangesPanel })));
 const LiveSwarmBoard = lazy(() =>
   import("@/components/orchestration/LiveSwarmBoard").then((m) => ({ default: m.LiveSwarmBoard })),
@@ -146,6 +143,7 @@ function openSplitPresetLayout(
     initialKind?: PaneKind;
     initialTitle?: string;
     initialPayload?: Record<string, unknown>;
+    remote?: boolean;
   },
 ): void {
   const firstKind = initial.initialKind ?? "chat";
@@ -167,7 +165,7 @@ function openSplitPresetLayout(
     payload: initial.initialPayload,
   });
   const secondLeaf = createSplitPaneLeaf(firstKind === "diff" ? "chat" : "diff");
-  const thirdLeaf = createSplitPaneLeaf(firstKind === "terminal" ? "preview" : "terminal");
+  const thirdLeaf = createSplitPaneLeaf(firstKind === "terminal" ? (initial.remote ? "chat" : "preview") : "terminal");
   const base = createPaneTree(rootLeaf);
   const twoWay = splitPane(base, rootLeaf.id, "horizontal", secondLeaf, { ratio: 0.42 });
   const threeWay = splitPane(twoWay, secondLeaf.id, "horizontal", thirdLeaf, { ratio: 0.52 });
@@ -181,12 +179,15 @@ function openSplitPresetLayout(
  */
 export function SplitPaneMenuButton({
   workspace,
+  remote = false,
   initialKind = "chat",
   initialTitle,
   initialPayload,
   className,
 }: {
   workspace: string;
+  /** Cloud / remote workspaces omit local-only split presets (Preview, Swarm). */
+  remote?: boolean;
   initialKind?: PaneKind;
   initialTitle?: string;
   initialPayload?: Record<string, unknown>;
@@ -194,6 +195,7 @@ export function SplitPaneMenuButton({
 }) {
   const splitTree = useWorkspaceSplitTree(workspace);
   const leafCount = splitTree ? countPaneLeaves(splitTree.root) : 0;
+  const presets = remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS;
 
   const triggerSplit = (direction: SplitDirection, preset: SplitPanePreset) => {
     openWorkspaceSplitPane(workspace, {
@@ -276,6 +278,7 @@ export function SplitPaneMenuButton({
               initialKind,
               initialTitle,
               initialPayload,
+              remote,
             })
           }
         >
@@ -285,7 +288,7 @@ export function SplitPaneMenuButton({
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
-        {SPLIT_PANE_PRESETS.map((preset) => (
+        {presets.map((preset) => (
           <DropdownMenuItem
             key={`h-${preset.id}`}
             data-testid={`split-horizontal-${preset.id}`}
@@ -297,7 +300,7 @@ export function SplitPaneMenuButton({
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Split vertically</DropdownMenuLabel>
-        {SPLIT_PANE_PRESETS.map((preset) => (
+        {presets.map((preset) => (
           <DropdownMenuItem
             key={`v-${preset.id}`}
             data-testid={`split-vertical-${preset.id}`}
@@ -422,7 +425,7 @@ function SplitTerminalPaneBody({
         <p className="font-medium text-foreground">No shell terminal attached</p>
         <p className="text-2xs text-muted-foreground">Start a shell in this workspace to run commands side by side.</p>
       </div>
-      {!remote && (
+      {!remote ? (
         <Button
           size="xs"
           variant="secondary"
@@ -443,7 +446,23 @@ function SplitTerminalPaneBody({
           <Plus className="size-3" aria-hidden />
           {opening ? "Opening terminal…" : "Open shell terminal"}
         </Button>
-      )}
+      ) : (remote.cloud.connected || remote.cloud.canWakeForTerminal) && !remote.cloud.backend.readOnlyReason ? (
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={opening}
+          data-testid={`split-open-terminal-${leaf.id}`}
+          onClick={() => {
+            setOpening(true);
+            void remote.cloud.openTerminal({ wake: remote.cloud.canWakeForTerminal })
+              .catch(() => {})
+              .finally(() => setOpening(false));
+          }}
+        >
+          <Plus className="size-3" aria-hidden />
+          {opening ? "Opening terminal…" : "Open shell terminal"}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -550,7 +569,7 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
   const terminal = isTerminalTab(tab);
   if (terminal && !tab.providerSessionId && !tab.history?.length) return null;
   const on = tabViewIn(views.views, tab) === "terminal";
-  if (!onToggle && !chatTerminalHandoffEnabled && !on) return null;
+  if (!chatTerminalHandoffEnabled && !on) return null;
   const label = terminal ? (on ? "Show the last conversation" : "Back to the terminal") : on ? "Back to chat" : "Show terminal view";
   return (
     <button type="button" data-testid="strip-terminal-view" aria-label={label} title={label} aria-pressed={on} disabled={!!views.switching[tab.id]}
@@ -564,9 +583,10 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
 
 /**
  * Shared with the header so switch placement follows the strips actually rendered.
- * `remoteRow`: a remote session's row (#1325), drawn from its runtime's tabs; a local session's is its workspace's.
+ * Center tab strips are permanently removed across Local PC and Cloud VM:
+ * sessions switch in the left sidebar and tools live in the right sidebar.
  */
-export function useWorkspacePaneLayout(session: SessionEntry, selected: SelectedSessionTab | null, strip: boolean, remoteRow?: TabRow | null) {
+export function useWorkspacePaneLayout(session: SessionEntry, selected: SelectedSessionTab | null, _strip: boolean, remoteRow?: TabRow | null) {
   const localRow = useTabRow(session);
   const fullRow = remoteRow ?? localRow;
   const swarmTabFilter = useSessionSwarmTabFilter(remoteRow ? undefined : session.id, session.tabs);
@@ -576,9 +596,7 @@ export function useWorkspacePaneLayout(session: SessionEntry, selected: Selected
   const keys = row.tabs.map((tab) => tab.key);
   const panes = panesOf(row.layout, keys, selectedKey);
   const split = panes.length > 1;
-  // Hide the redundant second tab bar when a single active tab is shown and not split.
-  const hasMultipleOrUnselectedTabs = keys.length > 1 || (keys.length === 1 && selectedKey !== keys[0]);
-  return { row, keys, selectedKey, panes, split, showStrip: split || (strip && hasMultipleOrUnselectedTabs) };
+  return { row, keys, selectedKey, panes, split, showStrip: false };
 }
 
 /**
@@ -588,8 +606,8 @@ export function useWorkspacePaneLayout(session: SessionEntry, selected: Selected
  */
 export interface RemotePaneParts {
   cloud: CloudSessionModel;
-  /** The "+" that ends the first pane's strip. */
-  newTab: ReactNode;
+  /** Retained for prop compatibility; center tab creation is removed. */
+  newTab?: ReactNode;
   /** Shown while the session has no tab: the workspace's state, or its lock. */
   empty: ReactNode;
 }
@@ -604,26 +622,22 @@ export function LazyTabBody({ active, children }: { active: boolean; children: R
   return <>{children}</>;
 }
 
-export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, strip, layout, selectionRequested, continuationOpen, remote }: {
+export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, layout, selectionRequested, continuationOpen, remote }: {
   session: SessionEntry;
   selected: SelectedSessionTab | null;
-  strip: boolean;
+  strip?: boolean;
   layout: ReturnType<typeof useWorkspacePaneLayout>;
   selectionRequested: boolean;
   continuationOpen: boolean;
   remote?: RemotePaneParts;
 }) {
-  const { row, keys, selectedKey, panes, split, showStrip } = layout;
+  const { row, keys, selectedKey, panes, split } = layout;
   const focused = panes.find((pane) => pane.tabs.includes(selectedKey ?? "")) ?? panes.find((pane) => pane.id === row.layout.focusedPane) ?? panes[0];
   const root = useRef<HTMLDivElement>(null);
-  // A pane's id, or "new" for a new pane at the right.
-  const [dragTarget, setDragTarget] = useState<string | null>(null);
-  const target = useRef<typeof dragTarget>(null);
   const [resizing, setResizing] = useState<number[] | null>(null);
   const sizes = resizing?.length === panes.length ? resizing : paneSizesOf(row.layout, panes);
   // Where each pane starts, as a share of the width.
   const starts = sizes.map((_, at) => sizes.slice(0, at).reduce((sum, size) => sum + size, 0));
-  const canOpenPane = panes.length < MAX_PANES && keys.length > 1;
   const views = useTabViews();
   const reducedMotion = useReducedMotion();
   const splitTree = useWorkspaceSplitTree(row.workspace);
@@ -712,33 +726,6 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
     if (tab && to) moveTabToPane(row, tab, to, selected);
   });
 
-  const paneDrag = {
-    move(tab: PeerTab, x: number, y: number) {
-      const box = root.current?.getBoundingClientRect();
-      let next: typeof dragTarget = null;
-      if (box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
-        const source = panes.find((pane) => pane.tabs.includes(tab.key));
-        // The right edge opens a new pane while there is room for one.
-        // Not for a pane's only tab: moving it would close one pane to open another.
-        if (canOpenPane && (source?.tabs.length ?? 0) > 1 && x >= box.right - Math.min(64, box.width / (4 * panes.length))) next = "new";
-        else if (split) {
-          const share = (x - box.left) / box.width;
-          const at = panes[starts.reduce((found, start, index) => (share >= start ? index : found), 0)].id;
-          if (at !== source?.id) next = at;
-        }
-      }
-      target.current = next;
-      setDragTarget(next);
-      return next !== null;
-    },
-    drop(tab: PeerTab) {
-      if (!target.current) return false;
-      if (target.current === "new") moveTabToNewPane(latest.current.row, tab, selected);
-      else moveTabToPane(latest.current.row, tab, target.current, selected);
-      return true;
-    },
-    cancel() { target.current = null; setDragTarget(null); },
-  };
   const saveSizes = (next: number[]) => saveTabLayout(row.workspace, withPaneSizes(row.layout, panes, next));
   // The divider after pane `at` moved to `share` of the width: only the two panes beside it change.
   const resized = (at: number, share: number) => {
@@ -913,7 +900,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-48">
                   <DropdownMenuLabel>Split right</DropdownMenuLabel>
-                  {SPLIT_PANE_PRESETS.map((preset) => (
+                  {(remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS).map((preset) => (
                     <DropdownMenuItem
                       key={`leaf-h-${preset.id}`}
                       onSelect={() => ctx.onSplit("horizontal", createPresetLeaf(preset))}
@@ -924,7 +911,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   ))}
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel>Split down</DropdownMenuLabel>
-                  {SPLIT_PANE_PRESETS.map((preset) => (
+                  {(remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS).map((preset) => (
                     <DropdownMenuItem
                       key={`leaf-v-${preset.id}`}
                       onSelect={() => ctx.onSplit("vertical", createPresetLeaf(preset))}
@@ -1089,6 +1076,8 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                   continuationOpen={continuationOpen}
                   backend={remote.cloud.backend}
                   gitSource={remote.cloud.gitSource}
+                  fileSourceKey={remote.cloud.fileSource?.key}
+                  fileRoot={remote.cloud.root}
                   workspace={remote.cloud.removableWorkspace}
                 />
               ) : (
@@ -1119,19 +1108,6 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         data-split-mode="tree"
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
       >
-        {row.tabs.length > 0 && (
-          <div data-testid="split-tree-tab-strip" className="shrink-0">
-            <WorkspaceTabStrip
-              session={session}
-              selected={row.tabs.find((tab) => tab.key === selectedKey) ?? null}
-              paneRow={row}
-              readOnlyReason={remote ? remote.cloud.closeBlockedReason : undefined}
-              accounts={!remote}
-              className="bg-background"
-              trailing={strip ? (remote ? remote.newTab : <TabActions session={session} selected={selected} />) : undefined}
-            />
-          </div>
-        )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col p-1.5">
           <SplitPaneTree
             state={splitTree}
@@ -1152,49 +1128,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   const columns = sizes.map((size) => `minmax(0, ${size}fr)`).join(" 5px ");
   return (
     <div ref={root} data-testid="workspace-panes" className="relative grid min-h-0 min-w-0 flex-1 overflow-hidden"
-      style={{ gridTemplateColumns: columns, gridTemplateRows: showStrip ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)" }}>
-      {showStrip && panes.map((pane, index) => (
-        <div key={`strip-${pane.id}`} data-pane-id={pane.id} data-pane-focused={pane.id === focused.id} style={{ gridColumn: index * 2 + 1, gridRow: 1 }} className={cn("min-w-0", split && pane.id === focused.id && "bg-veil-raised")}>
-          <WorkspaceTabStrip session={session} selected={row.tabs.find((tab) => tab.key === (split ? pane.active : selectedKey)) ?? null}
-            paneRow={{ ...row, tabs: row.tabs.filter((tab) => pane.tabs.includes(tab.key)) }} paneDrag={paneDrag}
-            trailing={strip && index === 0 ? (remote ? remote.newTab : <TabActions session={session} selected={selected} />) : undefined}
-            readOnlyReason={remote ? remote.cloud.closeBlockedReason : undefined}
-            accounts={!remote}
-            end={(() => {
-              const shown = row.tabs.find((tab) => tab.key === (split ? pane.active : selectedKey));
-              const viewSwitch = (() => {
-                if (shown?.kind !== "agent") return null;
-                // A remote tab has the switch only while its runtime serves the agent's terminal; the header says why when it does not.
-                const toggle = row.remote ? row.remote.terminalView(shown.tab) : undefined;
-                if (toggle === null) return null;
-                return <TerminalViewSwitch session={row.sessions.find((owner) => owner.id === shown.sessionId) ?? session} tab={shown.tab} onToggle={toggle} />;
-              })();
-              const splitTrigger = index === 0 ? (
-                <SplitPaneMenuButton
-                  workspace={row.workspace}
-                  initialKind={shown?.kind === "terminal" ? "terminal" : shown?.kind === "browser" ? "preview" : "chat"}
-                  initialTitle={shown?.kind === "agent" ? (shown.tab.title?.trim() || undefined) : shown?.kind === "browser" ? "Preview" : undefined}
-                  initialPayload={
-                    shown?.kind === "terminal"
-                      ? { terminalId: shown.id }
-                      : shown?.kind === "agent"
-                        ? { tabId: shown.id }
-                        : shown?.kind === "browser"
-                          ? { pageId: shown.id }
-                          : undefined
-                  }
-                />
-              ) : null;
-              if (!viewSwitch && !splitTrigger) return null;
-              return (
-                <div className="flex shrink-0 items-center gap-0.5">
-                  {viewSwitch}
-                  {splitTrigger}
-                </div>
-              );
-            })()} />
-        </div>
-      ))}
+      style={{ gridTemplateColumns: columns, gridTemplateRows: "minmax(0, 1fr)" }}>
       {panes.slice(1).map((pane, at) => {
         // The divider between pane `at` and the one after it.
         const edge = starts[at + 1];
@@ -1259,51 +1193,30 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
           </div>
         );
       })}
-      {row.tabs.map((tab) => {
+      {row.tabs.filter((tab) => tab.kind === "agent").map((tab) => {
         const index = Math.max(0, panes.findIndex((pane) => pane.tabs.includes(tab.key)));
         const pane = panes[index];
-        const active = tab.key === (split ? pane.active : selectedKey);
+        // Center column is dedicated strictly to Chat (never legacy persisted terminal/browser/review center splits).
+        const active = tab.key === selectedKey;
         const owner = row.sessions.find((owner) => owner.id === tab.sessionId) ?? session;
-        // Single-pane empty sessions keep their own empty page, even when siblings have tabs.
-        return <div key={tab.key} id={tabPanelId(tab)} role="tabpanel" aria-labelledby={(showStrip ? stripTabId : tabNodeId)(tab)} aria-hidden={!active}
+        return <div key={tab.key} id={tabPanelId(tab)} role="tabpanel" aria-labelledby={tabNodeId(tab)} aria-hidden={!active}
           data-pane-id={pane.id} className={cn("relative flex min-h-0 min-w-0 flex-col overflow-hidden", active ? "z-1" : "invisible pointer-events-none opacity-0 z-0")}
-          style={{ gridColumn: index * 2 + 1, gridRow: showStrip ? 2 : 1 }}
+          style={{ gridColumn: index * 2 + 1, gridRow: 1 }}
           onPointerDownCapture={() => { if (active) focusPane(pane.id); }} onFocusCapture={() => { if (active) focusPane(pane.id); }}>
-          {tab.kind === "agent" && remote ? (
+          {remote ? (
             <LazyTabBody active={active}>
               <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen}
-                backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} workspace={remote.cloud.removableWorkspace} />
+                backend={remote.cloud.backend} gitSource={remote.cloud.gitSource} fileSourceKey={remote.cloud.fileSource?.key} fileRoot={remote.cloud.root} workspace={remote.cloud.removableWorkspace} />
             </LazyTabBody>
-          ) : tab.kind === "agent" ? (
+          ) : (
             <LazyTabBody active={active}>
               <EnvironmentNotice id={tab.tab.pane ?? `tab:${tab.id}`} active={active && tabViewIn(views.views, tab.tab) !== "terminal"} />
               <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen} workspace={localRemovableWorkspace(owner)} />
             </LazyTabBody>
-          ) : tab.kind === "terminal" && remote ? (
-            <RemoteTerminal cloud={remote.cloud} id={tab.id} active={active} />
-          ) : tab.kind === "terminal" ? <>
-            <TerminalView id={tab.id} visible={active} focused={active && pane.id === focused.id} moveToDock />
-            {tab.pane.exited && <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">Process exited{tab.pane.exitCode != null ? ` (${tab.pane.exitCode})` : ""}.</div>}
-          </> : tab.kind === "review" ? <Suspense fallback={null}><ReviewTab entry={peerEditor(tab)} visible={active} focused={active && pane.id === focused.id} embedded /></Suspense>
-          : active ? <Suspense fallback={null}><BrowserView session={session} page={tab.page} active={active} /></Suspense> : null}
+          )}
         </div>;
       })}
-      {!selected && !split && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: showStrip ? 2 : 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
-      {dragTarget && (
-        <div
-          data-testid="pane-drop-preview"
-          className="pointer-events-none absolute inset-y-0 z-30 flex items-center justify-center border border-accent/60 bg-accent/10 backdrop-blur-[1px]"
-          style={(() => {
-            if (dragTarget === "new") return { right: 0, width: `${100 / (panes.length + 1)}%` };
-            const at = Math.max(0, panes.findIndex((pane) => pane.id === dragTarget));
-            return { left: `${starts[at] * 100}%`, width: `${sizes[at] * 100}%` };
-          })()}
-        >
-          <span className="rounded-lg border border-hairline bg-popover/95 px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-card">
-            {dragTarget === "new" ? "Split right" : "Move to pane"}
-          </span>
-        </div>
-      )}
+      {!selected && <div className="flex min-h-0 flex-col" style={{ gridColumn: 1, gridRow: 1 }}>{remote ? remote.empty : <EmptySession session={session} />}</div>}
     </div>
   );
 });
@@ -1325,7 +1238,24 @@ function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: s
       </>
     );
   }
-  if (!terminal || !cloud.client) return null;
+  if (!terminal || !cloud.client) {
+    return (
+      <div
+        data-testid="remote-terminal-offline"
+        className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center text-xs text-muted-foreground"
+      >
+        <SquareTerminal className="size-4 text-faint" aria-hidden />
+        <p className="font-medium text-foreground">
+          {cloud.asleep ? "Workspace is asleep" : "Terminal disconnected"}
+        </p>
+        <p className="max-w-64 text-2xs text-muted-foreground">
+          {cloud.asleep
+            ? "This workspace is stopped. Wake it or send a message to reconnect the terminal."
+            : "Reconnecting to the cloud workspace terminal…"}
+        </p>
+      </div>
+    );
+  }
   return (
     <CloudTerminalPane
       workspace={cloud.workspaceKey}

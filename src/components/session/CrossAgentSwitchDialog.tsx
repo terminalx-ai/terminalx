@@ -1,4 +1,7 @@
 import { useRef } from "react";
+import { ArrowRight } from "@/icons";
+import { AgentMark } from "@/components/AgentMark";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -6,29 +9,45 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { cn } from "@/lib/cn";
+import type { ContextMode } from "@/lib/continuation";
 
 export interface CrossAgentSwitchDialogProps {
   open: boolean;
   fromAgent: string;
   toAgent: string;
+  /** Optional provider ids (`claude`, `antigravity`, `codex`, …) used to render brand marks. */
+  fromProvider?: string;
+  toProvider?: string;
   toModel?: string | null;
   canContinue?: boolean;
+  /** Context carry-over mode shown directly in the dialog so switching takes 1 click (no 2nd modal). */
+  contextMode?: ContextMode;
+  onContextModeChange?: (mode: ContextMode) => void;
+  busy?: boolean;
+  error?: string | null;
   onContinue: () => void;
   onNewTab: () => void;
   onCancel: () => void;
 }
 
 /**
- * Choice dialog when picking another agent's model in a tab that already has conversation history (P6).
- * Offers continuing the chat in the target agent (with handoff context + preselected model/effort)
- * or opening a new empty tab, instead of silently jumping away.
+ * Single-step switch dialog when picking another agent's model in a chat that already has conversation history (P6).
+ * Offers 1-click continuation with inline Focused/Full context selection (eliminating the redundant 2nd handoff modal)
+ * or starting an empty chat in the target agent.
  */
 export function CrossAgentSwitchDialog({
   open,
   fromAgent,
   toAgent,
+  fromProvider,
+  toProvider,
   toModel,
   canContinue = true,
+  contextMode = "focused",
+  onContextModeChange,
+  busy = false,
+  error = null,
   onContinue,
   onNewTab,
   onCancel,
@@ -40,7 +59,7 @@ export function CrossAgentSwitchDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) onCancel();
+        if (!next && !busy) onCancel();
       }}
     >
       <DialogContent
@@ -52,12 +71,72 @@ export function CrossAgentSwitchDialog({
         }}
         data-testid="cross-agent-switch-dialog"
       >
+        {(fromProvider || toProvider) && (
+          <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground" data-testid="cross-agent-logos">
+            {fromProvider && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2 py-0.5 text-foreground/90">
+                <AgentMark id={fromProvider} className="size-3.5 shrink-0" decorative brand />
+                <span>{fromAgent}</span>
+              </span>
+            )}
+            {fromProvider && toProvider && <ArrowRight className="size-3 shrink-0 text-faint" aria-hidden />}
+            {toProvider && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2 py-0.5 font-medium text-foreground">
+                <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />
+                <span>{toAgent}</span>
+              </span>
+            )}
+          </div>
+        )}
         <DialogTitle className="text-sm font-semibold text-foreground">
           Switch to {targetLabel}?
         </DialogTitle>
         <DialogDescription className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-          This tab runs {fromAgent}. A tab keeps its agent, so the switch opens a new tab.
+          This chat runs {fromAgent}. Continue here with handoff context to keep everything in one session.
         </DialogDescription>
+
+        {canContinue && onContextModeChange && (
+          <div
+            className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-hairline bg-veil/60 px-2.5 py-1.5"
+            data-testid="cross-agent-context-mode"
+          >
+            <span className="text-xs text-muted-foreground">Context to carry over</span>
+            <div className="inline-flex rounded-md bg-veil-raised p-0.5 text-xs" role="radiogroup" aria-label="Context to carry over">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={contextMode === "focused"}
+                disabled={busy}
+                onClick={() => onContextModeChange("focused")}
+                className={cn(
+                  "rounded-sm px-2 py-0.5 transition-colors",
+                  contextMode === "focused" ? "bg-popover font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Focused
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={contextMode === "full"}
+                disabled={busy}
+                onClick={() => onContextModeChange("full")}
+                className={cn(
+                  "rounded-sm px-2 py-0.5 transition-colors",
+                  contextMode === "full" ? "bg-popover font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Full history
+              </button>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <p role="alert" className="mt-3 rounded-md bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">
+            {error}
+          </p>
+        )}
 
         <div className="mt-4 flex flex-col gap-2">
           {canContinue && (
@@ -65,27 +144,38 @@ export function CrossAgentSwitchDialog({
               ref={primaryRef}
               variant="default"
               size="sm"
-              className="w-full justify-start text-left"
+              disabled={busy}
+              className="w-full justify-start gap-2 text-left"
               onClick={onContinue}
               data-testid="cross-agent-continue"
             >
-              <span className="min-w-0 truncate">Continue this chat in {targetLabel}</span>
+              {busy ? (
+                <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
+              ) : (
+                toProvider && <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative />
+              )}
+              <span className="min-w-0 truncate">
+                {busy ? `Continuing in ${targetLabel}…` : `Continue this chat in ${targetLabel}`}
+              </span>
             </Button>
           )}
           <Button
             ref={canContinue ? undefined : primaryRef}
             variant="secondary"
             size="sm"
-            className="w-full justify-start text-left"
+            disabled={busy}
+            className="w-full justify-start gap-2 text-left"
             onClick={onNewTab}
             data-testid="cross-agent-new-tab"
           >
-            <span className="min-w-0 truncate">New empty {toAgent} tab</span>
+            {toProvider && <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />}
+            <span className="min-w-0 truncate">New empty {toAgent} chat</span>
           </Button>
           <div className="mt-1 flex justify-end">
             <Button
               variant="ghost"
               size="sm"
+              disabled={busy}
               onClick={onCancel}
               data-testid="cross-agent-cancel"
             >

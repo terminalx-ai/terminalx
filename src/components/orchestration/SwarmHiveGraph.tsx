@@ -417,7 +417,7 @@ function buildHiveClusterCells(
   isReplaying = false,
   questionPending = false,
 ): { cells: HiveClusterCell[]; viewBox: string } {
-  const hexR = 72;
+  const hexR = 84;
   const workerByHandle = new Map(workers.map((w) => [normalizeHandle(w.name), w]));
   const coordinator =
     workers.find((w) => normalizeHandle(w.name) === "coordinator") ?? workers[0] ?? null;
@@ -800,6 +800,8 @@ export function SwarmHoneycombGraph({
       {
         visible: Array<{ worker: SwarmWorker; bx: number; by: number; beeSize: number }>;
         overflow: number;
+        overflowPos: { x: number; y: number } | null;
+        cols: number;
       }
     >();
 
@@ -810,11 +812,11 @@ export function SwarmHoneycombGraph({
       const count = visibleWorkers.length;
       const totalSlots = count + (overflow > 0 ? 1 : 0);
       const cols = cell.isHub ? 1 : totalSlots <= 2 ? Math.max(1, totalSlots) : 3;
-      const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 16 : 20;
-      const gapX = totalSlots > 2 ? 12 : 18;
-      const gapY = totalSlots > 2 ? 10 : 12;
+      const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 15 : 20;
+      const gapX = totalSlots > 2 ? 25 : 28;
+      const gapY = totalSlots > 2 ? 15 : 14;
 
-      const slots = visibleWorkers.map((w, idx) => {
+      const slotOrigin = (idx: number) => {
         const row = Math.floor(idx / cols);
         const col = idx % cols;
         const rowCount = Math.min(cols, totalSlots - row * cols);
@@ -822,13 +824,26 @@ export function SwarmHoneycombGraph({
           ? cell.x - beeSize / 2
           : cell.x + (col - (rowCount - 1) / 2) * (beeSize + gapX) - beeSize / 2;
         const by = cell.isHub
-          ? cell.y - 22
-          : cell.y - 6 + row * (beeSize + gapY);
+          ? cell.y - 24
+          : cell.y - 4 + row * (beeSize + gapY);
+        return { bx, by };
+      };
+
+      const slots = visibleWorkers.map((w, idx) => {
+        const { bx, by } = slotOrigin(idx);
         centers.set(normalizeHandle(w.name), { x: bx + beeSize / 2, y: by + beeSize / 2 });
         return { worker: w, bx, by, beeSize };
       });
 
-      cellSlots.set(cell.id, { visible: slots, overflow });
+      const overflowPos =
+        overflow > 0
+          ? (() => {
+              const { bx, by } = slotOrigin(visibleWorkers.length);
+              return { x: bx + beeSize / 2, y: by + beeSize * 0.72 };
+            })()
+          : null;
+
+      cellSlots.set(cell.id, { visible: slots, overflow, overflowPos, cols });
     }
 
     return { centers, cellSlots };
@@ -932,7 +947,12 @@ export function SwarmHoneycombGraph({
                 (w) => normalizeHandle(w.name) === activeHandle,
               );
               const isCellSelected = selectedCellId === cell.id;
-              const slotInfo = beeLayout.cellSlots.get(cell.id) ?? { visible: [], overflow: 0 };
+              const slotInfo = beeLayout.cellSlots.get(cell.id) ?? {
+                visible: [],
+                overflow: 0,
+                overflowPos: null,
+                cols: 1,
+              };
 
               return (
                 <g
@@ -1017,7 +1037,7 @@ export function SwarmHoneycombGraph({
                         <text
                           key={line + i}
                           x={cell.x}
-                          y={cell.y - cell.r * 0.45 + i * 12}
+                          y={cell.y - cell.r * 0.5 + i * 12}
                           textAnchor="middle"
                           fontSize={10.5}
                           className="fill-foreground font-semibold"
@@ -1027,7 +1047,7 @@ export function SwarmHoneycombGraph({
                       ))}
                       <text
                         x={cell.x}
-                        y={cell.y - cell.r * 0.45 + titleLines.length * 12 + 1}
+                        y={cell.y - cell.r * 0.5 + titleLines.length * 12 + 1}
                         textAnchor="middle"
                         fontSize={9.5}
                         className="fill-muted-foreground"
@@ -1110,20 +1130,20 @@ export function SwarmHoneycombGraph({
                                 x={bx + beeSize / 2}
                                 y={by + beeSize + 8}
                                 textAnchor="middle"
-                                fontSize={7.5}
+                                fontSize={slotInfo.cols >= 3 ? 6.5 : 7.5}
                                 className="fill-muted-foreground"
                               >
-                                {shortHandle(w.name, 10)}
+                                {shortHandle(w.name, slotInfo.cols >= 3 ? 8 : 10)}
                               </text>
                             )}
                           </g>
                         );
                       })}
-                      {slotInfo.overflow > 0 && (
+                      {slotInfo.overflow > 0 && slotInfo.overflowPos && (
                         <text
                           data-testid="swarm-honeycomb-overflow"
-                          x={cell.x + 28}
-                          y={cell.y + 32}
+                          x={slotInfo.overflowPos.x}
+                          y={slotInfo.overflowPos.y}
                           textAnchor="middle"
                           fontSize={9}
                           className="fill-muted-foreground font-semibold"

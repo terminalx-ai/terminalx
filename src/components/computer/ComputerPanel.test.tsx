@@ -286,4 +286,63 @@ describe("the Computer tab", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Reset Local VM" }));
     await waitFor(() => expect(localVm.reset).toHaveBeenCalledOnce());
   });
+
+  it("allows collab drivers to attempt Cloud VM control while keeping explicit viewers watch-only", async () => {
+    localVm.status.mockResolvedValue(vm("not_created"));
+    const driverClient = {
+      connection: { state: "connected", authority: "participate", you: { userId: "u1", role: "driver", canApprove: true } },
+      hasCapability: () => true,
+      onState: () => () => {},
+    };
+    cloudMocks.retainCloudConnection.mockResolvedValue({
+      key: "cloud:org-1:ws-driver",
+      client: driverClient,
+      current: () => ({ client: driverClient }),
+      state: () => driverClient.connection,
+      ended: () => false,
+      release: vi.fn(),
+    });
+    cloudMocks.account = {
+      state: "signed-in",
+      identity: { name: "Ada", email: "ada@example.com", organization: "Acme", organizationId: "org-1" },
+      expiresAt: null,
+      lastError: null,
+      organizations: [{ id: "org-1", name: "Acme", cloud: { enabled: true } }],
+    };
+    cloudMocks.catalog = {
+      owner: "ada@example.com",
+      revision: "r1",
+      loaded: true,
+      orgs: {
+        "org-1": {
+          orgId: "org-1",
+          workspaces: [
+            {
+              workspace: {
+                id: "ws-driver",
+                orgId: "org-1",
+                name: "shared-vm",
+                provider: "box",
+                state: "ready",
+                authority: "participate",
+                you: { role: "driver", canApprove: true },
+                createdAt: 1,
+                updatedAt: 2,
+              },
+              latestOperation: null,
+            },
+          ],
+        },
+      },
+      createMemory: {},
+      notices: [],
+    };
+
+    render(<ComputerPanel active />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("radio", { name: "Cloud VM" }));
+
+    const desktop = await screen.findByTestId("mock-cloud-desktop-pane");
+    expect(desktop.getAttribute("data-control")).toBe("true");
+  });
 });

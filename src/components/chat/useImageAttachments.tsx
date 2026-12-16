@@ -5,6 +5,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { attachments as attachmentsApi, files as filesApi, fs, type FileFacts, type FileInput, type ImageInput } from "@/lib/api";
+import { CLOUD_MAX_IMAGES } from "@/lib/cloudComposer";
 import { hasTextPreview, isDrawableImage, textSnippet, TEXT_PREVIEW_BYTES } from "./AttachmentPreview";
 import { admit, type Offered, type Refusal } from "@/lib/attachmentRules";
 import { announceAdmission } from "@/lib/attachmentNotices";
@@ -263,6 +264,7 @@ export function useAttachments({
   onDraftChange,
   mentionFiles = true,
   anyFile = mentionFiles,
+  disabledReason = null,
   imageEncoder,
 }: {
   sharedDraft?: AttachmentDraft;
@@ -281,6 +283,8 @@ export function useAttachments({
    * tab sets it without `mentionFiles`.
    */
   anyFile?: boolean;
+  /** When non-null, rejects paste/drop/pick file ingestion and surfaces this inline notice instead. */
+  disabledReason?: string | null;
   /** Optional custom image encoder for re-encoding oversized images (used by tests). */
   imageEncoder?: ImageEncoder | null;
 }): Attachments {
@@ -323,18 +327,6 @@ export function useAttachments({
     });
   }, [textareaRef]);
 
-  const pasteCopiedPaths = useCallback(async (): Promise<boolean> => {
-    const paths = await readClipboardFilePaths();
-    if (!paths.length) return false;
-    const formatted = formatPathMentions(paths);
-    if (!formatted) return false;
-    const { draft: now } = latest.current;
-    const start = textareaRef.current?.selectionStart ?? now.length;
-    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
-    insertAtCaret(`${needsLeadingSpace ? " " : ""}${formatted} `);
-    return true;
-  }, [insertAtCaret, textareaRef]);
-
   /** Admit an offer by the rules, read what was admitted, and put every chip up in the order offered. */
   const offer = useCallback(async (items: Candidate[], verb: OfferVerb) => {
     if (!items.length) return;
@@ -364,14 +356,31 @@ export function useAttachments({
     if (added.length) setAttachments((list) => [...list, ...added]);
   }, [current, reading, setAttachments, setNotAdded]);
 
-  // A cloud tab takes images and nothing else, and says why it left a file out.
+  // A cloud tab takes images and nothing else, capped at CLOUD_MAX_IMAGES immediately on attach.
   const addCloudImages = useCallback(async (images: (Omit<Attachment, "id"> | null)[], skipped: string[]) => {
-    const kept = images.filter((a): a is Omit<Attachment, "id"> => !!a);
+    const valid = images.filter((a): a is Omit<Attachment, "id"> => !!a);
+    const existing = current.current.filter((a) => !a.refused && !!a.image).length;
+    const room = Math.max(0, CLOUD_MAX_IMAGES - existing);
+    const kept = valid.slice(0, room);
+    const overflow = valid.length - kept.length;
+    for (const dropped of valid.slice(room)) {
+      if (dropped.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(dropped.previewUrl);
+    }
     if (kept.length) setAttachments((list) => [...list, ...kept.map((a) => ({ ...a, id: nextId() }))]);
-    setNotice(skipped.length ? notAttached(skipped) : null);
-  }, [setAttachments, setNotice]);
+    setNotAdded(overflow);
+    if (overflow > 0) {
+      const limitMsg = `At most ${CLOUD_MAX_IMAGES} images can be attached to one message.`;
+      setNotice(skipped.length ? `${limitMsg} ${notAttached(skipped)}` : limitMsg);
+    } else {
+      setNotice(skipped.length ? notAttached(skipped) : null);
+    }
+  }, [current, setAttachments, setNotAdded, setNotice]);
 
   const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[]) => readInput(async () => {
+    if (disabledReason) {
+      if (list.length) setNotice(disabledReason);
+      return;
+    }
     if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder)), verb);
     const skipped: string[] = [];
     const images: Omit<Attachment, "id">[] = [];
@@ -396,9 +405,13 @@ export function useAttachments({
       });
     }
     await addCloudImages(images, skipped);
-  }), [imagesOnly, offer, addCloudImages, readInput, imageEncoder]);
+  }), [disabledReason, imagesOnly, offer, addCloudImages, readInput, imageEncoder, setNotice]);
 
   const addInputs = useCallback((list: FileInput[], notes?: readonly (string | undefined)[]) => readInput(async () => {
+    if (disabledReason) {
+      if (list.length) setNotice(disabledReason);
+      return;
+    }
     if (imagesOnly) {
       const skipped: string[] = [];
       const images: Omit<Attachment, "id">[] = [];
@@ -437,10 +450,14 @@ export function useAttachments({
         },
       };
     }), "picked");
-  }), [imagesOnly, offer, addCloudImages, readInput]);
+  }), [disabledReason, imagesOnly, offer, addCloudImages, readInput, setNotice]);
 
   const addPaths = useCallback(
     (paths: string[], verb: OfferVerb = "dropped") => readInput(async () => {
+      if (disabledReason) {
+        if (paths.length) setNotice(disabledReason);
+        return;
+      }
       if (imagesOnly) {
         const skipped: string[] = [];
         const images: Omit<Attachment, "id">[] = [];
@@ -483,10 +500,34 @@ export function useAttachments({
       }
       textareaRef.current?.focus();
     }),
-    [textareaRef, imagesOnly, mentionFiles, mention, offer, addCloudImages, readInput, setNotice],
+    [disabledReason, textareaRef, imagesOnly, mentionFiles, mention, offer, addCloudImages, readInput, setNotice],
   );
 
+  const pasteCopiedPaths = useCallback(async (): Promise<boolean> => {
+    const paths = await readClipboardFilePaths();
+    if (!paths.length) return false;
+    if (disabledReason) {
+      setNotice(disabledReason);
+      return true;
+    }
+    if (!mentionFiles) {
+      await addPaths(paths, "pasted");
+      return true;
+    }
+    const formatted = formatPathMentions(paths);
+    if (!formatted) return false;
+    const { draft: now } = latest.current;
+    const start = textareaRef.current?.selectionStart ?? now.length;
+    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
+    insertAtCaret(`${needsLeadingSpace ? " " : ""}${formatted} `);
+    return true;
+  }, [disabledReason, mentionFiles, addPaths, insertAtCaret, textareaRef, setNotice]);
+
   const chooseFiles = useCallback(() => readInput(async () => {
+    if (disabledReason) {
+      setNotice(disabledReason);
+      return;
+    }
     let selected: string | string[] | null;
     try {
       selected = await openDialog({ multiple: true, title: "Attach files" });
@@ -497,7 +538,7 @@ export function useAttachments({
     }
     if (!selected) return;
     await addPaths(Array.isArray(selected) ? selected : [selected], "picked");
-  }), [addPaths, readInput]);
+  }), [disabledReason, addPaths, readInput, setNotice]);
 
   const release = (item: Attachment) => {
     if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
@@ -600,38 +641,44 @@ export function useAttachments({
         const tsv = html ? htmlTableToTsv(html) : null;
         if (tsv !== null) {
           e.preventDefault();
-          if (!imagesOnly && getPrefs().longPasteAsAttachment && tsv.length > LONG_PASTE_THRESHOLD) {
+          if (!disabledReason && !imagesOnly && getPrefs().longPasteAsAttachment && tsv.length > LONG_PASTE_THRESHOLD) {
             attachLongText(tsv);
           } else {
             insertAtCaret(tsv);
           }
           return;
         }
-        if (!imagesOnly && getPrefs().longPasteAsAttachment && plain.length > LONG_PASTE_THRESHOLD) {
+        if (!disabledReason && !imagesOnly && getPrefs().longPasteAsAttachment && plain.length > LONG_PASTE_THRESHOLD) {
           e.preventDefault();
           attachLongText(plain);
           return;
         }
-        // Fallback: if clipboard carries file URIs without plain text, paste them as `@path`s.
+        // Fallback: if clipboard carries file URIs without plain text, insert `@path`s locally or upload on remote tabs.
         if (!plain) {
           const uriPaths = extractClipboardPaths(e.clipboardData);
           if (uriPaths.length) {
             e.preventDefault();
-            const formatted = formatPathMentions(uriPaths);
-            if (formatted) insertAtCaret(`${formatted} `);
+            if (disabledReason) {
+              setNotice(disabledReason);
+            } else if (!mentionFiles) {
+              void addPaths(uriPaths, "pasted");
+            } else {
+              const formatted = formatPathMentions(uriPaths);
+              if (formatted) insertAtCaret(`${formatted} `);
+            }
           }
         }
       },
       onDragEnter: (e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        setDragging(true);
+        if (!disabledReason) setDragging(true);
       },
       onDragOver: (e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
-        setDragging(true);
+        e.dataTransfer.dropEffect = disabledReason ? "none" : "copy";
+        if (!disabledReason) setDragging(true);
       },
       onDragLeave: (e) => {
         if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
@@ -642,10 +689,14 @@ export function useAttachments({
         if (!list.length) return;
         e.preventDefault();
         setDragging(false);
+        if (disabledReason) {
+          setNotice(disabledReason);
+          return;
+        }
         void addFiles(list, "dropped");
       },
     }),
-    [addFiles, attachLongText, imagesOnly, insertAtCaret],
+    [addFiles, addPaths, attachLongText, disabledReason, imagesOnly, insertAtCaret, mentionFiles, setNotice],
   );
 
   // One stable object per change, so a composer's send callback can list it

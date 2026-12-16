@@ -554,60 +554,53 @@ describe("the conversation list", () => {
     expect(within(web).queryByRole("button", { name: "View all" })).toBeNull();
   });
 
-  it("lets the reader select individual tabbed sessions on the same branch", async () => {
+  it("keeps individual sessions on the same branch selectable in the sidebar even with legacy branchSessions: tabs", async () => {
     prefs.setPrefs({ branchSessions: "tabs", tabStrip: true });
     const now = new Date().toISOString();
     await boot([session("m1", "/repos/web", now), session("m2", "/repos/web", now), session("m3", "/repos/web", now)]);
     mount();
     const web = screen.getByRole("group", { name: "web" });
-    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
+    fireEvent.click(within(web).getByRole("button", { name: /^main/ }));
+    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
     fireEvent.click(within(web).getByRole("checkbox", { name: "Select Talk m2" }));
     fireEvent.click(within(web).getByRole("checkbox", { name: "Select Talk m3" }));
     expect([...selection.getPickedSessions()].sort()).toEqual(["m2", "m3"]);
     fireEvent.click(within(screen.getByTestId("sidebar-bulk-bar")).getByRole("button", { name: "Done" }));
-    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
+    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(3);
   });
 
-  it("keeps a branch to one row, for whichever of its sessions is open, when its sessions are tabs in the tab bar", async () => {
+  it("lists every session under its branch in the left sidebar even when legacy branchSessions: tabs is set", async () => {
     prefs.setPrefs({ branchSessions: "tabs" });
     const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
     await boot([session("m1", "/repos/web", at(9)), session("m2", "/repos/web", at(8), { tabs: [{ id: "m2-tab", title: "Talk m2", harness: "claude", model: "", permissionMode: "auto", status: "waiting", created: "", modified: "" }] })]);
     mount();
     const web = screen.getByRole("group", { name: "web" });
-    // Not a count with the sessions under it: one row, read out by its branch and named by its latest session, that opens it.
-    const main = within(web).getByRole("button", { name: "main, Talk m1" });
-    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
-    // Accessible status still exposes the most pressing state, while noisy visual status marks stay hidden by default.
-    const descId = main.getAttribute("aria-describedby")!;
-    expect(document.getElementById(descId)?.textContent).toContain("Needs you");
-    expect(main.querySelector("[data-session-status]")).toBeNull();
-    expect(within(main).queryByText("Needs you", { selector: ":not([hidden])" })).toBeNull();
-    fireEvent.click(main);
-    expect(within(web).getByRole("button", { name: "main, Talk m1" }).getAttribute("aria-current")).toBe("true");
-    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
+    fireEvent.click(within(web).getByRole("button", { name: /^main/ }));
+    expect(within(web).getAllByText(/^Talk m/)).toHaveLength(2);
+    const first = within(web).getByRole("button", { name: "Talk m1" });
+    fireEvent.click(first);
+    expect(first.getAttribute("aria-current")).toBe("true");
     expect(store.getSessionStore().selectedSessionId).toBe("m1");
   });
 
-  // #721: a session whose tabs were all closed has nothing in the branch's row of tabs to click; it was unreachable here.
-  it("keeps a row of its own for a session of the branch with no tab open, which opens that session", async () => {
+  // #721: every session on a branch stays directly reachable in the left sidebar, including empty ones.
+  it("keeps empty and active sessions on the same branch individually clickable in the left sidebar", async () => {
     prefs.setPrefs({ branchSessions: "tabs" });
     const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
-    // m1, the newest, had its last tab closed; m2 and m3 have tabs.
     await boot([session("m1", "/repos/web", at(9), { tabs: [], activeTab: null }), session("m2", "/repos/web", at(8)), session("m3", "/repos/web", at(7))]);
     mount();
     const web = screen.getByRole("group", { name: "web" });
-    // The branch's row stands for the sessions whose tabs are in its row of tabs.
-    const main = within(web).getByRole("button", { name: "main, Talk m2" });
+    fireEvent.click(within(web).getByRole("button", { name: /^main/ }));
     const bare = within(web).getByRole("button", { name: /^Session m1/ });
+    const second = within(web).getByRole("button", { name: "Talk m2" });
     fireEvent.click(bare);
     expect(store.getSessionStore().selectedSessionId).toBe("m1");
-    expect(within(web).getByRole("button", { name: /^Session m1/ }).getAttribute("aria-current")).toBe("true");
-    expect(main.getAttribute("aria-current")).toBeNull();
-    // The branch's row opens a session with tabs: the latest of them.
-    fireEvent.click(within(web).getByRole("button", { name: "main, Talk m2" }));
+    expect(bare.getAttribute("aria-current")).toBe("true");
+    expect(second.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(second);
     expect(store.getSessionStore().selectedSessionId).toBe("m2");
-    expect(within(web).getByRole("button", { name: /^Session m1/ }).getAttribute("aria-current")).toBeNull();
+    expect(bare.getAttribute("aria-current")).toBeNull();
   });
 
   it("invites a first chat when there is none, and no project to show", async () => {

@@ -3,7 +3,7 @@ import { markMentionsRead } from "@/lib/mentionMarks";
 import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
 import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { applyEvent, dropTabLog, getTabLog, lastSeq, mergeTabEvents, setFeedContinuity } from "@/lib/agentEvents";
+import { applyEvent, clearStream, dropTabLog, getTabLog, lastSeq, mergeTabEvents, setFeedContinuity } from "@/lib/agentEvents";
 import type { FileInput, ImageInput } from "@/lib/api";
 import { CLOUD_FILES_NEED_CONNECTION, CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_NEED_CONNECTION, CloudImageError, cloudFilesBlocked, cloudImagesBlocked, uploadAgentFiles, uploadCloudImages } from "@/lib/cloudComposer";
 import type { CloudFileRef, CloudImageRef } from "@/lib/cloudAgentApi";
@@ -56,6 +56,8 @@ export interface CloudAgentTab {
    * transcript means "not here yet", not "nothing was said".
    */
   historyRead: boolean;
+  /** Non-null when loading the tab's checkpoint or live stream failed before history was read. */
+  historyError?: string | null;
   /** Model, effort or mode chosen while offline, carried in the next send. */
   pendingConfig: { model?: string; effort?: string | null; mode?: string } | null;
   /**
@@ -369,6 +371,7 @@ function newTab(info: AgentTabInfo, source: CloudAgentTab["source"], placeholder
     live: false,
     // A tab with no events has nothing to read.
     historyRead: !info.lastSeq,
+    historyError: null,
     pendingConfig: null,
   };
 }
@@ -546,15 +549,23 @@ export function loadCloudAgents(scope: CloudAgentScope): Promise<void> {
         if (!entry?.tab) continue;
         const info = withMessagePresence(entry.tab, entry.events ?? []);
         const known = s.tabs.get(tabId);
-        // A tab the live runtime listed first still gets back what was being typed in it.
+        // A tab the live runtime listed first still gets back what was being typed in it
+        // and any cached events not yet replayed from the runtime.
         if (known) {
           restoreDraft(s, known, entry.draft);
-          if (known.info.sessionId === info.sessionId && info.hasMessages && !known.info.hasMessages) {
-            known.info = { ...known.info, hasMessages: true };
-            // The live list may arrive before its replay. Preserve the cached messages
-            // when saving the migrated metadata instead of replacing them with an empty log.
-            if (entry.events?.length) mergeTabEvents(info.sessionId, tabId, entry.events);
-            scheduleSave(s, tabId);
+          if (known.info.sessionId === info.sessionId) {
+            let changed = false;
+            if (info.hasMessages && !known.info.hasMessages) {
+              known.info = { ...known.info, hasMessages: true };
+              changed = true;
+            }
+            if (!known.historyRead && entry.events?.length) {
+              mergeTabEvents(info.sessionId, tabId, entry.events);
+              known.historyRead = true;
+              known.historyError = null;
+              changed = true;
+            }
+            if (changed) scheduleSave(s, tabId);
           }
           continue;
         }
@@ -640,7 +651,10 @@ export async function refreshFromCheckpoint(scope: CloudAgentScope, tabId: strin
   if (!checkpoint && !current.historyRead) {
     // No checkpoint newer than the one already merged, or none at all for a tab that said nothing.
     current.historyRead = !current.info.lastSeq || !!current.checkpoint;
-    if (current.historyRead) publish(s);
+    if (current.historyRead) {
+      current.historyError = null;
+      publish(s);
+    }
   }
   // Once live, the replay is stronger, but a live tab that has shown nothing yet (the replay
   // is slow, or not answered) still takes the checkpoint's events: they merge by seq.
@@ -693,6 +707,7 @@ export async function refreshFromCheckpoint(scope: CloudAgentScope, tabId: strin
   current.info = withMessagePresence(current.info, p.events);
   mergeTabEvents(p.sessionId, tabId, p.events);
   current.historyRead = true;
+  current.historyError = null;
   publish(s);
   scheduleSave(s, tabId);
   return true;
@@ -843,12 +858,26 @@ export async function reconcileCloudAgents(scope: CloudAgentScope, client: Works
 export function markCloudAgentsOffline(scope: CloudAgentScope) {
   const s = stores.get(cloudAgentsKey(scope));
   if (!s) return;
-  for (const tab of s.tabs.values()) if (tab.source === "live") tab.source = "cache";
+  for (const tab of s.tabs.values()) {
+    if (tab.source === "live") tab.source = "cache";
+    if (tab.info.sessionId) clearStream(tab.info.sessionId, tab.tabId);
+  }
   // The next connection's list is not known until it comes.
   if (s.liveListed) {
     s.liveListed = false;
     publish(s);
   }
+}
+
+export function setCloudTabHistoryError(scope: CloudAgentScope, tabId: string, error: unknown | null) {
+  const s = stores.get(cloudAgentsKey(scope));
+  const tab = s?.tabs.get(tabId);
+  if (!s || !tab) return;
+  const next = error == null ? null : errorText(error);
+  if (next !== null && tab.historyRead) return;
+  if (tab.historyError === next) return;
+  tab.historyError = next;
+  publish(s);
 }
 
 /** Follow `session.tabs` broadcasts from the runtime. */
@@ -884,16 +913,14 @@ function noteCaughtUp(sessionId: string, tabId: string, feed: object, on: boolea
  * wakes compute. Resumes after the cached cursor; overlapping replays are
  * merged by seq.
  */
-export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient): Promise<() => void> {
+export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient, onError?: (error: unknown) => void): Promise<() => void> {
   if (cloudAgentsAccessDenied(scope)) return () => {};
   const s = store(scope);
   const tab = s.tabs.get(tabId);
   // Not known here yet (the runtime's tab list or a checkpoint has not named its session):
   // attach as soon as it is, rather than when the connection next changes.
-  if (!tab || !tab.info.sessionId) return attachWhenKnown(scope, tabId, client);
+  if (!tab || !tab.info.sessionId) return attachWhenKnown(scope, tabId, client, onError);
   const sessionId = tab.info.sessionId;
-  tab.live = true;
-  publish(s);
   // This feed has caught up once its replay is merged over a live connection,
   // and has not from when that connection drops until the resume's replay.
   const feed = {};
@@ -902,12 +929,16 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     if (!on || !ended) noteCaughtUp(sessionId, tabId, feed, on);
   };
   const offState = client.onState((state) => {
-    if (state.state !== "connected") caught(false);
+    if (state.state !== "connected") {
+      caught(false);
+      clearStream(sessionId, tabId);
+    }
   });
   const end = () => {
     ended = true;
     offState();
     caught(false);
+    clearStream(sessionId, tabId);
   };
   const onEvent = (raw: unknown) => {
     if (stores.get(cloudAgentsKey(scope)) !== s) return;
@@ -955,14 +986,20 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         publish(s);
         scheduleSave(s, tabId);
       },
-      onReplayed: () => { if (current()) caught(client.connection.state === "connected"); },
+      onReplayed: () => {
+        if (!current()) return;
+        clearStream(sessionId, tabId);
+        caught(client.connection.state === "connected");
+      },
     });
   };
   // The replay has been merged: the conversation is what is shown now.
   const replayed = () => {
+    clearStream(sessionId, tabId);
     const tab = s.tabs.get(tabId);
-    if (tab && !tab.historyRead) {
+    if (tab && (!tab.historyRead || tab.historyError !== null)) {
       tab.historyRead = true;
+      tab.historyError = null;
       publish(s);
     }
   };
@@ -975,11 +1012,17 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     stop = null;
     previous?.();
     caught(false);
+    clearStream(sessionId, tabId);
     const mine = ++attempt;
     void subscribe(undefined).then(
       (next) => {
         if (ended || mine !== attempt || stores.get(cloudAgentsKey(scope)) !== s) return next();
         stop = next;
+        const current = s.tabs.get(tabId);
+        if (current) {
+          current.live = true;
+          current.historyError = null;
+        }
         replayed();
       },
       // The connection went meanwhile: the next attach replays from the emptied cursor.
@@ -1003,12 +1046,21 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
       unregister();
       end();
       const current = s.tabs.get(tabId);
-      if (current) current.live = false;
+      if (current) {
+        current.live = false;
+        if (!current.historyRead) current.historyError = errorText(error);
+      }
       publish(s);
       throw error;
     }
   }
   if (stores.get(cloudAgentsKey(scope)) !== s) { unregister(); stop?.(); end(); return () => {}; }
+  const currentAfter = s.tabs.get(tabId);
+  if (currentAfter) {
+    currentAfter.live = true;
+    currentAfter.historyError = null;
+    publish(s);
+  }
   if (attempt === 0) replayed();
   return () => {
     unregister();
@@ -1021,16 +1073,20 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
 }
 
 /** `attachCloudAgentTab` once the tab and its session are known; the returned stop also ends the wait. */
-function attachWhenKnown(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient): () => void {
+function attachWhenKnown(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient, onError?: (error: unknown) => void): () => void {
   const s = store(scope);
   let stopped = false;
   let stop: (() => void) | null = null;
   const check = () => {
     if (stopped || !s.tabs.get(tabId)?.info.sessionId) return;
     s.listeners.delete(check);
-    void attachCloudAgentTab(scope, tabId, client).then(
+    void attachCloudAgentTab(scope, tabId, client, onError).then(
       (unsubscribe) => (stopped ? unsubscribe() : (stop = unsubscribe)),
-      () => undefined,
+      (error: unknown) => {
+        if (stopped) return;
+        setCloudTabHistoryError(scope, tabId, error);
+        onError?.(error);
+      },
     );
   };
   s.listeners.add(check);
@@ -1068,6 +1124,16 @@ export async function markCloudAgentRead(scope: CloudAgentScope, tabId: string, 
   if (client && client.connection.state === "connected" && tab.info.sessionId) {
     await client.markAgentTabRead(tab.info.sessionId, tabId).catch(() => undefined);
   }
+}
+
+export function markCloudAgentUnread(scope: CloudAgentScope, tabId: string) {
+  const s = store(scope);
+  const tab = s.tabs.get(tabId);
+  if (!tab) return;
+  tab.unread = true;
+  if (tab.info.status === "idle") tab.info = { ...tab.info, status: "completed" };
+  publish(s);
+  scheduleSave(s, tabId);
 }
 
 export async function createCloudAgentTab(scope: CloudAgentScope, client: WorkspaceRpcClient, params: NewCloudAgentTab): Promise<string> {
@@ -1410,7 +1476,7 @@ export async function stopCloudAgent(scope: CloudAgentScope, tabId: string, clie
 export async function decideCloudAgent(
   scope: CloudAgentScope,
   tabId: string,
-  decision: { requestId: string; optionId: string } | { requestId: string; answers: Record<string, string> },
+  decision: { requestId: string; optionId: string; message?: string } | { requestId: string; answers: Record<string, string> },
   client: WorkspaceRpcClient | null,
 ): Promise<OutboxEntry | null> {
   if (isDevScope(scope)) return decideLive(scope, tabId, decision, client);
@@ -1439,7 +1505,7 @@ const liveDecisionIds = new Map<string, string>();
 async function decideLive(
   scope: CloudAgentScope,
   tabId: string,
-  decision: { requestId: string; optionId: string } | { requestId: string; answers: Record<string, string> },
+  decision: { requestId: string; optionId: string; message?: string } | { requestId: string; answers: Record<string, string> },
   client: WorkspaceRpcClient | null,
 ): Promise<OutboxEntry | null> {
   const s = store(scope);
@@ -1587,6 +1653,15 @@ export async function cancelCloudAgentCommand(scope: CloudAgentScope, clientComm
   const s = store(scope);
   upsert(s, await cloudAgentApi.cancel(scope, clientCommandId));
   publish(s);
+}
+
+export async function dismissCloudAgentCommand(scope: CloudAgentScope, clientCommandId: string) {
+  const s = store(scope);
+  await cloudAgentApi.dismiss(scope, clientCommandId);
+  sentAttachments.delete(clientCommandId);
+  const before = s.outbox.length;
+  s.outbox = s.outbox.filter((entry) => entry.clientCommandId !== clientCommandId);
+  if (s.outbox.length !== before) publish(s);
 }
 
 /**

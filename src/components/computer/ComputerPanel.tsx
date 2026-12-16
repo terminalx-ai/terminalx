@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Cloud, Ellipsis, Monitor, Play } from "@/icons";
+import { Clipboard, Cloud, Ellipsis, Monitor, Play } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { OnyxSelect } from "@/components/ui/select";
 import { api, errorMessage, type CloudWorkspaceListItem, type LocalVmStatus } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { VncView, type VncState } from "./VncView";
+import { VncView, type VncActions, type VncFitMode, type VncQuality, type VncState } from "./VncView";
 import { ComputerSelection } from "./ComputerSelection";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import type { ComputerContext, ComputerTarget } from "@/types/computer";
@@ -21,6 +21,7 @@ import { useAccount } from "@/lib/account";
 import { resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { reconnectCloudWorkspace, retainCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
 import { useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { canTypeInTerminals } from "@/lib/cloudCollab";
 import { isArchived, machineRunning, machineStarting } from "@/lib/cloudLifecycle";
 import { openCloudVms } from "@/lib/sessions";
 import { openCloudSetup } from "@/lib/cloudSetupFlow";
@@ -100,6 +101,9 @@ function Message({ title, children, actions }: { title: string; children: ReactN
   );
 }
 
+const LOCAL_QUALITIES: readonly VncQuality[] = ["sharp", "balanced", "low"];
+const LOCAL_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+
 function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget }) {
   const [status, setStatus] = useState<LocalVmStatus | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
@@ -107,7 +111,40 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   const [control, setControl] = useState(false);
   const [view, setView] = useState<VncState>("connecting");
   const [attempt, setAttempt] = useState(0);
+  const [autoRetry, setAutoRetry] = useState(0);
+  const [fitMode, setFitMode] = useState<VncFitMode>("fit");
+  const [quality, setQuality] = useState<VncQuality>("sharp");
   const [confirmReset, setConfirmReset] = useState(false);
+  const vncActions = useRef<VncActions | null>(null);
+
+  const handleVncState = useCallback((next: VncState) => {
+    if (next === "connected") setAutoRetry(0);
+    setView(next);
+  }, []);
+
+  useEffect(() => {
+    if (!active || status?.state !== "running" || !status.viewer || view !== "disconnected") return;
+    if (autoRetry >= LOCAL_RECONNECT_DELAYS_MS.length) return;
+    const timer = window.setTimeout(() => {
+      setAutoRetry((n) => n + 1);
+      setAttempt((n) => n + 1);
+    }, LOCAL_RECONNECT_DELAYS_MS[autoRetry]);
+    return () => window.clearTimeout(timer);
+  }, [active, status?.state, status?.viewer, view, autoRetry]);
+
+  const pasteToLocalVm = async () => {
+    if (!control || view !== "connected" || !vncActions.current) return;
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.readText !== "function") return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        vncActions.current.pasteText(text);
+        vncActions.current.focus();
+      }
+    } catch {
+      // Clipboard read may be blocked by the host environment.
+    }
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -226,7 +263,16 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1">
         <Screen live>
-          <VncView port={port} password={password} control={control} attempt={attempt} onState={setView} />
+          <VncView
+            port={port}
+            password={password}
+            control={control}
+            attempt={attempt}
+            fitMode={fitMode}
+            quality={quality}
+            onState={handleVncState}
+            actionsRef={vncActions}
+          />
           {control && <div className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-inset ring-ring/70" aria-hidden />}
           {view !== "connected" && (
             <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -235,7 +281,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
                   <ProcessingMark tone="current" decorative className="size-3.5" /> Connecting…
                 </>
               ) : (
-                <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+                <Button size="sm" variant="outline" onClick={() => { setAutoRetry(0); setAttempt((n) => n + 1); }}>
                   Reconnect
                 </Button>
               )}
@@ -244,11 +290,27 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
         </Screen>
       </div>
       {failure}
-      <div className="flex shrink-0 items-center gap-2 border-t border-hairline px-3 py-1.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-hairline px-3 py-1.5 text-xs">
         <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden />
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title="Dev servers on this machine are at host.docker.internal:<port> inside the VM.">
           {control ? "You have control" : "Linux desktop · host.docker.internal"}
         </span>
+        <Button size="xs" variant="ghost" title="Toggle Fit / 1:1 scaling" onClick={() => setFitMode((m) => (m === "fit" ? "1:1" : "fit"))}>
+          {fitMode === "fit" ? "Fit" : "1:1"}
+        </Button>
+        <Button
+          size="xs"
+          variant="ghost"
+          title="Cycle Sharp / Balanced / Low quality"
+          onClick={() => setQuality((q) => LOCAL_QUALITIES[(LOCAL_QUALITIES.indexOf(q) + 1) % LOCAL_QUALITIES.length])}
+        >
+          {quality === "sharp" ? "Sharp" : quality === "low" ? "Low" : "Balanced"}
+        </Button>
+        {control && (
+          <Button size="xs" variant="ghost" disabled={view !== "connected"} title="Paste clipboard into Local VM" onClick={() => void pasteToLocalVm()}>
+            <Clipboard className="size-3" aria-hidden />
+          </Button>
+        )}
         <Button size="sm" variant={control ? "default" : "outline"} disabled={view !== "connected"} onClick={() => setControl((on) => !on)}>
           {control ? "Release" : "Take control"}
         </Button>
@@ -401,9 +463,14 @@ function CloudVm({ active }: { active: boolean }) {
   const activeClient = lease ? (lease.current()?.client ?? lease.client) : null;
   const workspaceKey = selectedOrgId && selectedWorkspaceId ? cloudWorkspaceKey(selectedOrgId, selectedWorkspaceId) : null;
   const desktopAgent = useCloudDesktopAgent(activeClient, workspaceKey);
-  const mayControl = activeClient?.connection.state === "connected"
-    ? activeClient.connection.authority !== "participate"
-    : selected?.workspace.authority !== "participate";
+  const liveYou = activeClient?.connection.state === "connected" ? (activeClient.connection.you ?? null) : null;
+  const you = liveYou ?? (selected?.workspace.you ? { userId: "", ...selected.workspace.you } : null);
+  const isManage = activeClient?.connection.state === "connected"
+    ? activeClient.connection.authority === "manage"
+    : selected?.workspace.authority === "manage";
+  // Managers and collab drivers with approval rights control directly; when role info
+  // is absent on a participate link, allow attempting control and rely on CloudDesktopPane's forbidden fallback.
+  const mayControl = isManage ? true : you ? canTypeInTerminals(you) : true;
 
   if (!signedIn || vms.length === 0) {
     return (

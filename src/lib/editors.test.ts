@@ -25,13 +25,11 @@ describe("file opening boundary", () => {
     expect(entry.jump?.line).toBe(kind === "text" ? 7 : undefined);
   });
 
-  it("focuses the existing asset, reopens a collapsed pane, and distinguishes project roots", () => {
+  it("focuses the existing panel asset and distinguishes project roots without creating center tabs", () => {
     const id = openFile("session", "/one", "logo.png");
     openFile("session", "/one", "other.ts");
-    setPaneCollapsed("session", true);
     expect(openFile("session", "/one", "logo.png")).toBe(id);
-    expect(getEditors().active.session).toBe(id);
-    expect(getEditors().collapsed.session).toBe(false);
+    expect(isPanelEditor(getEditors().editors.find((e) => e.id === id)!)).toBe(true);
     expect(openFile("session", "/two", "logo.png")).not.toBe(id);
     expect(getEditors().editors).toHaveLength(3);
   });
@@ -116,47 +114,45 @@ describe("review tabs", () => {
     const saved = serializeReviewTabs(getEditors());
     expect(localStorage.getItem("terminalx:review-tabs:v1")).toBe(saved);
     const restored = restoreReviewTabs(saved);
-    // The session's file tab comes back too (PRO-402): where the file is, nothing typed in it.
-    expect(restored.editors.map((e) => e.kind)).toEqual(["text", "pr", "diff"]);
-    expect(restored.editors[0]).toMatchObject({ rel: "plain.ts", dirty: false, viewMode: "source" });
-    expect(restored.editors[2]).toMatchObject({ dirty: false, diff: { mode: "diff", oldPath: "old.ts", range: { base: "before", head: "after" } } });
-    // The session's active file is the file tab, which the file tree marks; the tab on screen is the tab strip's to restore.
-    expect(restored.active.s).toBe(plain);
+    // Panel files live in the Right Sidebar and are not persisted as center review tabs; PR and diff reviews restore cleanly.
+    expect(restored.editors.map((e) => e.kind)).toEqual(["pr", "diff"]);
+    expect(restored.editors[1]).toMatchObject({ dirty: false, diff: { mode: "diff", oldPath: "old.ts", range: { base: "before", head: "after" } } });
+    expect(restored.active.s).toBeNull();
     expect(restored.collapsed.s).toBe(true);
     expect(restoreReviewTabs("bad JSON").editors).toEqual([]);
-    expect(restoreReviewTabs(JSON.stringify({ editors: [null, { kind: "diff" }, { ...restored.editors[2], diff: { mode: "edit", scope: "turn", range: 12 } }] })).editors).toEqual([]);
+    expect(restoreReviewTabs(JSON.stringify({ editors: [null, { kind: "diff" }, { ...restored.editors[1], diff: { mode: "edit", scope: "turn", range: 12 } }] })).editors).toEqual([]);
+    expect(plain).toBeTruthy();
   });
 });
 
 
-it("does not select a saved review when the active editor was a file", () => {
+it("does not select a saved review when the active editor was a panel file", () => {
   openDiff("s", "/repo", "a.ts", { scope: "all", range: { base: "base", head: null } });
   const file = openFile("s", "/repo", "another.ts");
-  expect(restoreReviewTabs(serializeReviewTabs(getEditors())).active.s).toBe(file);
+  expect(isPanelEditor(getEditors().editors.find((e) => e.id === file)!)).toBe(true);
+  expect(restoreReviewTabs(serializeReviewTabs(getEditors())).active.s).toBeNull();
 });
 
-describe("file tabs (PRO-402)", () => {
-  it("opens a local session's file as a tab of the session and selects it, leaving the chat tab's selection to the strip", () => {
-    const id = openFile("s", "/repo", "docs/scripts.md");
-    expect(getEditors().editors.find((e) => e.id === id)).toMatchObject({ kind: "text", rel: "docs/scripts.md", viewMode: "preview" });
-    expect(isFileTab(getEditors().editors[0])).toBe(true);
-    expect(isTabEditor(getEditors().editors[0])).toBe(true);
-    expect(getTerminalState().selected.s).toEqual({ kind: "review", id });
-    expect(getEditors().lastFocused).toBe("editor");
-    // Opening it again focuses the tab it has.
+describe("unified Right Sidebar files", () => {
+  it("opens a local session's file in the Right Sidebar without hijacking center chat selection", () => {
     selectSessionTab("s", { kind: "agent", id: "chat" });
+    const id = openFile("s", "/repo", "docs/scripts.md");
+    expect(getEditors().editors.find((e) => e.id === id)).toMatchObject({ kind: "text", rel: "docs/scripts.md", viewMode: "preview", placement: "panel" });
+    expect(isPanelEditor(getEditors().editors[0])).toBe(true);
+    expect(isFileTab(getEditors().editors[0])).toBe(false);
+    expect(isTabEditor(getEditors().editors[0])).toBe(false);
+    expect(getTerminalState().selected.s).toEqual({ kind: "agent", id: "chat" });
+    // Opening it again focuses the existing panel entry without duplicating it.
     expect(openFile("s", "/repo", "docs/scripts.md")).toBe(id);
     expect(getEditors().editors).toHaveLength(1);
-    expect(getTerminalState().selected.s).toEqual({ kind: "review", id });
+    expect(getTerminalState().selected.s).toEqual({ kind: "agent", id: "chat" });
   });
 
-  it("keeps a cloud workspace's file and a checkout's in the editor pane", () => {
+  it("keeps a cloud workspace's file and a checkout's out of center tabs", () => {
     selectSessionTab("s", { kind: "agent", id: "chat" });
     const cloud = openFile("s", "/repo", "a.ts", undefined, "/repo", "cloud:ws");
     const checkout = openFile("checkout:/repo", "/repo", "a.ts");
-    // A cloud session has no panes of the workspace's tabs: a file a link in its chat opens stays in the pane too.
     const cloudSession = openFile("cloud:org:ws:one", "/repo", "a.ts");
-    // Nor is a paired machine's session local: "not a cloud key" must never read as "this Mac" (PRO-346).
     const machineSession = openFile("machine:cs1uhCLEB_ttCYaQ:1_xp39fWQj0RTKD0:5b4c4c1e", "/repo", "a.ts");
     for (const id of [cloud, checkout, cloudSession, machineSession]) expect(isTabEditor(getEditors().editors.find((e) => e.id === id)!)).toBe(false);
     expect(getTerminalState().selected.s).toEqual({ kind: "agent", id: "chat" });
@@ -165,22 +161,23 @@ describe("file tabs (PRO-402)", () => {
     expect(restoreReviewTabs(serializeReviewTabs(getEditors())).editors).toEqual([]);
   });
 
-  it("closes every file tab and leaves the session's reviews, and drops the selection of a closed file", async () => {
+  it("closes every file editor and leaves the session's reviews intact", async () => {
+    selectSessionTab("s", { kind: "agent", id: "chat" });
     const diff = openDiff("s", "/repo", "a.ts", { scope: "all", range: { base: "base", head: null } });
     openFile("s", "/repo", "one.ts");
-    const two = openFile("s", "/repo", "two.png");
-    expect(getTerminalState().selected.s).toEqual({ kind: "review", id: two });
+    openFile("s", "/repo", "two.png");
     await closeAllEditors("s", true);
     expect(getEditors().editors.map((e) => e.id)).toEqual([diff]);
-    expect(getTerminalState().selected.s).toBeUndefined();
   });
 
-  it("does not restore a file tab that points outside its root or at a sent attachment", () => {
-    const id = openFile("s", "/repo", "docs/scripts.md");
-    const saved = JSON.parse(serializeReviewTabs(getEditors()));
-    expect(restoreReviewTabs(JSON.stringify(saved)).editors.map((e) => e.id)).toEqual([id]);
-    for (const bad of [{ rel: "../secret" }, { rel: "/etc/passwd" }, { attachment: { path: "/repo/docs/scripts.md" } }, { sessionId: "checkout:/repo" }, { kind: "binary" }]) {
-      expect(restoreReviewTabs(JSON.stringify({ ...saved, editors: [{ ...saved.editors[0], ...bad }] })).editors).toEqual([]);
+  it("does not restore legacy center file tabs that point outside their root or at a sent attachment", () => {
+    const legacy = {
+      editors: [{ id: "f1", sessionId: "s", workspaceRoot: "/repo", root: "/repo", rel: "docs/scripts.md", name: "scripts.md", kind: "text", viewMode: "preview", dirty: false }],
+      active: {},
+      collapsed: {},
+    };
+    for (const bad of [{ rel: "../secret" }, { rel: "/etc/passwd" }, { attachment: { path: "/repo/docs/scripts.md" } }, { sessionId: "checkout:/repo" }, { kind: "binary" }, {}]) {
+      expect(restoreReviewTabs(JSON.stringify({ ...legacy, editors: [{ ...legacy.editors[0], ...bad }] })).editors).toEqual([]);
     }
   });
 });
@@ -201,10 +198,10 @@ it("labels uncommitted diffs accurately and rejects missing snapshot ranges", ()
 });
 
 
-it("keeps the file-pane selection independent from workspace reviews", async () => {
+it("keeps Right Sidebar file editors independent from workspace reviews", async () => {
   const file = openFile("s", "/repo", "a.ts");
   const review = openDiff("s", "/repo", "b.ts", { scope: "all", range: { base: "base", head: null } });
-  expect(getEditors().active.s).toBe(file);
+  expect(isPanelEditor(getEditors().editors.find((e) => e.id === file)!)).toBe(true);
   await closeAllEditors("s", true);
   expect(getEditors().editors.map((e) => e.id)).toEqual([review]);
 });
@@ -306,7 +303,7 @@ describe("review stack (PRO-392)", () => {
 
 describe("right-panel file editors (placement: panel)", () => {
   it("keeps panel files out of center tabs and center selection while supporting dirty/viewMode and close", async () => {
-    const center = openFile("s1", "/repo", "center.ts");
+    selectSessionTab("s1", { kind: "agent", id: "chat-1" });
     const panel = openPanelFile("s1", "/repo", "docs/readme.md");
     const panelEntry = getEditors().editors.find((e) => e.id === panel)!;
 
@@ -314,9 +311,8 @@ describe("right-panel file editors (placement: panel)", () => {
     expect(isFileTab(panelEntry)).toBe(false);
     expect(isTabEditor(panelEntry)).toBe(false);
     expect(panelEntry).toMatchObject({ rel: "docs/readme.md", viewMode: "preview", placement: "panel" });
-    // Center selection and active editor remain untouched.
-    expect(getEditors().active.s1).toBe(center);
-    expect(getTerminalState().selected.s1).toEqual({ kind: "review", id: center });
+    // Center selection remains untouched on the active chat tab.
+    expect(getTerminalState().selected.s1).toEqual({ kind: "agent", id: "chat-1" });
     expect(JSON.parse(serializeReviewTabs(getEditors())).editors.some((e: { id: string }) => e.id === panel)).toBe(false);
 
     // Reopening focuses/updates the existing panel entry without duplicating.
@@ -330,11 +326,10 @@ describe("right-panel file editors (placement: panel)", () => {
     setViewMode(panel, "preview");
     expect(getEditors().editors.find((e) => e.id === panel)?.viewMode).toBe("preview");
 
-    // Closing the panel file leaves center active/selected untouched.
+    // Closing the panel file leaves center selection untouched.
     expect(await closeEditor(panel)).toBe(true);
     expect(getEditors().editors.some((e) => e.id === panel)).toBe(false);
-    expect(getEditors().active.s1).toBe(center);
-    expect(getTerminalState().selected.s1).toEqual({ kind: "review", id: center });
+    expect(getTerminalState().selected.s1).toEqual({ kind: "agent", id: "chat-1" });
   });
 
   it("prunes right-panel file editors for deleted or worktree-removed sessions", () => {

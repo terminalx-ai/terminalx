@@ -264,6 +264,10 @@ export const RightPanel = memo(function RightPanel({
   cloudDesktop,
   browser = false,
   dock,
+  renderDock,
+  externalBackgroundTasks,
+  onOpenExternalTerminal,
+  onFocusExternalTerminal,
   onClose,
 }: {
   cwd: string;
@@ -318,14 +322,23 @@ export const RightPanel = memo(function RightPanel({
   browser?: boolean;
   /** Terminals that are not this computer's, docked below the tabs whenever the bottom dock is shown (PRO-347). */
   dock?: ReactNode;
+  /** Render callback for an external terminal dock so its Hide button wires directly into RightPanel's dock state. */
+  renderDock?: (onHideDock: () => void) => ReactNode;
+  /** Live remote terminals (e.g. Cloud VM shells) surfaced in the Right Panel Hub's Background Tasks section. */
+  externalBackgroundTasks?: readonly RightPanelBackgroundTask[];
+  /** Open a new terminal in an external dock (e.g. Cloud VM or Paired Machine) from the Right Panel Hub. */
+  onOpenExternalTerminal?: () => void;
+  /** Focus an existing terminal in an external dock (e.g. clicking a Cloud VM background task in the Hub). */
+  onFocusExternalTerminal?: (paneId: string) => void;
   /** Override for closing the panel when its open state is view-local rather than `prefs.panelOpen`. */
   onClose?: () => void;
 }) {
   const prefs = usePrefs();
+  const isRemote = Boolean(fileSource || gitSource?.cloud || cloudDesktop);
   const activeSwarmId = useActiveSwarmId();
-  const localSwarmSessionId = !gitSource && !fileSource ? sessionId : undefined;
+  const localSwarmSessionId = !isRemote ? sessionId : undefined;
   const sessionSwarm = useSessionSwarmInfo(localSwarmSessionId);
-  const effectiveSwarmId = resolveEffectiveSwarmId(activeSwarmId, localSwarmSessionId, sessionSwarm.swarmId);
+  const effectiveSwarmId = isRemote ? null : resolveEffectiveSwarmId(activeSwarmId, localSwarmSessionId, sessionSwarm.swarmId);
   const editorsState = useEditors();
   const terminalsState = useTerminals();
   const resolvedSendCommentsToChat = useMemo(
@@ -356,20 +369,20 @@ export const RightPanel = memo(function RightPanel({
   const { status: account } = useAccount();
   const privacy = useDataPrivacy();
   const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
-  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
+  const hasLocalArtifacts = !!sessionId && !isRemote && !readOnlyReason;
   const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
 
   const isCoreTabAvailable = useCallback(
     (candidate: PanelTab): boolean => {
-      if (candidate === "swarm") return true;
+      if (candidate === "swarm") return !isRemote;
       if (candidate === "artifacts") return hasArtifactsTab;
       if (candidate === "ports") return !!ports;
       if (candidate === "computer") return computer || !!cloudDesktop;
       if (candidate === "browser") return browser && !!sessionId;
-      if (candidate === "simulator") return !gitSource?.cloud;
+      if (candidate === "simulator") return !isRemote;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, gitSource?.cloud],
+    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -379,8 +392,7 @@ export const RightPanel = memo(function RightPanel({
   const lastNonHubTabRef = useRef<NonHubPanelTab | null>(null);
 
   // On fresh mount, default to the + New Tab Hub with zero auto-opened tabs unless an explicit
-  // panel tab was requested via `takePanelTab()` (e.g. /swarm, Review/Changes pill, Ports and
-  // previews, or a panel shortcut), or a cloud session reconnects while its Ports tab was active.
+  // panel tab was requested via `takePanelTab()`, or a cloud session reconnects while Ports/Desktop was active.
   const initialCoreTabRef = useRef<PanelTab | null | undefined>(undefined);
   if (initialCoreTabRef.current === undefined) {
     const asked = takePanelTab();
@@ -1069,8 +1081,8 @@ export const RightPanel = memo(function RightPanel({
   const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
 
   useEffect(() => {
-    if (optimistic || !changesSource || changesSource.cloud || !wantsChangesSummary) {
-      if (optimistic || !changesSource || changesSource.cloud) setModifiedFiles([]);
+    if (optimistic || !changesSource || !wantsChangesSummary) {
+      if (optimistic || !changesSource) setModifiedFiles([]);
       return;
     }
     let cancelled = false;
@@ -1255,15 +1267,19 @@ export const RightPanel = memo(function RightPanel({
   }, [swarmWorkers, openSubagents]);
 
   const backgroundTasks = useMemo<RightPanelBackgroundTask[]>(() => {
-    if (!sessionId) return [];
-    return terminalsState.panes
-      .filter((pane) => pane.sessionId === sessionId && !pane.hidden)
-      .map((pane, idx) => ({
-        id: pane.id,
-        label: pane.title?.trim() || `Shell ${idx + 1}`,
-        status: !pane.exited ? "running" : pane.exitCode && pane.exitCode !== 0 ? "error" : "done",
-      }));
-  }, [terminalsState.panes, sessionId]);
+    const localTasks: RightPanelBackgroundTask[] = sessionId
+      ? terminalsState.panes
+          .filter((pane) => pane.sessionId === sessionId && !pane.hidden)
+          .map((pane, idx) => ({
+            id: pane.id,
+            label: pane.title?.trim() || `Shell ${idx + 1}`,
+            status: !pane.exited ? "running" : pane.exitCode && pane.exitCode !== 0 ? "error" : "done",
+          }))
+      : [];
+    if (!externalBackgroundTasks?.length) return localTasks;
+    const seen = new Set(localTasks.map((task) => task.id));
+    return [...localTasks, ...externalBackgroundTasks.filter((task) => !seen.has(task.id))];
+  }, [terminalsState.panes, sessionId, externalBackgroundTasks]);
 
   const { artifacts: localArtifacts } = useLocalArtifacts(
     hasLocalArtifacts && sessionId ? sessionId : "",
@@ -1392,9 +1408,13 @@ export const RightPanel = memo(function RightPanel({
           void openBrowserPage(cwd, url).catch(() => {});
         }
         openCoreTab("browser");
+      } else if (cloudDesktop) {
+        openCoreTab("computer");
+      } else {
+        void openExternalWebUrl(url).catch(() => {});
       }
     },
-    [browser, sessionId, cwd, openCoreTab],
+    [browser, sessionId, cwd, cloudDesktop, openCoreTab],
   );
 
   const handleOpenPullRequestFromHub = useCallback(
@@ -1996,13 +2016,14 @@ export const RightPanel = memo(function RightPanel({
               checksFailing={checksMark === "failed"}
               activeSwarmId={effectiveSwarmId}
               hasArtifacts={hasArtifactsTab}
-              hasBrowser={browser && !!sessionId}
+              hasBrowser={(browser && !!sessionId) || !!cloudDesktop}
               hasPorts={!!ports}
               portsCount={portsCount}
               hasComputer={computer || !!cloudDesktop}
               isCloudDesktop={!!cloudDesktop}
-              hasTerminals={Boolean(terminals || dock)}
-              canOpenLocalShell={canOpenLocalShell}
+              isRemote={isRemote}
+              hasTerminals={Boolean(terminals || dock || renderDock)}
+              canOpenLocalShell={canOpenLocalShell || Boolean(onOpenExternalTerminal)}
               showLegacyBottomDock={showBottomDock}
               onToggleLegacyBottomDock={() => {
                 if (showBottomDock) {
@@ -2024,7 +2045,7 @@ export const RightPanel = memo(function RightPanel({
               uploads={overviewUploads}
               onOpenCoreTab={(next) => openCoreTab(next)}
               onOpenHubTab={(next) => openHubTab(next)}
-              onOpenTerminal={handleOpenPanelTerminal}
+              onOpenTerminal={canOpenLocalShell ? handleOpenPanelTerminal : onOpenExternalTerminal}
               onFocusBackgroundTask={(paneId) => {
                 if (visibleOpenTerminals.some((pane) => pane.id === paneId)) {
                   setActiveAuxTab(`terminal:${paneId}`);
@@ -2035,8 +2056,12 @@ export const RightPanel = memo(function RightPanel({
                   savePersistedTerminalIds(sessionId, nextIds);
                   setOpenTerminalIds(nextIds);
                   setActiveAuxTab(`terminal:${paneId}`);
-                } else {
+                } else if (canOpenLocalShell) {
                   handleOpenPanelTerminal();
+                } else if (onFocusExternalTerminal) {
+                  onFocusExternalTerminal(paneId);
+                } else if (onOpenExternalTerminal) {
+                  onOpenExternalTerminal();
                 }
               }}
               onOpenSubagent={(worker) => openSubagentTab(worker)}
@@ -2050,7 +2075,7 @@ export const RightPanel = memo(function RightPanel({
                   return;
                 }
                 if (artifact.path) {
-                  const rel = pathInFileRoot(artifact.path, cwd);
+                  const rel = pathInFileRoot(cwd, artifact.path) ?? (!artifact.path.startsWith("/") && !/^[A-Za-z]:/.test(artifact.path) ? artifact.path : null);
                   if (rel) {
                     handleOpenPanelFile(rel);
                     return;
@@ -2060,13 +2085,13 @@ export const RightPanel = memo(function RightPanel({
               }}
               onOpenUpload={(upload) => {
                 if (upload.path) {
-                  const rel = pathInFileRoot(upload.path, cwd);
-                  if (rel) {
-                    handleOpenPanelFile(rel);
-                    return;
-                  }
                   if (/^https?:\/\//i.test(upload.path)) {
                     handleOpenUrlFromHub(upload.path);
+                    return;
+                  }
+                  const rel = pathInFileRoot(cwd, upload.path) ?? (!upload.path.startsWith("/") && !/^[A-Za-z]:/.test(upload.path) ? upload.path : null);
+                  if (rel) {
+                    handleOpenPanelFile(rel);
                     return;
                   }
                 }
@@ -2140,6 +2165,7 @@ export const RightPanel = memo(function RightPanel({
               <RightPanelSideQuestionTab
                 sessionId={sessionId}
                 cwd={cwd}
+                rootName={rootName}
                 events={events}
                 version={version}
                 live={live}
@@ -2280,15 +2306,18 @@ export const RightPanel = memo(function RightPanel({
               {ports()}
             </div>
           )}
-          {/* Only while shown: it holds a live connection to the desktop. */}
-          {(computer || !!cloudDesktop) && effectiveCoreTab === "computer" && (
-            cloudDesktop ? (
-              <div className="flex h-full min-h-0 flex-col" data-testid="panel-cloud-desktop">
-                {cloudDesktop()}
-              </div>
-            ) : (
-              <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
-            )
+          {/* Keep CloudDesktopPane mounted while the Desktop tab stays open so switching right-panel tabs preserves the live VNC stream. */}
+          {cloudDesktop && visibleOpenCoreTabs.includes("computer") && (
+            <div
+              className={cn("flex h-full min-h-0 flex-col", effectiveCoreTab !== "computer" && "hidden")}
+              data-testid="panel-cloud-desktop"
+            >
+              {cloudDesktop()}
+            </div>
+          )}
+          {/* Only while shown: Local VM ComputerPanel connects on demand. */}
+          {computer && !cloudDesktop && effectiveCoreTab === "computer" && (
+            <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
           )}
           {/* Keep BrowserPanel mounted while its tab stays open so artifact pages & picked tab survive tab switches; `active` pauses screencast while hidden. */}
           {browser && sessionId && visibleOpenCoreTabs.includes("browser") && (
@@ -2341,7 +2370,7 @@ export const RightPanel = memo(function RightPanel({
         {showBottomDock && terminals && sessionId && (
           <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
         )}
-        {showBottomDock && dock}
+        {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
       </div>
     </aside>
   );

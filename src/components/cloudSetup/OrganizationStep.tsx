@@ -72,21 +72,24 @@ export function OrganizationStep({
     const seq = ++slugSeq.current;
     setCheckingSlug(true);
     let active = true;
-    void api.organizationSlugAvailability(trimmedSlug)
-      .then((result) => {
-        if (active && seq === slugSeq.current) {
-          setAvailability(result);
-          setCheckingSlug(false);
-        }
-      })
-      .catch(() => {
-        if (active && seq === slugSeq.current) {
-          setAvailability(null);
-          setCheckingSlug(false);
-        }
-      });
+    const timer = window.setTimeout(() => {
+      void api.organizationSlugAvailability(trimmedSlug)
+        .then((result) => {
+          if (active && seq === slugSeq.current) {
+            setAvailability(result);
+            setCheckingSlug(false);
+          }
+        })
+        .catch(() => {
+          if (active && seq === slugSeq.current) {
+            setAvailability(null);
+            setCheckingSlug(false);
+          }
+        });
+    }, 300);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [trimmedSlug, slugInvalid, contextRevision, creation]);
 

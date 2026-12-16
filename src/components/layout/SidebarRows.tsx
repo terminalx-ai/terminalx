@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode, type Ref 
 import { Archive, ArrowUp, ChevronDown, FileCode2, FileDiff, GitPullRequest, Globe, Lock, Pin, ScrollText, Terminal, TriangleAlert, X } from "@/icons";
 import { fileChipIcon } from "@/components/chat/FileChip";
 import { AgentMark, agentName } from "@/components/AgentMark";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { formatSize } from "@/lib/workspaceSizes";
 import type { WorkspaceState } from "@/types/session";
@@ -97,6 +98,143 @@ export const TAB_PINWHEEL: Partial<Record<TabStatus, PinwheelState>> = {
 export function TabStatusMark({ status, children }: { status: TabStatus | null | undefined; children: ReactNode }) {
   const state = status ? TAB_PINWHEEL[status] : undefined;
   return state ? <StatusPinwheel state={state} decorative /> : <>{children}</>;
+}
+
+/**
+ * Deduplicate providers across a session's tabs in chronological order, placing
+ * the active tab's provider last so it renders on top/front of an overlapping icon stack.
+ */
+export function uniqueProviderStack(
+  tabs: readonly { harness: string; id?: string; tabId?: string }[],
+  activeTabId?: string | null,
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  let activeProvider: string | null = null;
+  for (const tab of tabs) {
+    const id = tab.harness?.trim().toLowerCase();
+    if (!id) continue;
+    const key = tab.id ?? tab.tabId;
+    if (activeTabId && key === activeTabId) activeProvider = id;
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  if (activeProvider && ordered.length > 1 && ordered[ordered.length - 1] !== activeProvider) {
+    return [...ordered.filter((p) => p !== activeProvider), activeProvider];
+  }
+  return ordered;
+}
+
+/**
+ * Compact provider brand icon(s) rendered inline inside a single session row.
+ * - 1 provider: renders a single crisp brand mark.
+ * - 2–3 providers: renders overlapping circular badges with cutout rings, active provider on top.
+ * - 4+ providers: shows the latest 3 overlapping icons + a clickable `+N` pill popover listing all providers.
+ */
+export function ProviderIconStack({
+  providers,
+  selected = false,
+  maxVisible = 3,
+}: {
+  providers: readonly string[];
+  selected?: boolean;
+  maxVisible?: number;
+}) {
+  if (providers.length === 0) return null;
+  const chain = providers
+    .map((id, idx) => `${agentName(id)}${providers.length > 1 && idx === providers.length - 1 ? " (active)" : ""}`)
+    .join(" → ");
+  const tooltip = providers.length > maxVisible ? `${providers.length} providers: ${chain}` : chain;
+
+  if (providers.length === 1) {
+    return (
+      <span
+        data-testid="provider-icon-stack"
+        data-providers={providers[0]}
+        title={tooltip}
+        className="inline-flex shrink-0 items-center justify-center"
+      >
+        <AgentMark id={providers[0]} className="size-3.5 shrink-0" decorative brand />
+      </span>
+    );
+  }
+
+  const visible = providers.slice(-maxVisible);
+  const extra = providers.length - visible.length;
+  const ringClass = selected ? "ring-selected" : "ring-background";
+
+  return (
+    <span
+      data-testid="provider-icon-stack"
+      data-providers={providers.join(",")}
+      title={tooltip}
+      aria-label={`Providers: ${tooltip}`}
+      className="inline-flex shrink-0 items-center -space-x-1.5"
+    >
+      {visible.map((id, idx) => {
+        const isFront = idx === visible.length - 1;
+        return (
+          <span
+            key={id}
+            style={{ zIndex: idx + 1 }}
+            className={cn(
+              "relative inline-flex size-[18px] shrink-0 items-center justify-center rounded-full bg-popover ring-[1.5px]",
+              ringClass,
+              isFront && "shadow-xs",
+            )}
+          >
+            <AgentMark id={id} className="size-2.5 shrink-0" decorative brand />
+          </span>
+        );
+      })}
+      {extra > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <span
+              role="button"
+              tabIndex={0}
+              data-testid="provider-icon-overflow"
+              aria-label={`Show all ${providers.length} providers`}
+              title={`+${extra} more · ${chain}`}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+              }}
+              style={{ zIndex: visible.length + 1 }}
+              className={cn(
+                "relative inline-flex h-[18px] min-w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-veil-raised px-1 text-3xs font-semibold text-muted-foreground ring-[1.5px] transition-colors hover:bg-veil-strong hover:text-foreground",
+                ringClass,
+              )}
+            >
+              +{extra}
+            </span>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="w-52 rounded-xl p-1.5"
+            onClick={(event) => event.stopPropagation()}
+            data-testid="provider-icon-overflow-menu"
+          >
+            <DropdownMenuLabel className="text-2xs text-faint">
+              {providers.length} providers used
+            </DropdownMenuLabel>
+            {providers.map((id, idx) => {
+              const isActive = idx === providers.length - 1;
+              return (
+                <DropdownMenuItem key={`${id}-${idx}`} className="gap-2 text-xs">
+                  <AgentMark id={id} className="size-3.5 shrink-0" decorative brand />
+                  <span className="min-w-0 flex-1 truncate">{agentName(id)}</span>
+                  {isActive && <span className="shrink-0 text-2xs font-medium text-add">Active</span>}
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </span>
+  );
 }
 
 /** A tree row's status slot: the pinwheel while working or waiting, empty otherwise, always the same size. */
@@ -256,12 +394,12 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
 
 const TAB_ROW = {
   agent: {
-    row: "group/tab relative flex h-7 min-w-0 cursor-default items-center gap-1.5 rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-    idle: "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+    row: "group/tab relative flex min-h-8 min-w-0 cursor-default items-center gap-2 rounded-lg px-2 py-1 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+    idle: "text-foreground/85 hover:bg-surface-hover hover:text-foreground",
     close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
   peer: {
-    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
     idle: "text-muted-foreground hover:bg-surface-hover",
     close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
@@ -319,7 +457,7 @@ export function TabRow({ tone, nodeId, panelId, label, title, selected, closeLab
           onOpen();
         }
       }}
-      className={cn(style.row, selected ? "bg-(--surface-thumb) text-foreground shadow-button" : style.idle)}
+      className={cn(style.row, selected ? "bg-selected text-foreground" : style.idle)}
     >
       {children}
       {pinned ? <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned tab" /> : null}
@@ -361,9 +499,9 @@ export function AgentTabRow({ harness, label, status, mobileDriven, terminalView
     >
       <span role="img" aria-label={TAB_STATUS_LABEL[status]} className="sr-only" />
       <TabStatusMark status={status}>
-        <AgentMark id={harness} className="size-3.5 shrink-0" decorative />
+        <AgentMark id={harness} className="size-3.5 shrink-0" decorative brand />
       </TabStatusMark>
-      <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
       {mobileDriven ? <Lock className="size-3 shrink-0 text-warning" aria-label="Mobile is driving this terminal" /> : null}
       {terminalView ? <Terminal className="size-3 shrink-0 text-faint" aria-label="In terminal view" /> : null}
     </TabRow>

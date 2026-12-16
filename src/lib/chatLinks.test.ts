@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fs, type LocalPathInfo } from "@/lib/api";
 import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
 import { editorLinkContext, getEditors, openFile, openPanelFile } from "@/lib/editors";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { resetPanelTabs, takePanelFile, takePanelTab } from "@/lib/panelTab";
 import { getSessionStore, selectSession } from "@/lib/sessions";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
-import { openChatLink, parseChatLink } from "./chatLinks";
+import { openChatLink, openChatLinkExternally, parseChatLink, revealChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(async () => "panel-page"), focusBrowserPage: vi.fn(async () => undefined) }));
@@ -224,5 +224,46 @@ describe("chat link routing", () => {
 
     // Unrecognized terminalx:// sub-paths remain rejected
     expect(parseChatLink("terminalx://unknown/foo")).toMatchObject({ kind: "rejected" });
+  });
+
+  it("opens Cloud VM chat file links directly in the Right Sidebar without touching local fs", async () => {
+    const cloudContext = {
+      sessionId: "cloud:org-1:ws-1:sess-1",
+      cwd: "/var/lib/terminalx/workspace",
+      fileSourceKey: "cloud:org-1:ws-1:repo",
+      fileRoot: "cloud:org-1:ws-1",
+      gitSourceKey: "cloud:org-1:ws-1:git",
+    };
+
+    await openChatLink(parseChatLink("/var/lib/terminalx/workspace/src/App.tsx:42:5"), cloudContext);
+    expect(fs.inspectPath).not.toHaveBeenCalled();
+    expect(openPanelFile).toHaveBeenCalledWith(
+      "cloud:org-1:ws-1:sess-1",
+      "cloud:org-1:ws-1",
+      "src/App.tsx",
+      { line: 42, col: 5 },
+      "cloud:org-1:ws-1",
+      "cloud:org-1:ws-1:repo",
+    );
+    expect(takePanelFile()).toBe(vi.mocked(openPanelFile).mock.results.at(-1)?.value);
+
+    // Path traversal, Windows absolute, UNC, and null-byte paths are rejected safely on Cloud VMs
+    await expect(openChatLink(parseChatLink("../../etc/passwd"), cloudContext)).rejects.toThrow("outside the workspace");
+    await expect(openChatLink(parseChatLink("src/../../etc/shadow"), cloudContext)).rejects.toThrow("outside the workspace");
+    await expect(openChatLink(parseChatLink("C:\\Windows\\System32\\cmd.exe"), cloudContext)).rejects.toThrow("outside the workspace");
+    await expect(openChatLink(parseChatLink("\\\\fileserver\\share\\secret.txt"), cloudContext)).rejects.toThrow("outside the workspace");
+
+    // External open and Reveal on Cloud VM route to the Right Sidebar and NEVER touch local OS handlers
+    await openChatLinkExternally(parseChatLink("src/App.tsx"), cloudContext);
+    expect(fs.openPath).not.toHaveBeenCalled();
+    await revealChatLink(parseChatLink("src/App.tsx"), cloudContext);
+    expect(revealItemInDir).not.toHaveBeenCalled();
+    expect(takePanelTab()).toBe("files");
+
+    // In-app web links on Cloud VMs open the Right Sidebar Desktop & Browser pane
+    setPrefs({ linkBrowser: "terminalx" });
+    await openChatLink(parseChatLink("https://example.test/cloud"), cloudContext);
+    expect(takePanelTab()).toBe("computer");
+    expect(openBrowserTab).not.toHaveBeenCalled();
   });
 });

@@ -66,7 +66,7 @@ export function EmptySession({ session }: { session: SessionEntry }) {
   return (
     <EmptyView
       title="No tabs open"
-      guidance={closed.length ? "Its agents are stopped. Reopen a closed tab to resume its conversation here, or open a new tab." : "Open an agent, a terminal or a browser tab in this session."}
+      guidance={closed.length ? "Its agents are stopped. Reopen a closed chat to resume its conversation here, or start a new one." : "Start a new chat in this session. Terminals and browser previews live in the right panel."}
     >
       <div className="mt-5 flex flex-wrap justify-center gap-2" data-testid="empty-session">
         <AsyncDropdownMenu>

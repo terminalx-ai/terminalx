@@ -17,7 +17,13 @@ export function CloudStartProgress({ name, phase, steps, hasPrompt, cancel, canc
     <section data-testid="cloud-start-progress" className="w-full max-w-xl rounded-lg border border-hairline bg-card p-4 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="min-w-0 font-medium wrap-anywhere">
-          {phase === "canceled" ? "Workspace start canceled" : canceling ? "Canceling workspace start…" : `Starting ${name}`}
+          {phase === "canceled"
+            ? "Workspace start canceled"
+            : canceling
+              ? "Canceling workspace start…"
+              : phase === "resuming"
+                ? `Resuming ${name}`
+                : `Starting ${name}`}
         </h2>
         {cancel && !canceling && <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>}
       </div>
@@ -35,7 +41,7 @@ export function CloudStartProgress({ name, phase, steps, hasPrompt, cancel, canc
               const Icon = state === "done" ? Check : state === "current" ? LoadingIcon : Circle;
               return (
                 <li key={label} data-state={state} aria-current={state === "current" ? "step" : undefined} className="flex items-start gap-2">
-                  <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${state === "done" ? "text-success" : state === "current" ? "text-info" : "text-faint"}`} />
+                  <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${state === "done" ? "text-add" : state === "current" ? "text-info" : "text-faint"}`} />
                   <div className="min-w-0 flex-1 wrap-anywhere">
                     <span className={state === "waiting" ? "text-muted-foreground" : undefined}>{label}</span>
                     {detail && <p className="text-xs text-muted-foreground">{detail}</p>}

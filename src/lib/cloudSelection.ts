@@ -48,6 +48,11 @@ function cloudSessionOf(key: string | null): string | null {
   return key && isCloudKey(key) && parseCloudWorkspaceKey(key)?.sessionId ? key : null;
 }
 
+/** True while a saved cloud session awaits restoration so local last-view restore yields to it on launch. */
+export function hasRememberedCloudSelection(): boolean {
+  return Object.values(readAll()).some((value) => typeof value === "string" && !!cloudSessionOf(value));
+}
+
 let booted: (() => void) | null = null;
 
 /** Follow the selection, and restore the remembered one once. Idempotent. */

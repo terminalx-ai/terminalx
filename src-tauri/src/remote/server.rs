@@ -346,8 +346,8 @@ impl Peer {
 
     /// Enqueue a sized stream notification only while within [`MAX_QUEUED_OUTPUT`].
     /// Returns `false` when over budget (or hung up) without disconnecting the peer,
-    /// so callers can end just the lagging stream with `pty.lagged`.
-    fn try_notify_sized(&self, event: &str, params: Value, size: usize) -> bool {
+    /// so callers can end just the lagging stream with `pty.lagged` or apply non-fatal backpressure.
+    pub(super) fn try_notify_sized(&self, event: &str, params: Value, size: usize) -> bool {
         if self.hung_up() {
             return false;
         }
@@ -1798,6 +1798,12 @@ impl WorkspaceRpc {
             let collab = granted.iter().any(|capability| capability == "collab/1");
             if collab {
                 self.broadcast_presence();
+            }
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            if self.desktop_ready.load(Ordering::SeqCst)
+                && granted.iter().any(|capability| capability == protocol::CLOUD_DESKTOP)
+            {
+                peer.notify("desktop.agent", crate::cloud_browser::desktop_agent_state());
             }
             let mut hello = json!({
                 "protocol": PROTOCOL,

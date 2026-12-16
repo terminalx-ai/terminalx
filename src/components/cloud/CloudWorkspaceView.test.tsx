@@ -16,7 +16,7 @@ import { api, type CloudWorkspaceConnection, type CloudWorkspaceListItem } from 
 import { resetCloudTerminals } from "@/lib/cloudTerminals";
 import { resetCollab } from "@/lib/cloudCollab";
 import { resetPeople } from "@/lib/cloudPeople";
-import { ExecutionLocation, WorkspaceView, describe as describeConnection, describeWorkspace } from "./CloudWorkspaceView";
+import { ExecutionLocation, WorkspaceView, describe as describeConnection, describeConnectionDetail, describeWorkspace } from "./CloudWorkspaceView";
 import { CloudWorkspaceAttention } from "./CloudWorkspaceAttention";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cloudAgentApi } from "@/lib/cloudAgentApi";
@@ -393,6 +393,55 @@ describe("the cloud workspace view", () => {
     const opened = { connection: fakeConnection("m2"), name: "Studio", provider: null, workspaceState: null, machine: { record, status: "Online", label: "Online" } };
     render(<WorkspaceView onOpenSession={openSession} opened={opened} state={connectedState() as never} />);
     expect(screen.queryByRole("tab", { name: "Desktop" })).toBeNull();
+  });
+
+  it("supports roving tabindex and Arrow/Home/End keyboard navigation on the tablist with focus-ring clearance", async () => {
+    await openReady();
+    act(() => emit(connectedState()));
+    const terminalTab = (await screen.findByTestId("cloud-terminal-tab")).querySelector<HTMLButtonElement>('[role="tab"]')!;
+    const tablist = screen.getByRole("tablist");
+    expect(tablist.className).toContain("py-1");
+    expect(tablist.className).toContain("-my-1");
+
+    const agentTab = screen.getByRole("tab", { name: "Agent" });
+    const desktopTab = screen.getByRole("tab", { name: "Desktop" });
+    terminalTab.focus();
+    expect(terminalTab.getAttribute("tabindex")).toBe("0");
+    expect(agentTab.getAttribute("tabindex")).toBe("-1");
+
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    expect(agentTab.getAttribute("aria-selected")).toBe("true");
+    expect(agentTab.getAttribute("tabindex")).toBe("0");
+
+    fireEvent.keyDown(tablist, { key: "End" });
+    expect(desktopTab.getAttribute("aria-selected")).toBe("true");
+    expect(desktopTab.getAttribute("tabindex")).toBe("0");
+
+    fireEvent.keyDown(tablist, { key: "Home" });
+    expect(terminalTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps CloudAgentSessions mounted across tab switches and avoids remounting CloudDesktopPane on reconnect blips", async () => {
+    await openReady();
+    act(() => emit(connectedState()));
+    fireEvent.click(screen.getByRole("tab", { name: "Agent" }));
+    const agentStub = await screen.findByTestId("cloud-agents-stub");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Desktop" }));
+    expect(screen.getByTestId("cloud-agents-stub")).toBe(agentStub);
+    expect(agentStub.parentElement?.className).toContain("hidden");
+
+    const desktopPane = await screen.findByTestId("cloud-desktop");
+    // Transient reconnect toggles connected -> false -> true (which toggles mayControl); Desktop pane stays mounted.
+    act(() => emit({ state: "reconnecting", attempt: 1, reason: "1006", retryInMs: 250 }));
+    act(() => emit(connectedState()));
+    expect(screen.getByTestId("cloud-desktop")).toBe(desktopPane);
+  });
+
+  it("uses calm Connected copy in describe() and puts telemetry in describeConnectionDetail()", () => {
+    const state = connectedState() as unknown as WorkspaceConnectionState;
+    expect(describeConnection(state)).toBe("Connected");
+    expect(describeConnectionDetail(state)).toBe("Connected · runtime 0.2.2 · generation 7 · manage");
   });
 });
 

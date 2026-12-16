@@ -71,6 +71,8 @@ import { StarReminder, StarReminderSlot } from "@/components/ui/StarReminder";
 import { CloudEditorOpenHost } from "@/components/cloud/CloudEditorOpen";
 import { startMachineConnections } from "@/lib/machineConnections";
 import { updateMachineSession } from "@/lib/machineCatalog";
+import { archiveCloudSessionByKey } from "@/lib/cloudSessions";
+import { liveCloudOrgIds } from "@/lib/cloudCatalog";
 import { startAppUpdateResponder } from "@/lib/machineUpdate";
 import { BypassDialog } from "@/components/session/BypassDialog";
 import { SessionDialogs } from "@/components/session/SessionDialogs";
@@ -399,8 +401,8 @@ export function AppShell() {
   useShortcut("app.nextAttention", () => { if (!canLeave()) return; setSettingsOpen(false); stepAttentionSession(); });
   useShortcut("session.archive", () => {
     const id = getSessionStore().selectedSessionId;
-    // A cloud session is archived from its workspace; a machine session on its machine (PRO-346).
     if (id && isLocalKey(id)) void archiveWithUndo(id).catch(reportError("Couldn't archive the session"));
+    else if (id && isCloudKey(id)) void archiveCloudSessionByKey(id).catch(reportError("Couldn't archive the session"));
     else if (machineKeyKind(id) === "session") void updateMachineSession(id as string, { archived: true }).catch(() => {});
   });
   useShortcut("app.previousSession", () => { if (!canLeave()) return; setSettingsOpen(false); stepVisibleSession(-1); });
@@ -836,7 +838,9 @@ function UnselectedWorkspace({
   // With no local project there is nothing to start a session in: the start screen offers the ways to get one.
   // Not before the projects are read, or over a cloud or project-less draft.
   // A machine draft (PRO-348) has a project there, whatever this Mac has.
-  const startScreen = view === "home" || ((view === "new" || view === "welcome") && store.loaded && store.projects.length === 0 && !store.cloudSessionPreset && !store.machineSessionPreset && !(view === "new" && store.newSessionChat));
+  const { status: accountStatus } = useAccount();
+  const hasCloudOrgs = liveCloudOrgIds(accountStatus).length > 0;
+  const startScreen = view === "home" || ((view === "new" || view === "welcome") && store.loaded && store.projects.length === 0 && !store.cloudSessionPreset && !store.machineSessionPreset && !(view === "new" && (store.newSessionChat || hasCloudOrgs)));
   const panelOpen = view === "new" ? newSessionPanelOpen : prefs.panelOpen;
   const rightPanelOpen = !zenMode && panelOpen && panelAvailable && !!cwd && !!project;
 

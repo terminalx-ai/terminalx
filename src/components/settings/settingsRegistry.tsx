@@ -512,18 +512,6 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/sessions/index.json#sidebarOrder" },
   }),
   defineSetting({
-    id: "general.tabBar", section: "general", title: "Tab bar",
-    description: "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
-    searchTerms: ["tab", "bar"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.tabStrip" },
-  }),
-  defineSetting({
-    id: "general.branchSessions", section: "general", title: "Sessions on a branch",
-    description: "Several sessions on one branch: as tabs beside each other in the tab bar, with one row for the branch in the sidebar; or listed under the branch in the sidebar, with the tab bar holding only the open session's tabs. Without the tab bar they are in the sidebar.",
-    searchTerms: ["sessions", "on", "a", "branch"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.branchSessions" },
-  }),
-  defineSetting({
     id: "appearance.colourLineCounts", section: "appearance", title: "Colored sidebar diffs",
     description: "Line counts in the sidebar stay green and red on every row, not only the selected one.",
     searchTerms: ["sidebar", "diff", "lines", "line counts", "color", "colour", "colored", "coloured"], scope: "user",
@@ -735,7 +723,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "experimental.experimentalChatTerminalHandoff", section: "experimental", title: "Chat↔Terminal handoff",
-    description: "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+    description: "Show the Chat↔Terminal (--resume) handoff toggle on local and cloud agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
     searchTerms: ["experimental", "chat", "terminal", "handoff", "resume", "pty", "terminal view"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.experimentalChatTerminalHandoff" },
   }),
@@ -1027,6 +1015,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.turnChanges" },
     // Linkable: shows local diff stats under a turn; display only, off again with the same switch.
     linkable: { enable: async () => setPrefs({ turnChanges: true }) },
+  }),
+  defineSetting({
+    id: "general.sidebarProviderIcons", section: "general", title: "Sidebar provider icons",
+    description: "Show overlapping provider brand icons on multi-provider sessions in the left sidebar.",
+    searchTerms: ["sidebar", "provider", "icons", "logos", "agents", "claude", "antigravity", "codex"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sidebarProviderIcons" },
+  }),
+  defineSetting({
+    id: "general.chatProviderIcons", section: "general", title: "Chat provider icons",
+    description: "Show provider icons, the provider switcher bar, and handoff badges inside multi-provider chats.",
+    searchTerms: ["chat", "provider", "icons", "logos", "badges", "handoff", "switch"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.chatProviderIcons" },
   }),
   defineSetting({
     id: "general.secondOpinionButton", section: "general", title: "Second opinion button",
@@ -1668,7 +1668,7 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   "general.dataPrivacy": "account.dataPrivacy",
   // PRO-377: Appearance keeps the design's rows; these moved to General.
   ...Object.fromEntries(
-    (["textSize", "transcriptLayout", "customOrder", "tabBar", "branchSessions", "statusBar", "usage", "resources", "usageDisplay", "usageRefresh"] as const)
+    (["textSize", "transcriptLayout", "customOrder", "statusBar", "usage", "resources", "usageDisplay", "usageRefresh"] as const)
       .map((key) => [`appearance.${key}`, `general.${key}` satisfies SettingId]),
   ),
   // PRO-463: the row that left Settings for the usage view; the usage is a page of Settings now.

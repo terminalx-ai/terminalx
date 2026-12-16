@@ -935,6 +935,72 @@ fn cloud_agent_client_batch_3() {
     settled_entries_are_pruned_to_the_newest_per_tab();
 }
 
+fn permission_decision_preserves_optional_message_and_rejects_non_string() {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let stored = seen.clone();
+    let base = serve(Arc::new(move |_, path, body| {
+        if path == commands_path() {
+            stored.lock().unwrap().push(body.clone());
+            return Some((202, json!({ "command": command_json(&body, "queued"), "existing": false, "wake": "not-needed" })));
+        }
+        None
+    }));
+    let fixture = fixture(&base);
+    give_key(&fixture);
+    let entry = fixture
+        .client
+        .enqueue(ORG, WS, "tab-1", "permission-decision", json!({ "requestId": "plan-1", "optionId": "deny", "message": "Use Postgres instead" }), true)
+        .unwrap();
+    assert_eq!(entry.state, "queued");
+    let posted = seen.lock().unwrap().pop().unwrap();
+    let aad = crypto::command_aad(ORG, WS, "tab-1", &entry.client_command_id, "permission-decision", KEY_ID);
+    let plain = crypto::open(&key(), posted["iv"].as_str().unwrap(), posted["ciphertext"].as_str().unwrap(), &aad).unwrap();
+    let decoded: Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(decoded["requestId"], json!("plan-1"));
+    assert_eq!(decoded["optionId"], json!("deny"));
+    assert_eq!(decoded["message"], json!("Use Postgres instead"));
+    assert_eq!(
+        fixture
+            .client
+            .enqueue(ORG, WS, "tab-1", "permission-decision", json!({ "requestId": "plan-2", "optionId": "deny", "message": 42 }), true)
+            .unwrap_err(),
+        "cloud_agent_request_invalid"
+    );
+}
+
+fn dismiss_removes_terminal_failed_entries_and_offline_cancel_settles_unsent_locally() {
+    // Unreachable server: enqueue stores as unsent, offline cancel settles locally without failing.
+    let offline = fixture(&"http://127.0.0.1:9".to_string());
+    give_key(&offline);
+    let unsent = offline.client.enqueue(ORG, WS, "tab-1", "send", json!({ "text": "offline msg" }), true).unwrap();
+    assert_eq!(unsent.state, "unsent");
+    let cancelled = offline.client.cancel(ORG, WS, &unsent.client_command_id).unwrap();
+    assert_eq!(cancelled.state, "cancelled");
+    assert_eq!(cancelled.category.as_deref(), Some("cancelled-by-user"));
+
+    // Terminal rejected entry can be dismissed locally; pending entry cannot be dismissed.
+    let base = serve(Arc::new(|_, path, body| {
+        if path == commands_path() {
+            let text = body.get("clientCommandId").and_then(Value::as_str).unwrap_or("");
+            if !text.is_empty() {
+                return Some((409, json!({ "error": "lease-held" })));
+            }
+        }
+        None
+    }));
+    let rejected_fixture = fixture(&base);
+    give_key(&rejected_fixture);
+    let rejected = rejected_fixture.client.enqueue(ORG, WS, "tab-1", "send", json!({ "text": "refused" }), true).unwrap();
+    assert_eq!(rejected.state, "rejected");
+    let dismissed = rejected_fixture.client.dismiss(ORG, WS, &rejected.client_command_id).unwrap();
+    assert_eq!(dismissed.client_command_id, rejected.client_command_id);
+    assert!(rejected_fixture.client.outbox(ORG, WS, None).unwrap().is_empty());
+
+    // Pending (unsent) entry is refused by dismiss.
+    let still_unsent = offline.client.enqueue(ORG, WS, "tab-1", "send", json!({ "text": "keep" }), true).unwrap();
+    assert_eq!(offline.client.dismiss(ORG, WS, &still_unsent.client_command_id).unwrap_err(), "cloud_agent_command_not_dismissable");
+}
+
 #[test]
 fn cloud_agent_client_batch_4() {
     a_deleted_workspace_loses_its_outbox_cache_and_keys_and_only_its_own();
@@ -943,4 +1009,6 @@ fn cloud_agent_client_batch_4() {
     reconnecting_writes_no_key_again_and_checking_for_one_reads_none();
     a_read_that_lands_in_the_middle_of_a_delete_does_not_leave_the_key_in_memory();
     a_held_key_is_not_copied_when_the_cache_grows();
+    permission_decision_preserves_optional_message_and_rejects_non_string();
+    dismiss_removes_terminal_failed_entries_and_offline_cancel_settles_unsent_locally();
 }

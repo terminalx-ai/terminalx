@@ -1,7 +1,7 @@
 import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { thisComputer } from "@/lib/platform";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { archiveSession, conversationTitle, deleteSession, openCloudVms, renameConversation, selectCloudWorkspace, setActiveTab, setShowArchived } from "@/lib/sessions";
+import { archiveSession, conversationTitle, deleteSession, openCloudVms, renameConversation, setActiveTab, setShowArchived } from "@/lib/sessions";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -172,7 +172,7 @@ import {
   useSessionStore,
 } from "@/lib/sessions";
 import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
-import { openCloudSession, useCloudDashboard } from "@/lib/cloudDashboard";
+import { openCloudSession, openCloudWorkspaceChat, useCloudDashboard } from "@/lib/cloudDashboard";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { useAccount } from "@/lib/account";
 import { defaultOrgId, lastActivity, liveCloudOrgIds } from "@/lib/cloudCatalog";
@@ -253,7 +253,6 @@ const SESSION_ACTIONS_FIRST = [
   "command:shortcut:session.copyLink",
   "command:local-section:move",
   "command:shortcut:session.archive",
-  "command:shortcut:session.newTab",
   "command:shortcut:files.quickOpen",
   "command:shortcut:files.search",
 ];
@@ -1610,7 +1609,7 @@ export function CommandPalette({
     const workspaceRows = entityMatches.workspaces.map((match) => entityRow(match, "workspace", () => void openWorkspace(match.item.projectPath, match.item.workspace.path)));
     const projectRows = entityMatches.projects.map((match) => {
       const { project, cloudKey, cloudWorkspaceKey } = match.item;
-      if (cloudWorkspaceKey) return entityRow(match, "workspace", () => selectCloudWorkspace(cloudWorkspaceKey), { icon: Cloud });
+      if (cloudWorkspaceKey) return entityRow(match, "workspace", () => openCloudWorkspaceChat(cloudWorkspaceKey), { icon: Cloud });
       // A cloud project opens its new-session form like a local one (a member's only focuses it); nothing is woken.
       if (cloudKey) return entityRow(match, "project", () => startCloudSessionIn(cloudKey), { icon: Cloud });
       return entityRow(match, "project", () => {

@@ -331,3 +331,52 @@ it("derives replay-accurate worker active/retired state per frame instead of sho
   expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("data-worker-state")).toBe("killed");
   expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("opacity")).toBe("0.45");
 });
+
+it("spaces 5 worker labels in a multi-column hex cleanly without horizontal or vertical collisions", () => {
+  const handles = ["fix-shell", "fix-desktop", "fix-chat", "fix-panes", "fix-sidebar"];
+  const workers: SwarmWorker[] = [
+    worker("coordinator"),
+    ...handles.map((name) => ({ ...worker(name), state: "done" as const })),
+  ];
+  render(
+    <SwarmHoneycombGraph
+      workers={workers}
+      overview={{
+        version: 1,
+        goal: { title: "Parity" },
+        tasks: handles.map((name, i) => ({
+          id: `t${i}`,
+          title: `Task ${i}`,
+          state: "done" as const,
+          owners: [name],
+        })),
+        threads: [
+          { id: "delivery", title: "Cloud VM Desktop Parity Delivery", tasks: handles.map((_, i) => `t${i}`) },
+        ],
+      }}
+    />,
+  );
+
+  const labelNodes = handles.map((h) => {
+    const cell = screen.getByTestId(`swarm-honeycomb-cell-${h}`);
+    const text = cell.querySelector("text")!;
+    return {
+      handle: h,
+      x: Number(text.getAttribute("x")),
+      y: Number(text.getAttribute("y")),
+      text: text.textContent ?? "",
+    };
+  });
+
+  // Row 0 has 3 labels, Row 1 has 2 labels
+  const row0 = labelNodes.slice(0, 3).sort((a, b) => a.x - b.x);
+  const row1 = labelNodes.slice(3, 5).sort((a, b) => a.x - b.x);
+
+  expect(row0[1].x - row0[0].x).toBeGreaterThanOrEqual(38);
+  expect(row0[2].x - row0[1].x).toBeGreaterThanOrEqual(38);
+  expect(row1[1].x - row1[0].x).toBeGreaterThanOrEqual(38);
+  expect(row1[0].y - row0[0].y).toBeGreaterThanOrEqual(28);
+  for (const label of labelNodes) {
+    expect(label.text.length).toBeLessThanOrEqual(8);
+  }
+});

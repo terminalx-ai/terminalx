@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Bot, Cloud, FolderTree, GitBranch, Globe, Monitor, Plus, TerminalSquare, UserPlus, X } from "@/icons";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
+import { cn } from "@/lib/cn";
 import { TerminalView, createTerminal } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -68,13 +69,13 @@ export { archivingText, describeWorkspace };
 /** A cloud provider's display name. */
 export const providerName = cloudProviderName;
 
-/** Says, wherever a cloud shell is shown, that it runs in the cloud workspace and not on this Mac. */
-export function ExecutionLocation({ provider, name }: { provider: string | null; name: string }) {
+/** Says, wherever a cloud shell is shown, that it runs in the cloud workspace and not on this computer. */
+export function ExecutionLocation({ provider, name, className }: { provider: string | null; name: string; className?: string }) {
   // Provider names come from the descriptors the app has read (PRO-415): re-render when a list brings new ones.
   useCloudProviderDescriptors();
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground"
+      className={cn("inline-flex shrink-0 items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground", className)}
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud workspace ${name} (${providerName(provider)}), not on this computer.`}
     >
@@ -128,21 +129,28 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   const [selectedLocalId, setSelectedLocalId] = useState<string | null>(null);
   const [preparingLocal, setPreparingLocal] = useState(false);
   const [view, setView] = useState<View>({ kind: initialAgent ? "agent" : "terminal" });
-  useEffect(() => { if (agentRequest > 0) setView({ kind: "agent" }); }, [agentRequest]);
+  const [agentShown, setAgentShown] = useState(initialAgent);
+  const [filesShown, setFilesShown] = useState(false);
+  const [gitShown, setGitShown] = useState(false);
+  const [desktopShown, setDesktopShown] = useState(false);
+  const selectView = useCallback((next: View) => {
+    setView(next);
+    if (next.kind === "agent") setAgentShown(true);
+    else if (next.kind === "files") setFilesShown(true);
+    else if (next.kind === "git") setGitShown(true);
+    else if (next.kind === "desktop") setDesktopShown(true);
+  }, []);
+  useEffect(() => { if (agentRequest > 0) selectView({ kind: "agent" }); }, [agentRequest, selectView]);
   // The sidebar's + on a machine: the agent view, with its new-agent form open.
-  useEffect(() => { if (agentProjects?.request) setView({ kind: "agent" }); }, [agentProjects?.request?.nonce]);
+  useEffect(() => { if (agentProjects?.request) selectView({ kind: "agent" }); }, [agentProjects?.request?.nonce, selectView]);
   // The sidebar marks the terminal's row only while the terminal is what shows.
   const terminalShown = view.kind === "terminal";
+  const terminalShownRef = useRef(terminalShown);
+  terminalShownRef.current = terminalShown;
   useEffect(() => {
     setCloudTerminalShown(key, terminalShown);
     return () => setCloudTerminalShown(key, false);
   }, [key, terminalShown]);
-  const [filesShown, setFilesShown] = useState(false);
-  if (view.kind === "files" && !filesShown) setFilesShown(true);
-  const [gitShown, setGitShown] = useState(false);
-  if (view.kind === "git" && !gitShown) setGitShown(true);
-  const [desktopShown, setDesktopShown] = useState(false);
-  if (view.kind === "desktop" && !desktopShown) setDesktopShown(true);
   const [error, setError] = useState<string | null>(null);
   const { resolvedMode } = useTheme();
   const mode = useRef(resolvedMode);
@@ -190,27 +198,32 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     return () => {
       cancelled = true;
     };
-  }, [cloudTarget?.workspaceId, cloudTarget?.organizationId]);
+  }, [cloudTarget?.workspaceId, cloudTarget?.organizationId, generation]);
   // Terminals are listed again when this person's access changes: a
   // participant shared with mid-connection sees them without reconnecting.
   const hidden = notShared(state, you);
   const role = shared?.role ?? null;
   const hasMachineProject = !opened.machine || opened.machine.hasProject !== false;
+  const [syncedGeneration, setSyncedGeneration] = useState<string | null>(null);
   useEffect(() => {
     if (!generation || hidden) return;
     let cancelled = false;
     void (async () => {
       try {
         const live = await syncCloudTerminals(key, rpcClient, base);
-        if (!cancelled) setError(null);
-        // A workspace with no shell gets one on the first connect only; after
-        // that tabs are the user's, and a restarted runtime's ended tabs are
-        // never quietly replaced by new shells.
+        if (!cancelled) {
+          setError(null);
+          setSyncedGeneration(generation);
+        }
+        // A workspace with no shell gets one on the first connect only while
+        // the terminal view is active and the user can manage; after that tabs
+        // are the user's, and a restarted runtime's ended tabs are never quietly
+        // replaced by new shells.
         if (cancelled) return;
         const first = !autoCreated.current;
-        if (hasMachineProject) {
+        if (hasMachineProject && manage && (terminalShownRef.current || !initialAgent)) {
           autoCreated.current = true;
-          if (first && live.length === 0 && manage) {
+          if (first && live.length === 0) {
             await createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base);
           }
         }
@@ -222,6 +235,19 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       cancelled = true;
     };
   }, [generation, key, rpcClient, base, manage, hidden, role, hasMachineProject]);
+  // When opened on another tab first (e.g. initialAgent), auto-create the first shell once the user opens Terminal.
+  useEffect(() => {
+    if (!generation || hidden || !terminalShown || !manage || !hasMachineProject || autoCreated.current || syncedGeneration !== generation) return;
+    autoCreated.current = true;
+    if (terminals.length > 0) return;
+    let cancelled = false;
+    void createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base).catch((e) => {
+      if (!cancelled) setError(errorCode(e));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [generation, hidden, terminalShown, manage, hasMachineProject, syncedGeneration, terminals.length, key, rpcClient, base]);
   // Terminals other people open or close, while connected.
   useEffect(() => {
     if (!generation || hidden) return;
@@ -237,7 +263,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     try {
       setSelectedLocalId(null);
       await createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base);
-      setView({ kind: "terminal" });
+      selectView({ kind: "terminal" });
     } catch (e) {
       setError(errorCode(e));
     }
@@ -252,7 +278,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       const title = localTerminals.length === 0 ? "Local terminal" : `Local terminal ${localTerminals.length + 1}`;
       const pane = await openTerminal(key, root, 100, 30, { title });
       setSelectedLocalId(pane.id);
-      setView({ kind: "terminal" });
+      selectView({ kind: "terminal" });
     } catch (e) {
       setError(errorCode(e));
     } finally {
@@ -281,6 +307,24 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
 
   const activeLocal = selectedLocalId ? (localTerminals.find((pane) => pane.id === selectedLocalId) ?? null) : null;
   const active = activeLocal ? null : (terminals.find((terminal) => terminal.id === selected) ?? null);
+  const hasSelectedTab = view.kind !== "terminal" || Boolean(activeLocal) || Boolean(active);
+
+  const handleTablistKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])')];
+    if (tabs.length === 0) return;
+    const currentIndex = tabs.findIndex((tab) => tab === document.activeElement);
+    let nextIndex = 0;
+    if (event.key === "ArrowRight") nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = currentIndex < 0 ? tabs.length - 1 : (currentIndex - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    event.preventDefault();
+    const target = tabs[nextIndex];
+    target?.focus();
+    target?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    target?.click();
+  };
 
   // Others see which terminal this person is on; the agent view reports its own tab.
   const presenceTerminal = view.kind === "terminal" ? (active?.ptyId ?? null) : null;
@@ -318,19 +362,27 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     <div className="flex min-h-0 flex-1 flex-col" data-unified-rpc-target={unified.targetKey}>
       {sharing && cloudTarget && <CloudShareDialog orgId={cloudTarget.organizationId} workspaceId={cloudTarget.workspaceId} name={opened.name} onClose={() => setSharing(false)} />}
       <div className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-none" role="tablist">
-        {terminals.map((terminal) => (
-          <div key={terminal.id} className="flex items-center" data-testid="cloud-terminal-tab">
+        <div
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 -my-1 scrollbar-none"
+          role="tablist"
+          aria-label="Workspace views"
+          onKeyDown={handleTablistKeyDown}
+        >
+        {terminals.map((terminal) => {
+          const isSelected = view.kind === "terminal" && !activeLocal && terminal.id === selected;
+          return (
+          <div key={terminal.id} className="flex shrink-0 items-center" data-testid="cloud-terminal-tab">
             <Button
               size="sm"
               role="tab"
-              aria-selected={view.kind === "terminal" && !activeLocal && terminal.id === selected}
-              variant={view.kind === "terminal" && !activeLocal && terminal.id === selected ? "secondary" : "ghost"}
+              aria-selected={isSelected}
+              tabIndex={isSelected ? 0 : -1}
+              variant={isSelected ? "secondary" : "ghost"}
               title={opened.machine ? `${terminal.title} runs on ${opened.name}` : `${terminal.title} runs in the cloud workspace ${opened.name}`}
               onClick={() => {
                 setSelectedLocalId(null);
                 selectCloudTerminal(key, terminal.id);
-                setView({ kind: "terminal" });
+                selectView({ kind: "terminal" });
               }}
             >
               {opened.machine ? <MachineIcon machine={opened.machine.record} className="size-3.5" /> : <Cloud className="size-3.5" />} {terminal.title}
@@ -342,18 +394,22 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
               </Button>
             )}
           </div>
-        ))}
-        {localTerminals.map((pane) => (
-          <div key={pane.id} className="flex items-center" data-testid="local-synced-terminal-tab">
+          );
+        })}
+        {localTerminals.map((pane) => {
+          const isSelected = view.kind === "terminal" && activeLocal?.id === pane.id;
+          return (
+          <div key={pane.id} className="flex shrink-0 items-center" data-testid="local-synced-terminal-tab">
             <Button
               size="sm"
               role="tab"
-              aria-selected={view.kind === "terminal" && activeLocal?.id === pane.id}
-              variant={view.kind === "terminal" && activeLocal?.id === pane.id ? "secondary" : "ghost"}
+              aria-selected={isSelected}
+              tabIndex={isSelected ? 0 : -1}
+              variant={isSelected ? "secondary" : "ghost"}
               title={`${pane.title} runs on this computer in the synced folder`}
               onClick={() => {
                 setSelectedLocalId(pane.id);
-                setView({ kind: "terminal" });
+                selectView({ kind: "terminal" });
               }}
             >
               <TerminalSquare className="size-3.5" /> {pane.title}
@@ -363,16 +419,17 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
               <X className="size-3" />
             </Button>
           </div>
-        ))}
+          );
+        })}
         {manage && opened.machine && (
-          <Button size="icon" variant="ghost" className="size-7" aria-label={`New terminal on ${opened.name}`} onClick={() => void newTerminal()}>
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={`New terminal on ${opened.name}`} onClick={() => void newTerminal()}>
             <Plus className="size-3.5" />
           </Button>
         )}
         {manage && !opened.machine && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="icon" variant="ghost" className="size-7" aria-label="New cloud terminal" disabled={preparingLocal}>
+              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New cloud terminal" disabled={preparingLocal}>
                 <Plus className="size-3.5" />
               </Button>
             </DropdownMenuTrigger>
@@ -396,27 +453,33 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         <Button
           size="sm"
           role="tab"
+          className="shrink-0"
           aria-selected={view.kind === "agent"}
+          tabIndex={view.kind === "agent" || !hasSelectedTab ? 0 : -1}
           variant={view.kind === "agent" ? "secondary" : "ghost"}
-          onClick={() => setView({ kind: "agent" })}
+          onClick={() => selectView({ kind: "agent" })}
         >
           <Bot className="size-3.5" /> Agent
         </Button>
         <Button
           size="sm"
           role="tab"
+          className="shrink-0"
           aria-selected={view.kind === "files"}
+          tabIndex={view.kind === "files" ? 0 : -1}
           variant={view.kind === "files" ? "secondary" : "ghost"}
-          onClick={() => setView({ kind: "files" })}
+          onClick={() => selectView({ kind: "files" })}
         >
           <FolderTree className="size-3.5" /> Files
         </Button>
         <Button
           size="sm"
           role="tab"
+          className="shrink-0"
           aria-selected={view.kind === "git"}
+          tabIndex={view.kind === "git" ? 0 : -1}
           variant={view.kind === "git" ? "secondary" : "ghost"}
-          onClick={() => setView({ kind: "git" })}
+          onClick={() => selectView({ kind: "git" })}
         >
           <GitBranch className="size-3.5" /> Git
         </Button>
@@ -424,9 +487,11 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
           <Button
             size="sm"
             role="tab"
+            className="shrink-0"
             aria-selected={view.kind === "ports"}
+            tabIndex={view.kind === "ports" ? 0 : -1}
             variant={view.kind === "ports" ? "secondary" : "ghost"}
-            onClick={() => setView({ kind: "ports" })}
+            onClick={() => selectView({ kind: "ports" })}
           >
             <Globe className="size-3.5" /> Ports
           </Button>
@@ -435,19 +500,23 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
           <Button
             size="sm"
             role="tab"
+            className="shrink-0"
             aria-selected={view.kind === "desktop"}
+            tabIndex={view.kind === "desktop" ? 0 : -1}
             variant={view.kind === "desktop" ? "secondary" : "ghost"}
-            onClick={() => setView({ kind: "desktop" })}
+            onClick={() => selectView({ kind: "desktop" })}
           >
             <Monitor className="size-3.5" /> Desktop
           </Button>
         )}
         </div>
         {(cloudTarget || collab.available) && (
-          <div className="flex shrink-0 items-center gap-1.5" data-testid="cloud-collab-bar">
-            <ParticipantsBar collabKey={key} you={shared} tabLabel={tabLabel} />
+          <div className="flex min-w-0 max-w-[45%] shrink items-center gap-1.5" data-testid="cloud-collab-bar">
+            <div className="min-w-0 overflow-hidden">
+              <ParticipantsBar collabKey={key} you={shared} tabLabel={tabLabel} />
+            </div>
             {cloudTarget && (
-              <Button size="xs" variant="ghost" onClick={() => setSharing(true)}>
+              <Button size="xs" variant="ghost" className="shrink-0" onClick={() => setSharing(true)}>
                 <UserPlus className="size-3.5" /> Share
               </Button>
             )}
@@ -483,6 +552,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             manage={manage}
             mayControl={mayControl}
             you={shared}
+            visible={view.kind === "terminal"}
             base={base}
           />
         ) : (
@@ -498,9 +568,9 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
           </div>
         )}
       </div>
-      {/* The workspace's agent sessions; each opens in the same session view as a local one (#1289). */}
-      {view.kind === "agent" && (
-        <div className="flex min-h-0 flex-1 flex-col">
+      {/* The workspace's agent sessions; mounted once first shown so drafts persist across view switches (#1289). */}
+      {agentShown && (
+        <div className={view.kind === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <CloudAgentSessions
             scope={{ organizationId: agentScope.organizationId, workspaceId: agentScope.workspaceId }}
             client={client}
@@ -546,7 +616,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       {desktopOffered && desktopShown && (
         <div className={view.kind === "desktop" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <CloudDesktopPane
-            key={`${key}:${mayControl}`}
+            key={key}
             client={rpcClient}
             asleep={opened.workspaceState === "suspended"}
             control={mayControl}
@@ -567,7 +637,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
 export function describe(state: WorkspaceConnectionState): string {
   switch (state.state) {
     case "connected":
-      return `Connected · runtime ${state.runtimeVersion} · generation ${state.runtimeGeneration} · ${state.authority}`;
+      return "Connected";
     case "connecting":
       return "Connecting…";
     case "reconnecting":
@@ -587,5 +657,11 @@ export function describe(state: WorkspaceConnectionState): string {
     default:
       return "Not connected";
   }
+}
+
+/** Detailed connection telemetry for tooltips and diagnostics without cluttering the calm header. */
+export function describeConnectionDetail(state: WorkspaceConnectionState): string | null {
+  if (state.state !== "connected") return null;
+  return `Connected · runtime ${state.runtimeVersion} · generation ${state.runtimeGeneration} · ${state.authority}`;
 }
 

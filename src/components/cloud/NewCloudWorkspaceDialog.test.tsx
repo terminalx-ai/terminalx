@@ -17,7 +17,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/account", () => ({ useAccount: () => ({ status: mocks.status, ready: true, busy: false }) }));
-vi.mock("@/lib/cloudCatalog", () => ({ refreshCloudCatalog: mocks.refreshCloudCatalog, applyCloudSnapshot: mocks.applyCloudSnapshot }));
+vi.mock("@/lib/cloudCatalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cloudCatalog")>()),
+  refreshCloudCatalog: mocks.refreshCloudCatalog,
+  applyCloudSnapshot: mocks.applyCloudSnapshot,
+}));
 vi.mock("./CloudCreateWorkspace", () => ({
   CloudCreateWorkspace: (props: (typeof mocks.form)[number]) => {
     mocks.form.push(props);
@@ -50,13 +54,16 @@ afterEach(() => {
 });
 
 describe("the new cloud workspace dialog", () => {
-  it("shows nothing until it is opened, and creates nothing by opening", () => {
+  it("shows nothing until it is opened, passes the real organizationId (not scope hash), and creates nothing by opening", () => {
     render(<NewCloudWorkspaceDialogHost />);
     expect(screen.queryByTestId("cloud-new-workspace-dialog")).toBeNull();
     act(() => openNewCloudWorkspace());
-    expect(screen.getByTestId("cloud-new-workspace-dialog").textContent).toContain("A new machine in Acme");
+    const dialog = screen.getByTestId("cloud-new-workspace-dialog");
+    expect(dialog.textContent).toContain("A new machine in Acme");
+    expect(dialog.className).toContain("flex-col");
     expect(screen.getByTestId("cloud-create-stub")).toBeTruthy();
-    expect(mocks.form.at(-1)!.organizationId).toBe("s");
+    expect(mocks.form.at(-1)!.organizationId).toBe("org-a");
+    expect(mocks.form.at(-1)!.organizationId).not.toBe("s");
   });
 
   it("opens the created workspace in the main slot and closes", () => {

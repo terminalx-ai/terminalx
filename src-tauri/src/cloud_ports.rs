@@ -473,6 +473,7 @@ impl PortForwarder {
     fn reopen(&self) -> Vec<Forward> {
         let mut opened = Vec::new();
         let mut listeners = Vec::new();
+        let policy = self.provided_policy();
         {
             let mut state = self.inner.state.lock().unwrap();
             if !self.ready() || !state.settings.enabled {
@@ -480,7 +481,12 @@ impl PortForwarder {
             }
             for listening in state.forwards.values_mut().filter(|listening| listening.stop.is_none()) {
                 let wanted = listening.forward.local_port;
-                let Ok((listener, moved)) = bind(Some(wanted).filter(|wanted| *wanted != 0), false) else { continue };
+                let Ok((listener, moved)) = bind_with_policy(
+                    listening.forward.port,
+                    Some(wanted).filter(|wanted| *wanted != 0),
+                    false,
+                    policy.as_ref(),
+                ) else { continue };
                 let Ok(local) = listener.local_addr().map(|address| address.port()) else { continue };
                 let stop = CancellationToken::new();
                 listening.forward.local_port = local;

@@ -18,11 +18,11 @@ export interface CloudAgentScope {
 
 /** `follow-up` (#1328): a change to a follow-up the runtime holds, on a runtime with `follow-ups/1`. */
 export type OutboxKind = "send" | "steer" | "stop" | "permission-decision" | "follow-up";
-export type OutboxState = "unsent" | "queued" | "leased" | "applied" | "rejected" | "cancelled" | "outcome-unknown";
+export type OutboxState = "unsent" | "queued" | "leased" | "applied" | "rejected" | "cancelled" | "outcome-unknown" | "expired";
 /** What enqueueing did to the workspace's compute (contract §11.2). */
 export type WakeResult = "not-requested" | "not-needed" | "queued" | "in-progress" | "unavailable";
 
-export const TERMINAL_OUTBOX_STATES: ReadonlySet<OutboxState> = new Set(["applied", "rejected", "cancelled", "outcome-unknown"]);
+export const TERMINAL_OUTBOX_STATES: ReadonlySet<OutboxState> = new Set(["applied", "rejected", "cancelled", "outcome-unknown", "expired"]);
 
 export interface OutboxEntry {
   clientCommandId: string;
@@ -64,7 +64,7 @@ export interface CloudFileRef {
 /** The plaintext of a command, without its `v`. */
 export type OutboxPayload =
   | { text: string; model?: string; effort?: string | null; mode?: string; images?: CloudImageRef[]; files?: CloudFileRef[] }
-  | { requestId: string; optionId: string }
+  | { requestId: string; optionId: string; message?: string }
   | { requestId: string; answers: Record<string, string> }
   | FollowUpChange
   | Record<string, never>;
@@ -162,9 +162,16 @@ export const cloudAgentApi = {
    */
   enqueue: (scope: CloudAgentScope, tabId: string, kind: OutboxKind, payload: OutboxPayload, options: { wake?: boolean } = {}) =>
     invoke<OutboxEntry>("cloud_agent_enqueue", { ...scope, tabId, kind, payload, ...(options.wake === false ? { wake: false } : {}) }),
+  decide: (
+    scope: CloudAgentScope,
+    tabId: string,
+    decision: { requestId: string; optionId: string; message?: string } | { requestId: string; answers: Record<string, string> },
+    options: { wake?: boolean } = {},
+  ) => invoke<OutboxEntry>("cloud_agent_enqueue", { ...scope, tabId, kind: "permission-decision", payload: decision, ...(options.wake === false ? { wake: false } : {}) }),
   outbox: (scope: CloudAgentScope, tabId?: string) => invoke<OutboxEntry[]>("cloud_agent_outbox", { ...scope, tabId: tabId ?? null }),
   outboxSync: (scope: CloudAgentScope) => invoke<OutboxEntry[]>("cloud_agent_outbox_sync", { ...scope }),
   cancel: (scope: CloudAgentScope, clientCommandId: string) => invoke<OutboxEntry>("cloud_agent_cancel", { ...scope, clientCommandId }),
+  dismiss: (scope: CloudAgentScope, clientCommandId: string) => invoke<OutboxEntry>("cloud_agent_cancel", { ...scope, clientCommandId, dismiss: true }),
   checkpoints: (scope: CloudAgentScope) => invoke<CheckpointMeta[]>("cloud_agent_checkpoints", { ...scope }),
   checkpoint: (scope: CloudAgentScope, tabId: string, after?: { epoch: number; version: number } | null) =>
     invoke<Checkpoint | null>("cloud_agent_checkpoint", {

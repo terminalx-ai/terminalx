@@ -3,7 +3,7 @@ import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } fro
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
 import { botChatTitle } from "@/components/bots/BotChatRow";
-import { thisComputer, fileManager, isMac } from "@/lib/platform";
+import { ThisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
@@ -66,7 +66,9 @@ import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout"
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
-import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, forkTab, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { ProviderIconStack, uniqueProviderStack } from "./SidebarRows";
+import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import { ROW_ATTRIBUTE, clearPicked, isPickingSessions, isPicked, pickOnClick, togglePicked, usePickedSessions, usePickingSessions, usePickingBusy } from "@/lib/rowSelection";
 import { SidebarBulkBar } from "./SidebarBulkBar";
@@ -529,7 +531,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
     return;
   }
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-row-trigger]:not(:disabled), button[aria-expanded]:not(:disabled)")].filter((button) => {
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button[data-row-trigger]:not(:disabled), button[aria-expanded]:not(:disabled), [role=\"treeitem\"][tabindex=\"0\"]")].filter((button) => {
     if (button.tabIndex < 0) return false;
     if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading'], [data-testid='machines-heading']")) return false;
     if (button.getAttribute("data-testid") === "lead-fold" || button.getAttribute("data-testid") === "bot-fold") return false;
@@ -538,7 +540,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
     return true;
   });
   if (!items.length) return;
-  const index = items.indexOf(target as HTMLButtonElement);
+  const index = items.indexOf(target);
   if (index < 0) return;
   event.preventDefault();
   const nextIndex =
@@ -822,9 +824,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
                   // With cloud organizations or Environment grouping, Local is a row like theirs; beside sections, projects get a heading of their own.
                   <ListSection
                     id="projects"
-                    label={groupBy === "environment" ? "This Computer" : sectioned ? "Local" : "Projects"}
+                    label={groupBy === "environment" ? ThisComputer : sectioned ? "Local" : "Projects"}
                     mark={groupBy === "environment" ? <Monitor className="size-3.5 shrink-0 text-muted-foreground" /> : sectioned ? <Laptop className="size-3.5 shrink-0 text-muted-foreground" /> : undefined}
-                    note={sectioned && groupBy !== "environment" ? thisComputer : undefined}
+                    note={sectioned && groupBy !== "environment" ? ThisComputer : undefined}
                     heading={sectioned || hasSections || groupBy === "environment"}
                     actions={sectioned ? addProjectMenu : undefined}
                   >
@@ -1396,7 +1398,10 @@ export function ListSection({
               type="button"
               id={`list-${id}`}
               data-row-trigger
-              onClick={toggle}
+              onClick={(event) => {
+                if (event.detail > 0) event.currentTarget.blur();
+                toggle();
+              }}
               aria-expanded={open}
               aria-label={label}
               aria-describedby={description ? descriptionId : undefined}
@@ -1408,7 +1413,7 @@ export function ListSection({
             >
               {mark}
               <span data-list-name className={cn("min-w-0 truncate", mark && "text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground")}>{label}</span>
-              {note && <span className="min-w-0 max-w-[48%] shrink-0 truncate text-xs font-normal text-faint">{note}</span>}
+              {note && <span className={cn("min-w-0 max-w-[48%] shrink-0 truncate text-xs font-normal text-faint", yieldsToRowActions)}>{note}</span>}
             </button>
           </WithTooltip>
           {description && <span id={descriptionId} className="sr-only">{description}</span>}
@@ -2280,12 +2285,6 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
           >
             <GitFork /> Fork to New Session
           </Item>
-          <Item
-            disabled={!activeTabId}
-            onSelect={() => activeTabId && void forkTab(session.id, activeTabId).catch(reportError(`Couldn't fork “${title}” into a new tab`))}
-          >
-            <SquarePen /> Fork to New Tab
-          </Item>
         </SubContent>
       </Sub>
 
@@ -2598,6 +2597,15 @@ export function ConversationRow({
     ? (quickJump.slots.get(session.id) ?? peers.map((peer) => quickJump.slots.get(peer.id)).find((slot) => slot !== undefined))
     : undefined;
   const showJumpBadge = quickJump.held && jumpSlot != null;
+  // Keep every session as one compact row in the sidebar; multi-provider sessions show overlapping brand icons.
+  const visibleTab = useVisibleSessionTab(session.id);
+  const frontLocalTabId =
+    (visibleTab?.kind === "agent" && session.tabs.some((tab) => tab.id === visibleTab.id) ? visibleTab.id : null) ??
+    (session.activeTab && session.tabs.some((tab) => tab.id === session.activeTab) ? session.activeTab : null) ??
+    session.tabs[0]?.id ??
+    null;
+  const providerStack = useMemo(() => uniqueProviderStack(session.tabs, frontLocalTabId), [session.tabs, frontLocalTabId]);
+  const highlightRow = selected;
   return (
     <li ref={sort.ref} style={sort.style} className={family ? "[--own-indent:var(--indent,0px)]" : undefined} data-lead={family ? session.id : undefined} data-worker={worker ? session.id : undefined}
       data-try={worker && found ? found.number : undefined} data-earlier-try={earlierTry ? "" : undefined}>
@@ -2610,13 +2618,13 @@ export function ConversationRow({
             // Clean single-line session row indented under its project folder, with soft rounded selection fill.
             "relative flex items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 transition-colors duration-150",
             worker ? "min-h-8 py-1" : "min-h-8 py-1",
-            selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
+            highlightRow ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
             picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",
           )}
           // A folded lead's hover card says more than a title would.
           title={folded ? undefined : [location ?? (branchName ? `${branchName} · ${title}` : title), helper].filter(Boolean).join("\n")}
           data-folded-lead={folded ? "" : undefined}
-          data-row-selected={selected ? "true" : undefined}
+          data-row-selected={highlightRow ? "true" : undefined}
           data-row-picked={picked ? "true" : undefined}
           {...{ [ROW_ATTRIBUTE]: ids.length ? ids.join(" ") : undefined }}
         >
@@ -2658,8 +2666,9 @@ export function ConversationRow({
             className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"
           >
             <span className="flex w-full min-w-0 items-center gap-2">
-              {/* Leading status icons stay behind visibility.showStatusMarks; by default a row's status is its one trailing mark, so titles line up. */}
+              {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
+              {!runLead && !worker && prefs.sidebarProviderIcons && providerStack.length > 1 && <ProviderIconStack providers={providerStack} selected={highlightRow} />}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               {/* Unread is the title in bold: same line height, so the row keeps its size. */}

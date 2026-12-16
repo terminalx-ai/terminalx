@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { TriangleAlert } from "@/icons";
+import { DiffPane } from "@/components/changes/DiffPane";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -67,7 +68,13 @@ export function computeLineDiff(cloudText: string, localText: string): DiffRow[]
   return rows;
 }
 
-export function conflictKindLabel(kind: CloudSyncConflict["kind"]): string {
+export function formatConflictSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function conflictKindLabel(kind: CloudSyncConflict["kind"]): string {
   switch (kind) {
     case "deleted-in-cloud-edited-here":
       return "Deleted in the cloud, edited here";
@@ -79,6 +86,38 @@ export function conflictKindLabel(kind: CloudSyncConflict["kind"]): string {
     default:
       return "Changed in both places";
   }
+}
+
+function isDeletionConflict(kind: CloudSyncConflict["kind"]): boolean {
+  return kind === "deleted-in-cloud-edited-here" || kind === "edited-in-cloud-deleted-here";
+}
+
+function previewKey(conflict: CloudSyncConflict): string {
+  return `${conflict.path}:${conflict.localEtag ?? ""}:${conflict.cloudEtag ?? ""}`;
+}
+
+function resolutionOptions(kind: CloudSyncConflict["kind"]): readonly { id: CloudSyncConflictChoice; label: string }[] {
+  if (kind === "deleted-in-cloud-edited-here") {
+    return [
+      { id: "keep-local", label: "Keep local" },
+      { id: "keep-cloud", label: "Delete local" },
+    ];
+  }
+  if (kind === "edited-in-cloud-deleted-here") {
+    return [
+      { id: "keep-local", label: "Delete in cloud" },
+      { id: "keep-cloud", label: "Keep cloud" },
+    ];
+  }
+  return [
+    { id: "keep-local", label: "Keep local" },
+    { id: "keep-cloud", label: "Keep cloud" },
+    { id: "keep-both", label: "Keep both" },
+  ];
+}
+
+function choiceLabel(kind: CloudSyncConflict["kind"], choice: CloudSyncConflictChoice): string {
+  return resolutionOptions(kind).find((option) => option.id === choice)?.label ?? choice;
 }
 
 /**
@@ -101,6 +140,7 @@ export function CloudSyncConflictView({
   const [selectedPath, setSelectedPath] = useState<string>(conflicts[0]?.path ?? "");
   const [choices, setChoices] = useState<Record<string, CloudSyncConflictChoice>>({});
   const [previews, setPreviews] = useState<Record<string, CloudSyncConflictPreview>>({});
+  const [diffMode, setDiffMode] = useState<"unified" | "split">("unified");
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,17 +149,24 @@ export function CloudSyncConflictView({
     () => conflicts.find((item) => item.path === selectedPath) ?? conflicts[0] ?? null,
     [conflicts, selectedPath],
   );
+  const activeKey = active ? previewKey(active) : null;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !activeKey) {
+      setLoading(false);
+      return;
+    }
     if (active.path !== selectedPath) setSelectedPath(active.path);
-    if (previews[active.path]) return;
+    if (previews[activeKey]) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
     loadCloudConflictPreview({ orgId, workspaceId }, active)
       .then((preview) => {
-        if (!cancelled) setPreviews((prev) => ({ ...prev, [active.path]: preview }));
+        if (!cancelled) setPreviews((prev) => ({ ...prev, [activeKey]: preview }));
       })
       .catch((failure) => {
         if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure));
@@ -130,18 +177,26 @@ export function CloudSyncConflictView({
     return () => {
       cancelled = true;
     };
-  }, [active, orgId, workspaceId, previews, selectedPath]);
+  }, [active, activeKey, orgId, workspaceId, previews, selectedPath]);
 
-  const activePreview = active ? previews[active.path] : undefined;
-  const diffRows = useMemo(() => {
-    if (!activePreview) return [];
-    if (activePreview.local.binary || activePreview.cloud.binary) return [];
-    return computeLineDiff(activePreview.cloud.text ?? "", activePreview.local.text ?? "");
-  }, [activePreview]);
+  const activePreview = activeKey ? previews[activeKey] : undefined;
+  const versionsIdentical = Boolean(
+    activePreview &&
+      !activePreview.local.binary &&
+      !activePreview.cloud.binary &&
+      (activePreview.cloud.text ?? "") === (activePreview.local.text ?? ""),
+  );
 
   const activeChoices = useMemo(() => {
-    const valid = new Set(conflicts.map((item) => item.path));
-    return Object.fromEntries(Object.entries(choices).filter(([path]) => valid.has(path))) as Record<string, CloudSyncConflictChoice>;
+    const byPath = new Map(conflicts.map((item) => [item.path, item]));
+    return Object.fromEntries(
+      Object.entries(choices).filter(([path, choice]) => {
+        const conflict = byPath.get(path);
+        if (!conflict) return false;
+        if (choice === "keep-both" && isDeletionConflict(conflict.kind)) return false;
+        return true;
+      }),
+    ) as Record<string, CloudSyncConflictChoice>;
   }, [choices, conflicts]);
 
   const chosenCount = Object.keys(activeChoices).length;
@@ -180,6 +235,36 @@ export function CloudSyncConflictView({
 
         <div className="grid min-h-0 flex-1 grid-cols-[15rem_minmax(0,1fr)] gap-3 overflow-hidden">
           <div className="flex min-h-0 flex-col gap-1 overflow-y-auto border-r border-hairline pr-2" role="listbox" aria-label="Conflicted files">
+            {conflicts.length > 1 && (
+              <div className="mb-1 flex items-center gap-1 border-b border-hairline pb-1.5" data-testid="conflict-bulk-actions">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="flex-1"
+                  onClick={() => {
+                    const next: Record<string, CloudSyncConflictChoice> = {};
+                    for (const c of conflicts) next[c.path] = "keep-local";
+                    setChoices(next);
+                  }}
+                >
+                  All local
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="flex-1"
+                  onClick={() => {
+                    const next: Record<string, CloudSyncConflictChoice> = {};
+                    for (const c of conflicts) next[c.path] = "keep-cloud";
+                    setChoices(next);
+                  }}
+                >
+                  All cloud
+                </Button>
+              </div>
+            )}
             {conflicts.map((conflict) => {
               const chosen = activeChoices[conflict.path];
               const isSelected = active?.path === conflict.path;
@@ -200,7 +285,7 @@ export function CloudSyncConflictView({
                   <span className="text-2xs text-muted-foreground">{conflictKindLabel(conflict.kind)}</span>
                   {chosen && (
                     <span className="rounded bg-well px-1.5 py-0.5 text-2xs text-foreground hairline">
-                      {chosen === "keep-local" ? "Keep local" : chosen === "keep-cloud" ? "Keep cloud" : "Keep both"}
+                      {choiceLabel(conflict.kind, chosen)}
                     </span>
                   )}
                 </button>
@@ -217,13 +302,7 @@ export function CloudSyncConflictView({
                     <div className="text-2xs text-muted-foreground">{conflictKindLabel(active.kind)}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Resolution for ${active.path}`}>
-                    {(
-                      [
-                        { id: "keep-local", label: "Keep local" },
-                        { id: "keep-cloud", label: "Keep cloud" },
-                        { id: "keep-both", label: "Keep both" },
-                      ] as const
-                    ).map((option) => (
+                    {resolutionOptions(active.kind).map((option) => (
                       <Button
                         key={option.id}
                         type="button"
@@ -239,53 +318,72 @@ export function CloudSyncConflictView({
                   </div>
                 </div>
 
-                {activeChoices[active.path] === "keep-both" && (
+                {activeChoices[active.path] === "keep-both" && !isDeletionConflict(active.kind) && (
                   <p className="text-2xs text-muted-foreground" data-testid="conflict-keep-both-note">
                     Keeps your local file at <span className="font-mono">{active.path}</span> and saves the cloud copy beside it as{" "}
                     <span className="font-mono">{active.path}.cloud</span>.
                   </p>
                 )}
 
-                <div className="min-h-0 flex-1 overflow-auto rounded-md border border-hairline bg-well/30" data-testid="conflict-diff-pane">
+                <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-md border border-hairline bg-well/30" data-testid="conflict-diff-pane">
                   {loading && !activePreview ? (
                     <div className="flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
                       <ProcessingMark tone="current" decorative className="size-3.5" /> Loading diff…
                     </div>
                   ) : activePreview?.local.binary || activePreview?.cloud.binary ? (
                     <div className="p-3 text-xs text-muted-foreground">
-                      Binary file changed in both places (local {activePreview.local.size} bytes, cloud {activePreview.cloud.size} bytes). Choose which version to keep.
+                      Binary file changed in both places (local {formatConflictSize(activePreview.local.size)}, cloud {formatConflictSize(activePreview.cloud.size)}). Choose which version to keep.
                     </div>
                   ) : active.kind === "deleted-in-cloud-edited-here" ? (
                     <div className="space-y-2 p-3">
                       <p className="text-xs text-warning">Deleted in the cloud, edited here. Local content:</p>
                       <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">{activePreview?.local.text ?? ""}</pre>
                     </div>
+                  ) : active.kind === "edited-in-cloud-deleted-here" ? (
+                    <div className="space-y-2 p-3">
+                      <p className="text-xs text-warning">Edited in the cloud, deleted here. Cloud content:</p>
+                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">{activePreview?.cloud.text ?? ""}</pre>
+                    </div>
                   ) : (
-                    <div className="py-1 font-mono text-2xs leading-5">
-                      <div className="flex items-center justify-between border-b border-hairline px-3 py-1 font-sans text-2xs text-muted-foreground">
-                        <span>- Cloud version</span>
-                        <span>+ Local version</span>
-                      </div>
-                      {diffRows.length === 0 ? (
-                        <p className="p-3 font-sans text-xs text-muted-foreground">Both versions are currently identical.</p>
-                      ) : (
-                        diffRows.map((row, index) => (
-                          <div
-                            key={index}
-                            className={cn(
-                              "flex px-2",
-                              row.kind === "removed" && "bg-destructive/10 text-destructive",
-                              row.kind === "added" && "bg-add/10 text-add",
-                              row.kind === "context" && "text-muted-foreground",
-                            )}
+                    <div className="flex min-h-0 flex-1 flex-col">
+                      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-1 font-sans text-2xs text-muted-foreground">
+                        <div className="flex items-center gap-3">
+                          <span>- Cloud version</span>
+                          <span>+ Local version</span>
+                        </div>
+                        <div className="flex items-center gap-1" role="group" aria-label="Diff view mode">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={diffMode === "unified" ? "secondary" : "ghost"}
+                            aria-pressed={diffMode === "unified"}
+                            onClick={() => setDiffMode("unified")}
                           >
-                            <span className="w-8 shrink-0 select-none pr-2 text-right text-faint tabular-nums">{row.cloudLine ?? ""}</span>
-                            <span className="w-8 shrink-0 select-none pr-2 text-right text-faint tabular-nums">{row.localLine ?? ""}</span>
-                            <span className="w-4 shrink-0 select-none">{row.kind === "removed" ? "-" : row.kind === "added" ? "+" : " "}</span>
-                            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{row.text || " "}</span>
-                          </div>
-                        ))
-                      )}
+                            Unified
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={diffMode === "split" ? "secondary" : "ghost"}
+                            aria-pressed={diffMode === "split"}
+                            onClick={() => setDiffMode("split")}
+                          >
+                            Split
+                          </Button>
+                        </div>
+                      </div>
+                      {versionsIdentical ? (
+                        <p className="p-3 font-sans text-xs text-muted-foreground">Both versions are currently identical.</p>
+                      ) : activePreview ? (
+                        <div className="flex min-h-0 flex-1 flex-col">
+                          <DiffPane
+                            path={active.path}
+                            before={activePreview.cloud.text ?? ""}
+                            after={activePreview.local.text ?? ""}
+                            mode={diffMode}
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   )}
                 </div>

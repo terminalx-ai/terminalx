@@ -1,3 +1,4 @@
+import { createElement, StrictMode, type ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -419,5 +420,131 @@ describe("unifiedWorkspace transports, cloud bridge, and React hooks", () => {
     await expect(adapted.call("fs.write", { path: "README.md" })).rejects.toBe(customErr);
 
     await unifiedClient.close();
+  });
+
+  it("maps structuredChat.cancelTurn to session.interrupt, invokes session.subscribe before replayComplete, and rAF-batches burst deltas (P1-3)", async () => {
+    expect(mapUnifiedMethodToLegacy("structuredChat.cancelTurn")).toBe("session.interrupt");
+
+    const callOrder: string[] = [];
+    const notificationListeners = new Set<(notification: LegacyNotification) => void>();
+    const legacyClient: LegacyCloudClientLike = {
+      async call<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T> {
+        callOrder.push(`call:${method}`);
+        if (method === "session.subscribe") {
+          expect(params).toMatchObject({ sessionId: "cs-sub", afterSequence: 4 });
+          return { latestSequence: 9 } as T;
+        }
+        return {} as T;
+      },
+      onState(listener) {
+        listener({ state: "connected", runtimeGeneration: 1, runtimeVersion: "0.3.0", capabilities: ["session/3"], authority: "manage" });
+        return () => {};
+      },
+      onNotification(listener) {
+        notificationListeners.add(listener);
+        return () => notificationListeners.delete(listener);
+      },
+    };
+
+    const transport = createRemoteWorkspaceTransport({
+      target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-1" },
+      legacyClient,
+    });
+    const frames: WorkspaceRpcStreamFrame[] = [];
+    const unsubscribe = await transport.subscribe(
+      { channel: "structuredChat:cs-sub", sessionId: "cs-sub", afterSequence: 4 },
+      (frame) => {
+        callOrder.push(`frame:${frame.kind}`);
+        frames.push(frame);
+      },
+    );
+    expect(callOrder).toEqual(["call:session.subscribe", "frame:replayComplete"]);
+    expect(frames[0]).toMatchObject({ kind: "replayComplete", latestSequence: 9 });
+    unsubscribe();
+
+    // Leading-edge rAF batching coalesces rapid streaming chunks within a frame.
+    let emitFrame: ((frame: WorkspaceRpcStreamFrame<{ text: string }>) => void) | null = null;
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
+    try {
+      const streamClient = new WorkspaceRpcClient(
+        createRemoteWorkspaceTransport({
+          target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-batch" },
+          request: async () => ({}) as never,
+          subscribe(_params, listener) {
+            emitFrame = listener as (frame: WorkspaceRpcStreamFrame<{ text: string }>) => void;
+            return () => {
+              emitFrame = null;
+            };
+          },
+        }),
+      );
+      const { result, unmount } = renderHook(() => useUnifiedSessionStream<{ text: string }>(streamClient, "s-batch"));
+      await waitFor(() => expect(emitFrame).not.toBeNull());
+
+      act(() => {
+        emitFrame?.({ kind: "event", seq: 1, channel: "structuredChat:s-batch", eventType: "delta", payload: { text: "a" } });
+        emitFrame?.({ kind: "event", seq: 2, channel: "structuredChat:s-batch", eventType: "delta", payload: { text: "b" } });
+        emitFrame?.({ kind: "event", seq: 3, channel: "structuredChat:s-batch", eventType: "delta", payload: { text: "c" } });
+      });
+      // First chunk flushed immediately; burst chunks 2 & 3 wait for rAF.
+      expect(result.current.events.map((e) => e.seq)).toEqual([1]);
+
+      act(() => {
+        for (const cb of rafCallbacks.splice(0)) cb(16);
+      });
+      expect(result.current.events.map((e) => e.seq)).toEqual([1, 2, 3]);
+      expect(result.current.cursor).toBe(3);
+
+      unmount();
+      await streamClient.close();
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancel;
+    }
+  });
+
+  it("keeps WorkspaceRpcClient open across React StrictMode effect replay and closes cleanly after real unmount", async () => {
+    const legacyCall = vi.fn(async (method: string) => ({ ok: true, method }));
+    const legacyClient: LegacyCloudClientLike = {
+      call: legacyCall as LegacyCloudClientLike["call"],
+      onNotification: () => () => {},
+      onState: (listener) => {
+        listener({
+          state: "connected",
+          runtimeGeneration: 1,
+          runtimeVersion: "1",
+          capabilities: ["pty/1", "fs/1", "cloud-desktop/1"],
+          authority: "manage",
+          link: 1,
+        } as LegacyState);
+        return () => {};
+      },
+    };
+    const target: WorkspaceRpcTarget = {
+      kind: "cloud",
+      organizationId: "org-1",
+      workspaceId: "ws-strict",
+    };
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(StrictMode, null, children);
+
+    const { result, unmount } = renderHook(
+      () => useUnifiedWorkspaceClient(target, { legacyClient, replicaCache: null }),
+      { wrapper },
+    );
+
+    const activeClient = result.current.client!;
+    expect(activeClient).not.toBeNull();
+    expect(activeClient.isClosed).toBe(false);
+    await expect(activeClient.request("pty.create", {})).resolves.toEqual({ ok: true, method: "pty.create" });
+
+    unmount();
+    await waitFor(() => expect(activeClient.isClosed).toBe(true));
   });
 });

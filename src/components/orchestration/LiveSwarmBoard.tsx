@@ -28,6 +28,7 @@ import {
   type SwarmSummary,
 } from "@/lib/swarmClient";
 import { useResolvedSwarmId } from "@/lib/swarmCommand";
+import { isLocalKey } from "@/types/target";
 import {
   resolveEffectiveSwarmConfig,
   useCachedOrchestratorSettings,
@@ -325,6 +326,7 @@ export function LiveSwarmBoard({
   });
 
   if (!effectiveSwarmId && !resolving) {
+    const isRemoteSession = Boolean(sessionId && !isLocalKey(sessionId));
     return (
       <div
         data-testid="live-swarm-empty"
@@ -336,13 +338,27 @@ export function LiveSwarmBoard({
         <div className="flex max-w-sm flex-col items-center gap-2.5">
           <SwarmMascotAvatar isCoordinator size={36} />
           <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">No live swarm running</p>
+            <p className="text-sm font-medium text-foreground">
+              {isRemoteSession ? "Swarm runs from Local PC sessions" : "No live swarm running"}
+            </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              Start a swarm with{" "}
-              <code className="mx-0.5 rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
-                /swarm &lt;goal&gt;
-              </code>{" "}
-              to open the live board.
+              {isRemoteSession ? (
+                <>
+                  Multi-agent Swarms coordinate from your local desktop runtime. Start a swarm in a Local PC session and target a Cloud VM with{" "}
+                  <code className="mx-0.5 whitespace-nowrap rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                    --target cloud-vm:&lt;name&gt;
+                  </code>
+                  .
+                </>
+              ) : (
+                <>
+                  Start a swarm with{" "}
+                  <code className="mx-0.5 rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                    /swarm &lt;goal&gt;
+                  </code>{" "}
+                  to open the live board.
+                </>
+              )}
             </p>
           </div>
         </div>

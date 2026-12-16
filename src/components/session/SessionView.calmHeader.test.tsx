@@ -128,15 +128,11 @@ describe("the calm local header", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("offers a new tab with one tab open, where no strip ends with a \"+\"", async () => {
+  it("never renders a center New tab button or center tab strip (sessions live in the left sidebar)", async () => {
     await show();
-    const actions = screen.getByTestId("header-tab-actions");
-    const plus = within(actions).getByRole("button", { name: "New tab" });
-    fireEvent.pointerDown(plus, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    fireEvent.click(plus);
-    // With no default new tab chosen, the "+" opens the new-tab menu: agents, a terminal, a browser.
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent).join(" ")).toMatch(/Terminal/);
+    expect(screen.queryByTestId("header-tab-actions")).toBeNull();
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
   });
 
   it("places the Session Overview button beside the Right Panel toggle and opens the Overview popover", async () => {
@@ -258,7 +254,7 @@ describe("the calm local header", () => {
     expect(screen.getByTestId("session-title").textContent).toBe("Remote task");
     expect(screen.getByTestId("session-overview-menu-button")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
-    expect(screen.getByTestId("header-tab-actions")).toBeTruthy();
+    expect(screen.queryByTestId("header-tab-actions")).toBeNull();
     expect(screen.getByTestId("port-forward-chip")).toBeTruthy();
     // Redundant legacy chrome and single-tab strips stay hidden in calm mode.
     expect(screen.queryByTestId("machine-tab-strip")).toBeNull();
@@ -276,7 +272,7 @@ describe("the calm local header", () => {
     expect(screen.getByRole("button", { name: "Zen mode" }).className).toContain("@max-[640px]/session-header:hidden");
     expect(screen.getByTestId("header-context-handoff").className).toContain("@max-[580px]/session-header:hidden");
     expect(screen.getByTestId("open-in-menu-trigger").className).toContain("@max-[500px]/session-header:hidden");
-    expect(screen.getByTestId("header-tab-actions").className).toContain("@max-[420px]/session-header:hidden");
+    expect(screen.queryByTestId("header-tab-actions")).toBeNull();
 
     // SessionMenu stays visible at narrow widths and exposes overflow actions (including Zen mode).
     fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });

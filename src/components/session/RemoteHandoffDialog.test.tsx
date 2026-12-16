@@ -77,7 +77,7 @@ describe("a handoff on a remote session (#1327)", () => {
     render(<RemoteHandoffDialog handoff={handoff} source={source} agent="claude" modelClient={client} purpose={{ kind: "retry", prompt: "Run the tests" }} where="the machine" onClose={onClose} />);
     expect((await screen.findByRole("alert")).textContent).toContain("no login");
     expect(handoff.open).toHaveBeenCalledExactlyOnceWith({ agent: "claude", model: "opus", effort: "high", mode: "acceptEdits", prompt: "Run the tests", requestId: expect.stringMatching(/^handoff-/) });
-    expect(screen.getByText("The new tab is open; its chat says what went wrong.")).toBeTruthy();
+    expect(screen.getByText("The new chat is open; it says what went wrong.")).toBeTruthy();
     // Nothing offers to make it again.
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -132,5 +132,38 @@ describe("a handoff on a remote session (#1327)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByTestId("agent-controls");
     expect(handoff.context).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves preselected model/effort and supports remote-only providers (e.g. Antigravity)", async () => {
+    const handoff = actions();
+    const onClose = vi.fn();
+    render(
+      <RemoteHandoffDialog
+        handoff={handoff}
+        source={source}
+        agent="antigravity"
+        initialModel="gemini-3.1-pro-high"
+        initialEffort="high"
+        modelClient={client}
+        purpose={{ kind: "continue" }}
+        where="the workspace"
+        onClose={onClose}
+      />,
+    );
+    await screen.findByTestId("agent-controls");
+    expect(screen.getByText("Hand off to Antigravity")).toBeTruthy();
+    const logo = screen.getByTestId("remote-handoff").querySelector('svg[data-agent-id="antigravity"]');
+    expect(logo?.getAttribute("fill")).toBe("#4285F4");
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(handoff.open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: "antigravity",
+        model: "gemini-3.1-pro-high",
+        effort: "high",
+        mode: "acceptEdits",
+      }),
+    );
   });
 });

@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { Button } from "@/components/ui/button";
+import { OnyxSelect } from "@/components/ui/select";
 import type { CloudWorkspaceGeneralAccess } from "@/lib/api";
 
 type Mode = CloudWorkspaceGeneralAccess["mode"];
@@ -21,11 +22,18 @@ export function CloudGeneralAccessControls({ mode, pending, everyone, editable, 
       <h3 id={heading} className="text-sm font-medium">General access</h3>
       <div className="flex flex-wrap items-center gap-2">
         {editable ? (
-          <select aria-label="General access" className="max-w-full rounded-md border border-hairline bg-background px-2 py-1"
-            value={selected} disabled={disabled} onChange={(event) => onChoose(event.target.value === "organisation" ? "organisation" : "invited_only")}>
-            <option value="invited_only">Only people invited</option>
-            <option value="organisation">{everyone}</option>
-          </select>
+          <OnyxSelect
+            variant="pill"
+            aria-label="General access"
+            className="h-7 max-w-full rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50"
+            value={selected}
+            disabled={disabled}
+            onValueChange={(value) => onChoose(value === "organisation" ? "organisation" : "invited_only")}
+            options={[
+              { value: "invited_only", label: "Only people invited" },
+              { value: "organisation", label: everyone },
+            ]}
+          />
         ) : <span>{mode === "organisation" ? everyone : "Only people invited"}</span>}
         {selected === "organisation" && <span>Read</span>}
         {onSave && editable && pending && pending !== mode && (

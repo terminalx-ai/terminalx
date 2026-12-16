@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Key
 import { Check, Circle, CircleAlert, CircleCheck, Link, PartyPopper, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { OnyxSelect } from "@/components/ui/select";
 import { api, type CloudWorkspaceProviderId } from "@/lib/api";
 import { listedProviders } from "@/lib/hiddenProviders";
 import { cloudProviderIsPlatform } from "@/lib/cloudProviders";
@@ -621,16 +622,18 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                     }}
                   />
                 </div>
-                <select
+                <OnyxSelect
                   aria-label="Role for these invites"
-                  className="h-9 w-[150px] shrink-0 rounded-md border border-hairline bg-card px-2 text-xs disabled:opacity-60"
+                  variant="pill"
+                  className="h-9 w-[150px] shrink-0 rounded-md bg-card px-2 text-xs font-normal"
                   value={role}
                   disabled={busy === "send"}
-                  onChange={(event) => setRole(event.target.value === "admin" ? "admin" : "member")}
-                >
-                  <option value="member">Member</option>
-                  <option value="admin">Admin</option>
-                </select>
+                  onValueChange={(next) => setRole(next === "admin" ? "admin" : "member")}
+                  options={[
+                    { value: "member", label: "Member" },
+                    { value: "admin", label: "Admin" },
+                  ]}
+                />
                 <Button className="h-9 px-3 text-xs" disabled={Boolean(busy) || (!sendable.length && !text.trim())} onClick={() => void send()}>
                   {busy === "send" && <ProcessingMark size="icon" tone="current" decorative />}
                   Send invites

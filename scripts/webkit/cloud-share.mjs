@@ -119,7 +119,8 @@ try {
       await dialog.getByText("Group · 3 members").waitFor();
       const save = dialog.getByRole("button", { name: "Save", exact: true });
       assert.equal(await save.isEnabled(), false);
-      await dialog.getByRole("combobox", { name: "Role for Ada Lovelace" }).selectOption("driver");
+      await dialog.getByRole("combobox", { name: "Role for Ada Lovelace" }).click();
+      await page.getByRole("option", { name: "Driver", exact: true }).click();
       const search = dialog.getByRole("searchbox", { name: "Add people or groups from Analytical Engines" });
       await search.fill("crew & %");
       const shared = dialog.getByRole("button", { name: /Release crew.*Already added/ });
@@ -138,7 +139,7 @@ try {
       assert.equal((await calls()).filter(([command]) => command === "apply").length, 0);
       await save.click();
       await dialog.getByText(/The group could not be found/).waitFor();
-      assert.equal(await dialog.getByRole("combobox", { name: "Role for Ada Lovelace" }).inputValue(), "driver");
+      assert.match((await dialog.getByRole("combobox", { name: "Role for Ada Lovelace" }).textContent()) ?? "", /Driver/);
       await dialog.getByText("1 of 2 changes saved.").waitFor();
       await fits(dialog);
       const mutations = (await calls()).filter(([command]) => command === "apply");

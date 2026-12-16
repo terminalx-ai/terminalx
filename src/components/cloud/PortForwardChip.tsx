@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
-import { isMac, thisComputer } from "@/lib/platform";
+import { thisComputer } from "@/lib/platform";
 import { Popover } from "radix-ui";
 import { PlugZap } from "@/icons";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -42,7 +42,7 @@ export function PortForwardChip({ follow, ...inputs }: Omit<PortsInputs, "active
     return () => { current = false; };
   }, [cloud]);
   const phase2 = cloud && phase2Available;
-  const canToggle = phase2 && isMac && inputs.mayOpen && follow && inputs.state.state === "connected"
+  const canToggle = phase2 && inputs.mayOpen && follow && inputs.state.state === "connected"
     && inputs.state.capabilities.includes("ports/1") && !!connectionId && loaded;
   const setForwarding = (enabled: boolean) => {
     if (!connectionId || toggling.current) return;

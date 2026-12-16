@@ -334,4 +334,66 @@ describe("cloudFileSource reactivation across StrictMode remounts", () => {
     unregister2();
     source.dispose();
   });
+
+  it("cloudFileSource listFiles/findFiles skips symlink/escaping dirs, guards cycles, and invalidates cache on mutation", async () => {
+    let dirReads = 0;
+    let fileAdded = false;
+    const fakeClient = {
+      call: vi.fn(async (method: string, params?: { path?: string }) => {
+        if (method === "fs.list") {
+          dirReads += 1;
+          const p = params?.path ?? "";
+          if (p === "") {
+            return {
+              path: "",
+              truncated: false,
+              entries: [
+                { name: "src", path: "src", kind: "directory", size: 0, modifiedMs: 1 },
+                { name: "loop-link", path: "loop-link", kind: "directory", symlink: true, size: 0, modifiedMs: 1 },
+                { name: "escape-link", path: "escape-link", kind: "directory", escapes: true, size: 0, modifiedMs: 1 },
+                { name: "node_modules", path: "node_modules", kind: "directory", size: 0, modifiedMs: 1 },
+                { name: "README.md", path: "README.md", kind: "file", size: 10, modifiedMs: 1 },
+                ...(fileAdded ? [{ name: "added.ts", path: "added.ts", kind: "file", size: 5, modifiedMs: 2 }] : []),
+              ],
+            };
+          }
+          if (p === "src") {
+            return {
+              path: "src",
+              truncated: false,
+              entries: [
+                { name: "App.tsx", path: "src/App.tsx", kind: "file", size: 20, modifiedMs: 1 },
+              ],
+            };
+          }
+          return { path: p, truncated: false, entries: [] };
+        }
+        if (method === "fs.delete") {
+          fileAdded = true;
+          return {};
+        }
+        return {};
+      }),
+      watchFiles: vi.fn(async () => () => {}),
+    };
+
+    const source = cloudFileSource("cloud:org-1:ws-bfs", fakeClient as never, false);
+    const list1 = await source.listFiles!();
+    expect(list1).toEqual({ paths: ["README.md", "src/App.tsx"], truncated: false });
+    // Only root and `src` were read — symlinks, escapes, and node_modules were skipped.
+    expect(dirReads).toBe(2);
+
+    // Cached read avoids duplicate RPCs.
+    const hits = await source.findFiles!("app", 10);
+    expect(hits.map((h) => h.path)).toEqual(["src/App.tsx"]);
+    expect(dirReads).toBe(2);
+
+    // Mutation invalidates the cached list immediately.
+    await source.delete!("README.md");
+    const list2 = await source.listFiles!();
+    expect(list2.paths).toContain("added.ts");
+    expect(dirReads).toBe(4);
+
+    source.dispose();
+  });
 });

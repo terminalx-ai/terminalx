@@ -41,10 +41,13 @@ pub const MAX_STREAMS_PER_PEER: usize = 32;
 pub const MAX_STREAMS: usize = 128;
 /// Unacknowledged bytes in flight on one stream, in each direction.
 pub const STREAM_WINDOW: usize = 256 * 1024;
+/// Unacknowledged bytes in flight on a cloud desktop RFB stream, in each direction.
+pub const DESKTOP_STREAM_WINDOW: usize = 512 * 1024;
 /// Unacknowledged bytes toward one connection over all its streams: well
 /// under the relay's 4 MiB buffer, with room left for terminal output.
 pub const PEER_WINDOW: usize = 1024 * 1024;
 const _: () = assert!(STREAM_WINDOW <= PEER_WINDOW);
+const _: () = assert!(DESKTOP_STREAM_WINDOW <= PEER_WINDOW);
 /// Bytes read from the application per `ports.data`.
 const CHUNK: usize = 32 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -55,8 +58,14 @@ const MAX_OPENS_IN_FLIGHT: usize = 8;
 /// A stream nothing has crossed for this long is ended. Long enough for a
 /// development server's reload socket, which is quiet between edits.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Cloud desktop streams stay alive across long sessions even when the screen
+/// is static between user interactions.
+const DESKTOP_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 /// Bytes one stream may carry in its life, both directions together.
 const LIFETIME_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Long-lived cloud desktop RFB sessions (8-24h) carry high-FPS frame updates
+/// continuously without hitting the ordinary port stream cap.
+const DESKTOP_LIFETIME_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
 /// Bytes sent toward a connection that it has not acknowledged yet.
 #[derive(Default)]
@@ -88,6 +97,8 @@ struct Stream {
     started: Notify,
     /// Bytes carried so far, both directions.
     carried: AtomicU64,
+    /// Maximum cumulative bytes this stream may carry.
+    lifetime_bytes: u64,
     /// When something last crossed, in milliseconds since the stream opened.
     last_activity: AtomicU64,
     opened: std::time::Instant,
@@ -111,7 +122,7 @@ impl Stream {
     /// Count `bytes` carried. False once the stream has carried its lifetime's worth.
     fn carry(&self, bytes: usize) -> bool {
         self.last_activity.store(self.opened.elapsed().as_millis() as u64, Ordering::Relaxed);
-        self.carried.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64 <= LIFETIME_BYTES
+        self.carried.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64 <= self.lifetime_bytes
     }
 
     fn idle_for(&self) -> Duration {
@@ -166,6 +177,18 @@ impl Ports {
         if self.desktop { desktop } else { port }
     }
 
+    fn stream_window(&self) -> usize {
+        if self.desktop { DESKTOP_STREAM_WINDOW } else { STREAM_WINDOW }
+    }
+
+    fn idle_timeout(&self) -> Duration {
+        if self.desktop { DESKTOP_IDLE_TIMEOUT } else { IDLE_TIMEOUT }
+    }
+
+    fn lifetime_bytes(&self) -> u64 {
+        if self.desktop { DESKTOP_LIFETIME_BYTES } else { LIFETIME_BYTES }
+    }
+
     #[cfg(any(target_os = "linux", all(test, unix)))]
     pub(super) async fn open_desktop(
         self: &Arc<Self>, peer: &Arc<Peer>, ticket: crate::data_privacy::Ticket,
@@ -207,7 +230,7 @@ impl Ports {
     fn opening(&self, id: u64) -> Result<Opening<'_>, RpcError> {
         self.check_room(id)?;
         let mut opening = self.opening.lock().unwrap();
-        let limit = if self.desktop { 1 } else { MAX_OPENS_IN_FLIGHT };
+        let limit = if self.desktop { 2 } else { MAX_OPENS_IN_FLIGHT };
         if opening.get(&id).copied().unwrap_or(0) >= limit || (self.desktop && opening.values().sum::<usize>() >= 8) {
             return Err(RpcError::new("backpressure", "too many streams being opened at once"));
         }
@@ -302,7 +325,7 @@ impl Ports {
         let read_lease = ticket.enter().map_err(|error| RpcError::forbidden(error.to_string()))?;
         let write_lease = ticket.enter().map_err(|error| RpcError::forbidden(error.to_string()))?;
         let (input, pending) = mpsc::unbounded_channel();
-        let stream = {
+        let (stream, superseded) = {
             // Checked again under the lock: opens race each other, and the
             // connection may have closed or lost the right while this one
             // was connecting. `disconnect` and `revoke` take the same lock,
@@ -325,6 +348,19 @@ impl Ports {
             }
             let peer_window = self.windows.lock().unwrap().entry(peer.id()).or_default().clone();
             if let Some(permit) = &policy { permit.check(None).map_err(|_| RpcError::forbidden("Port policy changed before open"))?; }
+            let mut superseded = Vec::new();
+            if self.desktop {
+                let old_ids: Vec<String> = streams
+                    .values()
+                    .filter(|existing| existing.peer_id == peer.id())
+                    .map(|existing| existing.id.clone())
+                    .collect();
+                for id in old_ids {
+                    if let Some(old) = streams.remove(&id) {
+                        superseded.push(old);
+                    }
+                }
+            }
             let stream = Arc::new(Stream {
                 policy,
                 #[cfg(target_os = "linux")]
@@ -342,12 +378,20 @@ impl Ports {
                 cancel: CancellationToken::new(),
                 started: Notify::new(),
                 carried: AtomicU64::new(0),
+                lifetime_bytes: self.lifetime_bytes(),
                 last_activity: AtomicU64::new(0),
                 opened: std::time::Instant::now(),
             });
             streams.insert(stream.id.clone(), stream.clone());
-            stream
+            (stream, superseded)
         };
+        for old in superseded {
+            old.cancel.cancel();
+            let outstanding = old.unacked.swap(0, Ordering::SeqCst);
+            release(&old.peer_window.unacked, outstanding);
+            old.peer_window.freed.notify_waiters();
+            peer.notify(self.event("ports.closed", "desktop.closed"), json!({ "streamId": old.id, "reason": "superseded" }));
+        }
         // Keep both socket halves owned until cancellation has dropped their
         // futures and I/O. Queued writes must never outlive their open request.
         let read = self.clone().read(stream.clone(), peer.clone(), reader);
@@ -386,15 +430,23 @@ impl Ports {
         }
         // Who opened what, never what was carried.
         if self.desktop {
-            return Ok(json!({ "streamId": stream.id, "window": STREAM_WINDOW, "maxWriteBytes": MAX_WRITE_BYTES }));
+            return Ok(json!({ "streamId": stream.id, "window": self.stream_window(), "maxWriteBytes": MAX_WRITE_BYTES }));
         }
         log::info!("port stream {}: {} opened port {port}", stream.id, peer.user_id.as_deref().unwrap_or("an attachment with no person"));
-        Ok(json!({ "streamId": stream.id, "port": port, "window": STREAM_WINDOW, "maxWriteBytes": MAX_WRITE_BYTES }))
+        Ok(json!({ "streamId": stream.id, "port": port, "window": self.stream_window(), "maxWriteBytes": MAX_WRITE_BYTES }))
     }
 
     fn room(&self, streams: &HashMap<String, Arc<Stream>>, peer_id: u64) -> Result<(), RpcError> {
-        let (total, per_peer) = if self.desktop { (8, 1) } else { (MAX_STREAMS, MAX_STREAMS_PER_PEER) };
-        if streams.len() >= total || streams.values().filter(|stream| stream.peer_id == peer_id).count() >= per_peer {
+        if self.desktop {
+            // A peer's new desktop.open supersedes its own existing desktop stream,
+            // so only other peers count toward the global desktop stream cap.
+            let others = streams.values().filter(|stream| stream.peer_id != peer_id).count();
+            if others >= 8 {
+                return Err(RpcError::new("backpressure", "too many open port streams"));
+            }
+            return Ok(());
+        }
+        if streams.len() >= MAX_STREAMS || streams.values().filter(|stream| stream.peer_id == peer_id).count() >= MAX_STREAMS_PER_PEER {
             return Err(RpcError::new("backpressure", "too many open port streams"));
         }
         Ok(())
@@ -419,8 +471,9 @@ impl Ports {
         }
         let stream = self.owned(peer, id).ok_or_else(|| RpcError::not_found("no such port stream"))?;
         let length = bytes.len();
+        let stream_window = self.stream_window();
         // The client paces itself by `ports.drained`; one that does not is refused, not buffered.
-        if stream.pending_input.fetch_add(length, Ordering::SeqCst) + length > STREAM_WINDOW {
+        if stream.pending_input.fetch_add(length, Ordering::SeqCst) + length > stream_window {
             stream.pending_input.fetch_sub(length, Ordering::SeqCst);
             return Err(RpcError::new("backpressure", "the application has not taken the earlier writes yet"));
         }
@@ -450,6 +503,8 @@ impl Ports {
             _ = stream.cancel.cancelled() => return,
             _ = stream.started.notified() => {}
         }
+        let stream_window = self.stream_window();
+        let idle_timeout = self.idle_timeout();
         let mut buffer = vec![0u8; CHUNK];
         let reason = loop {
             // Read only what the client has room for. The connection's share
@@ -458,7 +513,7 @@ impl Ports {
             loop {
                 let stream_freed = stream.freed.notified();
                 let peer_freed = stream.peer_window.freed.notified();
-                if stream.unacked.load(Ordering::SeqCst) + CHUNK <= STREAM_WINDOW && reserve(&stream.peer_window.unacked, CHUNK, PEER_WINDOW) {
+                if stream.unacked.load(Ordering::SeqCst) + CHUNK <= stream_window && reserve(&stream.peer_window.unacked, CHUNK, PEER_WINDOW) {
                     break;
                 }
                 tokio::select! {
@@ -473,7 +528,7 @@ impl Ports {
                     return;
                 }
                 // A client that stopped acknowledging holds nothing open.
-                if stream.idle_for() >= IDLE_TIMEOUT {
+                if stream.idle_for() >= idle_timeout {
                     self.end(&stream, Some((&peer, "idle")));
                     return;
                 }
@@ -488,7 +543,7 @@ impl Ports {
                         Ok(read) => break Some(read),
                         // Quiet: still worth keeping?
                         Err(_) if peer.hung_up() => break None,
-                        Err(_) if stream.idle_for() >= IDLE_TIMEOUT => break Some(Err(std::io::ErrorKind::TimedOut.into())),
+                        Err(_) if stream.idle_for() >= idle_timeout => break Some(Err(std::io::ErrorKind::TimedOut.into())),
                         Err(_) => {}
                     },
                 }
@@ -531,12 +586,40 @@ impl Ports {
                         release(&stream.peer_window.unacked, count);
                         break "revoked";
                     }
-                    stream.unacked.fetch_add(count, Ordering::SeqCst);
-                    peer.notify_sized(
-                        self.event("ports.data", "desktop.data"),
-                        json!({ "streamId": stream.id, "data": general_purpose::STANDARD.encode(&buffer[..count]) }),
-                        count,
-                    );
+                    let frame_params = json!({ "streamId": stream.id, "data": general_purpose::STANDARD.encode(&buffer[..count]) });
+                    if self.desktop {
+                        // Use non-fatal backpressure so desktop frame bursts never disconnect the workspace WebSocket.
+                        let mut sent = false;
+                        loop {
+                            if peer.hung_up() {
+                                release(&stream.peer_window.unacked, count);
+                                self.end(&stream, None);
+                                return;
+                            }
+                            if peer.try_notify_sized("desktop.data", frame_params.clone(), count) {
+                                sent = true;
+                                break;
+                            }
+                            if stream.idle_for() >= idle_timeout {
+                                release(&stream.peer_window.unacked, count);
+                                break;
+                            }
+                            tokio::select! {
+                                _ = stream.cancel.cancelled() => {
+                                    release(&stream.peer_window.unacked, count);
+                                    return;
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                            }
+                        }
+                        if !sent {
+                            break "idle";
+                        }
+                        stream.unacked.fetch_add(count, Ordering::SeqCst);
+                    } else {
+                        stream.unacked.fetch_add(count, Ordering::SeqCst);
+                        peer.notify_sized("ports.data", frame_params, count);
+                    }
                 }
                 Err(error) => {
                     release(&stream.peer_window.unacked, CHUNK);
@@ -724,6 +807,130 @@ mod tests {
         assert_eq!(release(&counter, 40), 40);
         assert_eq!(release(&counter, 500), 60);
         assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn desktop_stream_uses_512k_window_and_supersedes_same_peer_without_backpressure() {
+        let ports = Arc::new(Ports { desktop: true, ..Ports::default() });
+        let (peer, mut events) = Peer::new("desktop-peer".into(), super::super::protocol::Authority::Manage);
+        let ticket = crate::github_process::ticket();
+
+        let (a_client, _a_server) = tokio::io::duplex(64);
+        let (a_read, a_write) = tokio::io::split(a_client);
+        let first = ports
+            .attach(
+                &peer,
+                0,
+                &|| true,
+                ticket.clone(),
+                None,
+                #[cfg(any(target_os = "linux", all(test, unix)))]
+                None,
+                #[cfg(target_os = "linux")]
+                None,
+                a_read,
+                a_write,
+            )
+            .unwrap();
+        assert_eq!(first["window"], DESKTOP_STREAM_WINDOW);
+        let first_id = first["streamId"].as_str().unwrap().to_string();
+        assert_eq!(ports.open_streams(), 1);
+
+        // Opening a second desktop stream for the same peer supersedes the first instead of returning backpressure.
+        let (b_client, _b_server) = tokio::io::duplex(64);
+        let (b_read, b_write) = tokio::io::split(b_client);
+        let second = ports
+            .attach(
+                &peer,
+                0,
+                &|| true,
+                ticket,
+                None,
+                #[cfg(any(target_os = "linux", all(test, unix)))]
+                None,
+                #[cfg(target_os = "linux")]
+                None,
+                b_read,
+                b_write,
+            )
+            .unwrap();
+        assert_eq!(second["window"], DESKTOP_STREAM_WINDOW);
+        assert_ne!(second["streamId"], first_id);
+        assert_eq!(ports.open_streams(), 1);
+
+        let closed = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+        assert_eq!(closed["event"], "desktop.closed");
+        assert_eq!(closed["params"]["streamId"], first_id);
+        assert_eq!(closed["params"]["reason"], "superseded");
+    }
+
+    #[tokio::test]
+    async fn desktop_read_uses_non_fatal_backpressure_and_never_disconnects_peer() {
+        use super::super::server::MAX_QUEUED_OUTPUT;
+
+        let ports = Arc::new(Ports { desktop: true, ..Ports::default() });
+        let (peer, mut events) = Peer::new("burst-peer".into(), super::super::protocol::Authority::Manage);
+        let ticket = crate::github_process::ticket();
+
+        // Fill peer outbound queue near MAX_QUEUED_OUTPUT without triggering disconnect.
+        let filler = "x".repeat(256 * 1024);
+        let mut filled = 0usize;
+        while peer.try_notify_sized("filler", json!({ "data": filler }), filler.len()) {
+            filled += 1;
+        }
+        assert!(filled > 0);
+        assert!(!peer.hung_up(), "try_notify_sized must not disconnect the peer");
+
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        let (read_half, write_half) = tokio::io::split(client);
+        let opened = ports
+            .attach(
+                &peer,
+                0,
+                &|| true,
+                ticket,
+                None,
+                #[cfg(any(target_os = "linux", all(test, unix)))]
+                None,
+                #[cfg(target_os = "linux")]
+                None,
+                read_half,
+                write_half,
+            )
+            .unwrap();
+        let stream_id = opened["streamId"].as_str().unwrap().to_string();
+        ports.start(&peer, &stream_id);
+
+        // Emit desktop bytes while outbound queue is saturated: peer stays connected!
+        server.write_all(&vec![b'z'; 16 * 1024]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(!peer.hung_up(), "desktop burst under queue pressure must not disconnect peer (budget {MAX_QUEUED_OUTPUT})");
+
+        // Drain the filler notifications and verify the desktop.data frame arrives cleanly.
+        let mut saw_desktop_data = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
+                if event["event"] == "desktop.data" && event["params"]["streamId"] == stream_id {
+                    saw_desktop_data = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_desktop_data, "desktop.data should be delivered once outbound queue drains");
+        assert!(!peer.hung_up());
+    }
+
+    #[test]
+    fn desktop_stream_uses_long_session_limits_without_relaxing_port_streams() {
+        let port_mux = Ports::default();
+        let desktop_mux = Ports { desktop: true, ..Ports::default() };
+        assert_eq!(port_mux.idle_timeout(), IDLE_TIMEOUT);
+        assert_eq!(port_mux.lifetime_bytes(), LIFETIME_BYTES);
+        assert_eq!(desktop_mux.idle_timeout(), DESKTOP_IDLE_TIMEOUT);
+        assert_eq!(desktop_mux.lifetime_bytes(), DESKTOP_LIFETIME_BYTES);
+        assert!(desktop_mux.idle_timeout() >= Duration::from_secs(4 * 60 * 60));
+        assert!(desktop_mux.lifetime_bytes() >= 1024 * 1024 * 1024 * 1024);
     }
 }
 

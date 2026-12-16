@@ -1,26 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { thisComputer } from "@/lib/platform";
-import { ChevronDown, ChevronUp, MessageSquare, PanelBottomClose, Plus, RotateCw, SquareTerminal, Unplug, X } from "@/icons";
+import { ChevronDown, ChevronUp, PanelBottomClose, Plus, RotateCw, Unplug, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { AgentMark } from "@/components/AgentMark";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { Button } from "@/components/ui/button";
-import { KbdGroup, WithTooltip } from "@/components/ui/tooltip";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { syncLiveTabs } from "@/lib/cloudAgents";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { closeCloudTerminal, selectCloudTerminal, useCloudTerminals, type CloudTerminal } from "@/lib/cloudTerminals";
-import { shortcutKeys } from "@/lib/hotkeys";
 import { isMachineDisconnected, reconnectMachine, refreshPairedMachines } from "@/lib/machineConnections";
-import { machineAgentScope } from "@/lib/machineCatalog";
 import { machineVersionView, useThisVersion } from "@/lib/machineUpdate";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
+import type { SelectedSessionTab } from "@/lib/terminal";
 import { selectCloudWorkspace } from "@/lib/sessions";
-import { TAB_STATUS_LABEL, type SessionEntry, type TabStatus } from "@/types/session";
-import { TabStatusMark } from "@/components/layout/SidebarRows";
-import { machineSectionKey, parseMachineKey } from "@/types/target";
+import type { SessionEntry } from "@/types/session";
+import { machineSectionKey } from "@/types/target";
 import type { MachineConnectionState } from "@/types/machines";
 import { DockDot, dockTabClass, runDot, setupDot } from "@/components/terminal/TerminalDock";
 import { useMachineSessionRuns } from "@/lib/machineRuns";
@@ -28,7 +23,6 @@ import { MachineChip, MachineLocation, tryingText, useTick } from "./connectionS
 import { MachineRunPane, MachineSetupPane } from "./MachineRunPanes";
 import { MachineHiddenFeatures } from "./MachineFeatureNotice";
 import { MachineMessage } from "./MachineMessage";
-import { TabAccountMark } from "@/components/session/TabStrip";
 import { AddMachineDialog } from "./AddMachineDialog";
 
 export { MACHINE_LOCAL_ONLY } from "./MachineMessage";
@@ -40,135 +34,37 @@ export function MachineSessionChip({ cloud }: { cloud: CloudSessionModel }) {
   return <MachineChip machine={machine.record} name={machine.name} state={view.shownState} />;
 }
 
-/** Tab states read out beside the tab's title; working and waiting also show the status pinwheel. */
-const SPOKEN_STATUS: ReadonlySet<TabStatus> = new Set(["waiting", "completed", "in_progress"]);
-
 /**
- * Whether a machine session's tab strip row is shown: hidden for a single
- * active agent tab in chat view (matching local single-tab chat cleanliness),
- * shown once there are 2+ agent tabs or terminal view is active.
+ * Center tab strips have been removed across all session types in favor of
+ * left-sidebar session switching and right-sidebar tools.
  */
-export function showMachineTabStrip(session: Pick<SessionEntry, "tabs">, terminalViewOn: boolean): boolean {
-  return session.tabs.length > 1 || terminalViewOn;
+export function showMachineTabStrip(_session: Pick<SessionEntry, "tabs">, _terminalViewOn: boolean): boolean {
+  return false;
 }
 
 /**
- * Under a machine session's title bar (21.08): its agent tabs with the "+"
- * that adds one (only when 2+ tabs exist or terminal view is active), the
- * terminal view switch, optional legacy location strip, and what it hides or
- * why it cannot be reached (21.09).
+ * Under a machine session's title bar (21.08): optional legacy location strip
+ * and connection/feature notices (21.09). Sessions switch in the left sidebar
+ * and terminals live in the right panel dock — no center tab bar is rendered.
  */
 export function MachineSessionStrips({
-  session,
-  selected,
   cloud,
-  newTab,
-  terminalView,
   showLocationBanner = false,
 }: {
   session: SessionEntry;
   selected: SelectedSessionTab | null;
   cloud: CloudSessionModel;
-  /** The "+" that opens a tab (the cloud session's tab actions). */
-  newTab: ReactNode;
-  /** The chat or terminal switch of the open tab, when it has one. */
-  terminalView: { on: boolean; disabled: boolean; toggle: () => void } | null;
+  /** Retained for prop compatibility; center tab creation is removed. */
+  newTab?: ReactNode;
+  /** Retained for prop compatibility; terminal view switching lives in the session header/menu. */
+  terminalView?: { on: boolean; disabled: boolean; toggle: () => void } | null;
   /** Opt-in legacy full-width location banner ("Runs on <machine>..."). Default false. */
   showLocationBanner?: boolean;
 }) {
   const machine = cloud.machine!;
   const view = machineVersionView(machine.record, machine.state, cloud.client, cloud.ports.state, useThisVersion());
-  const stripVisible = showMachineTabStrip(session, !!terminalView?.on);
-  const viewLabel = terminalView?.on ? "Back to chat" : "Show terminal view";
-  const [closeError, setCloseError] = useState<string | null>(null);
-  const [closingTabs, setClosingTabs] = useState<ReadonlySet<string>>(() => new Set());
-  const close = async (tabId: string) => {
-    if (closingTabs.has(tabId)) return;
-    setClosingTabs((prev) => new Set(prev).add(tabId));
-    setCloseError(null);
-    const client = cloud.client;
-    try {
-      if (!client) throw new Error(`Tabs close once ${machine.name} is connected.`);
-      const runtimeId = parseMachineKey(session.id)?.sessionId;
-      if (!runtimeId) return;
-      await client.closeAgentTab(runtimeId, tabId, true);
-      await syncLiveTabs(machineAgentScope(machine.machineId), client).catch(() => undefined);
-    } catch (error) {
-      setCloseError(errorMessage(error));
-    } finally {
-      setClosingTabs((prev) => {
-        if (!prev.has(tabId)) return prev;
-        const next = new Set(prev);
-        next.delete(tabId);
-        return next;
-      });
-    }
-  };
   return (
     <>
-      {stripVisible && (
-        <div className="flex h-9 shrink-0 items-stretch border-b border-hairline pl-2" role="tablist" aria-label="Tabs" data-testid="machine-tab-strip">
-          <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
-            {session.tabs.map((tab) => {
-              const on = selected?.kind === "agent" && selected.id === tab.id;
-              return (
-                <div key={tab.id} className={cn("group relative flex min-w-[4.75rem] max-w-56 shrink items-center", on && "after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground")}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    onClick={() => selectSessionTab(session.id, { kind: "agent", id: tab.id })}
-                    className={cn("flex h-full min-w-0 items-center gap-1.5 pr-6 pl-2 text-xs", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
-                    title={tab.title ?? undefined}
-                  >
-                    <TabStatusMark status={tab.status}>
-                      <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative />
-                    </TabStatusMark>
-                    <span className="truncate">{tab.title || tab.harness}</span>
-                    {/* Which of the machine's accounts its agent runs on, when it has several there (PRO-408). */}
-                    <TabAccountMark tab={tab} />
-                    {tab.status && SPOKEN_STATUS.has(tab.status) && <span role="img" aria-label={TAB_STATUS_LABEL[tab.status]} className="sr-only" />}
-                  </button>
-                  {cloud.manage && (
-                    <button
-                      type="button"
-                      aria-label={`Close ${tab.title || tab.harness}`}
-                      disabled={closingTabs.has(tab.id)}
-                      onClick={() => void close(tab.id)}
-                      className="absolute right-1 flex size-4 items-center justify-center rounded-sm text-faint opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            <div className="flex shrink-0 items-center [&_button]:size-7">{newTab}</div>
-          </div>
-          {terminalView && (
-            <WithTooltip label={viewLabel} shortcut="session.toggleTerminalView">
-              <button
-                type="button"
-                aria-label={viewLabel}
-                aria-pressed={terminalView.on}
-                disabled={terminalView.disabled}
-                onClick={terminalView.toggle}
-                className={cn("flex shrink-0 items-center gap-1.5 px-3 text-xs", terminalView.on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
-                data-testid="machine-terminal-view"
-              >
-                {terminalView.on ? <MessageSquare className="size-3.5" aria-hidden /> : (
-                  <><KbdGroup keys={shortcutKeys("session.toggleTerminalView")} /><SquareTerminal className="size-3.5" aria-hidden /></>
-                )}
-              </button>
-            </WithTooltip>
-          )}
-        </div>
-      )}
-      {closeError && (
-        <p role="alert" className="border-b border-hairline px-3 py-1 text-xs text-destructive">
-          {closeError}
-        </p>
-      )}
       {showLocationBanner && <MachineLocation machine={machine.record} name={machine.name} state={machine.state} />}
       <MachineHiddenFeatures machineId={machine.machineId} view={view} />
       <MachineConnectionNotice machineId={machine.machineId} name={machine.name} state={machine.state} />

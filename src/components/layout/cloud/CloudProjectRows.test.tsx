@@ -11,7 +11,10 @@ import { resetPanelTabs, takePanelTab } from "@/lib/panelTab";
 import { OPEN_CLOUD_DESKTOP_EVENT } from "@/lib/cloudBrowser";
 import { getSessionStore, openWelcome } from "@/lib/sessions";
 import { loadedSidebarSessions, sidebarOwner, unavailableSidebarOwner } from "./cloudSessionFixtures.test-utils";
-import { CloudProjectGroup, RowToneMark } from "./CloudProjectRows";
+import { ArchivedWorkspaces, CloudProjectGroup, RowToneMark } from "./CloudProjectRows";
+import { CloudSessionTabRows } from "./CloudSessionTabRows";
+import { DEFAULT_SIDEBAR_VISIBILITY, SidebarVisibilityContext } from "../ProjectRail";
+import { handleSidebarListKeyDown } from "../SessionSidebar";
 
 const owners = vi.hoisted(() => ({ enabled: false, members: [] as import("@/lib/organizationMembers").OrganizationMember[], error: null as unknown }));
 vi.mock("@/lib/featureFlags", () => ({ featureFlags: { teamRoster: "team.roster.v1" }, useFeatureFlag: () => owners.enabled }));
@@ -213,6 +216,102 @@ describe("flat cloud session rows and authorized owner identity", () => {
       window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, onDesktop);
       resetPanelTabs();
     }
+  });
+});
+
+describe("cloud sidebar row parity, focus rings, pointer blur, unread dot & treeitem navigation", () => {
+  it("renders unread dot, trailing StatusPinwheel, gates leading StatusMarkIcon by useSidebarVisibility, and blurs on pointer click", () => {
+    const value = project(false);
+    value.workspaces[0].item.workspace.launch = null;
+    const base = loadedSidebarSessions();
+    checkpointRows.value = [
+      { ...base[0], tabs: [{ ...base[0].tabs[0], status: "completed", unread: true }] },
+      { ...base[1], tabs: [{ ...base[1].tabs[0], status: "waiting", unread: false, pendingApprovals: 1 }] },
+    ];
+    const { rerender } = render(
+      <SidebarVisibilityContext.Provider value={{ ...DEFAULT_SIDEBAR_VISIBILITY, showStatusMarks: false }}>
+        <CloudProjectGroup project={value} onLifecycle={() => undefined} />
+      </SidebarVisibilityContext.Provider>,
+    );
+    const rows = screen.getAllByTestId("cloud-session-row");
+    expect(within(rows[0]).getByRole("img", { name: "Unread" }).className).toContain("bg-info");
+    expect(rows[0].querySelector("[data-row-title]")).toBeTruthy();
+    expect(rows[1].querySelector('[data-testid="row-status-dot"] [data-status-pinwheel="needs-you"]')).toBeTruthy();
+    expect(rows[0].querySelector('[data-testid="status-none"]')).toBeNull();
+
+    // Pointer click (detail > 0) blurs the primary row trigger so RowActions don't stay pinned.
+    const trigger = rows[0].querySelector("button[data-row-trigger]") as HTMLButtonElement;
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger, { detail: 1 });
+    expect(document.activeElement).not.toBe(trigger);
+
+    // Enabling showStatusMarks shows the leading StatusMarkIcon and suppresses the calm trailing pinwheel.
+    rerender(
+      <SidebarVisibilityContext.Provider value={{ ...DEFAULT_SIDEBAR_VISIBILITY, showStatusMarks: true }}>
+        <CloudProjectGroup project={value} onLifecycle={() => undefined} />
+      </SidebarVisibilityContext.Provider>,
+    );
+    const updatedRows = screen.getAllByTestId("cloud-session-row");
+    expect(updatedRows[1].querySelector('[data-testid="row-status-dot"]')).toBeNull();
+    expect(updatedRows[1].querySelector("[data-session-status]")).toBeTruthy();
+  });
+
+  it("gives ArchivedWorkspaceRow data-row-trigger, data-row-selected, rounded-lg, hover:bg-surface-hover and pointer blur", () => {
+    const archivedNode = {
+      key: "cloud:workspace-org:arch-1" as const,
+      placedBy: "server" as const,
+      item: {
+        workspace: { id: "arch-1", orgId: "workspace-org", name: "Old task", state: "archived", provider: "box", accessMode: "organization", archivedAt: 1000, purgeAt: Date.now() + 86_400_000, createdAt: 1, updatedAt: 10 },
+        latestOperation: null,
+      } as unknown as CloudWorkspaceListItem,
+    };
+    render(<ArchivedWorkspaces orgId="workspace-org" nodes={[archivedNode]} onLifecycle={() => undefined} />);
+    const toggle = screen.getByRole("button", { name: "Archived workspaces (1)" });
+    expect(toggle.className).toContain("focus-visible:ring-inset");
+    fireEvent.click(toggle, { detail: 1 });
+
+    const node = screen.getByTestId("cloud-workspace-node");
+    const rowDiv = node.firstElementChild as HTMLElement;
+    expect(rowDiv.className).toContain("rounded-lg");
+    expect(rowDiv.className).toContain("hover:bg-surface-hover");
+    const trigger = node.querySelector("button[data-row-trigger]") as HTMLButtonElement;
+    expect(trigger).toBeTruthy();
+    trigger.focus();
+    fireEvent.click(trigger, { detail: 1 });
+    expect(document.activeElement).not.toBe(trigger);
+    expect(rowDiv.getAttribute("data-row-selected")).toBe("true");
+  });
+
+  it("navigates ArrowDown/ArrowUp across session rows and nested [role=treeitem][tabindex=0] cloud tab rows", () => {
+    render(
+      <nav onKeyDown={handleSidebarListKeyDown}>
+        <button type="button" data-row-trigger>Session A</button>
+        <CloudSessionTabRows
+          sessionTitle="Session A"
+          sessionSelected
+          onOpen={() => undefined}
+          tabs={[
+            { tabId: "t1", harness: "claude", label: "Tab 1", status: "idle", front: true },
+            { tabId: "t2", harness: "codex", label: "Tab 2", status: "in_progress", front: false },
+          ]}
+        />
+        <button type="button" data-row-trigger>Session B</button>
+      </nav>,
+    );
+    const sessionA = screen.getByRole("button", { name: "Session A" });
+    const tabRows = screen.getAllByTestId("cloud-session-tab-row");
+    const sessionB = screen.getByRole("button", { name: "Session B" });
+
+    sessionA.focus();
+    fireEvent.keyDown(sessionA, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(tabRows[0]);
+    fireEvent.keyDown(tabRows[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(tabRows[1]);
+    fireEvent.keyDown(tabRows[1], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(sessionB);
+    fireEvent.keyDown(sessionB, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(tabRows[1]);
   });
 });
 
