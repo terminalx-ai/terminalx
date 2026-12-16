@@ -85,6 +85,7 @@ export interface SwarmSnapshot extends SwarmBoardState {
   tasks: SwarmPlanTask[];
   overview?: PublishedSwarmOverview | null;
   hostStats?: SwarmHostStats | null;
+  supersededBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -98,6 +99,7 @@ export interface SwarmSummary {
   activeWorkerCount: number;
   messageCount: number;
   latestSeq: number;
+  supersededBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -163,6 +165,8 @@ export interface CreateSwarmInput {
   coordinatorModel?: string;
   sessionId?: string;
   tabId?: string;
+  newTask?: boolean;
+  force?: boolean;
 }
 
 export interface AddSwarmWorkerInput {
@@ -212,6 +216,8 @@ export async function createSwarm(input: CreateSwarmInput): Promise<SwarmSnapsho
   if (input.coordinatorModel !== undefined) payload.coordinatorModel = input.coordinatorModel;
   if (input.sessionId !== undefined) payload.sessionId = input.sessionId;
   if (input.tabId !== undefined) payload.tabId = input.tabId;
+  if (input.newTask !== undefined) payload.newTask = input.newTask;
+  if (input.force !== undefined) payload.force = input.force;
   return invoke<SwarmSnapshot>("swarm_create", payload);
 }
 

@@ -391,7 +391,9 @@ export const RightPanel = memo(function RightPanel({
         ? "ports"
         : cloudDesktop && remembered === "computer"
           ? "computer"
-          : null);
+          : remembered === "swarm"
+            ? "swarm"
+            : null);
     initialCoreTabRef.current = candidate && isCoreTabAvailable(candidate) ? candidate : null;
   }
   const initialCoreTab = initialCoreTabRef.current;

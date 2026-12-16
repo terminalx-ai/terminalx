@@ -877,6 +877,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.routing" }, layout: "content",
   }),
   defineSetting({
+    id: "orchestrator.swarmEnabledByDefault", section: "orchestrator", title: "Default Swarm mode for new sessions",
+    description: "Automatically start new chats and consecutive tasks in Swarm mode unless turned off per session.",
+    searchTerms: ["orchestrator", "swarm", "default", "sticky", "auto", "enabled"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmEnabledByDefault" },
+  }),
+  defineSetting({
+    id: "orchestrator.swarmDefaultWorkers", section: "orchestrator", title: "Default worker count",
+    description: "Leave empty so the coordinator chooses how many workers to spawn per task (1 to 15).",
+    searchTerms: ["orchestrator", "swarm", "workers", "count", "default"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmDefaultWorkers" },
+  }),
+  defineSetting({
     id: "orchestrator.swarmCoordinatorModel", section: "orchestrator", title: "Default coordinator model",
     description: "Leave empty to inherit the active tab's model when starting a /swarm.",
     searchTerms: ["orchestrator", "swarm", "coordinator", "model", "default", "inherit"], scope: "user",

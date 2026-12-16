@@ -58,10 +58,15 @@ pub fn worker_dispatch_prompt_with_workspace(
     }
 }
 
-/// The swarm member cap: `requested`, else the setting, within its range.
-fn configured_max_members(requested: Option<u32>) -> u32 {
+/// The swarm member cap: `requested`, else the project/global setting, within its range.
+fn configured_max_members(project_path: Option<&str>, requested: Option<u32>) -> u32 {
     requested
-        .unwrap_or_else(|| crate::store::settings::load().orchestrator.swarm_max_members)
+        .unwrap_or_else(|| {
+            crate::store::settings::load()
+                .orchestrator
+                .resolved_swarm_for_project(project_path)
+                .max_members
+        })
         .clamp(
             crate::store::settings::MIN_SWARM_MAX_MEMBERS,
             crate::store::settings::MAX_SWARM_MAX_MEMBERS,
@@ -358,10 +363,12 @@ impl SwarmHost {
             None => meta.cwd.clone(),
         };
         let orch = crate::store::settings::load().orchestrator;
+        let project_swarm = orch.resolved_swarm_for_project(Some(&resolved_root_dir));
         let resolved_model = if !meta.model.trim().is_empty() {
             Some(meta.model.trim().to_string())
         } else {
-            orch.swarm_coordinator_model
+            project_swarm
+                .coordinator_model
                 .map(|m| m.trim().to_string())
                 .filter(|m| !m.is_empty())
         };
@@ -398,16 +405,126 @@ impl SwarmHost {
         Ok((refreshed, "coordinator".to_string()))
     }
 
+    /// Start a consecutive Swarm task for `(session_id, tab_id)`, validating inputs first,
+    /// stopping running workers cleanly when `force` is true, and superseding any prior coordinator swarm.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_new_task_coordinator(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        root_dir: impl Into<String>,
+        title: impl Into<String>,
+        goal: impl Into<String>,
+        coordinator_model: Option<String>,
+        force: bool,
+    ) -> Result<SwarmSnapshot> {
+        let session_id = session_id.trim();
+        let tab_id = tab_id.trim();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id are required to start a coordinator task");
+        }
+        let raw_root = root_dir.into();
+        let title = title.into();
+        let goal = goal.into();
+        if title.trim().is_empty() {
+            bail!("swarm title cannot be empty");
+        }
+        if goal.trim().is_empty() {
+            bail!("swarm goal cannot be empty");
+        }
+
+        let meta = self.driver.tab_meta(session_id, tab_id).ok();
+        let base_cwd = meta
+            .as_ref()
+            .map(|m| m.cwd.trim())
+            .filter(|c| !c.is_empty());
+        let resolved_root_dir = match raw_root.trim() {
+            "" => base_cwd.unwrap_or_default().to_string(),
+            raw => crate::swarm_board::validated_swarm_root(raw, base_cwd)?,
+        };
+
+        let orch = crate::store::settings::load().orchestrator;
+        let project_swarm = orch.resolved_swarm_for_project(
+            (!resolved_root_dir.is_empty()).then_some(resolved_root_dir.as_str()),
+        );
+        let resolved_coord_model = coordinator_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                project_swarm
+                    .coordinator_model
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+            })
+            .or_else(|| {
+                meta.as_ref()
+                    .map(|m| m.model.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+
+        if force {
+            if let Some((existing_swarm_id, member_name)) =
+                self.manager.lookup_member_by_tab(session_id, tab_id)
+            {
+                if member_name != "coordinator" {
+                    bail!(
+                        "tab ({session_id}/{tab_id}) is already bound to '@{member_name}' in swarm '{existing_swarm_id}'"
+                    );
+                }
+                let prev = self.manager.get_swarm_snapshot(&existing_swarm_id)?;
+                for m in prev
+                    .workers
+                    .iter()
+                    .filter(|w| w.name != "coordinator" && w.is_live())
+                {
+                    self.stop_worker(m).map_err(|e| {
+                        anyhow!(
+                            "failed to stop running worker '@{}' in swarm '{existing_swarm_id}' before starting new task: {e}",
+                            m.name
+                        )
+                    })?;
+                }
+            }
+        }
+
+        let snap = self.manager.start_new_task_on_coordinator(
+            session_id,
+            tab_id,
+            resolved_root_dir,
+            title,
+            goal,
+            resolved_coord_model,
+            force,
+        )?;
+        if let Some(harness) = meta.as_ref().map(|m| m.harness.trim()).filter(|h| !h.is_empty()) {
+            let harness = harness.to_string();
+            let _ = self.manager.update_host_stats(&snap.swarm_id, |stats| {
+                if stats.adapter.is_none() {
+                    stats.adapter = Some(harness);
+                }
+            });
+        }
+        Ok(self
+            .manager
+            .get_swarm_snapshot(&snap.swarm_id)
+            .unwrap_or(snap))
+    }
+
     /// Spawn a new worker in `swarm_id`, enforcing the configurable member cap, preparing
     /// its workspace, creating a real live child tab when bound to a session, and dispatching
     /// its initial brief.
     pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
-        let settings = crate::store::settings::load().orchestrator;
-        let max_members = configured_max_members(input.max_members);
-
-        // The member cap is checked by the add itself, under the lock the wake path leases
-        // under: workers parked after a done report have finished and do not hold a slot.
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let orch = crate::store::settings::load().orchestrator;
+        let project_swarm = orch.resolved_swarm_for_project(
+            (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
+        );
+        let max_members = configured_max_members(
+            (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
+            input.max_members,
+        );
 
         let coordinator = snap.workers.iter().find(|m| m.name == "coordinator");
         let coord_meta = coordinator
@@ -416,11 +533,11 @@ impl SwarmHost {
 
         let workspace_mode = match input.workspace_mode {
             Some(mode) => mode,
-            None => parse_workspace_mode(Some(&settings.swarm_workspace_mode))
+            None => parse_workspace_mode(Some(&project_swarm.workspace_mode))
                 .unwrap_or(SwarmWorkspaceMode::Inherit),
         };
 
-        // Model resolution: explicit request -> settings.swarm_worker_model -> coordinator tab/member model.
+        // Model resolution: explicit request -> project/global swarm_worker_model -> coordinator tab/member model.
         let resolved_model = input
             .model
             .as_deref()
@@ -428,8 +545,8 @@ impl SwarmHost {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .or_else(|| {
-                settings
-                    .swarm_worker_model
+                project_swarm
+                    .worker_model
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -599,10 +716,12 @@ impl SwarmHost {
         if inputs.is_empty() {
             bail!("sharded worker spawn requires at least one worker");
         }
-        let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
-        let max_members = configured_max_members(requested_cap);
-
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
+        let max_members = configured_max_members(
+            (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
+            requested_cap,
+        );
         let live_count = snap
             .workers
             .iter()
@@ -806,8 +925,14 @@ impl SwarmHost {
         let _guard = self.pump_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut delivered = 0usize;
         let mut failed_this_pass = skip;
+        let root_for_cap = self
+            .manager
+            .get_swarm_snapshot(swarm_id)
+            .ok()
+            .map(|s| s.root_dir)
+            .filter(|s| !s.trim().is_empty());
         // A finished worker woken again runs again, so it needs a slot under the cap.
-        let max_members = configured_max_members(None) as usize;
+        let max_members = configured_max_members(root_for_cap.as_deref(), None) as usize;
 
         loop {
             // Read before the board's lock is taken: a turn that ends holds its tab's lock
@@ -890,10 +1015,21 @@ impl SwarmHost {
                     .map(str::to_owned);
                 let session_id = params["sessionId"].as_str().map(str::to_owned);
                 let tab_id = params["tabId"].as_str().map(str::to_owned);
+                let new_task = params["newTask"].as_bool().unwrap_or(false);
+                let force = params["force"].as_bool().unwrap_or(false);
                 let snap = match (
                     session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                     tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 ) {
+                    (Some(s), Some(t)) if new_task => self.start_new_task_coordinator(
+                        s,
+                        t,
+                        root_dir,
+                        title,
+                        goal,
+                        coordinator_model,
+                        force,
+                    )?,
                     (Some(s), Some(t)) => self.manager.register_or_get_coordinator(
                         s,
                         t,
@@ -2418,5 +2554,94 @@ mod tests {
         let cancelled = driver.cancelled_tabs();
         assert_eq!(cancelled.len(), 1);
         assert_eq!(cancelled[0].1, slice_1.tab_id.as_deref().unwrap());
+    }
+
+    #[test]
+    fn start_new_task_coordinator_validates_stops_workers_on_force_and_resolves_project_defaults() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(repo_a) = git_repo(tmp.path()) else { return };
+        let repo_a_str = repo_a.to_string_lossy().into_owned();
+
+        // Save per-project Swarm overrides for repo-a.
+        let mut cfg = crate::store::settings::load();
+        cfg.orchestrator.swarm_coordinator_model = Some("global-coord".into());
+        cfg.orchestrator.projects.insert(
+            repo_a_str.clone(),
+            crate::store::settings::ProjectOrchestratorSettings {
+                swarm_coordinator_model: Some("project-coord".into()),
+                swarm_worker_model: Some("project-worker".into()),
+                swarm_workspace_mode: Some("share".into()),
+                swarm_max_members: Some(4),
+                ..Default::default()
+            },
+        );
+        crate::store::settings::save(&cfg).unwrap();
+
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "s-seq".into(),
+                tab_id: "t-coord".into(),
+                harness: "claude".into(),
+                model: "tab-fallback-model".into(),
+                cwd: repo_a_str.clone(),
+                ..Default::default()
+            },
+            false,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+
+        // Validation error (empty goal) does not stop active workers when force=true.
+        // Empty root_dir falls back to tab_meta.cwd and uses project-coord over tab-fallback-model.
+        let t1 = host
+            .start_new_task_coordinator("s-seq", "t-coord", "", "Task 1", "Initial goal", None, false)
+            .unwrap();
+        assert_eq!(t1.root_dir, crate::swarm_board::validated_swarm_root(&repo_a_str, None).unwrap());
+        let t1_coord = t1.workers.iter().find(|w| w.name == "coordinator").unwrap();
+        assert_eq!(t1_coord.effective_model(), "project-coord");
+
+        // Spawn worker without explicit model/workspace -> inherits per-project overrides.
+        let w1 = host
+            .spawn_worker(
+                &t1.swarm_id,
+                SpawnWorkerInput {
+                    name: "w1".into(),
+                    brief: "Work slice 1".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(w1.effective_model(), "project-worker");
+        assert_eq!(w1.workspace_mode, SwarmWorkspaceMode::Share);
+
+        // force=true with invalid empty goal fails BEFORE stopping w1.
+        let invalid = host.start_new_task_coordinator("s-seq", "t-coord", "", "Task 2", "  ", None, true);
+        assert!(invalid.is_err());
+        assert!(driver.cancelled_tabs().is_empty());
+
+        // force=true with valid Task 2 stops w1, kills t1, and starts t2 via dispatch_runtime_call.
+        let t2_val = host
+            .dispatch_runtime_call(
+                "create",
+                serde_json::json!({
+                    "sessionId": "s-seq",
+                    "tabId": "t-coord",
+                    "title": "Task 2",
+                    "goal": "Second consecutive task",
+                    "newTask": true,
+                    "force": true,
+                }),
+            )
+            .unwrap();
+        let t2: SwarmSnapshot = serde_json::from_value(t2_val).unwrap();
+        assert_ne!(t2.swarm_id, t1.swarm_id);
+        assert_eq!(driver.cancelled_tabs().len(), 1);
+        assert_eq!(driver.cancelled_tabs()[0].1, w1.tab_id.unwrap());
+        assert_eq!(
+            mgr.get_swarm_snapshot(&t1.swarm_id).unwrap().superseded_by.as_deref(),
+            Some(t2.swarm_id.as_str())
+        );
     }
 }

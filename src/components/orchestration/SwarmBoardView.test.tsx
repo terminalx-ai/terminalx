@@ -928,4 +928,34 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
   });
+
+  it("inherits defaultWorkspaceMode and defaultWorkerModel in Add Worker form instead of hardcoding share", async () => {
+    const onAddWorker = vi.fn();
+    render(
+      <SwarmBoardView
+        state={mockBoardState}
+        initialTab="members"
+        defaultWorkspaceMode="branch"
+        defaultWorkerModel="worker-custom"
+        onAddWorker={onAddWorker}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+    const workspaceSelect = screen.getByTestId("swarm-add-worker-workspace") as HTMLSelectElement;
+    const modelInput = screen.getByTestId("swarm-add-worker-model") as HTMLInputElement;
+    expect(workspaceSelect.value).toBe("branch");
+    expect(modelInput.value).toBe("worker-custom");
+
+    fireEvent.change(screen.getByTestId("swarm-add-worker-name"), { target: { value: "verifier" } });
+    fireEvent.change(screen.getByTestId("swarm-add-worker-brief"), { target: { value: "Verify auth module" } });
+    fireEvent.click(screen.getByTestId("swarm-add-worker-submit"));
+
+    await act(async () => {});
+    expect(onAddWorker).toHaveBeenCalledWith({
+      name: "verifier",
+      brief: "Verify auth module",
+      model: "worker-custom",
+      workspaceMode: "branch",
+    });
+  });
 });

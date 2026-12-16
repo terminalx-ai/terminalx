@@ -76,7 +76,7 @@ try {
         const calls = await page.evaluate(() => window.__PW_CALLS__);
         failures += report("actions", {
           "Copy logs reads the log and copies it": calls[0] === "log" && calls[1]?.startsWith("copy:"),
-          "Report… opens a new issue": calls.includes("open:https://github.com/terminalx-ai/raccoon/issues/new"),
+          "Report… opens a new issue": calls.includes("open:https://github.com/terminalx-ai/terminalx/issues/new"),
           "Restart TerminalX relaunches": calls.includes("restart"),
         }, calls);
         await page.close();

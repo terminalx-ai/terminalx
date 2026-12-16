@@ -167,7 +167,7 @@ describe("bootstrapSwarmFromCommand", () => {
         swarmId: "swarm-live-1",
         name: "worker-1",
         model: "gpt-5.4",
-        workspaceMode: "share",
+        workspaceMode: "inherit",
         machineTarget: { kind: "ssh", hostId: "build-1" },
       }),
     );
@@ -335,5 +335,16 @@ describe("resolveEffectiveSwarmId", () => {
     registerSwarmSnapshot(snapshot("a", "2026-01-01T00:00:00Z", "killed", "tab-a"));
     registerSwarmSnapshot(snapshot("b", "2026-01-02T00:00:00Z", "waiting", "tab-b"));
     expect(resolveEffectiveSwarmId("a", "sess-1", "b")).toBe("a");
+  });
+
+  it("follows supersededBy transitively across consecutive tasks (Task 1 -> Task 2 -> Task 3)", () => {
+    const t1 = { ...snapshot("t1", "2026-01-01T00:00:00Z", "stopped"), supersededBy: "t2" } as SwarmSnapshot;
+    const t2 = { ...snapshot("t2", "2026-01-02T00:00:00Z", "stopped"), supersededBy: "t3" } as SwarmSnapshot;
+    const t3 = snapshot("t3", "2026-01-03T00:00:00Z", "waiting");
+    registerSwarmSnapshot(t1);
+    registerSwarmSnapshot(t2);
+    registerSwarmSnapshot(t3);
+    setActiveSwarmId("t1");
+    expect(resolveEffectiveSwarmId("t1", "sess-1", "t3")).toBe("t3");
   });
 });
