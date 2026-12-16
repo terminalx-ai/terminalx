@@ -2161,9 +2161,9 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     await act(async () => botStore.bootBots());
     mount();
 
-    // Bots destination and sidebar section are visible by default when experimental Bots is ON.
+    // Bots is shown once in the sidebar section above Projects, not duplicated in top Destinations.
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
-    expect(within(destinations).getByRole("button", { name: /^Bots/ })).toBeTruthy();
+    expect(within(destinations).queryByRole("button", { name: /^Bots/ })).toBeNull();
     const botsSection = screen.getByTestId("bots-sidebar-section");
 
     // Bot sessions are listed under Bots, never duplicated under Projects.
@@ -2218,10 +2218,12 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     expect(store.getSessionStore().selectedBotId).toBe("b1");
   });
 
-  it("renders a 1-line empty prompt and inline Hire a bot CTA when 0 bots exist", async () => {
+  it("renders New Bot and Skip actions when 0 bots exist, and Skip hides the Bots menu", async () => {
     const botStore = await import("@/lib/bots");
     const botsPage = await import("@/lib/botsPage");
+    const botsSidebar = await import("@/components/bots/BotsSidebarSection");
     const experimental = await import("@/lib/experimentalSettings");
+    botsSidebar.resetBotsSidebarSkipForTests();
     experimental.noteExperimentalSettings({
       nativeCodex: false,
       orchestratorRuns: false,
@@ -2241,10 +2243,13 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     mount();
 
     const empty = screen.getByTestId("bots-sidebar-empty");
-    expect(empty.textContent).toContain("No bots yet.");
+    expect(within(empty).getByTestId("bots-sidebar-empty-hire").textContent).toContain("New Bot");
     fireEvent.click(within(empty).getByTestId("bots-sidebar-empty-hire"));
-    expect(botsPage.getBotsPage()).toEqual({ page: "hire", roleId: null });
-    expect(store.getSessionStore().view).toBe("bots");
+    expect(botsPage.getNewBotModal()).toEqual({ open: true, roleId: null });
+    botsPage.closeNewBotModal();
+    fireEvent.click(within(empty).getByTestId("bots-sidebar-skip"));
+    expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
+    botsSidebar.resetBotsSidebarSkipForTests();
   });
 
   it("never hides bot sessions when sidebarShowPlugins is turned off", async () => {

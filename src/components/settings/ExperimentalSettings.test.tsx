@@ -147,46 +147,11 @@ describe("Settings → Experimental: orchestration runs hidden", () => {
   });
 });
 
-describe("Settings → Experimental: Bots (PRO-466)", () => {
-  const bots = () => screen.getByRole("switch", { name: "Bots" });
-
-  it("is off by default and says what it turns on", async () => {
+describe("Settings → Experimental: Bots moved to Settings → Bots", () => {
+  it("does not render a duplicate Bots switch in Experimental now that Settings → Bots owns it", async () => {
     render(<ExperimentalTab />);
-    await waitFor(() => expect(bots().hasAttribute("disabled")).toBe(false));
-    expect(bots().getAttribute("aria-checked")).toBe("false");
-    const text = screen.getByTestId("experimental-settings").textContent ?? "";
-    for (const said of ["AI employees with standing roles", "the terminalx bots commands"]) expect(text).toContain(said);
-  });
-
-  it("saves only its own switch and tells the rest of the app at once", async () => {
-    mocks.settings.mockResolvedValue({ nativeCodex: true, bots: false });
-    mocks.setBots.mockResolvedValue({ nativeCodex: true, bots: true });
-    const { useExperimentalSettings, resetExperimentalSettingsForTests } = await import("@/lib/experimentalSettings");
-    resetExperimentalSettingsForTests();
-    const Shown = () => <output data-testid="bots-on">{String(useExperimentalSettings()?.bots === true)}</output>;
-    render(<><ExperimentalTab /><Shown /></>);
-    await waitFor(() => expect(bots().hasAttribute("disabled")).toBe(false));
-    expect(screen.getByTestId("bots-on").textContent).toBe("false");
-    fireEvent.click(bots());
-    await waitFor(() => expect(mocks.setBots).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(bots().getAttribute("aria-checked")).toBe("true"));
-    expect(mocks.setNativeCodex).not.toHaveBeenCalled();
-    expect(mocks.setOrchestratorRuns).not.toHaveBeenCalled();
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
-    await waitFor(() => expect(screen.getByTestId("bots-on").textContent).toBe("true"));
-    resetExperimentalSettingsForTests();
-  });
-
-  it("follows a change made elsewhere, and goes back with the reason when saving fails", async () => {
-    mocks.setBots.mockRejectedValue(new Error("settings.json is not writable"));
-    render(<ExperimentalTab />);
-    await waitFor(() => expect(bots().hasAttribute("disabled")).toBe(false));
-    await waitFor(() => expect(mocks.listeners.has("experimental_settings_changed")).toBe(true));
-    mocks.listeners.get("experimental_settings_changed")!({ payload: { nativeCodex: false, bots: true } });
-    await waitFor(() => expect(bots().getAttribute("aria-checked")).toBe("true"));
-    fireEvent.click(bots());
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("settings.json is not writable"));
-    expect(bots().getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByRole("switch", { name: "Bots" })).toBeNull();
   });
 });
 
@@ -227,7 +192,7 @@ describe("Settings → Experimental: switches this computer cannot run", () => {
     await waitFor(() => expect(screen.getByTestId("experimental-unsupported-note").textContent).toBe("Local VM tasks need a Mac with Apple silicon, or Linux."));
     expect(vm().hasAttribute("disabled")).toBe(true);
     expect(vm().getAttribute("aria-checked")).toBe("false");
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Bots" }).hasAttribute("disabled")).toBe(false));
+    await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
   });
 
   it("says nothing where every switch can run", async () => {

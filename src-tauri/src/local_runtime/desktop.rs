@@ -568,12 +568,20 @@ impl Desktop {
         super::window_consent::guarded(self, consent::BOTS_COMMAND, request, |runtime, request| runtime.sessions()?.bots_request(request), relaunch)
     }
 
-    /// [`Self::bots`] on Windows: no window signs for a Bots action there, so
-    /// nothing is proved or repaired; the runtime refuses what needs a
-    /// person and judges an `update` itself (`control::bots_without_a_window`).
+    /// [`Self::bots`] on Windows: marks whether an `update` gives the bot more
+    /// (`bots::gives_more`) so `consent_windows::witness_for` signs guarded
+    /// actions with this window's consent key.
     #[cfg(all(not(unix), feature = "desktop"))]
     pub(crate) fn bots(&self, operation: &str, params: serde_json::Value) -> Result<serde_json::Value> {
-        self.sessions()?.bots_request(serde_json::json!({"operation": operation, "params": params}))
+        use crate::serve_cli::consent;
+        let mut request = serde_json::json!({"operation": operation, "params": params});
+        if operation == "update" {
+            if let Ok(patch) = serde_json::from_value::<crate::bots::BotPatch>(request["params"]["patch"].clone()) {
+                let current = self.sessions()?.bots::<crate::bots::Bot>("get", serde_json::json!({"id": request["params"]["id"]})).ok();
+                request[consent::GIVES_MORE] = serde_json::json!(current.is_none_or(|bot| crate::bots::gives_more(&bot, &patch)));
+            }
+        }
+        self.sessions()?.bots_request(request)
     }
 
     /// [`Self::machine_host`] with no one at the window to ask, as for an

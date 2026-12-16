@@ -9992,6 +9992,24 @@ impl SessionManager {
         };
         // A route that names its model runs on it: the endpoint may serve no
         // model of the tab's name.
+        // A bot's own app-managed home folder (when free of repo agent config
+        // files) is created by TerminalX itself; ensure it has hash-bound trust
+        // so Claude Code does not stall on its first-run folder trust prompt.
+        if let Some(bot_ref) = crate::bots::chat::session_bot(entry) {
+            if let Ok(bot_home) = crate::store::bots::home_dir(&bot_ref.id) {
+                let cwd_path = Path::new(tab_cwd);
+                let is_bot_home = cwd_path == bot_home
+                    || crate::paths::canonicalize(cwd_path).ok() == crate::paths::canonicalize(&bot_home).ok();
+                if is_bot_home
+                    && !store::configuration::is_agent_trusted(cwd_path)
+                    && !store::configuration::has_agent_config_files(cwd_path)
+                {
+                    if let Err(error) = store::configuration::approve_agent_trust(cwd_path) {
+                        log::warn!("approve agent trust for bot home {}: {error:#}", cwd_path.display());
+                    }
+                }
+            }
+        }
         let route_model = route.and_then(|route| route.model.clone());
         let added_dirs = tab.added_dirs();
         let command = claude::pty::launch_command_with_trust(

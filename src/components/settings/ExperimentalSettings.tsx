@@ -27,7 +27,6 @@ export function ExperimentalTab() {
   const [customAgents, setCustomAgents] = useState<boolean | null>(null);
   const [jira, setJira] = useState<boolean | null>(null);
   const [gitlab, setGitlab] = useState<boolean | null>(null);
-  const [bots, setBots] = useState<boolean | null>(null);
   const [matrixWorkingIndicator, setMatrixWorkingIndicator] = useState<boolean | null>(null);
   const [agentToolsMcp, setAgentToolsMcp] = useState<boolean | null>(null);
   const [agentSessionToolsMcp, setAgentSessionToolsMcp] = useState<boolean | null>(null);
@@ -38,18 +37,17 @@ export function ExperimentalTab() {
   const [worktreeFromRemoteMain, setWorktreeFromRemoteMain] = useState<boolean | null>(null);
   const [antigravityClaudeGptLimits, setAntigravityClaudeGptLimits] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
+  const [unsupported, setUnsupported] = useState<{ localVmTasks?: string }>({});
 
-  // What cannot be on here, as the runtime says: Bots on Windows, Local VM
-  // tasks off a Mac with Apple silicon. An older runtime cannot say: Windows
-  // is known to have neither.
+  // What cannot be on here, as the runtime says: Local VM tasks off a Mac
+  // with Apple silicon or Linux.
   useEffect(() => {
     let live = true;
     Promise.resolve()
       .then(() => experimental.unsupported())
       .then((reasons) => { if (live) setUnsupported(reasons ?? {}); })
       .catch(() => {
-        if (live && familyNow() === "windows") setUnsupported({ localVmTasks: "Local VM tasks need a Mac with Apple silicon, or Linux.", bots: "Bots are not available on Windows yet." });
+        if (live && familyNow() === "windows") setUnsupported({ localVmTasks: "Local VM tasks need a Mac with Apple silicon, or Linux." });
       });
     return () => { live = false; };
   }, []);
@@ -68,7 +66,6 @@ export function ExperimentalTab() {
         setCustomAgents(settings?.customAgents ?? false);
         setJira(settings?.jira ?? false);
         setGitlab(settings?.gitlab ?? false);
-        setBots(settings?.bots ?? false);
         setMatrixWorkingIndicator(settings?.matrixWorkingIndicator ?? false);
         setAgentToolsMcp(settings?.agentToolsMcp ?? true);
         setAgentSessionToolsMcp(settings?.agentSessionToolsMcp ?? false);
@@ -88,7 +85,6 @@ export function ExperimentalTab() {
         setCustomAgents(false);
         setJira(false);
         setGitlab(false);
-        setBots(false);
         setMatrixWorkingIndicator(false);
         setAgentToolsMcp(true);
         setAgentSessionToolsMcp(false);
@@ -108,8 +104,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean }>("experimental_settings_changed", (event) => {
-      if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
       if (live && typeof event.payload?.customAgents === "boolean") setCustomAgents(event.payload.customAgents);
@@ -236,21 +231,6 @@ export function ExperimentalTab() {
       noteExperimentalSettings(saved);
     } catch (e) {
       setGitlab(before);
-      setError(errorMessage(e));
-    }
-  };
-
-  const changeBots = async (on: boolean) => {
-    const before = bots;
-    setBots(on);
-    setError(null);
-    try {
-      const saved = await experimental.setBots(on);
-      setBots(saved.bots ?? false);
-      // The bots' store starts, or stops, at once (AppShell), not when the file watcher gets to it.
-      noteExperimentalSettings(saved);
-    } catch (e) {
-      setBots(before);
       setError(errorMessage(e));
     }
   };
@@ -396,7 +376,6 @@ export function ExperimentalTab() {
   };
 
   const vmOff = unsupported.localVmTasks;
-  const botsOff = unsupported.bots;
 
   return (
     <div className="flex flex-col" data-testid="experimental-settings">
@@ -439,9 +418,6 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.gitlab"
         control={<Switch aria-label="GitLab" checked={gitlab ?? false} disabled={gitlab === null} onCheckedChange={(on) => void changeGitlab(on)} />}
-      />
-      <RegisteredSetting setting="experimental.bots"
-        control={<Switch aria-label="Bots" checked={!botsOff && (bots ?? false)} disabled={!!botsOff || bots === null} onCheckedChange={(on) => void changeBots(on)} />}
       />
       <RegisteredSetting setting="experimental.matrixWorkingIndicator"
         control={<Switch aria-label="Matrix working indicator" checked={matrixWorkingIndicator ?? false} disabled={matrixWorkingIndicator === null} onCheckedChange={(on) => void changeMatrixWorkingIndicator(on)} />}
@@ -486,12 +462,12 @@ export function ExperimentalTab() {
         control={<Switch aria-label="Intro" checked={prefs.introSlides} onCheckedChange={(on) => setPrefs({ introSlides: on })} />}
       />
       <NudgePreference />
-      {(vmOff || botsOff) && (
+      {vmOff && (
         <p
           data-testid="experimental-unsupported-note"
           className="mt-3 tx-card-calm px-3 py-2.5 text-xs leading-relaxed text-muted-foreground"
         >
-          {[vmOff, botsOff].filter(Boolean).join(" ")}
+          {vmOff}
         </p>
       )}
       {error && (

@@ -109,13 +109,19 @@ vi.mock("@/lib/botsPage", async (original) => ({
   showBotsDuties: mocks.showBotsDuties,
 }));
 vi.mock("@/components/session/SessionView", () => ({
-  SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { noNewTab?: boolean } }) => (
-    <div data-testid="session-view" data-no-new-tab={String(!!chrome?.noNewTab)}>{session.id}</div>
+  SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { noNewTab?: boolean; hideHeader?: boolean; emptyState?: ReactNode } }) => (
+    <div data-testid="session-view" data-no-new-tab={String(!!chrome?.noNewTab)} data-hide-header={String(!!chrome?.hideHeader)}>
+      {session.id}
+      {chrome?.emptyState}
+    </div>
   ),
 }));
 vi.mock("@/components/bots/BotDuties", () => ({ BotDuties: ({ bot }: { bot: Bot }) => <div data-testid="bot-duties">{bot.name}'s duties</div> }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./BotSettings", () => ({ BotSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div> }));
+vi.mock("@/components/settings/OrcaBotDetailSettings", () => ({
+  OrcaBotDetailSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div>,
+}));
 vi.mock("./BotMenu", () => ({ BotMenu: ({ bot }: { bot: Bot }) => <button type="button" data-testid="bot-menu">{bot.name}'s menu</button> }));
 vi.mock("./BotItemPage", () => ({
   BotItemPage: ({ bot, number, onBack }: { bot: Bot; number: number; onBack: () => void }) => (
@@ -172,22 +178,36 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
-  it("renders slim single-row header without old 5-tab bar, shows BotAvatar, session title, source pill, and mono metadata", async () => {
+  it("renders Orca-style single-row header with Home tab pill + hover card, BotHomeEmptyState, and 4-tab Right Sidebar (Home, Connectors, Chats, Files)", async () => {
     view();
     const header = screen.getByTestId("bot-header");
     expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
     expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
-    expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home chat");
-    expect(within(header).getByTestId("bot-header-source").textContent).toContain("Home");
-    expect(await screen.findByText(/Claude Code · This computer · \$3\.50 today/)).toBeTruthy();
-    expect(mocks.spentToday).toHaveBeenCalledWith("b1");
-    expect(within(header).getByRole("button", { name: "Pause" })).toBeTruthy();
-    expect(within(header).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
+    expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home");
 
-    // Old 5-tab top bar is gone; only the 3 contextual Inspector tabs exist.
-    const tabs = within(screen.getByTestId("bot-inspector-panel")).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Work", "Duties", "Setup"]);
-    expect(screen.queryByRole("tab", { name: "Role and memory" })).toBeNull();
+    // Hovering the Home tab pill opens the Orca info card.
+    fireEvent.mouseEnter(within(header).getByTestId("bot-home-tab-pill"));
+    const popover = screen.getByTestId("bot-home-tab-popover");
+    expect(popover.textContent).toContain("Home: the bot's main chat. Its memory, automations and requests from others land here.");
+    fireEvent.mouseLeave(within(header).getByTestId("bot-home-tab-pill"));
+    expect(screen.queryByTestId("bot-home-tab-popover")).toBeNull();
+
+    // Inner SessionView header is hidden so there is no stacked double header; empty state shows Orca welcome card.
+    const sessionView = screen.getByTestId("session-view");
+    expect(sessionView.dataset.hideHeader).toBe("true");
+    const emptyState = screen.getByTestId("bot-home-empty-state");
+    expect(emptyState.textContent).toContain("Atlas");
+    expect(emptyState.textContent).toContain("Your new bot · runs your Claude Code");
+    expect(emptyState.textContent).toContain("Create bot");
+    expect(emptyState.textContent).toContain("Start Claude Code");
+    expect(emptyState.textContent).toContain("First message");
+
+    // Orca 4-tab Right Sidebar + Bot identity header with BotMenu.
+    const panel = screen.getByTestId("bot-inspector-panel");
+    expect(within(panel).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
+    const tabs = within(panel).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Home", "Connectors", "Chats", "Files"]);
+    expect(within(panel).getByTestId("inspector-no-items").textContent).toContain("No items yet");
 
     fireEvent.click(within(header).getByTestId("bot-back-team"));
     expect(mocks.showBotsTeam).toHaveBeenCalled();
@@ -199,10 +219,10 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     fireEvent.click(screen.getByTestId("bot-inspector-toggle"));
     expect(screen.queryByTestId("bot-inspector-panel")).toBeNull();
 
-    // Contextual navigation opens the inspector directly to the requested tab.
+    // Legacy "setup" request maps cleanly to the Files tab.
     act(() => openBotInspector("b1", "setup"));
     expect(await screen.findByTestId("bot-inspector-panel")).toBeTruthy();
-    expect(screen.getByTestId("inspector-tab-setup").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("inspector-tab-files").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("inspector-setup")).toBeTruthy();
   });
 
@@ -255,13 +275,14 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(mocks.giveBotWork).toHaveBeenCalledWith("b1", "Review release notes", ""));
 
-    // Backlog item with live $ spend
+    // Backlog item with live $ spend on Home tab
     const itemRow = screen.getByTestId("inspector-item-row");
     expect(itemRow.textContent).toContain("Audit token storage");
     expect(within(itemRow).getByTestId("inspector-item-spend").textContent).toBe("$2.45");
 
-    // Sessions switcher + StartedRunRow always visible without experimentalSwitches.orchestratorRuns
-    const chats = screen.getByRole("region", { name: "Sessions with Atlas" });
+    // Sessions switcher + StartedRunRow live on Chats tab
+    fireEvent.click(screen.getByTestId("inspector-tab-chats"));
+    const chats = screen.getByRole("region", { name: "Chats with Atlas" });
     expect(within(chats).getAllByRole("button").map((row) => row.textContent)).toEqual(
       expect.arrayContaining([expect.stringContaining("Home chat"), expect.stringContaining("Chat with Atlas")]),
     );
@@ -275,7 +296,7 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(screen.getByTestId("session-view").dataset.noNewTab).toBe("true");
   });
 
-  it("shows Duties tab with inline switch, live Running badge, S-17 quarantine warning, Run now, quiet hours, and Calendar link", async () => {
+  it("shows Automations section on Home tab with inline switch, live Running badge, S-17 quarantine warning, Run, quiet hours, and Calendar link", async () => {
     const runningDuty: Automation = {
       id: "d1", name: "CI Watch", enabled: true, projectPath: "/bots/b1", harness: "claude", model: "", mode: "bypassPermissions",
       prompt: "Check CI", workspace: "newWorktree", reuseSession: false, archiveOnComplete: false, keepLatestRunVisible: false,
@@ -300,14 +321,13 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     };
 
     view();
-    fireEvent.click(screen.getByTestId("inspector-tab-duties"));
     const rows = screen.getAllByTestId("inspector-duty-row");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByTestId("inspector-duty-running").textContent).toContain("Running");
     expect(within(rows[1]).getByTestId("inspector-duty-quarantined").textContent).toContain("Quarantined");
     expect((within(rows[1]).getByTestId("inspector-duty-run") as HTMLButtonElement).disabled).toBe(true);
 
-    // Inline toggle & Run now
+    // Inline toggle & Run
     fireEvent.click(within(rows[0]).getByTestId("inspector-duty-switch"));
     await waitFor(() => expect(mocks.dutySwitch).toHaveBeenCalledWith("b1", "d1", false));
     fireEvent.click(within(rows[0]).getByTestId("inspector-duty-run"));
@@ -323,15 +343,15 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(await screen.findByTestId("bot-duties")).toBeTruthy();
   });
 
-  it("shows Setup tab cards and opens Role/Memory, Team Brief, and Settings drawers", async () => {
+  it("shows Files tab cards and opens Role/Memory, Team Brief, and Settings drawers", async () => {
     mocks.bots = { ...mocks.bots, unreadable: 2, bots: [{ ...atlas, access: "someday", runsOn: "cloud:w1" }] };
     view();
-    expect(screen.getByTestId("bot-header-meta").textContent).toContain("cloud:w1");
 
-    fireEvent.click(screen.getByTestId("inspector-tab-setup"));
+    fireEvent.click(screen.getByTestId("inspector-tab-files"));
     expect(await screen.findByText(/42 \/ 200 lines/)).toBeTruthy();
     expect(screen.getByTestId("inspector-secret-hygiene").textContent).toContain("clean");
     expect(screen.getByTestId("inspector-setup-access").textContent).toContain("someday (read and report here)");
+    expect(screen.getByTestId("inspector-setup-runs-on").textContent).toContain("cloud:w1");
 
     fireEvent.click(screen.getByTestId("inspector-role-edit"));
     expect((await screen.findByTestId("bot-role-memory")).textContent).toBe("b1 of 1, 2 unreadable");
@@ -341,12 +361,13 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect((await screen.findByTestId("bot-settings")).textContent).toBe("b1");
   });
 
-  it("shows channel source pill in header and lists mention chats with source", () => {
+  it("shows channel source pill in header and lists mention chats with source on Chats tab", () => {
     const mentioned = session("mentioned", { bot: { id: "b1" }, title: "acme/app#7: Move CI", botChannel: { kind: "github", label: "acme/app#7", url: "https://github.com/acme/app/pull/7#c1" } });
     mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
     view("mentioned");
     expect(screen.getByTestId("bot-header-source").textContent).toContain("GitHub");
-    const chats = within(screen.getByRole("region", { name: "Sessions with Atlas" }));
+    fireEvent.click(screen.getByTestId("inspector-tab-chats"));
+    const chats = within(screen.getByRole("region", { name: "Chats with Atlas" }));
     const source = chats.getByTestId("bot-chat-source");
     expect(source.textContent).toMatch(/^GitHub · acme\/app#7 · /);
   });
@@ -401,11 +422,11 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
 
     const iris: Bot = { ...atlas, id: "b2", slug: "iris", name: "Iris", roleTitle: "QA" };
     mocks.bots = { ...mocks.bots, bots: [atlas, iris], unreadable: 0 };
-    mocks.pauseBot.mockRejectedValueOnce(new Error("pause failed on atlas"));
+    mocks.newChat.mockRejectedValueOnce(new Error("new chat failed on atlas"));
     const rendered = render(<BotView botId="b1" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    expect(await screen.findByText(/pause failed on atlas/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bot-new-chat"));
+    expect(await screen.findByText(/new chat failed on atlas/)).toBeTruthy();
     rendered.rerender(<BotView botId="b2" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);
-    await waitFor(() => expect(screen.queryByText(/pause failed on atlas/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/new chat failed on atlas/)).toBeNull());
   });
 });

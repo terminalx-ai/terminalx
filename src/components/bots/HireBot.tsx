@@ -77,13 +77,13 @@ export function HireBot({ initialRoleId }: { initialRoleId: string | null }) {
 
   return (
     <div className="@container/hire-layout flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="bots-hire-page">
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2" data-testid="bots-header">
-        <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bots-hire-back">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline/70 px-6 py-3" data-testid="bots-header">
+        <Button variant="ghost" size="sm" className="-ml-2 shrink-0 rounded-full text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bots-hire-back">
           <ArrowLeft /> Bots
         </Button>
-        <h1 className="text-sm font-semibold text-foreground">New Bot</h1>
-        <p className="min-w-0 flex-1 truncate text-xs text-faint">Pick a role, name it, and choose its working access.</p>
-        <label className="ml-auto flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-hairline bg-input px-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
+        <h1 className="text-base font-semibold tracking-tight text-foreground">New Bot</h1>
+        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">Pick a role, name it, and choose its working access.</p>
+        <label className="ml-auto flex h-8 w-60 min-w-0 items-center gap-2 rounded-full border border-hairline bg-well px-3 text-xs focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
           <Search className="size-3.5 shrink-0 text-faint" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search roles" aria-label="Search roles" spellCheck={false} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
         </label>
@@ -270,7 +270,7 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
 
   return (
     <form
-      className="flex w-full min-w-0 shrink-0 flex-col gap-4 @3xl/hire:w-[360px]"
+      className="flex w-full min-w-0 shrink-0 flex-col gap-4 rounded-2xl border border-hairline bg-card/60 p-5 @3xl/hire:w-[370px]"
       onSubmit={(event) => {
         event.preventDefault();
         hire();
@@ -346,12 +346,12 @@ function HireForm({ role }: { role: BotRoleTemplate }) {
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="rounded-md bg-destructive/10 px-3 py-2" />}
 
       <div>
-        <Button type="submit" variant="accent" size="sm" className="w-full" disabled={!trimmed || busy} data-testid="bots-hire-submit">
+        <Button type="submit" variant="accent" size="sm" className="w-full rounded-full" disabled={!trimmed || busy} data-testid="bots-hire-submit">
           {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Check />} <span className="min-w-0 truncate">{trimmed ? `Hire ${trimmed}` : "Hire bot"}</span>
         </Button>
       </div>
 
-      <div className="rounded-lg border border-hairline bg-card/60" data-testid="bots-hire-defaults">
+      <div className="rounded-xl border border-hairline bg-well/60" data-testid="bots-hire-defaults">
         <p className="px-3 py-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">Starting defaults</p>
         <dl className="divide-y divide-hairline border-t border-hairline px-3">
           <Default icon={<Cpu />} label="Agent and model" value={`${agent} · its default model`} />

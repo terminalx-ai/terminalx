@@ -45,15 +45,14 @@ use crate::machine_wire;
 
 pub const PARAM: &str = "consent";
 
-/// The runtime's Bots command (PRO-468). No window signs for a Bots action
-/// on Windows (`consent.rs` witnesses them only from the window on a Mac), so
-/// the runtime refuses those that need a person (`control::bots_without_a_window`).
+/// The runtime's Bots command (PRO-468), guarded with the Windows window's
+/// witness and Ed25519 consent key.
 pub const BOTS_COMMAND: &str = "runtime.session.bots";
+pub const GUARDED_BOTS: [&str; 23] = ["resume", "resumeAll", "dismissResume", "create", "delete", "update", "roleWrite", "roleRestore", "memoryUndo", "memoryAdd", "memoryForget", "dutySave", "dutySwitch", "dutyDelete", "dutyDuplicate", "dutyRun", "dutyTryCheck", "quietHours", "itemHand", "briefWrite", "suggestionStart", "chatAppLink", "chatAppUnlink"];
+pub const GIVES_MORE: &str = "givesMore";
+pub const UPDATE_GIVES: [&str; 9] = ["access", "reportsTo", "worksIn", "whoCanAsk", "harness", "model", "effort", "name", "runsOn"];
 
-/// The window's registration (PRO-489). On a Mac a runtime whose window's key
-/// is pinned takes for the window only a registrant that proves it; no
-/// control service checks a proof on Windows (`control::current_window`), so
-/// it is not witnessed here, and Bots stays off (`bots::SUPPORTED`).
+/// The window's registration (PRO-489).
 pub const WINDOW_REGISTER: &str = "runtime.window.register";
 
 pub const GUARDED: [&str; 5] = [machine_wire::CREATE_CODE, machine_wire::APPROVE, machine_wire::LET_BACK, machine_wire::PHONE_CODE, machine_wire::PHONE_APPROVE];
@@ -65,10 +64,29 @@ pub fn guards(command: &str) -> bool {
     GUARDED.contains(&command)
 }
 
-/// Whether this request needs a person's consent: on Windows, a guarded
-/// command only. No window signs a Bots action here, nor its registration.
-pub fn guards_request(command: &str, _params: &Value) -> bool {
-    guards(command)
+/// Whether this request needs a person's consent: a guarded command or a
+/// guarded Bots operation; an `update` only when it sets a field that can give
+/// more ([`UPDATE_GIVES`]) and the window did not find it gives nothing more.
+pub fn guards_request(command: &str, params: &Value) -> bool {
+    if guards(command) {
+        return true;
+    }
+    if command != BOTS_COMMAND {
+        return false;
+    }
+    match params["operation"].as_str() {
+        Some("update") => {
+            let patch = &params["params"]["patch"];
+            let widens = UPDATE_GIVES.iter().any(|field| patch.get(field).is_some_and(|value| !value.is_null() || *field == "effort"));
+            let memory_on = patch.get("memoryOff").and_then(Value::as_bool) == Some(false);
+            memory_on || (widens && params[GIVES_MORE].as_bool() != Some(false))
+        }
+        Some("dutySwitch") => params["params"]["on"].as_bool() != Some(false),
+        Some("itemAnswer") => !params["params"]["answer"].is_null(),
+        Some("chatAppAlsoSends") => crate::bots::chat_apps::also_sends_adds(&params["params"]),
+        Some(operation) => GUARDED_BOTS.contains(&operation),
+        None => false,
+    }
 }
 
 /// A process id.
@@ -143,7 +161,7 @@ impl Window {
         matches!(self, Self::Unrecognisable)
     }
 
-    fn current() -> Self {
+    pub fn current() -> Self {
         if headless() {
             return Self::Headless;
         }
@@ -319,7 +337,7 @@ async fn challenge(connection: tokio::net::windows::named_pipe::NamedPipeServer,
 }
 
 pub fn witness_for(command: &str, run: &Path, params: &mut Value) -> Result<Option<Witness>> {
-    if !guards(command) {
+    if !guards_request(command, params) {
         return Ok(None);
     }
     // Fail locally if this window cannot read its key. A caller without a
@@ -329,7 +347,7 @@ pub fn witness_for(command: &str, run: &Path, params: &mut Value) -> Result<Opti
 }
 
 pub fn witness_proving(command: &str, run: &Path, params: &mut Value, key: Option<&Ed25519KeyPair>) -> Result<Option<Witness>> {
-    if !guards(command) {
+    if !guards_request(command, params) {
         return Ok(None);
     }
     let witness = Witness::open(run)?;

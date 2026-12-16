@@ -169,6 +169,15 @@ pub fn create_home(id: &str, role: &str, memory: &str) -> Result<PathBuf> {
     super::ensure_dir(home.join(MEMORY_DIR))?;
     super::write_atomic(&home.join(ROLE_FILE), role.as_bytes())?;
     super::write_atomic(&home.join(MEMORY_FILE), memory.as_bytes())?;
+    // Hash-bind trust to the freshly created, config-free bot home folder so
+    // Claude Code doesn't block on its interactive folder-trust prompt. Any
+    // later addition of `.claude/settings.json` or `.mcp.json` still invalidates
+    // this hash automatically.
+    if !super::configuration::has_agent_config_files(&home) {
+        if let Err(error) = super::configuration::approve_agent_trust(&home) {
+            log::warn!("approve agent trust for bot home {}: {error:#}", home.display());
+        }
+    }
     Ok(home)
 }
 

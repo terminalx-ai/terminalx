@@ -162,6 +162,10 @@ export interface SessionChrome {
    * the bot starts from its list of chats. Its tabs still switch and close by key.
    */
   noNewTab?: boolean;
+  /** Omit the inner session header when the host shell (e.g. BotView) renders the top bar itself. */
+  hideHeader?: boolean;
+  /** Custom empty-state content shown inside the chat canvas before any messages exist. */
+  emptyState?: ReactNode;
 }
 
 function managedWorkspaceFor(session: SessionEntry) {
@@ -1154,7 +1158,7 @@ export const SessionView = memo(function SessionView({
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-conversation-column>
         {zenMode ? (
           <ZenModeBar />
-        ) : (
+        ) : chrome?.hideHeader ? null : (
         <header
           data-tauri-drag-region="deep"
           className={cn(
@@ -1752,6 +1756,7 @@ export const SessionView = memo(function SessionView({
                       backend={cloud ? backend : undefined}
                       gitSource={cloud?.gitSource}
                       workspace={cloud ? cloud.removableWorkspace : localWorkspace}
+                      emptyState={chrome?.emptyState}
                     />
                   </LazyTabBody>
                 </div>

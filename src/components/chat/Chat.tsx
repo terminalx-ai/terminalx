@@ -153,6 +153,7 @@ export const Chat = memo(function Chat({
   onEditPrompt,
   onEditMessage,
   webLinksOnly = false,
+  emptyState,
 }: {
   sessionId: string;
   tabId?: string;
@@ -246,6 +247,8 @@ export const Chat = memo(function Chat({
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
+  /** Custom empty-state content shown when the conversation has no turns yet. */
+  emptyState?: ReactNode;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -899,8 +902,8 @@ export const Chat = memo(function Chat({
             <ConversationLoading onRetry={onRetryLoad} />
           )}
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
-            <div className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center" data-testid="empty-chat-state">
-              <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>
+            <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
+              {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />

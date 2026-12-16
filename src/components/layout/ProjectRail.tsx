@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Bot as BotIcon, CalendarClock, CircleDot, Cloud, Folder, Home, Plus, Puzzle, Search } from "@/icons";
+import { CalendarClock, CircleDot, Cloud, Folder, Home, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -9,9 +9,7 @@ import { cn } from "@/lib/cn";
 import { usePrefs } from "@/lib/prefs";
 import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { ariaKeyShortcut, useKeymap, type ShortcutId, joinKeycaps } from "@/lib/shortcuts";
-import { runShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
-import { useExperimentalSettings } from "@/lib/experimentalSettings";
-import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
+import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { Kbd } from "@/components/ui/tooltip";
 import { openCloudVms, updateProject, useSessionStore } from "@/lib/sessions";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
@@ -264,13 +262,6 @@ export function AppDestinations({
   const customizations = onOpenSkills
     ? ({ id: "skills", label: "Plugins", shortcut: "app.skills", icon: <Puzzle />, onOpen: onOpenSkills } satisfies Destination)
     : null;
-  // Bots (PRO-467) remain gated behind Settings → Experimental → Bots and sidebar visibility.
-  const botsOn = useExperimentalSettings()?.bots === true;
-  // What waits on you from the bots (PRO-469), shown while another page is open: the Bots page lists it.
-  const botsNeeds = useNeedsYou();
-  const botsWaiting = needsYouCount(botsNeeds, null);
-  const botsTrouble = needsYouTrouble(botsNeeds, useNeedsYouError(), null);
-  const bots = { id: "bots", label: "Bots", shortcut: "app.bots", icon: <BotIcon />, onOpen: () => runShortcut("app.bots"), count: botsOn && active !== "bots" && botsWaiting > 0 ? botsWaiting : undefined, dot: botsOn && active !== "bots" && botsTrouble ? { tone: "warning" as const, label: "Couldn't read what needs you" } : null } satisfies Destination;
   const cloudVms: Destination = {
     id: "cloud",
     label: "Cloud VMs",
@@ -286,7 +277,6 @@ export function AppDestinations({
         ...(visibility.showOverview ? [overview] : []),
         search,
         ...(visibility.showCloudVms ? [cloudVms] : []),
-        ...(visibility.showBots && botsOn ? [bots] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
         ...(visibility.showIssues ? [issues] : []),
@@ -295,7 +285,6 @@ export function AppDestinations({
         newSession,
         ...(visibility.showOverview ? [overview] : []),
         ...(visibility.showCloudVms ? [cloudVms] : []),
-        ...(visibility.showBots && botsOn ? [bots] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
         ...(visibility.showIssues ? [issues] : []),
