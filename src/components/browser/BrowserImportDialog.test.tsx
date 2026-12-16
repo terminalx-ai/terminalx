@@ -167,4 +167,45 @@ describe("BrowserImportDialog", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it("supports case-insensitive domain search and Show all / Show top 80 toggle while preserving selection counts", async () => {
+    const manyDomains = Array.from({ length: 95 }, (_, idx) => ({
+      domain: idx === 90 ? "SpecialSite.Example" : `site-${String(idx).padStart(2, "0")}.example`,
+      count: idx + 1,
+    }));
+    mocks.listImportDomains.mockResolvedValueOnce(manyDomains);
+
+    render(<BrowserImportDialog open onOpenChange={vi.fn()} />);
+    expect(await screen.findByTestId("import-domain-site-00.example")).toBeTruthy();
+
+    // Initially capped at 80 with a Show all (95) toggle
+    expect(screen.queryByTestId("import-domain-site-85.example")).toBeNull();
+    const toggle = screen.getByTestId("import-domain-show-all");
+    expect(toggle.textContent).toBe("Show all (95)");
+
+    // Select a domain from the first 80
+    fireEvent.click(screen.getByTestId("import-domain-site-00.example"));
+    expect(screen.getByRole("button", { name: "Clear (1)" })).toBeTruthy();
+
+    // Expand to show all 95
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("import-domain-site-85.example")).toBeTruthy();
+    expect(screen.getByTestId("import-domain-show-all").textContent).toBe("Show top 80");
+
+    // Select a domain beyond 80 and verify count updates to 2
+    fireEvent.click(screen.getByTestId("import-domain-SpecialSite.Example"));
+    expect(screen.getByRole("button", { name: "Clear (2)" })).toBeTruthy();
+
+    // Collapse back to top 80; selection count remains 2
+    fireEvent.click(screen.getByTestId("import-domain-show-all"));
+    expect(screen.queryByTestId("import-domain-site-85.example")).toBeNull();
+    expect(screen.getByRole("button", { name: "Clear (2)" })).toBeTruthy();
+
+    // Case-insensitive search finds SpecialSite.Example
+    const search = screen.getByTestId("import-domain-search") as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "specialsite" } });
+    expect(screen.getByTestId("import-domain-SpecialSite.Example")).toBeTruthy();
+    expect(screen.queryByTestId("import-domain-site-00.example")).toBeNull();
+    expect(screen.getByRole("button", { name: "Clear (2)" })).toBeTruthy();
+  });
 });

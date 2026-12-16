@@ -19,6 +19,11 @@ import { useSessionSelector } from "@/lib/sessions";
 import { useLiveSwarmBoard } from "@/lib/swarmClient";
 import { useResolvedSwarmId } from "@/lib/swarmCommand";
 import { isLocalKey } from "@/types/target";
+import {
+  resolveEffectiveSwarmConfig,
+  useCachedOrchestratorSettings,
+  useSwarmStickyConfig,
+} from "@/lib/swarmConfig";
 
 export interface LiveSwarmBoardProps {
   swarmId: string | null;
@@ -87,9 +92,19 @@ export function LiveSwarmBoard({
     refresh,
   } = useLiveSwarmBoard(effectiveSwarmId, currentHandle);
   const workers = state?.workers;
+  const session = useSessionSelector((store) =>
+    sessionId ? store.sessions.find((item) => item.id === sessionId) : undefined,
+  );
   const questionPending = useSessionSelector((store) =>
     swarmAwaitsPerson(store.sessions, workers ?? [], sessionId),
   );
+  const orchestratorSettings = useCachedOrchestratorSettings(!!state);
+  const stickySwarm = useSwarmStickyConfig(sessionId);
+  const effectiveSwarm = resolveEffectiveSwarmConfig({
+    global: orchestratorSettings,
+    projectPath: session?.projectPath ?? snapshot?.rootDir ?? null,
+    session: stickySwarm,
+  });
 
   if (!effectiveSwarmId && !resolving) {
     const isRemoteSession = Boolean(sessionId && !isLocalKey(sessionId));
@@ -241,6 +256,8 @@ export function LiveSwarmBoard({
       hideExpandToggle={hideExpandToggle}
       inlineWorkerInspector={inlineWorkerInspector}
       questionPending={questionPending}
+      defaultWorkspaceMode={effectiveSwarm.workspaceMode}
+      defaultWorkerModel={effectiveSwarm.workerModel}
       className={className}
     />
   );

@@ -97,9 +97,15 @@ impl PageStore {
     }
 
     fn mutate<R>(&self, f: impl FnOnce(&mut PagesSnapshot) -> BrowserResult<R>) -> BrowserResult<R> {
+        self.mutate_if_changed(|s| Ok((f(s)?, true)))
+    }
+
+    fn mutate_if_changed<R>(&self, f: impl FnOnce(&mut PagesSnapshot) -> BrowserResult<(R, bool)>) -> BrowserResult<R> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let out = f(&mut state)?;
-        crate::store::write_json(&self.file, &*state).map_err(|e| BrowserError::new("browser_error", format!("{e:#}")))?;
+        let (out, changed) = f(&mut state)?;
+        if changed {
+            crate::store::write_json(&self.file, &*state).map_err(|e| BrowserError::new("browser_error", format!("{e:#}")))?;
+        }
         Ok(out)
     }
 
@@ -180,32 +186,34 @@ impl PageStore {
 
     /// Persist the immutable CDP `targetId` bound to `page_id`.
     pub fn set_cdp_target_id(&self, page_id: &str, cdp_target_id: Option<&str>) -> BrowserResult<bool> {
-        self.mutate(|s| {
+        self.mutate_if_changed(|s| {
             let Some(page) = s.pages.iter_mut().find(|p| p.id == page_id) else {
-                return Ok(false);
+                return Ok((false, false));
             };
             let next = cdp_target_id.map(String::from);
             if page.cdp_target_id == next {
-                return Ok(false);
+                return Ok((false, false));
             }
             page.cdp_target_id = next;
-            Ok(true)
+            Ok((true, true))
         })
     }
 
     pub fn set_active(&self, page_id: &str) -> BrowserResult<BrowserPage> {
-        self.mutate(|s| {
+        self.mutate_if_changed(|s| {
             let page = s.pages.iter().find(|p| p.id == page_id).cloned().ok_or_else(|| BrowserError::new("browser_tab_not_found", format!("No browser page {page_id}.")))?;
-            if let Some(w) = &page.workspace_path {
-                s.active.insert(w.clone(), page.id.clone());
-            }
-            Ok(page)
+            let changed = if let Some(w) = &page.workspace_path {
+                s.active.insert(w.clone(), page.id.clone()).as_deref() != Some(page.id.as_str())
+            } else {
+                false
+            };
+            Ok((page, changed))
         })
     }
 
     pub fn update_location(&self, page_id: &str, url: Option<&str>, title: Option<&str>) -> BrowserResult<bool> {
-        self.mutate(|s| {
-            let Some(page) = s.pages.iter_mut().find(|p| p.id == page_id) else { return Ok(false) };
+        self.mutate_if_changed(|s| {
+            let Some(page) = s.pages.iter_mut().find(|p| p.id == page_id) else { return Ok((false, false)) };
             let mut changed = false;
             if let Some(url) = url {
                 if page.url != url {
@@ -219,13 +227,17 @@ impl PageStore {
                     changed = true;
                 }
             }
-            Ok(changed)
+            Ok((changed, changed))
         })
     }
 
     /// Remove a page; the workspace's active page moves to its neighbour.
     pub fn remove(&self, page_id: &str) -> BrowserResult<Option<BrowserPage>> {
-        self.mutate(|s| Ok(remove_in(s, page_id)))
+        self.mutate_if_changed(|s| {
+            let removed = remove_in(s, page_id);
+            let changed = removed.is_some();
+            Ok((removed, changed))
+        })
     }
 
     /// Bring the store in line with what agent-browser reports for one
@@ -234,7 +246,7 @@ impl PageStore {
     /// pages whose tab is gone are dropped; urls and titles are refreshed.
     /// Returns whether anything changed and which page ids were removed.
     pub fn reconcile(&self, profile_id: &str, tabs: &[TabListing], fallback_workspace: Option<&str>) -> BrowserResult<ReconcileOutcome> {
-        self.mutate(|s| {
+        self.mutate_if_changed(|s| {
             let mut changed = false;
             let gone: Vec<String> = s
                 .pages
@@ -277,7 +289,7 @@ impl PageStore {
                     }
                 }
             }
-            Ok(ReconcileOutcome { changed, removed_ids })
+            Ok((ReconcileOutcome { changed, removed_ids }, changed))
         })
     }
 
@@ -410,5 +422,22 @@ mod tests {
         assert_eq!(store.active_for("/ws").unwrap().id, "bp-active", "background insert must not hijack active workspace tab");
         assert!(store.set_cdp_target_id("bp-active", Some("TARGET-123")).unwrap());
         assert_eq!(store.get("bp-active").unwrap().cdp_target_id.as_deref(), Some("TARGET-123"));
+        assert!(!store.set_cdp_target_id("bp-active", Some("TARGET-123")).unwrap(), "no-op target id update reports unchanged");
+    }
+
+    #[test]
+    fn noop_mutations_do_not_rewrite_pages_file() {
+        let (tmp, store) = store();
+        let file = tmp.path().join("pages.json");
+        store.insert(page("bp-a", "t1", "/ws")).unwrap();
+        // Remove the file after seeding state to prove no-op mutations skip disk I/O.
+        std::fs::remove_file(&file).unwrap();
+        assert!(!store.update_location("bp-a", Some("https://bp-a"), Some("bp-a")).unwrap());
+        assert!(!file.exists(), "unchanged update_location must not write pages.json");
+        let listing = vec![TabListing { tab_id: "t1".into(), url: "https://bp-a".into(), title: "bp-a".into(), active: true }];
+        assert!(!store.reconcile("default", &listing, Some("/ws")).unwrap().changed);
+        assert!(!file.exists(), "unchanged reconcile must not write pages.json");
+        assert!(store.update_location("bp-a", Some("https://bp-a/updated"), None).unwrap());
+        assert!(file.exists(), "actual mutation must persist pages.json");
     }
 }

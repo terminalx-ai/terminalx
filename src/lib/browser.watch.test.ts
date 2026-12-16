@@ -35,11 +35,16 @@ import {
   bootBrowser,
   captureFullPageScreenshot,
   clearBrowserConsole,
+  clearBrowserFind,
   clearBrowserSiteData,
+  copyBrowserSelection,
+  findInBrowserPage,
   getBrowserConsoleEntries,
   getBrowserDevtoolsUrl,
   getBrowserState,
   lastFrame,
+  listBrowserProfiles,
+  pasteBrowserText,
   setScreencast,
   subscribeFrames,
   watchScreencast,
@@ -86,6 +91,30 @@ describe("a page's preview stream", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(screencast.mock.calls).toEqual([["p2", true], ["p2", false]]);
   });
+
+  it("applies updated options when a view remounts within the grace window", async () => {
+    vi.useFakeTimers();
+    const first = watchScreencast("p-grace", { format: "png" });
+    expect(invokeMock).toHaveBeenCalledWith("browser_screencast", {
+      pageId: "p-grace",
+      live: true,
+      viewport: null,
+      format: "png",
+      quality: null,
+    });
+    invokeMock.mockClear();
+    first();
+    const second = watchScreencast("p-grace", { format: "jpeg", quality: 94 });
+    expect(invokeMock).toHaveBeenCalledWith("browser_screencast", {
+      pageId: "p-grace",
+      live: true,
+      viewport: null,
+      format: "jpeg",
+      quality: 94,
+    });
+    second();
+    await vi.advanceTimersByTimeAsync(1000);
+  });
 });
 
 describe("browser console subscription & developer Tauri helpers", () => {
@@ -109,6 +138,8 @@ describe("browser console subscription & developer Tauri helpers", () => {
     const entries = getBrowserConsoleEntries("p-console");
     expect(entries).toHaveLength(MAX_CONSOLE_ENTRIES);
     expect(entries[0]?.text).toBe("msg-12");
+    expect(entries[0]?.id).toBeTypeOf("number");
+    expect(entries[1]!.id!).toBeGreaterThan(entries[0]!.id!);
     expect(entries.at(-1)?.text).toBe(`msg-${MAX_CONSOLE_ENTRIES + 11}`);
 
     clearBrowserConsole("p-console");
@@ -131,6 +162,22 @@ describe("browser console subscription & developer Tauri helpers", () => {
     expect(invokeMock).toHaveBeenCalledWith("browser_devtools_url", { pageId: "page-7" });
   });
 
+  it("invokes browser_copy_selection and browser_paste_text", async () => {
+    invokeMock.mockResolvedValueOnce("Selected text");
+    const copied = await copyBrowserSelection("page-clip", false);
+    expect(copied).toBe("Selected text");
+    expect(invokeMock).toHaveBeenCalledWith("browser_copy_selection", { pageId: "page-clip", cut: false });
+
+    invokeMock.mockResolvedValueOnce("Cut text");
+    const cut = await copyBrowserSelection("page-clip", true);
+    expect(cut).toBe("Cut text");
+    expect(invokeMock).toHaveBeenCalledWith("browser_copy_selection", { pageId: "page-clip", cut: true });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await pasteBrowserText("page-clip", "hello\n世界");
+    expect(invokeMock).toHaveBeenCalledWith("browser_paste_text", { pageId: "page-clip", text: "hello\n世界" });
+  });
+
   it("keeps screencast state live when reconfiguring format on an already-live page", async () => {
     await bootBrowser();
     const stateListener = eventHandlers.get("browser_screencast_state");
@@ -149,6 +196,30 @@ describe("browser console subscription & developer Tauri helpers", () => {
       format: "jpeg",
       quality: 94,
     });
+  });
+
+  it("invokes browser_find_in_page, browser_clear_find, and browser_list_profiles with safe fallback", async () => {
+    invokeMock.mockResolvedValueOnce({ total: 5, current: 2 });
+    const found = await findInBrowserPage("page-find", "React", { forward: true, findNext: true, matchCase: true });
+    expect(found).toEqual({ total: 5, current: 2 });
+    expect(invokeMock).toHaveBeenCalledWith("browser_find_in_page", {
+      pageId: "page-find",
+      query: "React",
+      forward: true,
+      findNext: true,
+      matchCase: true,
+    });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await clearBrowserFind("page-find");
+    expect(invokeMock).toHaveBeenCalledWith("browser_clear_find", { pageId: "page-find" });
+
+    invokeMock.mockResolvedValueOnce(["default", "work"]);
+    expect(await listBrowserProfiles()).toEqual(["default", "work"]);
+    expect(invokeMock).toHaveBeenCalledWith("browser_list_profiles");
+
+    invokeMock.mockRejectedValueOnce(new Error("not in tauri"));
+    expect(await listBrowserProfiles()).toEqual(["default"]);
   });
 
   it("attaches a binary Channel, decodes frames zero-copy, ACKs painted frames, and detaches + evicts cached frame on stop", async () => {

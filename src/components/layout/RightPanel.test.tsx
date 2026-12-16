@@ -1229,3 +1229,14 @@ it("keeps cloudDesktop mounted with hidden class while switching to another righ
   expect(hiddenWrap.className).toContain("hidden");
   expect(screen.getByTestId("live-cloud-desktop-body").textContent).toBe("Persistent VNC");
 });
+
+it("restores remembered Swarm tab across session switches and remounts when swarm is active", () => {
+  setActiveSwarmId("swarm-restore-1");
+  const { unmount } = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-swarm-restore" />);
+  fireEvent.click(screen.getByTestId("hub-open-swarm"));
+  expect(screen.getByTestId("panel-core-tab-swarm").getAttribute("aria-selected")).toBe("true");
+  unmount();
+
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-swarm-restore" />);
+  expect(screen.getByTestId("panel-core-tab-swarm").getAttribute("aria-selected")).toBe("true");
+});

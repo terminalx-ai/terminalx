@@ -2027,7 +2027,7 @@ describe("the composer's model picker (PRO-397)", () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "ai-editor", "composer-mic-button", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "swarm-config-trigger", "permission-mode", "ai-editor", "composer-mic-button", "Send"]);
     expect(within(toolbar as HTMLElement).getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
 

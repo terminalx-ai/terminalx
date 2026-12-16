@@ -39,6 +39,7 @@ pub const FRAME_KIND_WS_BINARY: u8 = 4;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const HTTP_HEAD_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 const READ_CHUNK_SIZE: usize = 32 * 1024;
@@ -312,11 +313,20 @@ async fn read_http_head_from<R: AsyncRead + Unpin>(
     }
 }
 
+async fn read_http_head_with_timeout<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(4096);
+    let head = tokio::time::timeout(timeout, read_http_head_from(reader, &mut buf))
+        .await
+        .map_err(|_| anyhow!("timed out waiting for local HTTP response headers after {}s", timeout.as_secs()))??;
+    Ok((head, buf))
+}
+
 #[cfg(test)]
 async fn read_http_head<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
-    let head = read_http_head_from(reader, &mut buf).await?;
-    Ok((head, buf))
+    read_http_head_with_timeout(reader, HTTP_HEAD_READ_TIMEOUT).await
 }
 
 /// Read HTTP response headers, skipping any `1xx` interim responses (such as
@@ -326,7 +336,14 @@ async fn read_final_http_response<R: AsyncRead + Unpin>(
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     for _ in 0..8 {
-        let raw_head = read_http_head_from(reader, &mut buf).await?;
+        let raw_head = tokio::time::timeout(HTTP_HEAD_READ_TIMEOUT, read_http_head_from(reader, &mut buf))
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "timed out waiting for local HTTP response headers after {}s",
+                    HTTP_HEAD_READ_TIMEOUT.as_secs()
+                )
+            })??;
         let (status, headers) = parse_http_response_head(&raw_head)?;
         if (100..200).contains(&status) && status != 101 {
             continue;
@@ -1251,5 +1268,18 @@ mod tests {
 
         cancel.cancel();
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn read_http_head_times_out_when_local_server_hangs() {
+        assert_eq!(HTTP_HEAD_READ_TIMEOUT, Duration::from_secs(30));
+        let (mut client, _server) = tokio::io::duplex(64);
+        let err = read_http_head_with_timeout(&mut client, Duration::from_millis(50))
+            .await
+            .expect_err("hung server should trigger read_http_head timeout");
+        assert!(
+            err.to_string().contains("timed out waiting for local HTTP response headers"),
+            "unexpected error: {err}"
+        );
     }
 }

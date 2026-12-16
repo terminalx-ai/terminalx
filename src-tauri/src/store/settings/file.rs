@@ -136,6 +136,8 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
     value["pairing"]["remoteControl"] = Value::Null;
     value["orchestrator"]["swarmCoordinatorModel"] = Value::Null;
     value["orchestrator"]["swarmWorkerModel"] = Value::Null;
+    value["orchestrator"]["swarmDefaultWorkers"] = Value::Null;
+    value["orchestrator"]["swarmDefaultTarget"] = Value::Null;
     value["preferences"] = PREFERENCE_DEFAULTS.clone();
     value
 });
@@ -144,7 +146,7 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
 pub(super) static DYNAMIC_MAPS: LazyLock<BTreeMap<&str, Value>> = LazyLock::new(|| BTreeMap::from([
     ("agents.executables", Value::String(String::new())),
     ("mergedCleanup.projects", Value::Bool(false)),
-    ("orchestrator.projects", serde_json::json!({"requireApproval": false, "pieceLimit": 0, "workerMode": "", "reviewDiffLines": 0, "triesPerPiece": 0, "effortCeiling": "", "budgetDollars": 0.5, "budgetPoints": 0.5, "windowCeiling": 0.5})),
+    ("orchestrator.projects", serde_json::json!({"requireApproval": false, "pieceLimit": 0, "workerMode": "", "reviewDiffLines": 0, "triesPerPiece": 0, "effortCeiling": "", "budgetDollars": 0.5, "budgetPoints": 0.5, "windowCeiling": 0.5, "swarmEnabledByDefault": false, "swarmDefaultWorkers": 0, "swarmCoordinatorModel": "", "swarmWorkerModel": "", "swarmWorkspaceMode": "", "swarmMaxMembers": 0, "swarmDefaultTarget": ""})),
     ("preferences.shortcuts", serde_json::json!([""])),
 ]));
 

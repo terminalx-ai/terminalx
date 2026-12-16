@@ -27,10 +27,14 @@ pub const BUNDLED_USER_SCHEMA: &str = include_str!("../../../../schemas/settings
 pub(crate) enum Rule {
     /// A string, one of these.
     OneOf(&'static [&'static str]),
+    /// A string from these, or null.
+    OneOfOrNull(&'static [&'static str]),
     /// A whole number, one of these.
     Intervals(&'static [u32]),
     /// A whole number from `min` to `max`.
     Whole { min: u32, max: u32 },
+    /// A whole number from `min` to `max`, or null.
+    WholeOrNull { min: u32, max: u32 },
     /// A number above 0 and at most `max`, or `"none"` (any case) for No limit.
     Cap { max: f64 },
     /// A string, or null for turned off.
@@ -60,11 +64,17 @@ pub(crate) struct Constraint {
 const fn one_of(key: &'static str, choices: &'static [&'static str]) -> Constraint {
     Constraint { key, rule: Rule::OneOf(choices), why: "unknown option" }
 }
+const fn one_of_or_null(key: &'static str, choices: &'static [&'static str]) -> Constraint {
+    Constraint { key, rule: Rule::OneOfOrNull(choices), why: "unknown option" }
+}
 const fn intervals(key: &'static str, values: &'static [u32]) -> Constraint {
     Constraint { key, rule: Rule::Intervals(values), why: "choose one of the supported intervals" }
 }
 const fn whole(key: &'static str, min: u32, max: u32, why: &'static str) -> Constraint {
     Constraint { key, rule: Rule::Whole { min, max }, why }
+}
+const fn whole_or_null(key: &'static str, min: u32, max: u32, why: &'static str) -> Constraint {
+    Constraint { key, rule: Rule::WholeOrNull { min, max }, why }
 }
 const fn cap(key: &'static str, max: f64, why: &'static str) -> Constraint {
     Constraint { key, rule: Rule::Cap { max }, why }
@@ -142,6 +152,21 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         super::MAX_SWARM_MAX_MEMBERS,
         "expected a number of swarm members from 2 to 16",
     ),
+    Constraint { key: "orchestrator.swarmEnabledByDefault", rule: Rule::BoolOrNull, why: "expected true or false" },
+    whole_or_null("orchestrator.swarmDefaultWorkers", 1, super::MAX_SWARM_DEFAULT_WORKERS, "expected a number of swarm workers from 1 to 15"),
+    Constraint { key: "orchestrator.swarmDefaultTarget", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.projects.*.swarmEnabledByDefault", rule: Rule::BoolOrNull, why: "expected true or false" },
+    whole_or_null("orchestrator.projects.*.swarmDefaultWorkers", 1, super::MAX_SWARM_DEFAULT_WORKERS, "expected a number of swarm workers from 1 to 15"),
+    Constraint { key: "orchestrator.projects.*.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.projects.*.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    one_of_or_null("orchestrator.projects.*.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
+    whole_or_null(
+        "orchestrator.projects.*.swarmMaxMembers",
+        super::MIN_SWARM_MAX_MEMBERS,
+        super::MAX_SWARM_MAX_MEMBERS,
+        "expected a number of swarm members from 2 to 16",
+    ),
+    Constraint { key: "orchestrator.projects.*.swarmDefaultTarget", rule: Rule::StringOrNull, why: "expected a string or null" },
     whole("floating.retentionDays", 0, super::MAX_RETENTION_DAYS, "expected days from 0 to 3650"),
     // Turned off is written as null, and null is not "use the default".
     Constraint { key: "floating.shortcut", rule: Rule::StringOrNull, why: "expected a string" },
@@ -183,8 +208,10 @@ impl Rule {
     pub(crate) fn accepts(&self, value: &Value) -> bool {
         match self {
             Rule::OneOf(choices) => value.as_str().is_some_and(|text| choices.contains(&text)),
+            Rule::OneOfOrNull(choices) => value.is_null() || value.as_str().is_some_and(|text| choices.contains(&text)),
             Rule::Intervals(values) => value.as_u64().is_some_and(|n| values.iter().any(|v| u64::from(*v) == n)),
             Rule::Whole { min, max } => value.as_u64().is_some_and(|n| (u64::from(*min)..=u64::from(*max)).contains(&n)),
+            Rule::WholeOrNull { min, max } => value.is_null() || value.as_u64().is_some_and(|n| (u64::from(*min)..=u64::from(*max)).contains(&n)),
             Rule::Cap { max } => super::Cap::from_value(value).is_some_and(|cap| cap.at().is_none_or(|v| v.is_finite() && v > 0.0 && v <= *max)),
             Rule::StringOrNull | Rule::KnownWords(_) => value.is_string() || value.is_null(),
             Rule::BoolOrNull => value.is_boolean() || value.is_null(),
@@ -257,8 +284,14 @@ pub(crate) mod generator {
         pub(crate) fn schema(&self) -> Value {
             match self {
                 Rule::OneOf(choices) => json!({"type": "string", "enum": choices}),
+                Rule::OneOfOrNull(choices) => {
+                    let mut list: Vec<Value> = choices.iter().map(|s| json!(s)).collect();
+                    list.push(Value::Null);
+                    json!({"type": ["string", "null"], "enum": list})
+                }
                 Rule::Intervals(values) => json!({"type": "integer", "enum": values}),
                 Rule::Whole { min, max } => json!({"type": "integer", "minimum": min, "maximum": max}),
+                Rule::WholeOrNull { min, max } => json!({"type": ["integer", "null"], "minimum": min, "maximum": max}),
                 Rule::Cap { max } => json!({"anyOf": [
                     {"type": "number", "exclusiveMinimum": 0, "maximum": max},
                     {"type": "string", "pattern": "^\\s*[Nn][Oo][Nn][Ee]\\s*$", "description": "No limit."},

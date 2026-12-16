@@ -62,9 +62,9 @@ export const SWARM_STATE = {
   updatedAt: ago(1),
   workers: [
     { id: 'coordinator', name: 'coordinator', role: 'Coordinator', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'Coordinate threads', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 4 },
-    { id: 'ui-fixer', name: 'ui-fixer', role: 'Fix Swarm Hive & Header', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'SwarmHiveGraph.tsx', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 3 },
-    { id: 'qa-verifier', name: 'qa-verifier', role: 'Verify Dark & Light shots', model: 'claude-sonnet-4-6', state: 'blocked', ownedSlice: 'scripts/webkit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
-    { id: 'rust-sync', name: 'rust-sync', role: 'Auto-move tasks on [done]', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'swarm_board.rs', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 5 },
+    { id: 'ui-fixer', name: 'ui-fixer', role: 'Fix Swarm Hive & Header', model: 'claude-sonnet-4-6', state: 'working', ownedSlice: 'SwarmHiveGraph.tsx', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 3 },
+    { id: 'qa-verifier', name: 'qa-verifier', role: 'Verify Dark & Light shots', model: 'claude-sonnet-4-6', state: 'blocked', ownedSlice: 'scripts/webkit', workspaceMode: 'branch', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+    { id: 'rust-sync', name: 'rust-sync', role: 'Auto-move tasks on [done]', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'swarm_board.rs', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 5 },
     { id: 'old-scout', name: 'old-scout', role: 'Initial file audit', model: 'claude-sonnet-4-6', state: 'killed', ownedSlice: 'Read-only audit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
   ],
   messages: [
@@ -101,7 +101,7 @@ export const SWARM_STATE = {
 export const MountBoard = ({ initialTab, width }) => (
   <TooltipProvider>
     <div className="bg-background text-foreground" style={{ width, height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <SwarmBoardView state={SWARM_STATE} initialTab={initialTab} isLive hideExpandToggle />
+      <SwarmBoardView state={SWARM_STATE} initialTab={initialTab} isLive hideExpandToggle onAddWorker={() => {}} />
     </div>
   </TooltipProvider>
 );
@@ -200,10 +200,36 @@ try {
       nn: "03",
       slug: "swarm-members",
       entry: "members",
-      viewport: { width: 540, height: 680 },
+      viewport: { width: 540, height: 740 },
+      arrangeFn: async (page) => {
+        // Expanding rust-sync reveals the 'inherit' badge while ui-fixer ('share') and qa-verifier ('branch') show inline metadata labels.
+        await page.locator('[data-testid="swarm-member-row-rust-sync"] [role="button"]').click();
+      },
       assertFn: async (page) => {
-        const text = await page.locator('[data-testid="swarm-board-view"]').textContent();
-        check(text?.includes("ui-fixer"), "members view should list ui-fixer");
+        const uiFixerText = await page.locator('[data-testid="swarm-member-row-ui-fixer"]').textContent();
+        check(uiFixerText?.includes("same checkout"), `expected 'same checkout' on ui-fixer, got: ${uiFixerText}`);
+        const qaVerifierText = await page.locator('[data-testid="swarm-member-row-qa-verifier"]').textContent();
+        check(qaVerifierText?.includes("own branch worktree"), `expected 'own branch worktree' on qa-verifier, got: ${qaVerifierText}`);
+        const inheritBadge = await page.locator('[data-testid="swarm-worker-workspace-rust-sync"]').textContent();
+        check(inheritBadge?.trim() === "coordinator's checkout", `expected "coordinator's checkout" workspace badge, got: ${inheritBadge}`);
+      },
+    },
+    {
+      nn: "04",
+      slug: "swarm-add-worker",
+      entry: "members",
+      viewport: { width: 540, height: 680 },
+      arrangeFn: async (page) => {
+        await page.locator('[data-testid="swarm-add-worker-toggle"]').click();
+        await page.locator('[data-testid="swarm-add-worker-workspace"]').selectOption("share");
+      },
+      assertFn: async (page) => {
+        const select = page.locator('[data-testid="swarm-add-worker-workspace"]');
+        const options = await select.locator("option").allTextContents();
+        check(
+          options.join("|") === "coordinator's checkout|same checkout|own branch worktree",
+          `expected updated workspace options, got: ${options.join("|")}`,
+        );
       },
     },
   ];
@@ -225,6 +251,7 @@ try {
       await page.evaluate((entry) => window.mountScene(entry), c.entry);
       await page.locator('[data-testid="swarm-board-view"]').waitFor({ timeout: 20_000 });
       await page.evaluate(() => document.fonts.ready).catch(() => {});
+      if (c.arrangeFn) await c.arrangeFn(page);
       if (!CAPTURE_ONLY) await c.assertFn(page);
       const outPath = join(shots, `${c.nn}-${c.slug}-${theme}.png`);
       await page.screenshot({ path: outPath, animations: "disabled" });

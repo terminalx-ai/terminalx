@@ -155,13 +155,17 @@ export interface SwarmBoardViewProps {
    * marked `needs_you` show as "Needs you"; otherwise they wait for the person's go, as queued work.
    */
   questionPending?: boolean;
+  /** Default worker workspace mode inherited from session / project / global config (defaults to "inherit"). */
+  defaultWorkspaceMode?: SwarmWorkspaceMode;
+  /** Default worker model inherited from session / project / global config. */
+  defaultWorkerModel?: string | null;
   className?: string;
 }
 
 const WORKSPACE_MODE_LABEL: Record<SwarmWorkspaceMode, string> = {
-  inherit: "shared root",
-  share: "worktree",
-  branch: "branch clone",
+  inherit: "coordinator's checkout",
+  share: "same checkout",
+  branch: "own branch worktree",
 };
 
 const DECISION_RE =
@@ -582,6 +586,8 @@ export function SwarmBoardView({
   onStartNode,
   onExportGraphSvg,
   questionPending = false,
+  defaultWorkspaceMode = "inherit",
+  defaultWorkerModel = null,
   className,
 }: SwarmBoardViewProps) {
   // Re-read the clock each minute so "updated N min ago" stays true while the board sits open.
@@ -628,8 +634,14 @@ export function SwarmBoardView({
   const [addFormOpen, setAddFormOpen] = useState(false);
   const [newWorkerName, setNewWorkerName] = useState("");
   const [newWorkerBrief, setNewWorkerBrief] = useState("");
-  const [newWorkerModel, setNewWorkerModel] = useState("");
-  const [newWorkerWorkspace, setNewWorkerWorkspace] = useState<SwarmWorkspaceMode>("share");
+  const [newWorkerModel, setNewWorkerModel] = useState(defaultWorkerModel ?? "");
+  const [newWorkerWorkspace, setNewWorkerWorkspace] = useState<SwarmWorkspaceMode>(defaultWorkspaceMode);
+
+  useEffect(() => {
+    if (addFormOpen) return;
+    setNewWorkerModel(defaultWorkerModel ?? "");
+    setNewWorkerWorkspace(defaultWorkspaceMode);
+  }, [addFormOpen, defaultWorkerModel, defaultWorkspaceMode]);
   const [addBusy, setAddBusy] = useState(false);
   const [switchingWorker, setSwitchingWorker] = useState<string | null>(null);
   const [switchModelDraft, setSwitchModelDraft] = useState("");
@@ -1145,8 +1157,8 @@ export function SwarmBoardView({
       });
       setNewWorkerName("");
       setNewWorkerBrief("");
-      setNewWorkerModel("");
-      setNewWorkerWorkspace("share");
+      setNewWorkerModel(defaultWorkerModel ?? "");
+      setNewWorkerWorkspace(defaultWorkspaceMode);
       setAddFormOpen(false);
     } finally {
       setAddBusy(false);
@@ -2892,9 +2904,9 @@ export function SwarmBoardView({
                     onChange={(e) => setNewWorkerWorkspace(e.target.value as SwarmWorkspaceMode)}
                     className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
                   >
-                    <option value="inherit">coordinator's checkout</option>
-                    <option value="share">same checkout</option>
-                    <option value="branch">own branch worktree</option>
+                    <option value="inherit">{WORKSPACE_MODE_LABEL.inherit}</option>
+                    <option value="share">{WORKSPACE_MODE_LABEL.share}</option>
+                    <option value="branch">{WORKSPACE_MODE_LABEL.branch}</option>
                   </select>
                 </div>
 

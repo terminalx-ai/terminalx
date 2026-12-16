@@ -326,6 +326,8 @@ pub struct SwarmPlan {
     pub threads: Vec<SwarmThread>,
     #[serde(default)]
     pub last_read_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 /// A monotonically sequenced message posted to the shared swarm board (matches `SwarmMessage`).
@@ -891,6 +893,8 @@ pub struct SwarmSnapshot {
     pub overview: Option<PublishedSwarmOverview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_stats: Option<SwarmHostStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 /// Lightweight summary returned by `list_swarms`.
@@ -907,6 +911,8 @@ pub struct SwarmSummary {
     pub latest_seq: u64,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 /// Live events broadcast over `tokio::sync::broadcast` and Tauri `swarm_board_event`.
@@ -1540,6 +1546,7 @@ impl SwarmInstance {
             updated_at: self.plan.updated_at.clone(),
             overview: self.overview.clone(),
             host_stats: Some(self.host_stats.clone()),
+            superseded_by: self.plan.superseded_by.clone(),
         }
     }
 
@@ -1571,6 +1578,7 @@ impl SwarmInstance {
             latest_seq,
             created_at: self.plan.created_at.clone(),
             updated_at: self.plan.updated_at.clone(),
+            superseded_by: self.plan.superseded_by.clone(),
         }
     }
 
@@ -1858,6 +1866,49 @@ impl std::fmt::Debug for SwarmManager {
     }
 }
 
+/// Resolve a `root_dir` path against `base_cwd`, rejecting relative paths when no
+/// non-empty `base_cwd` is available so callers never accidentally bind to the host process CWD.
+pub(crate) fn resolve_root_dir(raw: &str, base_cwd: Option<&str>) -> Result<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("target swarm root_dir cannot be empty");
+    }
+    let candidate = std::path::PathBuf::from(trimmed);
+    let resolved = if candidate.is_relative() {
+        let base = base_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow!("relative root_dir '{trimmed}' requires a non-empty workspace base directory")
+            })?;
+        std::path::Path::new(base).join(candidate)
+    } else {
+        candidate
+    };
+    Ok(canonical_or_lexical_path(&resolved))
+}
+
+fn canonical_or_lexical_path(resolved: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canon) = crate::paths::canonicalize(resolved) {
+        return canon;
+    }
+    let mut normalized = std::path::PathBuf::new();
+    for comp in resolved.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => match normalized.components().next_back() {
+                Some(std::path::Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                _ => normalized.push(comp),
+            },
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
 /// Normalize a swarm root path for equality checks across symlinks, relative segments,
 /// and platform path separators. Falls back to lexical normalization when a synthetic
 /// path (e.g. in unit tests) does not exist on disk.
@@ -1873,20 +1924,7 @@ pub(crate) fn canonical_or_lexical_root(raw: &str, base_cwd: Option<&str>) -> st
     } else {
         candidate
     };
-    if let Ok(canon) = crate::paths::canonicalize(&resolved) {
-        return canon;
-    }
-    let mut normalized = std::path::PathBuf::new();
-    for comp in resolved.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
-        }
-    }
-    normalized
+    canonical_or_lexical_path(&resolved)
 }
 
 /// Compare two swarm root paths after resolving and canonicalizing them.
@@ -2026,18 +2064,18 @@ impl SwarmManager {
     ///
     /// Never hardcodes a fallback coordinator model: when `coordinator_model` is `None` or empty,
     /// the coordinator's `desired_model` and `model` start as `""`.
-    pub fn create_swarm_with_options(
+    fn build_swarm_instance(
         &self,
-        title: impl Into<String>,
-        goal: impl Into<String>,
-        root_dir: impl Into<String>,
+        title: String,
+        goal: String,
+        root_dir: String,
         coordinator_model: Option<String>,
         session_id: Option<String>,
         tab_id: Option<String>,
-    ) -> Result<SwarmSnapshot> {
-        let title = title.into().trim().to_string();
-        let goal = goal.into().trim().to_string();
-        let root_dir = root_dir.into().trim().to_string();
+    ) -> Result<(String, SwarmInstance)> {
+        let title = title.trim().to_string();
+        let goal = goal.trim().to_string();
+        let root_dir = root_dir.trim().to_string();
         if title.is_empty() {
             bail!("swarm title cannot be empty");
         }
@@ -2104,8 +2142,8 @@ impl SwarmManager {
 
         let plan = SwarmPlan {
             swarm_id: swarm_id.clone(),
-            title: title.clone(),
-            goal: goal.clone(),
+            title,
+            goal,
             root_dir,
             created_at: now.clone(),
             updated_at: now,
@@ -2113,6 +2151,7 @@ impl SwarmManager {
             tasks: Vec::new(),
             threads: vec![initial_thread],
             last_read_seq: 0,
+            superseded_by: None,
         };
 
         let mut instance = SwarmInstance::new(plan, Vec::new(), dir);
@@ -2122,7 +2161,28 @@ impl SwarmManager {
         instance.persist_board_atomic()?;
         instance.persist_state_files()?;
         instance.persist_host_stats()?;
+        Ok((swarm_id, instance))
+    }
 
+    pub fn create_swarm_with_options(
+        &self,
+        title: impl Into<String>,
+        goal: impl Into<String>,
+        root_dir: impl Into<String>,
+        coordinator_model: Option<String>,
+        session_id: Option<String>,
+        tab_id: Option<String>,
+    ) -> Result<SwarmSnapshot> {
+        let (swarm_id, instance) = self.build_swarm_instance(
+            title.into(),
+            goal.into(),
+            root_dir.into(),
+            coordinator_model,
+            session_id,
+            tab_id,
+        )?;
+        let title = instance.plan.title.clone();
+        let goal = instance.plan.goal.clone();
         let snapshot = instance.snapshot();
         let tx = instance.tx.clone();
         {
@@ -2205,6 +2265,160 @@ impl SwarmManager {
         self.create_swarm_with_options(title, goal, root_dir, model, Some(session_id), Some(tab_id))
     }
 
+    /// Start a consecutive Swarm task on `(session_id, tab_id)`, cleanly superseding any prior
+    /// swarm bound to that coordinator tab while preserving the prior swarm's history on disk.
+    ///
+    /// Refuses when non-coordinator workers in the prior swarm are still actively `Working`
+    /// unless `force` is true.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_new_task_on_coordinator(
+        &self,
+        session_id: impl Into<String>,
+        tab_id: impl Into<String>,
+        root_dir: impl Into<String>,
+        title: impl Into<String>,
+        goal: impl Into<String>,
+        model: Option<String>,
+        force: bool,
+    ) -> Result<SwarmSnapshot> {
+        let session_id = session_id.into().trim().to_string();
+        let tab_id = tab_id.into().trim().to_string();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id are required to start a coordinator task");
+        }
+        let root_dir = root_dir.into().trim().to_string();
+        let title = title.into();
+        let goal = goal.into();
+        if title.trim().is_empty() {
+            bail!("swarm title cannot be empty");
+        }
+        if goal.trim().is_empty() {
+            bail!("swarm goal cannot be empty");
+        }
+
+        let (snapshot, new_tx, retired) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let mut matches: Vec<(String, String)> = Vec::new();
+            for (swarm_id, inst) in swarms.iter() {
+                if inst.plan.superseded_by.is_some() {
+                    continue;
+                }
+                for member in &inst.plan.members {
+                    if member.is_live()
+                        && member.session_id.as_deref() == Some(session_id.as_str())
+                        && member.tab_id.as_deref() == Some(tab_id.as_str())
+                    {
+                        matches.push((swarm_id.clone(), member.name.clone()));
+                    }
+                }
+            }
+            matches.sort();
+            let previous_swarm_id = if let Some((existing_swarm_id, member_name)) = matches.into_iter().next() {
+                if member_name != "coordinator" {
+                    bail!(
+                        "tab ({session_id}/{tab_id}) is already bound to '@{member_name}' in swarm '{existing_swarm_id}'"
+                    );
+                }
+                let inst = swarms
+                    .get(&existing_swarm_id)
+                    .ok_or_else(|| anyhow!("swarm '{existing_swarm_id}' not found"))?;
+                let active_count = inst
+                    .plan
+                    .members
+                    .iter()
+                    .filter(|m| {
+                        m.name != "coordinator"
+                            && m.is_live()
+                            && (m.state == SwarmMemberState::Working || inst.leased.contains_key(&m.name))
+                    })
+                    .count();
+                if active_count > 0 && !force {
+                    bail!(
+                        "Swarm '{existing_swarm_id}' still has {active_count} running worker(s). Wait for them to finish, or confirm interrupting them to start a new task."
+                    );
+                }
+                Some(existing_swarm_id)
+            } else {
+                None
+            };
+
+            let (new_swarm_id, new_instance) = self.build_swarm_instance(
+                title,
+                goal,
+                root_dir,
+                model,
+                Some(session_id),
+                Some(tab_id),
+            )?;
+            let new_snap = new_instance.snapshot();
+            let new_tx = new_instance.tx.clone();
+
+            let retired = if let Some(prev_id) = previous_swarm_id {
+                let now = Utc::now().to_rfc3339();
+                let prev_inst = swarms
+                    .get_mut(&prev_id)
+                    .ok_or_else(|| anyhow!("swarm '{prev_id}' not found"))?;
+                let prev_root = prev_inst.plan.root_dir.clone();
+                let prev_worktrees_dir = prev_inst.worktrees_dir();
+                let mut killed_members: Vec<SwarmMember> = Vec::new();
+                prev_inst.plan.superseded_by = Some(new_swarm_id.clone());
+                prev_inst.plan.updated_at = now.clone();
+                for m in &mut prev_inst.plan.members {
+                    if m.is_live() {
+                        m.mark_killed();
+                        m.last_active_at = Some(now.clone());
+                        killed_members.push(m.clone());
+                    }
+                }
+                prev_inst.pending.clear();
+                prev_inst.leased.clear();
+                prev_inst.failed_turns.clear();
+                prev_inst.wake_turns.clear();
+                prev_inst.refresh_host_busy_flag();
+                prev_inst.persist_state_files()?;
+                prev_inst.persist_host_stats()?;
+                Some((
+                    prev_id,
+                    prev_root,
+                    prev_worktrees_dir,
+                    killed_members,
+                    prev_inst.tx.clone(),
+                ))
+            } else {
+                None
+            };
+
+            swarms.insert(new_swarm_id, new_instance);
+            (new_snap, new_tx, retired)
+        };
+
+        if let Some((prev_id, prev_root, prev_worktrees_dir, killed_members, prev_tx)) = retired {
+            for member in killed_members {
+                if member.name != "coordinator" {
+                    remove_own_workspace(&prev_id, &member, &prev_root, &prev_worktrees_dir);
+                }
+                self.emit_event(
+                    Some(&prev_tx),
+                    SwarmBoardEvent::MemberKilled {
+                        swarm_id: prev_id.clone(),
+                        name: member.name,
+                    },
+                );
+            }
+        }
+
+        self.emit_event(
+            Some(&new_tx),
+            SwarmBoardEvent::SwarmCreated {
+                swarm_id: snapshot.swarm_id.clone(),
+                title: snapshot.title.clone(),
+                goal: snapshot.goal.clone(),
+            },
+        );
+
+        Ok(snapshot)
+    }
+
     /// Bind a `(session_id, tab_id)` to a swarm member on the roster.
     pub fn bind_member_tab(
         &self,
@@ -2249,6 +2463,9 @@ impl SwarmManager {
         let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
         let mut matches: Vec<(String, String)> = Vec::new();
         for (swarm_id, inst) in swarms.iter() {
+            if inst.plan.superseded_by.is_some() {
+                continue;
+            }
             for member in &inst.plan.members {
                 if member.is_live()
                     && member.session_id.as_deref() == Some(sid)
@@ -4400,7 +4617,7 @@ fn prepare_worker_workspace(
 /// (a `branch` worker's, or a `share` worker's from older builds that gave it one): a `share`
 /// worker otherwise works in a folder that is not its own (the swarm's root, or another
 /// worker's worktree), whatever its mode.
-fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_dir: &str, worktrees_dir: &Path) {
+pub(crate) fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_dir: &str, worktrees_dir: &Path) {
     if let Some(path) = own_workspace(member, worktrees_dir) {
         cleanup_worker_workspace(root_dir, worktrees_dir, Path::new(path), &swarm_branch_name(swarm_id, &member.name));
     }
@@ -4425,7 +4642,7 @@ pub struct KilledWorker {
 /// A swarm's root as given: an existing folder that is the top of a git work tree (a
 /// repository's checkout or one of its worktrees), canonicalised. Relative to `base_cwd`.
 pub fn validated_swarm_root(raw: &str, base_cwd: Option<&str>) -> Result<String> {
-    let resolved = canonical_or_lexical_root(raw, base_cwd);
+    let resolved = resolve_root_dir(raw, base_cwd)?;
     let canonical = crate::paths::canonicalize(&resolved)
         .map_err(|_| anyhow!("swarm root_dir '{}' does not exist", resolved.display()))?;
     if !canonical.is_dir() {
@@ -4584,6 +4801,8 @@ pub mod commands {
         coordinator_model: Option<String>,
         session_id: Option<String>,
         tab_id: Option<String>,
+        new_task: Option<bool>,
+        force: Option<bool>,
     ) -> Result<SwarmSnapshot, String> {
         let params = json!({
             "title": title,
@@ -4592,7 +4811,11 @@ pub mod commands {
             "coordinatorModel": coordinator_model,
             "sessionId": session_id,
             "tabId": tab_id,
+            "newTask": new_task,
+            "force": force,
         });
+        let start_new_task = new_task.unwrap_or(false);
+        let force_supersede = force.unwrap_or(false);
         run_or_fallback(app_state, manager, "create", params, move |mgr| {
             let root_dir = match root_dir.trim() {
                 "" => String::new(),
@@ -4601,6 +4824,15 @@ pub mod commands {
             let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
             match (sid, tid) {
+                (Some(s), Some(t)) if start_new_task => mgr.start_new_task_on_coordinator(
+                    s,
+                    t,
+                    root_dir,
+                    title,
+                    goal,
+                    coordinator_model,
+                    force_supersede,
+                ),
                 (Some(s), Some(t)) => {
                     mgr.register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
                 }
@@ -6539,6 +6771,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn canonical_or_lexical_path_clamps_parent_traversal_at_root() {
+        let clamped = canonical_or_lexical_path(Path::new("/../../nonexistent-swarm-root/a/../b"));
+        assert!(
+            !clamped
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "rooted synthetic path must clamp `..` at root, got: {}",
+            clamped.display()
+        );
+        assert_eq!(clamped, Path::new("/nonexistent-swarm-root/b"));
+    }
+
     fn git_in(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -7110,5 +7355,104 @@ mod tests {
         );
         let wake = mgr.take_wake_within(&swarm.swarm_id, 3, |_| true).expect("room for it");
         assert_eq!(wake.member, "alpha");
+    }
+
+    #[test]
+    fn consecutive_new_task_supersedes_idle_coordinator_and_persists_across_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let swarms_root = tmp.path().join("swarms");
+        let mgr = SwarmManager::with_root(swarms_root.clone()).unwrap();
+
+        // Task 1 on (sess-1, tab-1)
+        let first = mgr
+            .start_new_task_on_coordinator(
+                "sess-1",
+                "tab-1",
+                "/repo/a",
+                "Task 1",
+                "Build auth",
+                Some("coord-m1".into()),
+                false,
+            )
+            .unwrap();
+
+        // While worker-1 is actively Working and force=false, refuse overwriting Task 1.
+        let active_worker = mgr
+            .add_worker(
+                &first.swarm_id,
+                "w1",
+                "Worker",
+                "m",
+                SwarmWorkspaceMode::Inherit,
+                "Work",
+                None,
+            )
+            .unwrap();
+        assert_eq!(active_worker.state, SwarmMemberState::Working);
+        let conflict = mgr.start_new_task_on_coordinator(
+            "sess-1",
+            "tab-1",
+            "/repo/a",
+            "Task 2",
+            "Blocked by active worker",
+            None,
+            false,
+        );
+        assert!(conflict.is_err(), "active worker must block quiet overwrite");
+
+        // Mark worker done/parked -> Task 2 cleanly supersedes Task 1, even in another root_dir.
+        let msg = mgr.post_message(&first.swarm_id, "w1", "[done] finished auth").unwrap();
+        mgr.park(&first.swarm_id, "w1", msg.seq, SwarmWakeMode::Mentions).unwrap();
+
+        let second = mgr
+            .start_new_task_on_coordinator(
+                "sess-1",
+                "tab-1",
+                "/repo/b",
+                "Task 2",
+                "Fix billing",
+                Some("coord-m2".into()),
+                false,
+            )
+            .unwrap();
+
+        assert_ne!(second.swarm_id, first.swarm_id);
+        assert_eq!(second.title, "Task 2");
+        assert_eq!(second.goal, "Fix billing");
+        assert_eq!(second.root_dir, "/repo/b");
+
+        // Old swarm persists superseded_by and releases (sess-1, tab-1) binding.
+        let reloaded = SwarmManager::with_root(swarms_root.clone()).unwrap();
+        let old_reloaded = reloaded.get_swarm_snapshot(&first.swarm_id).unwrap();
+        assert_eq!(old_reloaded.superseded_by.as_deref(), Some(second.swarm_id.as_str()));
+        assert_eq!(
+            reloaded.lookup_member_by_tab("sess-1", "tab-1"),
+            Some((second.swarm_id.clone(), "coordinator".to_string()))
+        );
+
+        // force=true supersedes even with an actively Working worker, kills it, and clears busy.
+        let active_2 = mgr
+            .add_worker(&second.swarm_id, "w2", "Worker", "m", SwarmWorkspaceMode::Inherit, "Work", None)
+            .unwrap();
+        assert_eq!(active_2.state, SwarmMemberState::Working);
+        let third = mgr
+            .start_new_task_on_coordinator(
+                "sess-1",
+                "tab-1",
+                "/repo/c",
+                "Task 3",
+                "Forced override",
+                None,
+                true,
+            )
+            .unwrap();
+        let second_after = mgr.get_swarm_snapshot(&second.swarm_id).unwrap();
+        assert_eq!(second_after.superseded_by.as_deref(), Some(third.swarm_id.as_str()));
+        assert!(second_after.workers.iter().all(|m| !m.is_live()));
+        let second_host: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(swarms_root.join(&second.swarm_id).join("host.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(second_host["busy"], serde_json::json!(false));
     }
 }

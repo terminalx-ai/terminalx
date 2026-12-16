@@ -330,7 +330,7 @@ it("handles cloud_desktop_start_failed, retries once on transient backpressure, 
     fireEvent.click(screen.getByRole("button", { name: "Connected" }));
     act(() => fixture.fail?.({ code: "forbidden" }));
     expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("false");
-    fireEvent.click(screen.getByTestId("cloud-desktop-reconnect-toolbar"));
+    fireEvent.click(screen.getByTestId("cloud-desktop-reconnect-button"));
     expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
   } finally {
     vi.useRealTimers();
@@ -517,4 +517,34 @@ it("offers an inline Start workspace button when stopped, marks desktop controls
   expect(formatGapMs(450)).toBe("450 ms");
   expect(formatGapMs(2500)).toBe("2.5 s");
   expect(formatGapMs(65_000)).toBe("1m 5s");
+});
+
+it("pauses interactive input on Shift+Escape and resets stale failure when client changes", () => {
+  const clientA = {
+    connection: { state: "connected" },
+    hasCapability: () => true,
+  } as unknown as CloudSessionModel["client"];
+  const clientB = {
+    connection: { state: "connected" },
+    hasCapability: () => true,
+  } as unknown as CloudSessionModel["client"];
+
+  const { rerender } = render(
+    <CloudDesktopPane client={clientA} asleep={false} control onReconnect={vi.fn()} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+
+  // Shift+Escape pauses input
+  fireEvent.keyDown(screen.getByTestId("cloud-desktop"), { key: "Escape", shiftKey: true });
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("false");
+  expect(screen.getByTestId("cloud-desktop-input-toggle").getAttribute("aria-pressed")).toBe("false");
+
+  // Trigger a failure on clientA, then switch to clientB -> failure resets cleanly
+  act(() => fixture.fail?.({ code: "cloud_desktop_chrome_start_failed" }));
+  expect(screen.getByRole("status").textContent).toBe("Chrome could not start in this workspace image.");
+
+  rerender(<CloudDesktopPane client={clientB} asleep={false} control onReconnect={vi.fn()} />);
+  expect(screen.getByTestId("fixture-vnc")).toBeTruthy();
+  expect(screen.getByTestId("cloud-desktop-reconnect-button")).toBeTruthy();
 });

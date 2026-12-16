@@ -610,19 +610,32 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "manage_swarm",
-            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), or publish a validated structured overview (`publish_overview`, coordinator only).",
+            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's model (`model`).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "add", "kill", "publish_overview"],
+                        "enum": ["status", "add", "kill", "publish_overview", "title", "model"],
                         "description": "Swarm management action to execute."
                     },
                     "name": {
                         "type": "string",
-                        "description": "Worker handle (lowercase alphanumeric, '-', '_'; required for `add` and `kill`)."
+                        "description": "Worker handle (or base name prefix when `n` or `tasks` is set; lowercase alphanumeric, '-', '_'; required for `add` and `kill`, optional target for `model` defaulting to caller)."
+                    },
+                    "n": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16,
+                        "description": "Optional number of homogeneous worker copies to spawn (`<name>-1` through `<name>-<n>`) for `add`. Mutually exclusive with `tasks`."
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 16,
+                        "items": { "type": "string" },
+                        "description": "Optional per-worker target slices (`<name>-1` through `<name>-<len(tasks)>`) for `add`, each combined with `brief`. Mutually exclusive with `n`."
                     },
                     "brief": {
                         "type": "string",
@@ -634,7 +647,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override for `add`. Omit to inherit the coordinator's active model or configured default worker model."
+                        "description": "Model override for `add` or new model for `model`. Omit on `add` to inherit the coordinator's active model or configured default worker model."
                     },
                     "workspace": {
                         "type": "string",
@@ -672,7 +685,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "title": {
                         "type": "string",
-                        "description": "Optional swarm title when auto-registering this tab as @coordinator."
+                        "description": "Swarm title when auto-registering as @coordinator or renaming via `action='title'`."
                     },
                     "goal": {
                         "type": "string",
@@ -1766,5 +1779,23 @@ mod tests {
             .find(|t| t["name"] == "manage_swarm")
             .expect("manage_swarm tool defined");
         assert_eq!(manage["inputSchema"]["properties"]["root_dir"]["type"], "string");
+        let actions = manage["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("action enum");
+        assert!(actions.iter().any(|v| v == "title"));
+        assert!(actions.iter().any(|v| v == "model"));
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_sharded_n_and_tasks() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let props = &manage["inputSchema"]["properties"];
+        assert_eq!(props["n"]["type"], "integer");
+        assert_eq!(props["tasks"]["type"], "array");
+        assert_eq!(props["tasks"]["items"]["type"], "string");
     }
 }

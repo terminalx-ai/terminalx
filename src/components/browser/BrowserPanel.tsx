@@ -75,6 +75,8 @@ export function BrowserPanel({
   const focusedPanelPageId = useBrowserSelector((s) => s.focusedPanelPageId);
   const focusedPanelSeq = useBrowserSelector((s) => s.focusedPanelSeq);
   const [artifactPages, setArtifactPages] = useState<BrowserPage[]>([]);
+  const artifactPagesRef = useRef(artifactPages);
+  artifactPagesRef.current = artifactPages;
   const pages = useMemo(() => [...pagesFor(storePages, cwd), ...artifactPages], [storePages, cwd, artifactPages]);
   const [picked, setPicked] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -100,30 +102,28 @@ export function BrowserPanel({
   useEffect(() => {
     if (!pendingArtifactUrl || !isArtifactPreviewUrl(pendingArtifactUrl.url)) return;
     const url = pendingArtifactUrl.url;
-    const id = `artifact:${pendingArtifactUrl.seq}`;
-    setArtifactPages((prev) => {
-      const existing = prev.find((p) => p.url === url);
-      if (existing) {
-        setPicked(existing.id);
-        setAdding(false);
-        return prev;
-      }
-      const entry: BrowserPage = {
-        id,
-        browserPageId: id,
-        profileId: "artifact",
-        tabId: id,
-        url,
-        title: hostOf(url) || "Artifact preview",
-        workspacePath: cwd,
-        created: new Date().toISOString(),
-        active: true,
-        index: prev.length,
-      };
-      setPicked(id);
+    const existing = artifactPagesRef.current.find((p) => p.url === url);
+    if (existing) {
+      setPicked(existing.id);
       setAdding(false);
-      return [...prev, entry];
-    });
+      return;
+    }
+    const id = `artifact:${pendingArtifactUrl.seq}`;
+    const entry: BrowserPage = {
+      id,
+      browserPageId: id,
+      profileId: "artifact",
+      tabId: id,
+      url,
+      title: hostOf(url) || "Artifact preview",
+      workspacePath: cwd,
+      created: new Date().toISOString(),
+      active: true,
+      index: artifactPagesRef.current.length,
+    };
+    setArtifactPages((prev) => (prev.some((p) => p.url === url) ? prev : [...prev, entry]));
+    setPicked(id);
+    setAdding(false);
   }, [pendingArtifactUrl, cwd]);
 
   const onTabListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -284,7 +284,16 @@ export function BrowserPanel({
             onCancel={pages.length ? () => setAdding(false) : undefined}
           />
         ) : (
-          page && <BrowserView key={page.id} session={{ id: sessionId }} page={page} active={active} compact />
+          page && (
+            <BrowserView
+              key={page.id}
+              session={{ id: sessionId }}
+              page={page}
+              active={active}
+              compact
+              onOpenImport={() => setImportOpen(true)}
+            />
+          )
         )}
       </div>
       <BrowserImportDialog

@@ -110,7 +110,20 @@ export function BrowserAnnotationOverlay({
     return () => window.removeEventListener("keydown", onWindowKeyDown, { capture: true });
   }, [draft, onExit]);
 
+  useEffect(() => {
+    lookupRef.current += 1;
+    if (hoverTimerRef.current != null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setDragging(null);
+    setDraft(null);
+    setHoveredSelector(null);
+    setHoveredElement(null);
+  }, [pageId]);
+
   useEffect(() => () => {
+    lookupRef.current += 1;
     if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
   }, []);
 

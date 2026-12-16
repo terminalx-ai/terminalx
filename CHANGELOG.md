@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.68
+
+- Agent steering, ACP & Codex reliability: handle `Send now` across all engines and prevent wedged handover turns (#1954), recover stalled ACP `ask_question` turns and route non-PTY tabs to `StructuredStdio` (#1951), avoid false timeout warnings during quiet Codex turns (#1953), and prevent transcript reads from creating phantom background tasks (#1955).
+- Status mark, model picker, AI Editor & swarms: unified the 4-dot status mark and working wave across states, shipped the shared model picker with Favourites and AI Editor writing help, and hardened swarm worktree safety, agent attribution, and Windows tool paths (#1952).
+- Browser & Cloud VM desktop: added full-duplex CDP, a binary screencast channel, and double-buffered Retina rendering for browser previews (#1949); eliminated Cloud VM desktop click lag with pipelined RFB, TigerVNC clipboard isolation, a hardened RFB watch filter, and a dark XFCE theme (#1947, #1948); and resumed existing GitHub installations during cloud organization setup (#1956).
+- Local runtime & build hardening: hardened local runtime FD handling, auto-recovery, and PTY exhaustion UX (#1946), replaced macOS sidecar binaries atomically on a fresh inode for AMFI compatibility (#1950), and fixed a Linux `clippy::useless_conversion` lint in `copy_text`.
+
 ## 0.2.67
 
 - Codex automations startup reliability: use structured stdio for new Codex automations while preserving the per-tool approval gate and legacy terminal preference, keep unapproved worktrees untrusted for the lifetime of the launch, and report unexpected Codex exits to outstanding turns (#1944).

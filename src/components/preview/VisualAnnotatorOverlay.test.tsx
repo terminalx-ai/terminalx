@@ -149,4 +149,38 @@ describe("VisualAnnotatorOverlay (PRO-615)", () => {
     fireEvent.keyDown(window, { key: "Enter", metaKey: true });
     await waitFor(() => expect(onEmitToPrompt).toHaveBeenCalledTimes(1));
   });
+
+  it("ignores stale async inspectPoint click results after Escape closes or cancels the lookup", async () => {
+    let resolveClick!: (value: ElementAnnotationTarget | null) => void;
+    const inspectPoint = vi.fn(
+      () =>
+        new Promise<ElementAnnotationTarget | null>((resolve) => {
+          resolveClick = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+
+    render(
+      <VisualAnnotatorOverlay
+        active
+        inspectPoint={inspectPoint}
+        onEmitToPrompt={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const stage = screen.getByTestId("visual-annotator-stage");
+    fireEvent.click(stage, { clientX: 100, clientY: 80 });
+    expect(inspectPoint).toHaveBeenCalledTimes(1);
+
+    // User presses Escape before the async CDP lookup finishes
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Stale lookup resolves afterward — must NOT open the note editor
+    resolveClick(SAMPLE_TARGET);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByTestId("visual-annotator-editor")).toBeNull();
+  });
 });

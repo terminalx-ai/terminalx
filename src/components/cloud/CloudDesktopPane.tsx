@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { Button } from "@/components/ui/button";
 import { Activity, Clipboard, CloudUpload, Copy, Eye, Info, Keyboard, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, Sparkles } from "@/icons";
@@ -139,6 +139,13 @@ export function CloudDesktopPane({
   const dragDepthRef = useRef(0);
   const asleepRef = useRef(asleep);
   asleepRef.current = asleep;
+
+  // Clear stale failure/fallback state whenever the workspace RPC client changes.
+  useEffect(() => {
+    setFailure(null);
+    setLastError(null);
+    setWatchFallback(null);
+  }, [client]);
 
   const clearBackpressureTimer = useCallback(() => {
     if (backpressureTimer.current !== null) {
@@ -600,17 +607,26 @@ export function CloudDesktopPane({
     ? `${driving.agent} is driving`
     : isInteractive
       ? focused
-        ? "Focused · Keys go to desktop"
-        : "Click to focus"
+        ? "Focused · Keys go to desktop (Shift+Esc to pause)"
+        : "Click to focus (Shift+Esc to pause)"
       : "Watch-only";
   const showCenteredReconnect = !asleep && (
     !online || (available && state === "disconnected" && failure !== "image" && failure !== "setup")
   );
 
+  const onPaneKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && e.shiftKey && effectiveControl && !driving && interactive) {
+      e.preventDefault();
+      e.stopPropagation();
+      setInteractive(false);
+    }
+  };
+
   return <div
     ref={rootRef}
     className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     data-testid="cloud-desktop"
+    onKeyDown={onPaneKeyDown}
     onDragEnter={handleDragEnter}
     onDragOver={handleDragOver}
     onDragLeave={handleDragLeave}
@@ -852,6 +868,8 @@ export function CloudDesktopPane({
                 size="xs"
                 variant={interactive ? "outline" : "default"}
                 aria-pressed={interactive}
+                aria-label={interactive ? "Pause input" : "Interact"}
+                title={interactive ? "Pause input (Shift+Esc)" : "Enable keyboard & mouse input"}
                 data-testid="cloud-desktop-input-toggle"
                 onClick={() => setInteractive((on) => !on)}
               >
@@ -863,9 +881,9 @@ export function CloudDesktopPane({
           <Button
             size="icon-xs"
             variant="ghost"
-            data-testid="cloud-desktop-reconnect-toolbar"
-            aria-label="Reconnect desktop"
-            title="Reconnect desktop"
+            data-testid="cloud-desktop-reconnect-button"
+            aria-label="Reconnect cloud desktop"
+            title="Reconnect cloud desktop"
             onClick={reconnect}
           >
             <RefreshCw className="size-3" aria-hidden />
@@ -886,6 +904,8 @@ export function CloudDesktopPane({
             <Button
               size="xs"
               variant="ghost"
+              aria-label={expanded ? "Side-by-side" : "Expand"}
+              title={expanded ? "Return to side-by-side" : "Expand cloud desktop"}
               data-testid="cloud-desktop-expand-toggle"
               onClick={onToggleExpand}
             >
