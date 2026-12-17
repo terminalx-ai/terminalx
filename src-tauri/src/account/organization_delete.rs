@@ -87,8 +87,8 @@ impl AccountManager {
                 let Some(stale) = self.cached_context().filter(|current| Self::context_revision(current) == revision) else {
                     return Err(err);
                 };
-                if let Some((generation, changed)) = self.rotate_if_needed(Some((stale.generation, &stale.access_token))) {
-                    self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
+                if let Some((_, true)) = self.rotate_if_needed(Some((stale.generation, &stale.access_token))) {
+                    self.announce();
                 }
                 let refreshed = self.cached_context().filter(|current| {
                     Self::context_revision(current) == revision && current.access_token != stale.access_token

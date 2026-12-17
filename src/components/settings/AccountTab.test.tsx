@@ -204,3 +204,74 @@ it("reports a completed save after the account changes without applying it to th
   expect(within(screen.getByTestId("account-identity")).getByText("Other Account")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Your display name was saved for your previous account." }));
 });
+
+it("shows a calm unreadable-session notice with Retry and Sign in again instead of pretending the user signed out", async () => {
+  const unreadableError = "The saved TerminalX account session could not be read from macOS Keychain.";
+  status = {
+    state: "signed-out",
+    identity: null,
+    expiresAt: null,
+    lastError: unreadableError,
+    sessionUnreadable: true,
+    organizations: [],
+  };
+  let finishRetry!: (next: AccountStatus) => void;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "account_status") return new Promise<AccountStatus>((resolve) => { finishRetry = resolve; });
+    if (command === "account_sign_in") return { ...status, state: "signing-in", sessionUnreadable: false };
+    return undefined;
+  });
+  publish();
+  render(<AccountTab />);
+
+  const notice = screen.getByTestId("account-session-unreadable");
+  expect(notice.textContent).toContain("Saved session couldn’t be read");
+  expect(notice.textContent).toContain(unreadableError);
+  expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+
+  const retryButton = screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+  fireEvent.click(retryButton);
+  expect(mocks.invoke).toHaveBeenCalledWith("account_status");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Retrying…" }).disabled).toBe(true);
+
+  await act(async () => finishRetry(signedIn()));
+  expect(screen.queryByTestId("account-session-unreadable")).toBeNull();
+  expect(within(screen.getByTestId("account-identity")).getByText("Alex Kim")).toBeTruthy();
+});
+
+it("surfaces a top warning banner with Retry save when a signed-in session has a persistence error", async () => {
+  const warning = "Signed in for this run, but macOS Keychain could not save the session.";
+  status = { ...signedIn(), lastError: warning };
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "phase2_desktop_contracts_available") return false;
+    if (command === "account_status") return signedIn();
+    return undefined;
+  });
+  publish();
+  render(<AccountTab />);
+
+  const banner = screen.getByTestId("account-session-warning");
+  expect(banner.textContent).toContain(warning);
+  fireEvent.click(within(banner).getByRole("button", { name: "Retry save" }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("account_status"));
+  await waitFor(() => expect(screen.queryByTestId("account-session-warning")).toBeNull());
+});
+
+it("labels the signed-in warning banner action Retry for non-save errors", async () => {
+  const warning = "TerminalX could not reach the account service. Try again.";
+  status = { ...signedIn(), lastError: warning };
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "phase2_desktop_contracts_available") return false;
+    if (command === "account_status") return signedIn();
+    return undefined;
+  });
+  publish();
+  render(<AccountTab />);
+
+  const banner = screen.getByTestId("account-session-warning");
+  expect(banner.textContent).toContain(warning);
+  expect(within(banner).queryByRole("button", { name: "Retry save" })).toBeNull();
+  fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("account_status"));
+  await waitFor(() => expect(screen.queryByTestId("account-session-warning")).toBeNull());
+});

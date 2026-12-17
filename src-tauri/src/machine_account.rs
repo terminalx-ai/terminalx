@@ -97,6 +97,11 @@ pub struct Session {
     pub refresh_token: String,
     pub expires_at: i64,
     pub cloud: Identity,
+    /// Set by the background runtime when it rotates the shared refresh token
+    /// while no window is attached, so desktop adoption and cleanup know the
+    /// Keychain has not yet persisted this rotation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rotated_by_runtime: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -141,6 +146,15 @@ pub fn locked<T>(data_dir: &Path, work: impl FnOnce() -> Result<T>) -> Result<T>
     crate::store::transaction::run(&dir.join(LOCK), LOCK_WAIT, work)
 }
 
+/// Hold the cross-process session lock until the returned file is dropped.
+/// Used by handover and shutdown barriers so an in-flight token rotation
+/// finishes saving before the process execs or exits. Blocking.
+pub fn acquire_lock(data_dir: &Path, wait: Duration) -> Result<std::fs::File> {
+    let dir = data_dir.join("account");
+    crate::machine_host::private_dir(&dir)?;
+    crate::store::transaction::write_lock(&dir.join(LOCK), wait)
+}
+
 /// The session family a refresh token belongs to: the account service mints
 /// them as `drt_<family>.<secret>`, and a rotation keeps the family.
 pub fn family(refresh_token: &str) -> Option<&str> {
@@ -149,10 +163,14 @@ pub fn family(refresh_token: &str) -> Option<&str> {
 
 /// Whether a session whose refresh token is `held` and that expires at
 /// `held_expires_at` was rotated since into `other`: same family, another
-/// token, a later expiry. Only then may `other` replace it; an older copy
-/// put back would present a superseded token and end the session.
+/// token, and either a later expiry or an explicit runtime rotation with an
+/// equal expiry. Only then may `other` replace it; an older copy put back
+/// would present a superseded token and end the session.
 pub fn rotated(held: &str, held_expires_at: i64, other: &Session) -> bool {
-    family(held).is_some() && family(held) == family(&other.refresh_token) && other.refresh_token != held && other.expires_at > held_expires_at
+    family(held).is_some()
+        && family(held) == family(&other.refresh_token)
+        && other.refresh_token != held
+        && (other.expires_at > held_expires_at || (other.rotated_by_runtime && other.expires_at == held_expires_at))
 }
 
 /// The saved session, if this machine is signed in.
@@ -968,10 +986,32 @@ pub(crate) mod tests {
             other
         };
         assert!(rotated(&held.refresh_token, held.expires_at, &with("drt_family-a.two", 200)));
+        assert!(!rotated(&held.refresh_token, held.expires_at, &with("drt_family-a.two", 100)), "unmarked equal-expiry copy is not treated as a rotation");
+        let mut runtime_equal = with("drt_family-a.two", 100);
+        runtime_equal.rotated_by_runtime = true;
+        assert!(rotated(&held.refresh_token, held.expires_at, &runtime_equal), "runtime-marked rotation with equal expiry is adopted");
+        let mut runtime_older = with("drt_family-a.two", 50);
+        runtime_older.rotated_by_runtime = true;
+        assert!(!rotated(&held.refresh_token, held.expires_at, &runtime_older), "rollback to an earlier expiry is still rejected");
         assert!(!rotated(&held.refresh_token, held.expires_at, &with("drt_family-a.two", 50)), "an older copy never goes back");
         assert!(!rotated(&held.refresh_token, held.expires_at, &with("drt_family-b.two", 200)), "another sign-in is not a rotation");
         assert!(!rotated(&held.refresh_token, held.expires_at, &held), "the same token is not a rotation");
         assert!(!rotated("opaque", 1, &with("opaque2", 200)), "tokens with no family are never matched");
+    }
+
+    #[test]
+    fn acquire_lock_serializes_with_other_lock_holders_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = acquire_lock(dir.path(), Duration::from_secs(1)).unwrap();
+        assert!(acquire_lock(dir.path(), Duration::from_millis(30)).is_err(), "contended acquire_lock times out while held");
+        let path = dir.path().to_path_buf();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(held);
+        });
+        let value = locked(&path, || Ok(42)).unwrap();
+        releaser.join().unwrap();
+        assert_eq!(value, 42);
     }
 
     #[test]

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PRIVACY_MESSAGE, useDataPrivacy } from "@/lib/dataPrivacy";
-import { Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
+import { AlertTriangle, Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { cancelSignIn, openPasteLink, signIn, signOut, useAccount } from "@/lib/account";
+import * as accountStore from "@/lib/account";
 import { openPlans } from "@/lib/sessions";
 import { AccountAvatar } from "./AccountAvatar";
 import { RelayStatus } from "./RelayStatus";
@@ -18,12 +18,23 @@ import { cn } from "@/lib/cn";
  */
 export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpenAccount: () => void; compact?: boolean }) {
   const privacy = useDataPrivacy();
-  const account = useAccount();
+  const account = accountStore.useAccount();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const handleRetry = useCallback(async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await accountStore.refreshAccount?.();
+    } finally {
+      setRetrying(false);
+    }
+  }, [retrying]);
   // Dropped, or reconnecting after a drop (a retry is counted): the moments the line has something to say.
   const { relay } = usePairing().status;
   const relayDropped = relay.phase === "offline" || (relay.phase === "connecting" && relay.attempt > 0);
   const identity = account.status.identity;
+  const sessionWarning = !privacy.enabled && !!account.status.lastError;
   const plan = privacy.ready && !privacy.enabled
     ? account.status.organizations?.find((org) => org.id === identity?.organizationId)?.plan
     : undefined;
@@ -41,28 +52,39 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                 size="icon-sm"
                 aria-label="Account"
                 data-testid="sidebar-account-compact"
-                className={cn("rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", relayDropped && "ring-1 ring-warning/60")}
-                title={[identity.email, identity.organization, relayDropped ? "Relay disconnected" : null].filter(Boolean).join(" · ")}
+                className={cn("relative rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (relayDropped || sessionWarning) && "ring-1 ring-warning/60")}
+                title={[identity.email, identity.organization, sessionWarning ? account.status.lastError : null, relayDropped ? "Relay disconnected" : null].filter(Boolean).join(" · ")}
               >
                 <AccountAvatar identity={identity} />
+                {sessionWarning && (
+                  <span aria-hidden data-testid="sidebar-account-warning" className="absolute top-1 right-1 size-2 rounded-full bg-warning ring-1 ring-background" />
+                )}
               </Button>
             ) : (
               <Button
                 variant="ghost"
                 className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
-                title={[identity.email, identity.organization].filter(Boolean).join(" · ")}
+                title={[identity.email, identity.organization, sessionWarning ? account.status.lastError : null].filter(Boolean).join(" · ")}
               >
                 <AccountAvatar identity={identity} />
                 <span className="min-w-0 flex-1 text-left">
                   <span className="block truncate">{identity.name ?? identity.email}</span>
                   {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
                 </span>
+                {sessionWarning && (
+                  <AlertTriangle aria-hidden data-testid="sidebar-account-warning" className="size-3.5 shrink-0 text-warning" />
+                )}
                 {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
               </Button>
             )}
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-60">
             <div className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={identity.email}>{identity.email}</div>
+            {sessionWarning && (
+              <div className="mx-1 mb-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-2xs leading-snug text-warning" role="alert">
+                {account.status.lastError}
+              </div>
+            )}
             <DropdownMenuSeparator />
             {plan && (
               <DropdownMenuItem onSelect={openPlans}>
@@ -83,7 +105,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
           busy={account.busy}
           onAction={() => {
             setConfirmSignOut(false);
-            void signOut();
+            void accountStore.signOut();
           }}
           onCancel={() => setConfirmSignOut(false)}
         >
@@ -96,7 +118,46 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
 
   const signingIn = account.status.state === "signing-in";
   if (signingIn) return <SigningInEntry compact={compact} disabled={privacy.enabled || !account.ready || account.busy} />;
-  const signInClick = () => void signIn();
+
+  const sessionUnreadable = account.status.state === "signed-out" && account.status.sessionUnreadable === true;
+  if (sessionUnreadable) {
+    const unreadableTitle = privacy.enabled
+      ? PRIVACY_MESSAGE
+      : account.status.lastError ?? "Saved session couldn’t be read. Click to retry.";
+    if (compact) {
+      return (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={retrying ? "Retrying session" : "Session locked — retry"}
+          data-testid="sidebar-account-compact"
+          data-session-unreadable="true"
+          className="shrink-0 rounded-lg text-warning ring-1 ring-warning/60 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          disabled={privacy.enabled || !account.ready || account.busy || retrying}
+          onClick={() => void handleRetry()}
+          title={unreadableTitle}
+        >
+          {retrying ? <ProcessingMark size="icon" tone="current" decorative /> : <AlertTriangle className="size-4" />}
+        </Button>
+      );
+    }
+    return (
+      <Button
+        variant="ghost"
+        data-testid="sidebar-account-unreadable"
+        className="w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 text-warning hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+        disabled={privacy.enabled || !account.ready || account.busy || retrying}
+        onClick={() => void handleRetry()}
+        title={unreadableTitle}
+      >
+        {retrying ? <ProcessingMark size="icon" tone="current" decorative className="shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
+        <span className="min-w-0 flex-1 truncate text-left">Session locked</span>
+        <span className="shrink-0 text-2xs font-medium">{retrying ? "Retrying…" : "Retry"}</span>
+      </Button>
+    );
+  }
+
+  const signInClick = () => void accountStore.signIn();
   if (compact) {
     const label = "Sign in";
     return (
@@ -182,10 +243,10 @@ function SigningInEntry({ compact, disabled }: { compact: boolean; disabled: boo
       <DropdownMenuContent side="top" align="start" className="w-60">
         <div className="px-2 py-1.5 text-xs text-muted-foreground">{WAITING_LABEL}</div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void signIn()}><ExternalLink /> Reopen the sign-in page</DropdownMenuItem>
-        {import.meta.env.DEV && <DropdownMenuItem onSelect={openPasteLink}><Clipboard /> Paste the sign-in link</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={() => void accountStore.signIn()}><ExternalLink /> Reopen the sign-in page</DropdownMenuItem>
+        {import.meta.env.DEV && <DropdownMenuItem onSelect={accountStore.openPasteLink}><Clipboard /> Paste the sign-in link</DropdownMenuItem>}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void cancelSignIn()}><X /> Cancel sign-in</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void accountStore.cancelSignIn()}><X /> Cancel sign-in</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

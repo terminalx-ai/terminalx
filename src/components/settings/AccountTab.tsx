@@ -3,13 +3,13 @@ import { ThisComputer, profile, thisComputer } from "@/lib/platform";
 import { DataPrivacySettings } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Check, LogOut } from "@/icons";
+import { AlertTriangle, Check, LogOut, RefreshCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineNameSettings } from "./MachineNameSettings";
 import { WorkStatusSettings } from "./WorkStatusSettings";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { signIn, signOut, useAccount } from "@/lib/account";
+import * as accountStore from "@/lib/account";
 import { PasteSignInLink } from "@/components/account/PasteSignInLink";
 import { usePairing } from "@/lib/pairing";
 import { openOrganizationSettings } from "@/lib/settingsLinks";
@@ -141,10 +141,20 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
 
 export function AccountTab() {
   const privacy = useDataPrivacy();
-  const account = useAccount();
+  const account = accountStore.useAccount();
   const pairing = usePairing();
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const { status } = account;
+  const handleRetry = useCallback(async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await accountStore.refreshAccount?.();
+    } finally {
+      setRetrying(false);
+    }
+  }, [retrying]);
   const [canEditName, setCanEditName] = useState(false);
   const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
   const loadGithubIdentity = useCallback(async (refresh = false) => {
@@ -212,6 +222,31 @@ export function AccountTab() {
             </AccountDisplayName>
           ) : <IdentityHeader identity={identity} githubLogin={githubIdentity?.login} />}
         </div></RegisteredSetting>
+        {status.lastError && (
+          <div
+            role="alert"
+            data-testid="account-session-warning"
+            className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+          >
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+              <div className="min-w-0">
+                <p className="font-medium text-foreground">Session attention needed</p>
+                <p className="mt-0.5 leading-relaxed text-muted-foreground">{status.lastError}</p>
+              </div>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              className="shrink-0"
+              disabled={retrying || account.busy}
+              onClick={() => void handleRetry()}
+            >
+              {retrying ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw className="size-3" />}
+              {retrying ? "Retrying…" : /save/i.test(status.lastError) ? "Retry save" : "Retry"}
+            </Button>
+          </div>
+        )}
         <div className="mt-2 flex flex-col gap-6">
           <section aria-label="Connected Accounts">
             <h3 className={CARD_HEADING}>Connected Accounts</h3>
@@ -290,15 +325,14 @@ export function AccountTab() {
                     <LogOut /> Sign out
                   </Button>
                 </div>
-                {status.lastError && <p className="mt-2 text-xs text-warning">{status.lastError}</p>}
-                {/* Design 17.01: what signing out does, then Cancel and a red Sign out. A failure closes it and is said in the row. */}
+                {/* Design 17.01: what signing out does, then Cancel and a red Sign out. A failure closes it and is said in the banner above. */}
                 <ConfirmDialog
                   open={confirmingSignOut}
                   title="Sign out of TerminalX?"
                   action={<>{account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Sign out</>}
                   destructive
                   busy={account.busy}
-                  onAction={() => void signOut().finally(() => setConfirmingSignOut(false))}
+                  onAction={() => void accountStore.signOut().finally(() => setConfirmingSignOut(false))}
                   onCancel={() => setConfirmingSignOut(false)}
                 >
                   Phones paired through your account disconnect. QR and code pairings keep working, and running agents are untouched.
@@ -312,6 +346,7 @@ export function AccountTab() {
   }
 
   const signingIn = status.state === "signing-in";
+  const sessionUnreadable = status.state === "signed-out" && status.sessionUnreadable === true;
   const revokedOrg = status.accessRevokedOrg?.trim() || null;
   const accessRevokedTitle = revokedOrg
     ? `Your access to ${revokedOrg} ended`
@@ -320,36 +355,69 @@ export function AccountTab() {
       : null;
   return (
     <RegisteredSetting setting="account.identity"><div className="flex flex-col gap-4">
-      {accessRevokedTitle && (
-        <div
-          role="alert"
-          data-testid="account-access-revoked"
-          className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
-        >
-          <p className="font-medium text-foreground">{accessRevokedTitle}</p>
-          <p className="mt-1 leading-relaxed text-muted-foreground">
-            Your cloud session was signed out immediately. Local sessions on {thisComputer} are unaffected. Sign in again with another account or contact an organization administrator.
-          </p>
-        </div>
+      {sessionUnreadable ? (
+        <>
+          <div
+            role="alert"
+            data-testid="account-session-unreadable"
+            className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+              <div className="min-w-0">
+                <p className="font-medium text-foreground">
+                  Saved session couldn’t be read{profile.secretStore ? ` from ${profile.secretStore}` : ""}
+                </p>
+                <p className="mt-1 leading-relaxed text-muted-foreground">
+                  {status.lastError ?? `TerminalX couldn’t read your saved account session${profile.secretStore ? ` from ${profile.secretStore}` : ""}. Unlock your credential store or retry below.`}
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={retrying || account.busy} onClick={() => void handleRetry()}>
+              {retrying ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw className="size-3.5" />}
+              {retrying ? "Retrying…" : "Retry"}
+            </Button>
+            <Button size="sm" variant="outline" disabled={retrying || account.busy} onClick={() => void accountStore.signIn()}>
+              {account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Sign in again
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          {accessRevokedTitle && (
+            <div
+              role="alert"
+              data-testid="account-access-revoked"
+              className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs"
+            >
+              <p className="font-medium text-foreground">{accessRevokedTitle}</p>
+              <p className="mt-1 leading-relaxed text-muted-foreground">
+                Your cloud session was signed out immediately. Local sessions on {thisComputer} are unaffected. Sign in again with another account or contact an organization administrator.
+              </p>
+            </div>
+          )}
+          <div>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              Sign in through TerminalX to find and pair your devices; every local workspace and agent continues to work without an account.
+            </p>
+          </div>
+          {signingIn && (
+            <div className="flex items-center gap-2 rounded-lg bg-well px-3 py-2.5 text-xs text-muted-foreground">
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Finish signing in in your browser, then return here.
+            </div>
+          )}
+          {/* The dev app asks for the link in a dialog as sign-in starts; a built app shows the field as a fallback. */}
+          {signingIn && !import.meta.env.DEV && <PasteSignInLink />}
+          {status.lastError && !accessRevokedTitle && <p className="text-xs text-destructive">{status.lastError}</p>}
+          <div>
+            <Button size="sm" disabled={account.busy} onClick={() => void accountStore.signIn()}>
+              {account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {signingIn ? "Open sign-in again" : "Sign in"}
+            </Button>
+          </div>
+        </>
       )}
-      <div>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Sign in through TerminalX to find and pair your devices; every local workspace and agent continues to work without an account.
-        </p>
-      </div>
-      {signingIn && (
-        <div className="flex items-center gap-2 rounded-lg bg-well px-3 py-2.5 text-xs text-muted-foreground">
-          <ProcessingMark tone="current" decorative className="size-3.5" /> Finish signing in in your browser, then return here.
-        </div>
-      )}
-      {/* The dev app asks for the link in a dialog as sign-in starts; a built app shows the field as a fallback. */}
-      {signingIn && !import.meta.env.DEV && <PasteSignInLink />}
-      {status.lastError && !accessRevokedTitle && <p className="text-xs text-destructive">{status.lastError}</p>}
-      <div>
-        <Button size="sm" disabled={account.busy} onClick={() => void signIn()}>
-          {account.busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {signingIn ? "Open sign-in again" : "Sign in"}
-        </Button>
-      </div>
       {/* Design 09.41: GitHub and Linear rows stay visible and connected even while signed out of TerminalX. */}
       <div className="mt-2 flex flex-col gap-6">
         <section aria-label="Connected Accounts">

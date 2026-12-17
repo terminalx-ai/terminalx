@@ -4,7 +4,9 @@
 //! receives only the identity it needs to draw the account surfaces.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
@@ -105,6 +107,13 @@ const ROLES_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 /// asks at once, unless an answer arrived this recently: a burst of refusals
 /// is one question.
 const ROLES_REFRESH_FLOOR: Duration = Duration::from_secs(2);
+/// Minimum interval between retries after a transient secret-store read error.
+const LOAD_ERROR_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// Minimum interval between background retries of an unsaved secret-store write.
+const STORE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+/// Maximum time [`AccountManager::flush_pending`] / [`AccountManager::shutdown`]
+/// waits for an in-flight token refresh to finish before flushing the store.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Where the account session is kept, as a message names it.
 #[cfg(target_os = "macos")]
 macro_rules! secret_store { () => { "macOS Keychain" } }
@@ -114,6 +123,8 @@ macro_rules! secret_store { () => { "the Windows encrypted store" } }
 macro_rules! secret_store { () => { "the system keyring" } }
 
 const REFRESH_NOT_SAVED: &str = concat!("The account session refreshed, but ", secret_store!(), " could not save it.");
+const SIGN_IN_NOT_SAVED: &str = concat!("Signed in for this run, but ", secret_store!(), " could not save the session.");
+const SESSION_UNREADABLE_ERROR: &str = concat!("The saved TerminalX account session could not be read from ", secret_store!(), ".");
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -604,9 +615,11 @@ struct Inner {
     generation: u64,
     last_error: Option<String>,
     access_revoked_org: Option<String>,
-    /// The saved session could not be read at launch. Cleared by a sign-in
-    /// or a sign-out, which are the person's own word on who is here.
+    /// The saved session could not be read at launch. Cleared by a successful
+    /// retry, a sign-in, or a sign-out.
     session_unreadable: bool,
+    /// When the last transient Keychain load error occurred, for retry throttling.
+    last_load_error: Option<Instant>,
     /// Sign-outs whose Keychain delete has not answered yet. Until it does
     /// the session is out of memory but may be put back (a refused delete).
     ending: u32,
@@ -614,6 +627,12 @@ struct Inner {
     revision: u64,
     /// The `revision` the Keychain holds.
     stored_revision: u64,
+    /// Whether the most recent Keychain save failed and should be retried.
+    store_failed: bool,
+    /// When the last Keychain save failure or retry occurred, for throttling.
+    last_store_retry: Option<Instant>,
+    /// The save-failure message shown in `last_error` so a later retry clears it.
+    store_failed_message: Option<String>,
 }
 
 impl Inner {
@@ -665,6 +684,54 @@ pub struct AccountManager {
     /// When the runtime's copy of the session last changed, as last checked
     /// (see "The runtime's copy" below).
     runtime_copy_seen: Mutex<Option<SystemTime>>,
+    /// Set by [`Self::shutdown`] to stop new token refreshes before exit.
+    shutting_down: AtomicBool,
+    /// Tracks an in-flight token refresh and active pause guards so
+    /// [`Self::flush_pending`], [`Self::shutdown`], and
+    /// [`Self::pause_refreshes_and_flush`] coordinate cleanly.
+    refresh_activity: (Mutex<RefreshActivity>, Condvar),
+    #[cfg(test)]
+    store_root: OnceLock<PathBuf>,
+}
+
+#[derive(Default)]
+struct RefreshActivity {
+    active: bool,
+    pauses: usize,
+}
+
+/// Keeps new token refreshes paused while held (for example, while an updater
+/// installs a replacement binary). Resumes refreshes on drop.
+pub struct RefreshPauseGuard {
+    manager: Arc<AccountManager>,
+}
+
+impl Drop for RefreshPauseGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .manager
+            .refresh_activity
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.pauses = state.pauses.saturating_sub(1);
+    }
+}
+
+struct RefreshGuard<'a> {
+    activity: &'a (Mutex<RefreshActivity>, Condvar),
+}
+
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .activity
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.active = false;
+        self.activity.1.notify_all();
+    }
 }
 
 enum CallbackAction {
@@ -772,6 +839,12 @@ impl AccountManager {
         assert!(self.secrets.set(store).is_ok(), "the store is chosen before its first use");
     }
 
+    /// Tests: isolate the cross-process session lock and runtime copy in `root`.
+    #[cfg(test)]
+    pub(crate) fn use_store_root_for_test(&self, root: PathBuf) {
+        assert!(self.store_root.set(root).is_ok(), "store root is chosen before its first use");
+    }
+
     /// Tests: sign out on this Mac; true when the Keychain let the session go.
     #[cfg(test)]
     pub(crate) fn sign_out_for_test(&self) -> bool {
@@ -830,6 +903,7 @@ impl AccountManager {
         self.attach_app(app);
         self.ensure_loaded();
         self.adopt_runtime_rotation();
+        self.retry_unsaved_store_if_needed(true);
         self.refresh_if_needed();
         self.snapshot()
     }
@@ -1463,12 +1537,17 @@ impl AccountManager {
     fn end_session(&self) -> (Option<DesktopSession>, u64) {
         let (generation, session) = {
             let mut inner = self.inner.lock().unwrap();
+            inner.loaded = true;
             inner.generation = inner.generation.wrapping_add(1);
             inner.pending = None;
             inner.signing_in = false;
             inner.last_error = None;
             inner.access_revoked_org = None;
             inner.session_unreadable = false;
+            inner.last_load_error = None;
+            inner.store_failed = false;
+            inner.last_store_retry = None;
+            inner.store_failed_message = None;
             let session = inner.session.take();
             // Counted even with no session in memory: one that could not be
             // read is removed too. Out of memory from here, so a save or a
@@ -1607,7 +1686,7 @@ impl AccountManager {
         }
         // Signed in as soon as the exchange answers; the Keychain follows.
         self.emit(app);
-        if self.persist(generation, Some(concat!("Signed in for this run, but ", secret_store!(), " could not save the session."))) {
+        if self.persist(generation, Some(SIGN_IN_NOT_SAVED)) {
             self.emit(app);
         }
         self.sync_runtime_copy();
@@ -1624,7 +1703,10 @@ impl AccountManager {
         inner.signing_in = false;
         match outcome {
             Ok(session) => {
+                inner.loaded = true;
                 inner.last_error = None;
+                inner.last_load_error = None;
+                inner.store_failed_message = None;
                 inner.access_revoked_org = None;
                 inner.session_unreadable = false;
                 inner.set_session(Some(session));
@@ -1693,19 +1775,153 @@ impl AccountManager {
         serde_json::to_value(snapshot(&inner)).ok() != before
     }
 
+    /// Wait briefly for any in-flight token refresh to finish and flush any
+    /// unsaved session revision to the secret store off the caller's thread.
+    /// Safe to call from `RunEvent::Exit` or right before an update install.
+    pub fn flush_pending(self: &Arc<Self>) {
+        self.flush_pending_within(SHUTDOWN_DRAIN_TIMEOUT);
+    }
+
+    fn flush_pending_within(self: &Arc<Self>, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        let still_active = {
+            let mut state = self
+                .refresh_activity
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            while state.active {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    log::warn!("timed out waiting for in-flight account refresh during flush");
+                    break;
+                };
+                let (guard, timeout) = self
+                    .refresh_activity
+                    .1
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = guard;
+                if timeout.timed_out() && state.active {
+                    log::warn!("timed out waiting for in-flight account refresh during flush");
+                    break;
+                }
+            }
+            state.active
+        };
+        if still_active {
+            return;
+        }
+        let needs_store = {
+            let inner = self.inner.lock().unwrap();
+            inner.stored_revision != inner.revision
+        };
+        if !needs_store {
+            return;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            log::warn!("skipping pending account store flush: drain budget exhausted");
+            return;
+        };
+        // Never invoke Security.framework / Secret Service / DPAPI synchronously
+        // on the main thread (RunEvent::Exit) and never wait past `deadline`.
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let manager = Arc::clone(self);
+        match std::thread::Builder::new()
+            .name("account-store-flush".into())
+            .spawn(move || {
+                if let Err(error) = manager.store() {
+                    log::warn!(
+                        "could not flush pending TerminalX account session change to Keychain: {:#}",
+                        error.into_error()
+                    );
+                }
+                let _ = tx.send(());
+            }) {
+            Ok(_) => {
+                if rx.recv_timeout(remaining).is_err() {
+                    log::warn!("timed out flushing pending TerminalX account session change to Keychain");
+                }
+            }
+            Err(error) => {
+                log::warn!("could not spawn account-store-flush thread: {error}");
+            }
+        }
+    }
+
+    /// Pause new token refreshes while the returned guard is held, and drain
+    /// any in-flight refresh or unsaved secret-store write before returning.
+    pub fn pause_refreshes_and_flush(self: &Arc<Self>) -> RefreshPauseGuard {
+        {
+            let mut state = self
+                .refresh_activity
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.pauses += 1;
+        }
+        let guard = RefreshPauseGuard {
+            manager: Arc::clone(self),
+        };
+        self.flush_pending();
+        guard
+    }
+
+    /// Stop new token refreshes from starting and flush any in-flight refresh
+    /// or unsaved secret-store write before exit.
+    pub fn shutdown(self: &Arc<Self>) {
+        {
+            let _state = self
+                .refresh_activity
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.shutting_down.store(true, Ordering::Release);
+        }
+        self.flush_pending();
+    }
+
+    fn begin_refresh(&self) -> Option<RefreshGuard<'_>> {
+        let mut state = self
+            .refresh_activity
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.shutting_down.load(Ordering::Acquire) || state.pauses > 0 {
+            return None;
+        }
+        state.active = true;
+        Some(RefreshGuard {
+            activity: &self.refresh_activity,
+        })
+    }
+
     /// Rotate the tokens when they are about to expire; true when it asked.
     fn refresh_if_needed(&self) -> bool {
         if crate::data_privacy::enabled() { return false; }
-        let Some((generation, changed)) = self.rotate_if_needed(None) else { return false };
-        self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
+        self.retry_unsaved_store_if_needed(false);
+        let Some((_, changed)) = self.rotate_if_needed(None) else { return false };
+        if changed {
+            self.announce();
+        }
         true
     }
 
     /// Rotate expiring tokens or the exact token rejected by a profile save,
-    /// then take the answer in memory. Returns the generation it was asked for and whether
-    /// what the webview sees changed; the caller stores it with
-    /// [`Self::settle`] once it holds no lock.
+    /// then persist the answer before releasing the cross-process lock.
+    /// Returns the generation it was asked for and whether what the webview
+    /// sees changed; the caller announces outside the lock.
     fn rotate_if_needed(&self, rejected: Option<(u64, &str)>) -> Option<(u64, bool)> {
+        self.rotate_if_needed_with(rejected, refresh)
+    }
+
+    fn rotate_if_needed_with(
+        &self,
+        rejected: Option<(u64, &str)>,
+        do_refresh: impl FnOnce(&DesktopSession) -> Result<DesktopSession, CloudError>,
+    ) -> Option<(u64, bool)> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
         // Refresh tokens rotate. Serializing this section prevents two status
         // reads from submitting the same token family at once.
         let _gate = self.refresh_gate.lock().unwrap();
@@ -1722,42 +1938,48 @@ impl AccountManager {
             })
         };
         due()?;
-        // The runtime rotates this same session while no window is attached
-        // (PRO-368). Under the session file's lock, a rotation it made is
-        // taken instead of presenting the token it superseded, which would
-        // end the session; and this one is written there before the lock
-        // is released.
-        let rotate = || {
-            let adopted = self.adopt_runtime_rotation_now();
+        let _refresh_guard = self.begin_refresh()?;
+        // Always hold the cross-process session lock during rotation, even when
+        // no runtime copy is present: an exiting desktop process and a newly
+        // launched one during an update must never submit the same refresh
+        // token concurrently. Adopt any newer rotation from the runtime copy or
+        // Keychain first, and persist the rotated tokens to Keychain and the
+        // runtime copy before releasing the lock.
+        let mut do_refresh = Some(do_refresh);
+        let mut rotate = || -> Option<(u64, bool)> {
+            let adopted_runtime = self.adopt_runtime_rotation_locked();
+            let adopted_stored = self.adopt_stored_rotation_now();
+            let adopted = match (adopted_runtime, adopted_stored) {
+                (Some((gen_r, ch_r)), Some((gen_s, ch_s))) => Some((gen_s.max(gen_r), ch_r || ch_s)),
+                (Some(r), None) => Some(r),
+                (None, Some(s)) => Some(s),
+                (None, None) => None,
+            };
             let Some((generation, session)) = due() else { return adopted };
-            let result = refresh(&session);
+            let result = do_refresh.take().expect("refresh closure runs once")(&session);
             let changed = self.apply_refresh(generation, &session, result);
+            let persist_changed = self.persist(generation, Some(REFRESH_NOT_SAVED));
             self.write_runtime_copy(None);
-            Some((generation, changed))
+            Some((generation, changed || persist_changed))
         };
-        match crate::store::root() {
-            Ok(root) => {
-                let shared_copy_present = crate::machine_account::session_path(&root).exists();
-                if Self::runtime_copy_wanted() || shared_copy_present {
-                    match crate::machine_account::locked(&root, || Ok(rotate())) {
-                        Ok(rotated) => rotated,
-                        Err(error) if shared_copy_present => {
-                            // Never rotate unlocked while the runtime shares this
-                            // token family: a simultaneous rotation can revoke the
-                            // session on the server. Retry on the next refresh tick.
-                            log::warn!("deferring account refresh while the shared session lock is unavailable: {error:#}");
-                            None
-                        }
-                        Err(error) => {
-                            log::warn!("could not take the account session's lock: {error:#}");
-                            rotate()
-                        }
-                    }
-                } else {
-                    rotate()
+        match self.store_root() {
+            Ok(root) => match crate::machine_account::locked(&root, || Ok(rotate())) {
+                Ok(rotated) => rotated,
+                Err(error) => {
+                    // Never rotate unlocked: a simultaneous rotation from the
+                    // runtime or an overlapping desktop process during update
+                    // can revoke the session on the server. Retry on the next tick.
+                    log::warn!("deferring account refresh while the shared session lock is unavailable: {error:#}");
+                    None
                 }
-            }
+            },
             Err(_) => rotate(),
+        }
+    }
+
+    fn announce(&self) {
+        if let Some(app) = self.app.get() {
+            self.emit(app);
         }
     }
 
@@ -1765,16 +1987,11 @@ impl AccountManager {
     /// bring the Keychain up to date. `save_failed` is what to show when the
     /// session could not be saved.
     fn settle(&self, generation: u64, changed: bool, save_failed: Option<&'static str>) {
-        let announce = || {
-            if let Some(app) = self.app.get() {
-                self.emit(app);
-            }
-        };
         if changed {
-            announce();
+            self.announce();
         }
         if self.persist(generation, save_failed) {
-            announce();
+            self.announce();
         }
     }
 
@@ -1797,7 +2014,74 @@ impl AccountManager {
                 }
                 let changed = inner.last_error.as_deref() != Some(message);
                 inner.last_error = Some(message.into());
+                inner.store_failed_message = Some(message.into());
                 changed
+            }
+        }
+    }
+
+    fn has_unsaved_session(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.session.is_some() && inner.stored_revision != inner.revision
+    }
+
+    fn retry_unsaved_store_if_needed(&self, force: bool) {
+        self.retry_unsaved_store_at(Instant::now(), force);
+    }
+
+    fn retry_unsaved_store_at(&self, now: Instant, force: bool) -> bool {
+        {
+            let inner = self.inner.lock().unwrap();
+            if inner.session.is_none()
+                || inner.stored_revision == inner.revision
+                || !inner.store_failed
+            {
+                return false;
+            }
+            if !force
+                && inner
+                    .last_store_retry
+                    .is_some_and(|at| now.saturating_duration_since(at) < STORE_RETRY_INTERVAL)
+            {
+                return false;
+            }
+        }
+        match self.store() {
+            Ok(()) => {
+                let cleared = {
+                    let mut inner = self.inner.lock().unwrap();
+                    let save_error = inner.store_failed_message.take();
+                    let matches_save_error = save_error
+                        .as_deref()
+                        .is_some_and(|msg| inner.last_error.as_deref() == Some(msg))
+                        || matches!(
+                            inner.last_error.as_deref(),
+                            Some(REFRESH_NOT_SAVED | SIGN_IN_NOT_SAVED)
+                        );
+                    if matches_save_error {
+                        inner.last_error = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if cleared {
+                    self.announce();
+                }
+                if self
+                    .store_root()
+                    .is_ok_and(|root| crate::machine_account::session_path(&root).exists())
+                {
+                    self.sync_runtime_copy();
+                }
+                true
+            }
+            Err(error) => {
+                log::warn!(
+                    "retry saving TerminalX account session to Keychain failed: {:#}",
+                    error.into_error()
+                );
+                false
             }
         }
     }
@@ -1821,12 +2105,28 @@ impl AccountManager {
             }
             (inner.revision, inner.session.clone())
         };
-        match &session {
-            Some(session) => self.save_session(session).map_err(StoreError::Save)?,
-            None => self.delete_session().map_err(StoreError::Delete)?,
+        let result = match &session {
+            Some(session) => self.save_session(session).map_err(StoreError::Save),
+            None => self.delete_session().map_err(StoreError::Delete),
+        };
+        let mut inner = self.inner.lock().unwrap();
+        match result {
+            Ok(()) => {
+                inner.stored_revision = revision;
+                if inner.stored_revision == inner.revision {
+                    inner.store_failed = false;
+                    inner.last_store_retry = None;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(error, StoreError::Save(_)) {
+                    inner.store_failed = true;
+                    inner.last_store_retry = Some(Instant::now());
+                }
+                Err(error)
+            }
         }
-        self.inner.lock().unwrap().stored_revision = revision;
-        Ok(())
     }
 
     // ------------------------------------------------ The runtime's copy
@@ -1852,25 +2152,81 @@ impl AccountManager {
                 || crate::phone::registry::has_paired_phone().unwrap_or(false))
     }
 
+    fn store_root(&self) -> Result<PathBuf> {
+        #[cfg(test)]
+        if let Some(root) = self.store_root.get() {
+            return Ok(root.clone());
+        }
+        crate::store::root()
+    }
+
     /// Take a rotation the runtime made, when its copy changed since the
     /// last look. Cheap enough for every [`Self::context`]: one `stat`.
     fn adopt_runtime_rotation(&self) {
-        let Ok(root) = crate::store::root() else { return };
-        let modified = std::fs::metadata(crate::machine_account::session_path(&root)).and_then(|metadata| metadata.modified()).ok();
+        let Ok(root) = self.store_root() else { return };
+        let path = crate::machine_account::session_path(&root);
+        let modified = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
         {
-            let mut seen = self.runtime_copy_seen.lock().unwrap();
+            let seen = self.runtime_copy_seen.lock().unwrap();
             if modified.is_none() || *seen == modified {
                 return;
             }
-            *seen = modified;
         }
-        self.adopt_runtime_rotation_now();
+        let saved = match crate::machine_account::load(&root) {
+            Ok(Some(saved)) => saved,
+            Ok(None) => {
+                *self.runtime_copy_seen.lock().unwrap() = None;
+                return;
+            }
+            // Transient read error: do not advance `runtime_copy_seen`, so a
+            // later call retries this file.
+            Err(_) => return,
+        };
+        let (has_session, needs_adoption) = {
+            let inner = self.inner.lock().unwrap();
+            match inner.session.as_ref() {
+                Some(current) => (
+                    true,
+                    crate::machine_account::rotated(
+                        &current.refresh_token,
+                        current.expires_at,
+                        &saved,
+                    ),
+                ),
+                None => (false, false),
+            }
+        };
+        if !has_session {
+            return;
+        }
+        if !needs_adoption {
+            *self.runtime_copy_seen.lock().unwrap() = modified;
+            return;
+        }
+        let adopted = match crate::machine_account::locked(&root, || {
+            let adopted = self.adopt_runtime_rotation_locked();
+            *self.runtime_copy_seen.lock().unwrap() =
+                std::fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
+            Ok(adopted)
+        }) {
+            Ok(adopted) => adopted,
+            Err(error) => {
+                log::warn!("could not lock account session to adopt runtime rotation: {error:#}");
+                return;
+            }
+        };
+        if let Some((_, true)) = adopted {
+            self.announce();
+        }
     }
 
     /// Take the runtime's copy when it is a later rotation of the session in
-    /// memory, and store it. The generation it was taken for, when it was.
-    fn adopt_runtime_rotation_now(&self) -> Option<(u64, bool)> {
-        let root = crate::store::root().ok()?;
+    /// memory, persist it to Keychain, and update/clean `session.json` once
+    /// Keychain has saved it. Callers ALREADY hold `machine_account::locked`.
+    /// Returns `(generation, ui_changed)` for the caller to announce outside
+    /// the lock.
+    fn adopt_runtime_rotation_locked(&self) -> Option<(u64, bool)> {
+        let root = self.store_root().ok()?;
         let saved = crate::machine_account::load(&root).ok().flatten()?;
         let (generation, changed) = {
             let mut inner = self.inner.lock().unwrap();
@@ -1891,8 +2247,55 @@ impl AccountManager {
             (generation, changed)
         };
         log::info!("took the account session the runtime refreshed while this window was closed");
-        self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
-        Some((generation, false))
+        let persist_changed = self.persist(generation, Some(REFRESH_NOT_SAVED));
+        if !self.has_unsaved_session() {
+            self.write_runtime_copy(None);
+        }
+        Some((generation, changed || persist_changed))
+    }
+
+    /// Re-read the Keychain under `store_gate` to pick up a newer token
+    /// rotation written by another overlapping desktop process before
+    /// submitting our in-memory refresh token.
+    fn adopt_stored_rotation_now(&self) -> Option<(u64, bool)> {
+        let stored = {
+            let _store = self.store_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            match self.load_session() {
+                Ok(Stored::Session(Some(saved))) => *saved,
+                _ => return None,
+            }
+        };
+        let mut inner = self.inner.lock().unwrap();
+        let before = serde_json::to_value(snapshot(&inner)).ok();
+        let generation = inner.generation;
+        let current = inner.session.as_ref()?;
+        let same_account = stored.cloud.user_id == current.cloud.user_id
+            && stored.cloud.cloud_profile_id == current.cloud.cloud_profile_id;
+        let same_family = crate::machine_account::family(&current.refresh_token).is_some()
+            && crate::machine_account::family(&current.refresh_token)
+                == crate::machine_account::family(&stored.refresh_token);
+        if !same_account
+            || !same_family
+            || stored.refresh_token == current.refresh_token
+            || stored.expires_at <= current.expires_at
+        {
+            return None;
+        }
+        let mut session = current.clone();
+        session.access_token = stored.access_token;
+        session.refresh_token = stored.refresh_token;
+        session.expires_at = stored.expires_at;
+        inner.last_error = None;
+        inner.access_revoked_org = None;
+        inner.store_failed = false;
+        inner.last_store_retry = None;
+        inner.store_failed_message = None;
+        inner.set_session(Some(session));
+        // Keychain already holds this rotation.
+        inner.stored_revision = inner.revision;
+        let changed = serde_json::to_value(snapshot(&inner)).ok() != before;
+        log::info!("adopted a newer account token rotation saved in Keychain by another process");
+        Some((generation, changed))
     }
 
     /// Bring the runtime's copy in line with the session in memory and the
@@ -1904,13 +2307,22 @@ impl AccountManager {
     /// [`Self::sync_runtime_copy`]; `ended`: a session just signed out,
     /// whose copy goes too.
     fn sync_runtime_copy_after(&self, ended: Option<&DesktopSession>) {
-        let Ok(root) = crate::store::root() else { return };
-        if let Err(error) = crate::machine_account::locked(&root, || {
-            self.adopt_runtime_rotation_now();
-            self.write_runtime_copy(ended);
-            Ok(())
+        let Ok(root) = self.store_root() else { return };
+        let adopted = match crate::machine_account::locked(&root, || {
+            let adopted = self.adopt_runtime_rotation_locked();
+            if adopted.is_none() || ended.is_some() {
+                self.write_runtime_copy(ended);
+            }
+            Ok(adopted)
         }) {
-            log::warn!("could not update the runtime's copy of the account session: {error:#}");
+            Ok(adopted) => adopted,
+            Err(error) => {
+                log::warn!("could not update the runtime's copy of the account session: {error:#}");
+                None
+            }
+        };
+        if let Some((_, true)) = adopted {
+            self.announce();
         }
     }
 
@@ -1918,23 +2330,79 @@ impl AccountManager {
     /// session while the runtime serves computers or an approved phone.
     /// A session that `terminalx-serve login` saved for another account stays.
     fn write_runtime_copy(&self, ended: Option<&DesktopSession>) {
-        let Ok(root) = crate::store::root() else { return };
-        let session = self.inner.lock().unwrap().session.clone();
-        let saved = crate::machine_account::load(&root).ok().flatten();
+        let Ok(root) = self.store_root() else { return };
+        self.write_runtime_copy_in(&root, Self::runtime_copy_wanted(), ended);
+    }
+
+    fn write_runtime_copy_in(&self, root: &Path, wanted: bool, ended: Option<&DesktopSession>) {
+        let (session, unsaved) = {
+            let inner = self.inner.lock().unwrap();
+            let unsaved = inner.session.is_some() && inner.stored_revision != inner.revision;
+            (inner.session.clone(), unsaved)
+        };
+        let saved = crate::machine_account::load(root).ok().flatten();
         let ours = |session: &DesktopSession| {
-            saved.as_ref().is_some_and(|saved| crate::machine_account::family(&saved.refresh_token).is_some() && crate::machine_account::family(&saved.refresh_token) == crate::machine_account::family(&session.refresh_token))
+            saved.as_ref().is_some_and(|saved| {
+                crate::machine_account::family(&saved.refresh_token).is_some()
+                    && crate::machine_account::family(&saved.refresh_token)
+                        == crate::machine_account::family(&session.refresh_token)
+            })
         };
         let result = if crate::data_privacy::enabled() {
-            crate::machine_account::remove(&root).map(|_| ())
+            crate::machine_account::remove(root).map(|_| ())
         } else {
-            match (&session, Self::runtime_copy_wanted()) {
-                (Some(session), true) => serde_json::to_value(session)
-                    .and_then(serde_json::from_value::<crate::machine_account::Session>)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|copy| crate::machine_account::save(&root, &copy)),
-                (Some(session), false) if ours(session) => crate::machine_account::remove(&root).map(|_| ()),
+            match (&session, wanted) {
+                (Some(session), true) => {
+                    if saved.as_ref().is_some_and(|saved| {
+                        crate::machine_account::rotated(
+                            &session.refresh_token,
+                            session.expires_at,
+                            saved,
+                        )
+                    }) {
+                        log::warn!("keeping newer runtime-rotated account session instead of overwriting with an older desktop copy");
+                        Ok(())
+                    } else if unsaved
+                        && saved.as_ref().is_some_and(|saved| {
+                            saved.rotated_by_runtime
+                                && saved.refresh_token == session.refresh_token
+                        })
+                    {
+                        // Keep `rotated_by_runtime = true` until Keychain saves this copy.
+                        Ok(())
+                    } else {
+                        serde_json::to_value(session)
+                            .and_then(serde_json::from_value::<crate::machine_account::Session>)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|mut copy| {
+                                copy.rotated_by_runtime = false;
+                                crate::machine_account::save(root, &copy)
+                            })
+                    }
+                }
+                (Some(session), false) if ours(session) => {
+                    let holding_unsaved_runtime_rotation = unsaved
+                        && saved.as_ref().is_some_and(|saved| {
+                            saved.rotated_by_runtime
+                                && saved.refresh_token == session.refresh_token
+                        });
+                    if holding_unsaved_runtime_rotation
+                        || saved.as_ref().is_some_and(|saved| {
+                            crate::machine_account::rotated(
+                                &session.refresh_token,
+                                session.expires_at,
+                                saved,
+                            )
+                        })
+                    {
+                        log::warn!("keeping runtime account session copy until desktop adopts and saves it to Keychain");
+                        Ok(())
+                    } else {
+                        crate::machine_account::remove(root).map(|_| ())
+                    }
+                }
                 _ => match ended {
-                    Some(ended) if ours(ended) => crate::machine_account::remove(&root).map(|_| ()),
+                    Some(ended) if ours(ended) => crate::machine_account::remove(root).map(|_| ()),
                     _ => Ok(()),
                 },
             }
@@ -1942,47 +2410,90 @@ impl AccountManager {
         if let Err(error) = result {
             log::warn!("could not keep the runtime's copy of the account session: {error:#}");
         }
-        *self.runtime_copy_seen.lock().unwrap() = std::fs::metadata(crate::machine_account::session_path(&root)).and_then(|metadata| metadata.modified()).ok();
+        *self.runtime_copy_seen.lock().unwrap() =
+            std::fs::metadata(crate::machine_account::session_path(root))
+                .and_then(|metadata| metadata.modified())
+                .ok();
     }
 
     fn ensure_loaded(&self) {
-        if self.inner.lock().unwrap().loaded {
-            return;
+        self.ensure_loaded_at(Instant::now());
+    }
+
+    fn ensure_loaded_at(&self, now: Instant) {
+        {
+            let inner = self.inner.lock().unwrap();
+            if inner.loaded || inner.signing_in {
+                return;
+            }
+            if inner
+                .last_load_error
+                .is_some_and(|at| now.saturating_duration_since(at) < LOAD_ERROR_RETRY_INTERVAL)
+            {
+                return;
+            }
         }
         // Read with the account lock released: until the Keychain answers the
         // account reads as not loaded (signed out), it does not wait.
-        let _store = self.store_gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.inner.lock().unwrap().loaded {
-            return;
-        }
-        let stored = self.load_session();
-        let mut inner = self.inner.lock().unwrap();
-        if inner.loaded {
-            return;
-        }
-        inner.loaded = true;
-        match stored {
-            // Nothing changes the session before it is loaded; if something
-            // did, that is newer than what was stored.
-            Ok(Stored::Session(session)) if inner.revision == 0 => inner.session = session.map(|session| *session),
-            Ok(Stored::Session(_)) => {}
-            // The Keychain answered, and what it holds is not a session this
-            // app can use. It will be the same on every launch, so it is not
-            // "unreadable for now": nobody is signed in.
-            Ok(Stored::Unusable(error)) => {
-                log::warn!("the saved TerminalX account session is not usable: {error:#}");
-                inner.last_error = Some("The saved TerminalX account session could not be used. Sign in again.".into());
+        let changed = {
+            let _store = self.store_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            {
+                let inner = self.inner.lock().unwrap();
+                if inner.loaded || inner.signing_in {
+                    return;
+                }
+                if inner
+                    .last_load_error
+                    .is_some_and(|at| now.saturating_duration_since(at) < LOAD_ERROR_RETRY_INTERVAL)
+                {
+                    return;
+                }
             }
-            // The Keychain did not answer (locked, access denied): there may
-            // well be a session, and nothing is known about who is here.
-            Err(error) => {
-                log::warn!("could not read TerminalX account session from Keychain: {error:#}");
-                inner.session_unreadable = true;
-                inner.last_error = Some(
-                    concat!("The saved TerminalX account session could not be read from ", secret_store!(), ".")
-                        .into(),
-                );
+            let stored = self.load_session();
+            let mut inner = self.inner.lock().unwrap();
+            if inner.loaded || inner.signing_in {
+                return;
             }
+            let before = serde_json::to_value(snapshot(&inner)).ok();
+            match stored {
+                // Nothing changes the session before it is loaded; if something
+                // did, that is newer than what was stored.
+                Ok(Stored::Session(session)) => {
+                    inner.loaded = true;
+                    inner.session_unreadable = false;
+                    inner.last_load_error = None;
+                    if inner.last_error.as_deref() == Some(SESSION_UNREADABLE_ERROR) {
+                        inner.last_error = None;
+                    }
+                    if inner.revision == 0 {
+                        inner.session = session.map(|session| *session);
+                    }
+                }
+                // The Keychain answered, and what it holds is not a session this
+                // app can use. It will be the same on every launch, so it is not
+                // "unreadable for now": nobody is signed in.
+                Ok(Stored::Unusable(error)) => {
+                    log::warn!("the saved TerminalX account session is not usable: {error:#}");
+                    inner.loaded = true;
+                    inner.session_unreadable = false;
+                    inner.last_load_error = None;
+                    inner.last_error = Some("The saved TerminalX account session could not be used. Sign in again.".into());
+                }
+                // The Keychain did not answer (locked, access denied): there may
+                // well be a session, and nothing is known about who is here.
+                // Keep `loaded == false` so subsequent calls can retry after a
+                // short cooldown.
+                Err(error) => {
+                    log::warn!("could not read TerminalX account session from Keychain: {error:#}");
+                    inner.session_unreadable = true;
+                    inner.last_load_error = Some(now);
+                    inner.last_error = Some(SESSION_UNREADABLE_ERROR.into());
+                }
+            }
+            serde_json::to_value(snapshot(&inner)).ok() != before
+        };
+        if changed {
+            self.announce();
         }
     }
 
@@ -3802,5 +4313,426 @@ mod tests {
             manager.snapshot().last_error.as_deref(),
             Some("That sign-in link was invalid or expired. Try again.")
         );
+    }
+
+    #[test]
+    fn transient_keychain_read_error_recovers_automatically_on_retry() {
+        let store = MemorySecrets::default();
+        let saved = signed_in("org-a").inner.lock().unwrap().session.clone().unwrap();
+        store
+            .set(TEST_SERVICE, KEYCHAIN_ACCOUNT, &serde_json::to_vec(&saved).unwrap())
+            .unwrap();
+        store.fail_reads(true);
+
+        let manager = AccountManager::default();
+        manager.use_secrets_for_test(Arc::new(store.clone()));
+
+        let start = Instant::now();
+        manager.ensure_loaded_at(start);
+        let status = serde_json::to_value(manager.snapshot()).unwrap();
+        assert_eq!(status["state"], "signed-out");
+        assert_eq!(status["sessionUnreadable"], true);
+        assert_eq!(status["lastError"], SESSION_UNREADABLE_ERROR);
+        assert!(
+            !manager.inner.lock().unwrap().loaded,
+            "a transient Keychain read error must not latch loaded = true"
+        );
+
+        // Once the Keychain is readable again, retries inside the cooldown are
+        // coalesced and the next retry after LOAD_ERROR_RETRY_INTERVAL recovers.
+        store.fail_reads(false);
+        let gets_before = store
+            .calls()
+            .iter()
+            .filter(|call| **call == Call::Get)
+            .count();
+        manager.ensure_loaded_at(start + Duration::from_millis(500));
+        assert_eq!(
+            store
+                .calls()
+                .iter()
+                .filter(|call| **call == Call::Get)
+                .count(),
+            gets_before,
+            "cooldown coalesces rapid startup retries"
+        );
+
+        manager.ensure_loaded_at(start + LOAD_ERROR_RETRY_INTERVAL);
+        let recovered = serde_json::to_value(manager.snapshot()).unwrap();
+        assert_eq!(recovered["state"], "signed-in");
+        assert_eq!(recovered["sessionUnreadable"], false);
+        assert!(recovered["lastError"].is_null());
+        assert!(manager.inner.lock().unwrap().loaded);
+        assert_eq!(manager.context().unwrap().user_id, saved.cloud.user_id);
+    }
+
+    #[test]
+    fn unsaved_keychain_write_retries_and_clears_last_error_once_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+        store.fail_writes(true);
+
+        let current = manager.inner.lock().unwrap().session.clone().unwrap();
+        let newer = rotated(&current, "admin");
+        assert!(manager.apply_refresh(7, &current, Ok(newer)));
+        manager.settle(7, true, Some(REFRESH_NOT_SAVED));
+        assert_eq!(manager.snapshot().last_error.as_deref(), Some(REFRESH_NOT_SAVED));
+        assert!(stored_session(&store).is_none());
+        assert!(manager.has_unsaved_session());
+
+        store.fail_writes(false);
+        // Unforced retry inside STORE_RETRY_INTERVAL is throttled.
+        assert!(!manager.retry_unsaved_store_at(Instant::now(), false));
+        assert!(manager.has_unsaved_session());
+
+        // Forced retry (e.g. status / user clicking Retry save) persists immediately
+        // and clears REFRESH_NOT_SAVED.
+        assert!(manager.retry_unsaved_store_at(Instant::now(), true));
+        assert!(!manager.has_unsaved_session());
+        assert_eq!(manager.snapshot().last_error, None);
+        assert_eq!(
+            stored_session(&store).unwrap().refresh_token,
+            "rotated-refresh"
+        );
+    }
+
+    #[test]
+    fn adopt_stored_rotation_picks_up_newer_keychain_token_and_skips_http_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+
+        let expired = now_ms() - 10_000;
+        let fresh = now_ms() + 3_600_000;
+        let mut stale = manager.inner.lock().unwrap().session.clone().unwrap();
+        stale.access_token = "stale-access".into();
+        stale.refresh_token = "drt_family123.token1".into();
+        stale.expires_at = expired;
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.session = Some(stale.clone());
+            inner.revision = 1;
+            inner.stored_revision = 1;
+        }
+
+        // An older or different-family token in Keychain must NOT be adopted.
+        let mut wrong_family = stale.clone();
+        wrong_family.refresh_token = "drt_other999.token2".into();
+        wrong_family.expires_at = fresh;
+        store
+            .set(
+                TEST_SERVICE,
+                KEYCHAIN_ACCOUNT,
+                &serde_json::to_vec(&wrong_family).unwrap(),
+            )
+            .unwrap();
+        assert!(manager.adopt_stored_rotation_now().is_none());
+
+        let mut older = stale.clone();
+        older.refresh_token = "drt_family123.token0".into();
+        older.expires_at = expired - 1_000;
+        store
+            .set(
+                TEST_SERVICE,
+                KEYCHAIN_ACCOUNT,
+                &serde_json::to_vec(&older).unwrap(),
+            )
+            .unwrap();
+        assert!(manager.adopt_stored_rotation_now().is_none());
+
+        // An equal-expiry token in Keychain must NOT roll back an unsaved
+        // equal-expiry rotation held in memory (Blocker #1).
+        let mut equal_expiry = stale.clone();
+        equal_expiry.refresh_token = "drt_family123.token_prev".into();
+        equal_expiry.expires_at = expired;
+        store
+            .set(
+                TEST_SERVICE,
+                KEYCHAIN_ACCOUNT,
+                &serde_json::to_vec(&equal_expiry).unwrap(),
+            )
+            .unwrap();
+        assert!(manager.adopt_stored_rotation_now().is_none());
+
+        // A newer same-family rotation saved by an overlapping desktop process
+        // is adopted under session.lock and prevents replaying the old token.
+        let mut rotated_by_peer = stale.clone();
+        rotated_by_peer.access_token = "peer-access".into();
+        rotated_by_peer.refresh_token = "drt_family123.token2".into();
+        rotated_by_peer.expires_at = fresh;
+        store
+            .set(
+                TEST_SERVICE,
+                KEYCHAIN_ACCOUNT,
+                &serde_json::to_vec(&rotated_by_peer).unwrap(),
+            )
+            .unwrap();
+
+        let result = manager.rotate_if_needed_with(None, |_| {
+            panic!("must not replay superseded refresh token over HTTP")
+        });
+        assert!(result.is_some());
+        let current = manager.inner.lock().unwrap().session.clone().unwrap();
+        assert_eq!(current.access_token, "peer-access");
+        assert_eq!(current.refresh_token, "drt_family123.token2");
+        assert_eq!(current.expires_at, fresh);
+        assert!(
+            !manager.has_unsaved_session(),
+            "Keychain already holds the adopted rotation"
+        );
+    }
+
+    #[test]
+    fn shutdown_waits_for_in_flight_refresh_flushes_store_and_blocks_new_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+
+        let expired = now_ms() - 10_000;
+        let fresh = now_ms() + 3_600_000;
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            let session = inner.session.as_mut().unwrap();
+            session.refresh_token = "drt_family123.token1".into();
+            session.expires_at = expired;
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let refreshing = {
+            let manager = manager.clone();
+            std::thread::spawn(move || {
+                manager.rotate_if_needed_with(None, |session| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    let mut next = session.clone();
+                    next.access_token = "rotated-access".into();
+                    next.refresh_token = "drt_family123.token2".into();
+                    next.expires_at = fresh;
+                    Ok(next)
+                })
+            })
+        };
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (shutdown_done_tx, shutdown_done_rx) = mpsc::channel();
+        let shutting = {
+            let manager = manager.clone();
+            std::thread::spawn(move || {
+                manager.shutdown();
+                shutdown_done_tx.send(()).unwrap();
+            })
+        };
+
+        // Release the in-flight HTTP refresh; shutdown waits for it to persist
+        // before returning.
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            matches!(shutdown_done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "shutdown must wait while refresh is still in flight"
+        );
+        release_tx.send(()).unwrap();
+        shutdown_done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        shutting.join().unwrap();
+        assert!(refreshing.join().unwrap().is_some());
+
+        let saved = stored_session(&store).expect("rotated session persisted before shutdown returned");
+        assert_eq!(saved.refresh_token, "drt_family123.token2");
+
+        // After shutdown, even an expired session must not start a new refresh.
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            let session = inner.session.as_mut().unwrap();
+            session.expires_at = expired;
+        }
+        assert!(
+            manager
+                .rotate_if_needed_with(None, |_| panic!("no new refresh after shutdown"))
+                .is_none()
+        );
+
+        // Pending unsaved writes (e.g. after a transient write failure) are
+        // flushed by flush_pending().
+        store.fail_writes(true);
+        let current = manager.inner.lock().unwrap().session.clone().unwrap();
+        let mut next = current.clone();
+        next.access_token = "flushed-access".into();
+        next.refresh_token = "drt_family123.token3".into();
+        next.expires_at = fresh + 60_000;
+        assert!(manager.apply_refresh(7, &current, Ok(next)));
+        manager.settle(7, true, Some(REFRESH_NOT_SAVED));
+        assert_eq!(stored_session(&store).unwrap().refresh_token, "drt_family123.token2");
+
+        store.fail_writes(false);
+        manager.flush_pending();
+        assert_eq!(stored_session(&store).unwrap().refresh_token, "drt_family123.token3");
+    }
+
+    #[test]
+    fn write_runtime_copy_refuses_to_clobber_newer_or_runtime_rotated_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+
+        let base_exp = now_ms() + 1_000_000;
+        let mut desktop_session = manager.inner.lock().unwrap().session.clone().unwrap();
+        desktop_session.refresh_token = "drt_family123.token1".into();
+        desktop_session.expires_at = base_exp;
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.session = Some(desktop_session.clone());
+            inner.revision = 1;
+            inner.stored_revision = 1;
+        }
+
+        // Seed session.json with a runtime-rotated token having the same expires_at.
+        let mut runtime_copy: crate::machine_account::Session =
+            serde_json::from_value(serde_json::to_value(&desktop_session).unwrap()).unwrap();
+        runtime_copy.access_token = "runtime-access".into();
+        runtime_copy.refresh_token = "drt_family123.token2".into();
+        runtime_copy.expires_at = base_exp;
+        runtime_copy.rotated_by_runtime = true;
+        crate::machine_account::save(dir.path(), &runtime_copy).unwrap();
+
+        // Neither wanted = true nor wanted = false may overwrite or delete the
+        // newer runtime-rotated copy with desktop's older token.
+        manager.write_runtime_copy_in(dir.path(), true, None);
+        let after_wanted = crate::machine_account::load(dir.path()).unwrap().unwrap();
+        assert_eq!(after_wanted.refresh_token, "drt_family123.token2");
+        assert!(after_wanted.rotated_by_runtime);
+
+        manager.write_runtime_copy_in(dir.path(), false, None);
+        let after_unwanted = crate::machine_account::load(dir.path()).unwrap().unwrap();
+        assert_eq!(after_unwanted.refresh_token, "drt_family123.token2");
+        assert!(after_unwanted.rotated_by_runtime);
+
+        // Once desktop holds token2 AND Keychain has saved it, writing clears
+        // `rotated_by_runtime` (when wanted) or removes the copy (when unwanted).
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            let session = inner.session.as_mut().unwrap();
+            session.access_token = "runtime-access".into();
+            session.refresh_token = "drt_family123.token2".into();
+            session.expires_at = base_exp;
+            inner.revision = 2;
+            inner.stored_revision = 2;
+        }
+        manager.write_runtime_copy_in(dir.path(), true, None);
+        let cleared = crate::machine_account::load(dir.path()).unwrap().unwrap();
+        assert_eq!(cleared.refresh_token, "drt_family123.token2");
+        assert!(!cleared.rotated_by_runtime);
+
+        manager.write_runtime_copy_in(dir.path(), false, None);
+        assert!(crate::machine_account::load(dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn pause_refreshes_and_flush_blocks_new_refreshes_until_guard_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+
+        let expired = now_ms() - 10_000;
+        let fresh = now_ms() + 3_600_000;
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            let session = inner.session.as_mut().unwrap();
+            session.refresh_token = "drt_family123.token1".into();
+            session.expires_at = expired;
+        }
+
+        let pause = manager.pause_refreshes_and_flush();
+        assert!(
+            manager
+                .rotate_if_needed_with(None, |_| panic!("refresh must not run while paused"))
+                .is_none()
+        );
+
+        drop(pause);
+        let resumed = manager.rotate_if_needed_with(None, |session| {
+            let mut next = session.clone();
+            next.access_token = "resumed-access".into();
+            next.refresh_token = "drt_family123.token2".into();
+            next.expires_at = fresh;
+            Ok(next)
+        });
+        assert!(resumed.is_some());
+        assert_eq!(stored_session(&store).unwrap().refresh_token, "drt_family123.token2");
+    }
+
+    #[test]
+    fn flush_pending_is_bounded_when_store_is_blocked() {
+        let (manager, store) = signed_in_with_store();
+        store.block_writes();
+
+        let current = manager.inner.lock().unwrap().session.clone().unwrap();
+        assert!(manager.apply_refresh(7, &current, Ok(rotated(&current, "admin"))));
+        assert!(manager.has_unsaved_session());
+
+        let start = Instant::now();
+        manager.flush_pending_within(Duration::from_millis(60));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "flush_pending_within must bound waiting on a blocked Keychain write"
+        );
+
+        store.release();
+        eventually("background flush completes once store unblocks", || {
+            stored_session(&store).is_some_and(|s| s.refresh_token == "rotated-refresh")
+        });
+    }
+
+    #[test]
+    fn ensure_loaded_skips_retry_while_sign_in_is_in_progress() {
+        let store = MemorySecrets::default();
+        store.fail_reads(true);
+        let manager = AccountManager::default();
+        manager.use_secrets_for_test(Arc::new(store.clone()));
+
+        let start = Instant::now();
+        manager.ensure_loaded_at(start);
+        assert!(manager.snapshot().session_unreadable);
+
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            inner.signing_in = true;
+            inner.last_error = None;
+        }
+        let gets_before = store
+            .calls()
+            .iter()
+            .filter(|call| **call == Call::Get)
+            .count();
+        manager.ensure_loaded_at(start + LOAD_ERROR_RETRY_INTERVAL);
+        assert_eq!(
+            store
+                .calls()
+                .iter()
+                .filter(|call| **call == Call::Get)
+                .count(),
+            gets_before,
+            "must not hit Keychain or overwrite last_error during active sign-in"
+        );
+        assert_eq!(manager.snapshot().last_error, None);
+    }
+
+    #[test]
+    fn retry_unsaved_store_clears_custom_save_failure_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, store) = signed_in_with_store();
+        manager.use_store_root_for_test(dir.path().to_path_buf());
+        store.fail_writes(true);
+
+        let custom = "Organization deleted, but the updated account could not be saved. Refresh the account before restarting.";
+        let current = manager.inner.lock().unwrap().session.clone().unwrap();
+        assert!(manager.apply_refresh(7, &current, Ok(rotated(&current, "admin"))));
+        manager.settle(7, true, Some(custom));
+        assert_eq!(manager.snapshot().last_error.as_deref(), Some(custom));
+
+        store.fail_writes(false);
+        assert!(manager.retry_unsaved_store_at(Instant::now(), true));
+        assert_eq!(manager.snapshot().last_error, None);
+        assert_eq!(stored_session(&store).unwrap().refresh_token, "rotated-refresh");
     }
 }

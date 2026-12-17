@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use serde::Serialize;
+use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -139,6 +140,15 @@ pub async fn app_update_apply(window: tauri::WebviewWindow, id: String) -> Resul
             anyhow::ensure!(downloaded.as_ref().is_some_and(|(found, _)| found.id == id), "Check for updates again before installing");
             downloaded.take().unwrap()
         };
+        // Pause new account refreshes and flush any in-flight refresh or pending
+        // Keychain save across `install(bytes)`: on Windows NSIS `/UPDATE` exits
+        // without `RunEvent::Exit`, so holding `_account_pause` prevents a new
+        // refresh from starting mid-install (and drops cleanly to resume on error).
+        // Run before `found.privacy.enter()` so the guard is never held across `.await`.
+        let account = window.state::<crate::AppState>().account.clone();
+        let _account_pause = tokio::task::spawn_blocking(move || account.pause_refreshes_and_flush())
+            .await
+            .ok();
         // A transfer that activation drained is discarded, never installed
         // or revived after privacy is turned back off.
         let _privacy = found.privacy.enter()?;

@@ -66,6 +66,59 @@ impl SecretStore for Keychain {
     }
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_NOT_FOUND: i32 = -25_300; // errSecItemNotFound
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MACOS_AUTH_FAILED: i32 = -25_293; // errSecAuthFailed
+
+/// macOS Login Keychain `set` with single-shot stale-ACL recovery: if `set_fn`
+/// fails with `errSecAuthFailed` (`-25293`, not `errSecUserCanceled` `-128`),
+/// deletes the stale item (ignoring `errSecItemNotFound`) and retries `set_fn`
+/// once. Callers hold the Keychain gate across this call.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn set_with_acl_recovery<E>(
+    mut set_fn: impl FnMut() -> std::result::Result<(), E>,
+    mut delete_fn: impl FnMut() -> std::result::Result<(), E>,
+    code_of: impl Fn(&E) -> i32,
+) -> Result<()>
+where
+    E: std::fmt::Display + Into<anyhow::Error>,
+{
+    match set_fn() {
+        Ok(()) => Ok(()),
+        Err(error) if code_of(&error) == MACOS_AUTH_FAILED => {
+            log::warn!(
+                "macOS Keychain set failed with errSecAuthFailed (OSStatus={}); replacing item and retrying once",
+                code_of(&error)
+            );
+            match delete_fn() {
+                Ok(()) => {}
+                Err(del_err) if code_of(&del_err) == MACOS_NOT_FOUND => {}
+                Err(del_err) => {
+                    log::warn!(
+                        "macOS Keychain delete during ACL recovery failed (OSStatus={}): {del_err}",
+                        code_of(&del_err)
+                    );
+                }
+            }
+            set_fn().map_err(|retry_err| {
+                log::warn!(
+                    "macOS Keychain set retry failed (OSStatus={}): {retry_err}",
+                    code_of(&retry_err)
+                );
+                retry_err.into()
+            })
+        }
+        Err(error) => {
+            log::warn!(
+                "macOS Keychain set failed (OSStatus={}): {error}",
+                code_of(&error)
+            );
+            Err(error.into())
+        }
+    }
+}
+
 #[cfg(all(target_os = "macos", not(test)))]
 mod imp {
     use std::collections::HashMap;
@@ -74,7 +127,7 @@ mod imp {
     use anyhow::Result;
     use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
 
-    const NOT_FOUND: i32 = -25_300; // errSecItemNotFound
+    use super::{set_with_acl_recovery, MACOS_NOT_FOUND};
 
     type EphemeralStore = HashMap<(String, String), Vec<u8>>;
 
@@ -98,8 +151,14 @@ mod imp {
         let _gate = gate();
         match get_generic_password(service, account) {
             Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.code() == NOT_FOUND => Ok(None),
-            Err(error) => Err(error.into()),
+            Err(error) if error.code() == MACOS_NOT_FOUND => Ok(None),
+            Err(error) => {
+                log::warn!(
+                    "macOS Keychain get failed (OSStatus={}): {error}",
+                    error.code()
+                );
+                Err(error.into())
+            }
         }
     }
 
@@ -110,7 +169,11 @@ mod imp {
             return Ok(());
         }
         let _gate = gate();
-        Ok(set_generic_password(service, account, secret)?)
+        set_with_acl_recovery(
+            || set_generic_password(service, account, secret),
+            || delete_generic_password(service, account),
+            |error| error.code(),
+        )
     }
 
     pub fn delete(service: &str, account: &str) -> Result<()> {
@@ -122,8 +185,14 @@ mod imp {
         let _gate = gate();
         match delete_generic_password(service, account) {
             Ok(()) => Ok(()),
-            Err(error) if error.code() == NOT_FOUND => Ok(()),
-            Err(error) => Err(error.into()),
+            Err(error) if error.code() == MACOS_NOT_FOUND => Ok(()),
+            Err(error) => {
+                log::warn!(
+                    "macOS Keychain delete failed (OSStatus={}): {error}",
+                    error.code()
+                );
+                Err(error.into())
+            }
         }
     }
 }
@@ -619,5 +688,75 @@ mod tests {
         assert!(!super::ephemeral_dev_store_enabled(true, Some("0")));
         assert!(!super::ephemeral_dev_store_enabled(true, Some("true")));
         assert!(!super::ephemeral_dev_store_enabled(false, Some("1")));
+    }
+
+    #[derive(Debug)]
+    struct FakeSecError(i32);
+
+    impl std::fmt::Display for FakeSecError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "OSStatus {}", self.0)
+        }
+    }
+
+    impl std::error::Error for FakeSecError {}
+
+    #[test]
+    fn macos_set_replaces_stale_acl_item_on_auth_failed_and_never_deletes_on_user_cancel() {
+        // errSecAuthFailed (-25293): deletes stale item and retries once.
+        let mut sets = 0;
+        let mut deletes = 0;
+        super::set_with_acl_recovery(
+            || {
+                sets += 1;
+                if sets == 1 {
+                    Err(FakeSecError(super::MACOS_AUTH_FAILED))
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                deletes += 1;
+                Err(FakeSecError(super::MACOS_NOT_FOUND))
+            },
+            |err| err.0,
+        )
+        .unwrap();
+        assert_eq!((sets, deletes), (2, 1));
+
+        // errSecUserCanceled (-128): must NOT delete existing item or retry.
+        let mut sets = 0;
+        let mut deletes = 0;
+        let err = super::set_with_acl_recovery(
+            || {
+                sets += 1;
+                Err(FakeSecError(-128))
+            },
+            || {
+                deletes += 1;
+                Ok(())
+            },
+            |err| err.0,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("-128"));
+        assert_eq!((sets, deletes), (1, 0));
+
+        // Repeated errSecAuthFailed after delete still stops after one retry.
+        let mut sets = 0;
+        let mut deletes = 0;
+        assert!(super::set_with_acl_recovery(
+            || {
+                sets += 1;
+                Err(FakeSecError(super::MACOS_AUTH_FAILED))
+            },
+            || {
+                deletes += 1;
+                Ok(())
+            },
+            |err| err.0,
+        )
+        .is_err());
+        assert_eq!((sets, deletes), (2, 1));
     }
 }

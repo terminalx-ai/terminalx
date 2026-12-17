@@ -43,6 +43,12 @@ pub(crate) fn read_lock(path: &Path, admission: &Path, timeout: Duration) -> Res
     lock(path, deadline, true)
 }
 
+/// Hold an exclusive lock across an operation (such as `exec` handover or shutdown drain)
+/// without running a closure under `ACTIVE`.
+pub(crate) fn write_lock(path: &Path, timeout: Duration) -> Result<File> {
+    lock(path, Instant::now() + timeout, false)
+}
+
 fn lock(path: &Path, deadline: Instant, shared: bool) -> Result<File> {
     #[cfg(unix)]
     let lock = {
@@ -228,5 +234,28 @@ mod tests {
         let value = run(&path_for_thread, Duration::from_secs(5), || Ok(99)).unwrap();
         releaser.join().unwrap();
         assert_eq!(value, 99);
+    }
+
+    #[test]
+    fn write_lock_excludes_concurrent_writers_until_dropped_and_respects_timeout() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("exclusive.lock");
+        let held = write_lock(&path, Duration::from_secs(1)).unwrap();
+
+        // A second writer times out while the exclusive lock is held.
+        let started = Instant::now();
+        assert!(write_lock(&path, Duration::from_millis(30)).is_err());
+        assert!(started.elapsed() >= Duration::from_millis(25));
+        assert!(run(&path, Duration::ZERO, || Ok(())).is_err());
+
+        // Dropping the held lock lets a waiting writer acquire it promptly.
+        let path_for_thread = path.clone();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(held);
+        });
+        let acquired = write_lock(&path_for_thread, Duration::from_secs(5)).unwrap();
+        releaser.join().unwrap();
+        drop(acquired);
     }
 }

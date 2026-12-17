@@ -155,7 +155,8 @@ impl AccountLink {
                 return Ok(Some(current));
             }
             match self.api.refresh(&current) {
-                Ok(refreshed) => {
+                Ok(mut refreshed) => {
+                    refreshed.rotated_by_runtime = true;
                     machine_account::save(&self.data_dir, &refreshed)?;
                     Ok(Some(refreshed))
                 }
@@ -442,7 +443,9 @@ mod tests {
         link.session().unwrap();
         handle.join().unwrap();
         assert_eq!(*window.refreshed.lock().unwrap(), 0, "a closed window is not asked");
-        assert_eq!(machine_account::load(dir.path()).unwrap().unwrap().refresh_token, "drt_family-u1.two");
+        let saved = machine_account::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.refresh_token, "drt_family-u1.two");
+        assert!(saved.rotated_by_runtime, "runtime-rotated session is marked for desktop adoption");
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].0, "/v1/desktop/auth/refresh");
         assert_eq!(seen[0].1["refreshToken"], "drt_family-u1.one");
