@@ -44,13 +44,16 @@ fn load() -> Result<HashMap<String, String>> {
     let mut drafts = HashMap::new();
     for entry in std::fs::read_dir(folder()?)?.flatten() {
         let path = entry.path();
+        if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.contains(".corrupt.")) {
+            continue;
+        }
         let id = path.file_stem().and_then(|stem| stem.to_str()).filter(|id| valid_id(id)).map(str::to_owned);
         let Some(id) = id.filter(|id| tabs.contains(id) && path.extension().is_some_and(|ext| ext == "json")) else {
             let _ = std::fs::remove_file(&path);
             continue;
         };
         if drafts.len() < MAX_DRAFTS {
-            if let Ok(Some(text)) = crate::store::read_json::<String>(&path) {
+            if let Ok(Some(text)) = crate::store::read_json_opt_or_quarantine::<String>(&path) {
                 drafts.insert(id, text);
             }
         }
@@ -91,5 +94,52 @@ mod tests {
         assert!(!stray.exists(), "a closed tab's draft is removed");
         save("../escape", "x").unwrap();
         assert!(!crate::store::root().unwrap().join("escape.json").exists());
+    }
+
+    #[test]
+    fn corrupt_draft_and_corrupt_message_activity_do_not_block_healthy_drafts() {
+        let _home = crate::store::temp_home();
+        let session: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s1", "projectPath": "/p", "cwd": "/p", "title": "S1",
+            "created": "2026-10-01T00:00:00Z", "modified": "2026-10-01T00:00:00Z",
+            "tabs": [
+                {"id": "tab-good", "harness": "claude", "created": "2026-10-01T00:00:00Z"},
+                {"id": "tab-bad", "harness": "claude", "created": "2026-10-01T00:00:00Z"}
+            ]
+        }))
+        .unwrap();
+        crate::store::index::save(&[session]).unwrap();
+
+        // Corrupt the session's message-activity.json with NUL bytes (exact Bug #1 symptom).
+        let activity = crate::store::root().unwrap().join("sessions").join("s1").join("message-activity.json");
+        std::fs::create_dir_all(activity.parent().unwrap()).unwrap();
+        std::fs::write(&activity, &[0u8; 16]).unwrap();
+
+        // Save one healthy draft and one corrupt NUL-byte draft.
+        save("tab-good", "unsent prompt").unwrap();
+        let bad_draft = folder().unwrap().join("tab-bad.json");
+        std::fs::write(&bad_draft, &[0u8; 8]).unwrap();
+
+        let loaded = load().unwrap();
+        assert_eq!(loaded.get("tab-good").map(String::as_str), Some("unsent prompt"));
+        assert!(!loaded.contains_key("tab-bad"));
+        assert!(!bad_draft.exists(), "corrupt draft should be quarantined");
+
+        // Reloading again must NOT delete the quarantined backup.
+        let loaded_again = load().unwrap();
+        assert_eq!(loaded_again.get("tab-good").map(String::as_str), Some("unsent prompt"));
+        let backups: Vec<_> = std::fs::read_dir(folder().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("tab-bad.json.corrupt.") && n.ends_with(".bak"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "quarantined draft backup must be preserved across reloads");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), vec![0u8; 8]);
     }
 }
