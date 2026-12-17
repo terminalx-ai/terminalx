@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // A provider switch starts the new agent with a handoff prompt that carries the
-// earlier conversation as context. The chat shows it as one compact
-// "Continued from …" card with that context folded, in light and dark, with no
-// per-turn provider badges, provider bar or "Switched to" dividers around it.
+// earlier conversation as context. The chat shows only that the conversation
+// switched: one inline "Switched from …" marker, in light and dark, with none of
+// the handoff text, no message bubble or actions, and no per-turn provider
+// badges, provider bar or repeated dividers around it.
 //
 // pnpm build && pnpm exec playwright install webkit && node scripts/webkit/chat-handoff.mjs
 // Set WEBKIT_LAYOUT_SCREENSHOTS to a directory to also save a picture of each theme.
@@ -41,61 +42,41 @@ try {
     })();`;
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 1000, height: 800 }, { extra, colorScheme });
     await openConversation(page, "Local long session");
-    const card = page.getByTestId("continuation-user-bubble").filter({ visible: true }).first();
-    await card.waitFor();
+    const marker = page.getByTestId("provider-switch-marker").filter({ visible: true }).first();
+    await marker.waitFor();
     await page.evaluate(() => document.fonts.ready);
+    await marker.evaluate((el) => el.scrollIntoView({ block: "center" }));
 
-    const folded = await page.evaluate(() => {
+    const seen = await page.evaluate(() => {
       const visible = (el) => el.getBoundingClientRect().height > 0;
-      const card = [...document.querySelectorAll('[data-testid="continuation-user-bubble"]')].find(visible);
+      const markers = [...document.querySelectorAll('[data-testid="provider-switch-marker"]')].filter(visible);
       const scroller = [...document.querySelectorAll("[data-chat-scroller]")].find(visible);
+      const marker = markers[0];
+      const box = marker.getBoundingClientRect();
+      const lane = marker.parentElement.getBoundingClientRect();
       return {
-        cards: [...document.querySelectorAll('[data-testid="continuation-user-bubble"]')].filter(visible).length,
-        text: card.innerText,
-        height: card.getBoundingClientRect().height,
-        contextShown: card.querySelector("details").open || card.innerText.includes("The settings page saves twice"),
+        markers: markers.length,
+        text: marker.innerText.replace(/\s+/g, " ").trim(),
+        height: box.height,
+        spansLane: box.width >= lane.width - 1,
+        bubbleAround: !!marker.closest(".prompt-bubble") || !!marker.querySelector(".prompt-bubble, details"),
+        handoffText: scroller.innerText.includes("Continue work from the prior TerminalX") || scroller.innerText.includes("The settings page saves twice"),
         badges: document.querySelectorAll('[data-testid="turn-provider-badge"]').length,
         bar: document.querySelectorAll('[data-testid="session-provider-bar"]').length,
         dividers: document.querySelectorAll('[data-testid="provider-handoff-divider"]').length,
-        rawHeader: scroller.innerText.includes("Continue work from the prior TerminalX"),
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };
     });
-    await card.evaluate((el) => el.scrollIntoView({ block: "center" }));
     if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/chat-handoff-${colorScheme}.png` });
 
-    await card.getByText("Handoff context").click();
-    const opened = await card.evaluate((el) => {
-      const details = el.querySelector("details");
-      const scroller = el.querySelector("[data-chat-scrollbox]");
-      const bubble = el.getBoundingClientRect();
-      // Nothing inside the open card may paint past its edge (the real app spilled the context out).
-      // What sits inside a scroll box is clipped by it, so check the scroll box itself and everything outside it.
-      const spill = Math.max(0, ...[...el.querySelectorAll("*")]
-        .filter((child) => !child.parentElement.closest("[data-chat-scrollbox]"))
-        .map((child) => child.getBoundingClientRect())
-        .filter((box) => box.height > 0)
-        .map((box) => box.bottom - bubble.bottom));
-      const title = [...el.querySelectorAll("p")].find((p) => p.textContent === "Fix the login redirect");
-      return {
-        shown: details.open,
-        scrolls: !!scroller && scroller.scrollHeight > scroller.clientHeight,
-        spill,
-        titleHeight: title ? title.getBoundingClientRect().height : 0,
-        text: details.innerText,
-      };
-    });
-
     failed += report(`chat-handoff ${colorScheme}`, {
-      "one compact card for the handoff": folded.cards === 1 && folded.height < 140,
-      "names where it came from and the conversation": folded.text.includes("Continued from Claude") && folded.text.includes("Fix the login redirect"),
-      "keeps the historical context folded": !folded.contextShown && !folded.rawHeader,
-      "no per-turn provider badges, provider bar or Switched-to dividers": folded.badges === 0 && folded.bar === 0 && folded.dividers === 0,
-      "the page does not scroll sideways": folded.overflow <= 1,
-      "Handoff context opens the full prompt in its own scroll box": opened.shown && opened.scrolls && opened.text.includes("The settings page saves twice."),
-      "the open context stays inside the card": opened.spill <= 1,
-      "the conversation title stays visible when the context is open": opened.titleHeight > 0,
-    }, { folded, opened: { shown: opened.shown, scrolls: opened.scrolls, spill: opened.spill, titleHeight: opened.titleHeight } });
+      "one inline switch marker": seen.markers === 1 && seen.height < 40 && seen.spansLane,
+      "says where it switched from": seen.text.includes("Switched from Claude"),
+      "shows none of the handoff text": !seen.handoffText,
+      "is not a message bubble and has nothing to open": !seen.bubbleAround,
+      "no per-turn provider badges, provider bar or repeated dividers": seen.badges === 0 && seen.bar === 0 && seen.dividers === 0,
+      "the page does not scroll sideways": seen.overflow <= 1,
+    }, seen);
     await page.close();
   }
 } finally {

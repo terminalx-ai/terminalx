@@ -7,6 +7,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
+import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -25,7 +26,7 @@ import { Markdown } from "./Markdown";
 import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
-import { parseContinuationPrompt, type ParsedContinuationPrompt } from "@terminalx/portable/continuation";
+import { parseContinuationPrompt } from "@terminalx/portable/continuation";
 import { ChatLink } from "./ChatLink";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
@@ -637,6 +638,7 @@ function TurnBody({
           onSaveSnippet={onSaveSnippet}
           onUndo={promptUndo}
           onUndoHoverChange={handleUndoHoverChange}
+          switchTo={{ agent: turn.agent ?? agent?.id ?? null, model: turn.model ?? null }}
         />
       ))}
 
@@ -1254,7 +1256,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;
-      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} steered={steeringNote(agent)} />;
+      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} steered={steeringNote(agent)} switchTo={{ agent: agent?.id ?? null }} />;
     case "queued":
       if (botAuthored(item)) return <BotMessageCard message={item} queued={!item.withdrawn} className="my-3" />;
       return (
@@ -1329,72 +1331,39 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
 }
 
 /**
- * The prompt a provider switch starts the new agent with. It carries the
- * earlier conversation as context, so the bubble names the conversation it
- * continues and keeps that context folded; Copy and Edit still use all of it.
+ * A provider switch, drawn once where it happened. The handoff prompt that
+ * started the new agent carries the earlier conversation for that agent; the
+ * reader only needs to see that the conversation moved, so none of that text,
+ * and no bubble or message actions, are shown.
  */
-function ContinuationBubble({
-  handoff,
-  text,
-  name,
-  linkContext,
-  layout,
-  media,
-  files,
-  author,
-  footerNotes,
+function ProviderSwitchMarker({
+  from,
+  to,
+  model,
+  ts,
   section,
-  time,
-  steered,
 }: {
-  handoff: ParsedContinuationPrompt;
-  text: string;
-  name: string;
-  linkContext?: { sessionId: string; cwd: string };
-  layout: "chat" | "wide";
-  media?: ReactNode;
-  files?: ReactNode;
-  author?: ReactNode;
-  footerNotes?: ReactNode;
+  from: string | null;
+  to?: string | null;
+  model?: string | null;
+  ts?: string;
   section?: ReturnType<typeof useSearchSection>;
-  time?: ReactNode;
-  steered: boolean;
 }) {
-  const [open, setOpen] = useDisclosure(name);
-  const from = handoff.originalProvider ? agentDisplayName(handoff.originalProvider) : null;
+  const toModel = to && model ? modelLabel(to, model) : null;
   return (
-    <div
-      data-testid="continuation-user-bubble"
-      className={cn(
-        "min-w-0 flex flex-col prompt-bubble rounded-[16px] border-[0.5px] bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
-        layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
-        steered ? "border-info/40" : "border-hairline",
-      )}
-    >
-      {/* The bubble is capped (.prompt-bubble): the header and footer keep their size and only
-          the scroll box below shrinks, as in the plain prompt bubble. */}
-      <div className="shrink-0">
-        {media}
-        {files}
-        {author}
-        <div className="flex min-w-0 items-center gap-1.5">
-          {handoff.originalProvider && <AgentMark id={handoff.originalProvider} className="size-3.5 shrink-0" decorative brand />}
-          <span className="font-medium text-foreground">{from ? `Continued from ${from}` : "Continued from an earlier conversation"}</span>
-        </div>
-        {handoff.conversation && <p className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground" title={handoff.conversation}>{handoff.conversation}</p>}
-      </div>
-      <div data-chat-scrollbox="prompt" className="mt-2 min-h-0 -mr-3 pr-3 scrollbar-visible">
-        <details className="text-xs text-muted-foreground" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-          <summary className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">Handoff context</summary>
-          <div className="mt-1.5 border-l border-hairline pl-2 whitespace-pre-wrap wrap-anywhere select-text">
-            <div {...section}><LinkedText text={text} context={linkContext} /></div>
-          </div>
-        </details>
-      </div>
-      <div className="shrink-0">
-        {footerNotes}
-        {time}
-      </div>
+    <div role="note" data-testid="provider-switch-marker" className="flex w-full items-center gap-3 self-stretch text-xs text-muted-foreground">
+      <div className="h-px flex-1 bg-hairline" aria-hidden />
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {from && <AgentMark id={from} className="size-3.5 shrink-0" decorative brand />}
+        <span {...section} className="min-w-0 truncate">
+          {from ? `Switched from ${agentDisplayName(from)}` : "Switched from another agent"}
+          {to ? " to " : ""}
+          {to && <span className="font-medium text-foreground/90">{agentDisplayName(to)}{toModel ? ` · ${toModel}` : ""}</span>}
+        </span>
+        {to && <AgentMark id={to} className="size-3.5 shrink-0" decorative brand />}
+        <BubbleTime ts={ts} inline />
+      </span>
+      <div className="h-px flex-1 bg-hairline" aria-hidden />
     </div>
   );
 }
@@ -1635,7 +1604,10 @@ function ReaderMessage({
   onSaveSnippet,
   onUndo,
   onUndoHoverChange,
+  switchTo,
 }: {
+  /** The agent (and model) a handoff prompt switched to: drawn as a switch marker, not a bubble. */
+  switchTo?: { agent?: string | null; model?: string | null };
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
   message: { seq?: number; messageTs?: string; author?: { userId: string; displayName: string }; text: string; images?: { url: string; name?: string }[]; files?: readonly { name: string; path?: string; size?: number }[] } & Delivery;
@@ -1849,19 +1821,12 @@ function ReaderMessage({
           steered={Boolean(steered)}
         />
       ) : handoff ? (
-        <ContinuationBubble
-          handoff={handoff}
-          text={message.text}
-          name={`handoff:${message.seq ?? "pending"}`}
-          linkContext={linkContext}
-          layout={layout}
-          media={mediaNode}
-          files={filesNode}
-          author={authorNode}
-          footerNotes={deliveryNotes}
+        <ProviderSwitchMarker
+          from={handoff.originalProvider}
+          to={switchTo?.agent}
+          model={switchTo?.model}
+          ts={message.messageTs}
           section={message.seq == null ? undefined : section}
-          time={<BubbleTime ts={message.messageTs} />}
-          steered={Boolean(steered)}
         />
       ) : swarmMessage ? (
         <div
@@ -1912,7 +1877,7 @@ function ReaderMessage({
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
-      {!editing && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (
+      {!editing && !handoff && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (
         <PromptHoverActions
           text={swarmUserPrompt ? swarmPromptCopyText(message.text) : message.text}
           hasAttachments={hasAttachments}

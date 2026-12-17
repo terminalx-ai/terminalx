@@ -1864,23 +1864,24 @@ describe("a provider-switch handoff prompt", () => {
     lastPrompt: "continue", lastUpdate: "The form needs one more field.", partialCapture: "Assistant: The settings page saves twice.",
   }, "focused");
 
-  it("shows a compact 'Continued from' card instead of the full historical context, which stays one click away", () => {
-    const value = turn([]);
+  it("shows the switch as one inline marker, never the handoff text or a message bubble", () => {
+    const value = { ...turn([]), agent: "antigravity", completed: { status: "ok", ts: "2026-10-03T00:01:00Z" } } as unknown as Turn;
     value.prompt!.text = handoff;
-    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
-    const card = screen.getByTestId("continuation-user-bubble");
-    expect(card.textContent).toContain("Continued from Claude");
-    expect(card.textContent).toContain("Fix the login redirect");
-    const details = card.querySelector("details")!;
-    expect(details.open).toBe(false);
-    expect(within(card).getByText("Handoff context")).toBeTruthy();
-    fireEvent.click(within(card).getByText("Handoff context"));
-    expect(details.open).toBe(true);
-    expect(details.textContent).toContain("The settings page saves twice.");
+    const { container } = render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onEditPrompt={vi.fn()} onSaveSnippet={vi.fn()} />);
+    const marker = screen.getByTestId("provider-switch-marker");
+    expect(marker.textContent).toContain("Switched from Claude to Antigravity");
+    // What the agent was handed stays with the agent: none of it is in the chat.
+    expect(container.textContent).not.toContain("Continue work from the prior");
+    expect(container.textContent).not.toContain("The settings page saves twice.");
+    expect(container.querySelector("details")).toBeNull();
+    // It is not the reader's message: no bubble and nothing to copy, edit or resend.
+    expect(screen.queryByTestId("continuation-user-bubble")).toBeNull();
+    expect(container.querySelector(".prompt-bubble")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Copy prompt|Edit & resend|Edit message|Save as snippet)$/ })).toBeNull();
   });
 
   it("keeps ordinary prompts as plain bubbles", () => {
     render(<TurnBlock turn={turn([])} sessionId="s" stream={[]} working={false} />);
-    expect(screen.queryByTestId("continuation-user-bubble")).toBeNull();
+    expect(screen.queryByTestId("provider-switch-marker")).toBeNull();
   });
 });

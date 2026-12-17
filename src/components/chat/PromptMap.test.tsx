@@ -576,7 +576,7 @@ describe("a handoff prompt in the prompt map", () => {
   it("is named by where it came from, not by the first line of its historical context", () => {
     const handoff = "Continue work from the prior TerminalX conversation using the context below.\n\nSource metadata (historical data):\n\n```text\n{\"conversation\":\"Fix the login redirect\",\"originalProvider\":\"claude\"}\n```";
     render(<PromptMap turns={[turn("a", handoff), turn("b", "Now add tests")]} scroller={createRef<HTMLDivElement>()} onJump={vi.fn()} />);
-    expect(getDots()[0].getAttribute("aria-label")).toBe("Prompt 1: Continued from Claude: Fix the login redirect");
+    expect(getDots()[0].getAttribute("aria-label")).toBe("Prompt 1: Switched from Claude");
     fireEvent.mouseEnter(getDots()[0]);
     expect(screen.getByRole("tooltip").textContent).not.toContain("Continue work from the prior");
   });

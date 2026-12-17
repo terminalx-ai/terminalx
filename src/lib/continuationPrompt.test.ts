@@ -52,8 +52,8 @@ describe("parseContinuationPrompt", () => {
 
 describe("continuationLabel", () => {
   it("names a handoff by where it came from, for previews and screen readers", () => {
-    expect(continuationLabel(continuationPrompt(source, "focused"))).toBe("Continued from Antigravity: Fix the ```fence``` parser");
-    expect(continuationLabel("Continue work from the prior TerminalX conversation using the context below.")).toBe("Continued from an earlier conversation");
+    expect(continuationLabel(continuationPrompt(source, "focused"))).toBe("Switched from Antigravity");
+    expect(continuationLabel("Continue work from the prior TerminalX conversation using the context below.")).toBe("Switched from another agent");
     expect(continuationLabel("Fix the build")).toBeNull();
   });
 });
