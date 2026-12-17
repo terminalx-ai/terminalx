@@ -220,6 +220,65 @@ fn guarded_question(title: String, body: String) -> Question {
     Question { title, body, action: QUIT, cancel: STAY, alternative: None, destructive: true }
 }
 
+fn force_quit_question(reason: String) -> Question {
+    Question {
+        title: "Could not stop background runtime".into(),
+        body: format!(
+            "{reason}\n\nYou can quit TerminalX anyway (background agents and terminals may keep running) or cancel."
+        ),
+        action: QUIT,
+        cancel: CANCEL,
+        alternative: None,
+        destructive: true,
+    }
+}
+
+/// What we know about the background runtime when quitting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimePresence {
+    /// Confirmed dead, exited, never started, or failed startup — nothing is running.
+    Absent,
+    /// Not attached, but a runtime listener is still present (transiently unreachable).
+    Unreachable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopUnavailableAction {
+    /// Nothing to stop — exit cleanly and immediately.
+    ExitImmediately,
+    /// Runtime may still be running externally — ask whether to Quit Anyway or Cancel.
+    PromptForceQuit,
+}
+
+fn unavailable_stop_action(
+    presence: RuntimePresence,
+    explicit_stop: bool,
+    saved: Option<QuitBehavior>,
+) -> StopUnavailableAction {
+    if !requires_stop(explicit_stop, saved) {
+        return StopUnavailableAction::ExitImmediately;
+    }
+    match presence {
+        RuntimePresence::Absent => StopUnavailableAction::ExitImmediately,
+        RuntimePresence::Unreachable => StopUnavailableAction::PromptForceQuit,
+    }
+}
+
+fn stop_failed_action(listener_still_alive: bool) -> StopUnavailableAction {
+    if listener_still_alive {
+        StopUnavailableAction::PromptForceQuit
+    } else {
+        StopUnavailableAction::ExitImmediately
+    }
+}
+
+fn runtime_listener_alive() -> bool {
+    crate::store::root()
+        .ok()
+        .and_then(|home| crate::local_runtime::launch::listener_pid(&home))
+        .is_some()
+}
+
 fn runtime_question() -> Question {
     Question {
         title: "Keep work running?".into(),
@@ -288,9 +347,17 @@ pub fn held(app: &AppHandle) -> bool {
         }
         return true;
     }
-    let runtime = app.try_state::<crate::AppState>().and_then(|state| state.runtime());
+    let state = app.try_state::<crate::AppState>();
+    let runtime = state.as_ref().and_then(|state| state.runtime());
+    let start_failed = state.as_ref().is_some_and(|state| state.runtime_supervisor.start_failed());
     let warning = GUARD.pending();
-    if runtime.is_none() && warning.is_none() && !requires_stop(EXPLICIT_STOP.load(Ordering::SeqCst), settings::load().quit_behavior) { return false; }
+    if runtime.is_none()
+        && warning.is_none()
+        && (start_failed || !requires_stop(EXPLICIT_STOP.load(Ordering::SeqCst), settings::load().quit_behavior))
+    {
+        EXPLICIT_STOP.store(false, Ordering::SeqCst);
+        return false;
+    }
     if GUARD.asking.swap(true, Ordering::SeqCst) { return true; }
     let stop_all = EXPLICIT_STOP.swap(false, Ordering::SeqCst);
     let app = app.clone();
@@ -302,44 +369,82 @@ pub fn held(app: &AppHandle) -> bool {
                 return;
             }
         }
-        let result = (|| -> anyhow::Result<bool> {
-            if let Some(runtime) = runtime {
-                let saved = settings::load().quit_behavior;
-                let policy = if stop_all { QuitBehavior::StopAll } else if let Some(saved) = saved { saved } else {
-                    let Some(chosen) = choice(runtime_question().ask(&app)) else { return Ok(false) };
-                    // Read again after the dialog, preserving changes made while it was open.
-                    let mut settings = settings::load();
-                    settings.quit_behavior = Some(chosen);
-                    settings::save(&settings)?;
-                    chosen
-                };
-                if policy == QuitBehavior::StopAll {
+        let should_exit = if let Some(runtime) = runtime {
+            let saved = settings::load().quit_behavior;
+            let policy = if stop_all {
+                Some(QuitBehavior::StopAll)
+            } else if let Some(saved) = saved {
+                Some(saved)
+            } else if let Some(chosen) = choice(runtime_question().ask(&app)) {
+                // Read again after the dialog, preserving changes made while it was open.
+                let mut settings = settings::load();
+                settings.quit_behavior = Some(chosen);
+                if let Err(error) = settings::save(&settings) {
+                    log::warn!("Could not save quit preference: {error:#}");
+                }
+                Some(chosen)
+            } else {
+                None
+            };
+            match policy {
+                None => false,
+                Some(QuitBehavior::KeepRunning) => true,
+                Some(QuitBehavior::StopAll) => {
                     // Never reconnect to, or start again, the runtime being stopped.
                     let state = app.state::<crate::AppState>();
                     state.runtime_supervisor.halt();
                     // Authenticated, pinned to the owner generation. An unavailable
-                    // owner must not be presented as a successful stop-all.
-                    if let Err(error) = runtime.stop_all() {
-                        state.runtime_supervisor.resume(state.runtime().as_deref());
-                        return Err(error);
+                    // owner must not be presented as a successful stop-all, but must
+                    // never trap the user in an unclosable app either.
+                    match runtime.stop_all() {
+                        Ok(()) => true,
+                        Err(error) => {
+                            let alive = runtime_listener_alive();
+                            match stop_failed_action(alive) {
+                                StopUnavailableAction::ExitImmediately => {
+                                    log::info!("background runtime exited while stopping ({error:#}); quitting cleanly");
+                                    true
+                                }
+                                StopUnavailableAction::PromptForceQuit => {
+                                    let reason = format!(
+                                        "Stopping agents and terminals could not be confirmed: {error:#}"
+                                    );
+                                    if force_quit_question(reason).ask(&app) == PromptReply::Action {
+                                        true
+                                    } else {
+                                        state.runtime_supervisor.resume(state.runtime().as_deref());
+                                        false
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            } else if requires_stop(stop_all, settings::load().quit_behavior) {
-                anyhow::bail!("The background runtime is unavailable, so stopping agents and terminals could not be confirmed. Try Stop All again once TerminalX has reconnected.");
             }
-            Ok(true)
-        })();
-        match result {
-            Ok(true) => {
-                EXIT_READY.store(true, Ordering::SeqCst);
-                app.exit(0);
+        } else {
+            let presence = if start_failed || !runtime_listener_alive() {
+                RuntimePresence::Absent
+            } else {
+                RuntimePresence::Unreachable
+            };
+            match unavailable_stop_action(presence, stop_all, settings::load().quit_behavior) {
+                StopUnavailableAction::ExitImmediately => true,
+                StopUnavailableAction::PromptForceQuit => {
+                    let reason = "The background runtime is currently unreachable, so stopping agents and terminals could not be confirmed.".to_string();
+                    if force_quit_question(reason).ask(&app) == PromptReply::Action {
+                        if let Some(state) = app.try_state::<crate::AppState>() {
+                            state.runtime_supervisor.halt();
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
-            Ok(false) => {}
-            Err(error) => {
-                app.dialog().message(format!("TerminalX did not quit: {error:#}"))
-                    .title("Could not finish quitting")
-                    .kind(MessageDialogKind::Error).blocking_show();
-            }
+        };
+        if should_exit {
+            EXIT_READY.store(true, Ordering::SeqCst);
+            app.exit(0);
         }
         GUARD.asking.store(false, Ordering::SeqCst);
     });
@@ -500,6 +605,67 @@ mod tests {
         assert_eq!(question.native_reply(MessageDialogResult::Custom(QUIT.into())), PromptReply::Action);
         // Escape and the close box come back as the other button.
         for other in [MessageDialogResult::Custom(STAY.into()), MessageDialogResult::Cancel, MessageDialogResult::No, MessageDialogResult::Ok, MessageDialogResult::Yes] {
+            assert_eq!(question.native_reply(other), PromptReply::Cancel);
+        }
+    }
+
+    #[test]
+    fn absent_or_start_failed_runtime_exits_immediately_even_when_stop_all_is_required() {
+        for saved in [None, Some(QuitBehavior::KeepRunning), Some(QuitBehavior::StopAll)] {
+            for explicit in [false, true] {
+                assert_eq!(
+                    unavailable_stop_action(RuntimePresence::Absent, explicit, saved),
+                    StopUnavailableAction::ExitImmediately,
+                    "absent runtime must exit immediately (explicit={explicit}, saved={saved:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unreachable_runtime_prompts_force_quit_only_when_stop_all_is_required() {
+        assert_eq!(
+            unavailable_stop_action(RuntimePresence::Unreachable, false, Some(QuitBehavior::StopAll)),
+            StopUnavailableAction::PromptForceQuit
+        );
+        for saved in [None, Some(QuitBehavior::KeepRunning), Some(QuitBehavior::StopAll)] {
+            assert_eq!(
+                unavailable_stop_action(RuntimePresence::Unreachable, true, saved),
+                StopUnavailableAction::PromptForceQuit
+            );
+        }
+        assert_eq!(
+            unavailable_stop_action(RuntimePresence::Unreachable, false, Some(QuitBehavior::KeepRunning)),
+            StopUnavailableAction::ExitImmediately
+        );
+        assert_eq!(
+            unavailable_stop_action(RuntimePresence::Unreachable, false, None),
+            StopUnavailableAction::ExitImmediately
+        );
+    }
+
+    #[test]
+    fn stop_all_failure_exits_immediately_if_runtime_is_gone_and_prompts_if_alive() {
+        assert_eq!(stop_failed_action(false), StopUnavailableAction::ExitImmediately);
+        assert_eq!(stop_failed_action(true), StopUnavailableAction::PromptForceQuit);
+    }
+
+    #[test]
+    fn force_quit_question_offers_immediate_escape_hatch_on_quit_anyway() {
+        let question = force_quit_question(
+            "The background runtime is currently unreachable, so stopping agents and terminals could not be confirmed.".into(),
+        );
+        assert!(question.destructive);
+        assert_eq!(question.action, QUIT);
+        assert_eq!(question.cancel, CANCEL);
+        assert_eq!(question.native_reply(MessageDialogResult::Custom(QUIT.into())), PromptReply::Action);
+        for other in [
+            MessageDialogResult::Custom(CANCEL.into()),
+            MessageDialogResult::Cancel,
+            MessageDialogResult::No,
+            MessageDialogResult::Ok,
+            MessageDialogResult::Yes,
+        ] {
             assert_eq!(question.native_reply(other), PromptReply::Cancel);
         }
     }

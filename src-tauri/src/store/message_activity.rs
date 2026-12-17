@@ -99,11 +99,13 @@ fn read_disk_activity(sidecar: &Path) -> Result<(Activity, Option<super::FileSta
     #[cfg(test)]
     TEST_DISK_READS.with(|count| count.set(count.get() + 1));
     let stamp = super::file_stamp(sidecar)?;
-    let activity = match stamp {
-        Some(_) => super::read_json(sidecar)?.unwrap_or_default(),
-        None => Activity::default(),
-    };
-    Ok((activity, stamp))
+    match stamp {
+        Some(_) => match super::read_json_opt_or_quarantine::<Activity>(sidecar)? {
+            Some(activity) => Ok((activity, stamp)),
+            None => Ok((Activity::default(), super::file_stamp(sidecar)?)),
+        },
+        None => Ok((Activity::default(), None)),
+    }
 }
 
 /// Read a session's activity from the in-memory cache, refreshing from disk
@@ -164,7 +166,7 @@ fn write_sidecar(sidecar: &Path, activity: &Activity) -> Result<Option<super::Fi
     if let Some(parent) = sidecar.parent() {
         super::ensure_dir(parent.to_path_buf())?;
     }
-    super::write_json_nosync(sidecar, activity)?;
+    super::write_json(sidecar, activity)?;
     Ok(super::file_stamp(sidecar)?)
 }
 
@@ -1137,5 +1139,67 @@ mod tests {
         flush();
         assert_eq!(index::get("synthetic").unwrap().unknown[FIELD], at(7));
         assert_eq!(read("synthetic").unwrap().last_message_at, Some(at(7)));
+    }
+
+    #[test]
+    fn corrupt_sidecars_are_quarantined_and_healthy_sessions_load_intact() {
+        let _home = super::super::temp_home();
+        let make = |id: &str| -> SessionEntry {
+            serde_json::from_value(json!({
+                "id": id, "projectPath": "/synthetic", "cwd": "/synthetic", "title": id,
+                "created": "2026-10-01T00:00:00Z", "modified": "2026-10-01T00:00:00Z",
+                "tabs": [{"id": "tab", "harness": "claude", "created": "2026-10-01T00:00:00Z"}]
+            }))
+            .unwrap()
+        };
+        index::save(&[
+            make("healthy"),
+            make("corrupt-zero"),
+            make("corrupt-nul"),
+            make("corrupt-trunc"),
+            make("corrupt-garbage"),
+        ])
+        .unwrap();
+
+        let mut healthy_prompt = prompt(1, 5);
+        healthy_prompt.session_id = "healthy".into();
+        record(&healthy_prompt).unwrap();
+        flush();
+
+        let bad_cases: &[(&str, &[u8])] = &[
+            ("corrupt-zero", b""),
+            ("corrupt-nul", &[0u8; 16]),
+            ("corrupt-trunc", b"{\"lastMessageAt\":\"2026-10-05"),
+            ("corrupt-garbage", b"{bad json"),
+        ];
+        for (id, payload) in bad_cases {
+            let p = path(id).unwrap();
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, payload).unwrap();
+        }
+
+        let sessions = index::load().unwrap();
+        assert_eq!(sessions.len(), 5, "all sessions must still load");
+        let healthy = sessions.iter().find(|s| s.id == "healthy").unwrap();
+        assert_eq!(healthy.unknown.get(FIELD).and_then(|v| v.as_str()), Some(at(5).as_str()));
+        assert_eq!(healthy.unknown.get(PRESENCE_FIELD).and_then(|v| v.as_bool()), Some(true));
+
+        for (id, payload) in bad_cases {
+            let p = path(id).unwrap();
+            assert!(!p.exists(), "{id} corrupt sidecar should be moved aside");
+            let backups: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("message-activity.json.corrupt.") && n.ends_with(".bak"))
+                })
+                .collect();
+            assert_eq!(backups.len(), 1, "{id} should have one quarantined backup");
+            assert_eq!(std::fs::read(&backups[0]).unwrap(), *payload, "{id} backup must preserve bytes");
+        }
     }
 }

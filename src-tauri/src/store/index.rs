@@ -886,7 +886,7 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
             }
         }
     }
-    let parsed = super::read_json::<IndexFile>(path)?.unwrap_or_default();
+    let parsed = super::read_json_or_quarantine::<IndexFile>(path)?;
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
     let post_stamp = super::file_stamp(path).ok().flatten();
@@ -2312,5 +2312,39 @@ mod tests {
         removed_workspace_transition_preserves_provenance_and_transcripts();
         removed_workspace_transition_names_sessions_opened_in_an_existing_checkout();
         unread_reminders_round_trip_per_tab_without_changing_activity_or_live_status();
+    }
+
+    #[test]
+    fn corrupt_index_on_load_is_quarantined_and_returns_empty_without_data_loss() {
+        let _home = crate::store::temp_home();
+        let cases: &[(&str, &[u8])] = &[
+            ("zero", b""),
+            ("nul", &[0u8; 24]),
+            ("truncated", b"{\"sessions\":[{\"id\":\"a\""),
+            ("malformed", b"{corrupt"),
+        ];
+        for (label, payload) in cases {
+            let p = file_path().unwrap();
+            std::fs::write(&p, payload).unwrap();
+            let loaded = load().unwrap();
+            assert!(loaded.is_empty(), "{label}: load() should fall back to empty");
+            assert!(!p.exists(), "{label}: corrupt index.json should be quarantined");
+            let backups: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("index.json.corrupt.") && n.ends_with(".bak"))
+                })
+                .collect();
+            assert!(!backups.is_empty(), "{label}: backup must exist");
+            assert!(
+                backups.iter().any(|b| std::fs::read(b).unwrap() == *payload),
+                "{label}: backup must preserve exact corrupt bytes"
+            );
+        }
     }
 }

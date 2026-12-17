@@ -499,6 +499,16 @@ impl Supervisor {
         self.inner.lock().unwrap().halted
     }
 
+    /// Whether the last attempt to start the local runtime failed before attachment.
+    pub(crate) fn start_failed(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .pending
+            .get(&Target::Events)
+            .is_some_and(|retry| retry.start_failed.is_some())
+    }
+
     /// Quitting: never reconnect to, or start, a runtime that is being left
     /// or stopped.
     pub(crate) fn halt(&self) {

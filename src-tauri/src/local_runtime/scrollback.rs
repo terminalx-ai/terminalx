@@ -45,16 +45,14 @@ pub(crate) fn save(root: &Path, terminals: &crate::pty::Terminals) -> Result<()>
     validate(&history)?;
     let bytes = serde_json::to_vec(&history)?;
     if bytes.len() as u64 > FILE_BYTES { bail!("terminal history exceeds the snapshot limit"); }
-    use std::io::Write;
     let path = path(root);
     let parent = path.parent().context("terminal history directory is missing")?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-    staged.write_all(&bytes)?;
-    staged.as_file().sync_all()?;
-    staged.persist(&path).map_err(|error| error.error)?;
+    crate::store::write_atomic(&path, &bytes)?;
     // A directory cannot be opened to sync on Windows; NTFS journals the rename.
     #[cfg(unix)]
     std::fs::File::open(parent)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = parent;
     Ok(())
 }
 
@@ -107,8 +105,21 @@ pub(crate) fn restore(root: &Path, terminals: &crate::pty::Terminals) -> Result<
     let mut bytes = Vec::new();
     file.take(FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > FILE_BYTES { bail!("terminal history changed beyond its size limit"); }
-    let mut history: Vec<History> = serde_json::from_slice(&bytes)?;
-    validate(&history)?;
+    if bytes.is_empty() {
+        crate::store::quarantine_corrupt_file(&path, "0-byte empty terminal history");
+        return Ok(());
+    }
+    let mut history: Vec<History> = match serde_json::from_slice(&bytes) {
+        Ok(history) => history,
+        Err(error) => {
+            crate::store::quarantine_corrupt_file(&path, &error.to_string());
+            return Ok(());
+        }
+    };
+    if let Err(error) = validate(&history) {
+        crate::store::quarantine_corrupt_file(&path, &format!("{error:#}"));
+        return Ok(());
+    }
     let sessions = crate::store::index::load()?;
     history.retain(|pane| {
         if let Some(tab) = pane.id.strip_prefix("tab:") {
@@ -225,5 +236,47 @@ mod tests {
         std::fs::set_permissions(path(home.path()),std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::OpenOptions::new().write(true).open(path(home.path())).unwrap().set_len(FILE_BYTES+1).unwrap();
         assert!(restore(home.path(),&terminals).is_err());
+    }
+}
+
+#[cfg(test)]
+mod corruption_tests {
+    use super::*;
+
+    #[test]
+    fn restore_quarantines_corrupt_zero_nul_and_truncated_snapshots() {
+        let _home = crate::store::temp_home();
+        let root = crate::store::root().unwrap();
+        let run_dir = root.join("run");
+        crate::store::ensure_dir(run_dir.clone()).unwrap();
+        let terminals = crate::pty::Terminals::new();
+        let cases: &[(&str, &[u8])] = &[
+            ("zero", b""),
+            ("nul", &[0u8; 32]),
+            ("truncated", b"[{\"id\":\"session:one\""),
+            ("malformed", b"not json"),
+        ];
+        for (label, payload) in cases {
+            let snap = path(&root);
+            // Write via write_atomic so the file has owner-only permissions on Windows and Unix.
+            crate::store::write_atomic(&snap, payload).unwrap();
+            restore(&root, &terminals).unwrap();
+            assert!(!snap.exists(), "{label}: corrupt pty-history.json should be quarantined");
+            let backups: Vec<_> = std::fs::read_dir(&run_dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("pty-history.json.corrupt.") && n.ends_with(".bak"))
+                })
+                .collect();
+            assert!(
+                backups.iter().any(|b| std::fs::read(b).unwrap() == *payload),
+                "{label}: quarantined backup must preserve exact bytes"
+            );
+        }
     }
 }

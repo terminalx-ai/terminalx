@@ -240,7 +240,7 @@ fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String)
     #[cfg(test)]
     TEST_LOG_PATH_PARSES.with(|count| count.set(count.get() + 1));
 
-    let minimal: MinimalIndex = read_json(index_path)?.unwrap_or_default();
+    let minimal: MinimalIndex = read_json_or_quarantine(index_path)?;
     let mut entries = HashMap::new();
     let classify = |val: Option<serde_json::Value>| -> Option<ResetLogEntry> {
         match val {
@@ -370,6 +370,7 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
         }
         .with_context(|| format!("create {}", tmp.display()))?;
         f.write_all(bytes)?;
+        f.flush()?;
         if sync {
             f.sync_all()?;
         }
@@ -383,12 +384,46 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
         let _ = fs::remove_file(&tmp);
         return Ok(false);
     }
-    if let Err(error) = fs::rename(&tmp, path).with_context(|| format!("rename into {}", path.display())) {
+    if let Err(error) = rename_with_retry(&tmp, path).with_context(|| format!("rename into {}", path.display())) {
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
     invalidate_log_path_cache(path);
     Ok(true)
+}
+
+#[cfg(windows)]
+fn is_transient_rename_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Rename `from` onto `to`, retrying briefly on Windows when a transient
+/// sharing/access lock (e.g. Defender, indexer, or a concurrent reader) holds `to`.
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const DELAYS_MS: [u64; 7] = [5, 10, 20, 40, 60, 80, 100];
+        let mut attempt = 0usize;
+        loop {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if attempt < DELAYS_MS.len()
+                        && is_transient_rename_error(&error)
+                        && !to.is_dir() =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
 }
 
 /// The mode `path` already has, if it is there to have one.
@@ -435,6 +470,99 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+static QUARANTINE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn corrupt_backup_path(path: &Path) -> PathBuf {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.json");
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let candidate = parent.join(format!("{file_name}.corrupt.{ts}.bak"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    loop {
+        let seq = QUARANTINE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let next = parent.join(format!("{file_name}.corrupt.{ts}.{seq}.bak"));
+        if !next.exists() {
+            return next;
+        }
+    }
+}
+
+/// Move a corrupt local state file aside to a timestamped `.corrupt.<ts>.bak`
+/// sibling so user data is never silently deleted and startup can recover cleanly.
+pub fn quarantine_corrupt_file(path: &Path, reason: &str) -> Option<PathBuf> {
+    if fs::symlink_metadata(path).is_err() {
+        return None;
+    }
+    let backup = corrupt_backup_path(path);
+    match rename_with_retry(path, &backup) {
+        Ok(()) => {
+            log::warn!(
+                "quarantined corrupt state file path={} backup={} error={}",
+                path.display(),
+                backup.display(),
+                reason
+            );
+            Some(backup)
+        }
+        Err(rename_err) => match fs::copy(path, &backup) {
+            Ok(_) => {
+                log::warn!(
+                    "copied corrupt state file to backup after rename failure path={} backup={} rename_error={} error={}",
+                    path.display(),
+                    backup.display(),
+                    rename_err,
+                    reason
+                );
+                Some(backup)
+            }
+            Err(copy_err) => {
+                log::warn!(
+                    "failed to quarantine corrupt state file path={} rename_error={} copy_error={} error={}",
+                    path.display(),
+                    rename_err,
+                    copy_err,
+                    reason
+                );
+                None
+            }
+        },
+    }
+}
+
+/// Read a JSON file, quarantining it if it is 0-byte, NUL-filled, truncated,
+/// or otherwise malformed so a single corrupt file never blocks startup.
+pub fn read_json_opt_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) if bytes.is_empty() => {
+            quarantine_corrupt_file(path, "0-byte empty JSON file");
+            Ok(None)
+        }
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                quarantine_corrupt_file(path, &error.to_string());
+                Ok(None)
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Like [`read_json_opt_or_quarantine`], falling back to `T::default()` when
+/// the file is missing or was quarantined.
+pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    Ok(read_json_opt_or_quarantine(path)?.unwrap_or_default())
 }
 
 /// Append one line to an event log.
@@ -597,6 +725,69 @@ mod tests {
         append_line(&p, "{\"seq\":2}").unwrap();
         let v: Vec<serde_json::Value> = read_lines(&p).unwrap();
         assert_eq!(v.len(), 2);
+    }
+
+    #[test]
+    fn read_json_or_quarantine_preserves_zero_byte_nul_truncated_and_malformed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases: &[(&str, &[u8])] = &[
+            ("zero.json", b""),
+            ("nul.json", &[0u8; 32]),
+            ("truncated.json", b"{\"lastMessageAt\":"),
+            ("malformed.json", b"not json at all"),
+        ];
+        for (name, payload) in cases {
+            let p = dir.path().join(name);
+            fs::write(&p, payload).unwrap();
+            let loaded: Option<serde_json::Value> = read_json_opt_or_quarantine(&p).unwrap();
+            assert!(loaded.is_none(), "{name} should fall back to None");
+            assert!(!p.exists(), "{name} should be moved aside to quarantine");
+            let backups: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(&format!("{name}.corrupt.")) && n.ends_with(".bak"))
+                })
+                .collect();
+            assert_eq!(backups.len(), 1, "expected one quarantined backup for {name}");
+            assert_eq!(fs::read(&backups[0]).unwrap(), *payload, "backup for {name} must preserve exact bytes");
+        }
+    }
+
+    #[test]
+    fn write_atomic_overwrites_existing_file_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.json");
+        for i in 0..20u32 {
+            write_json(&p, &serde_json::json!({ "seq": i })).unwrap();
+            let loaded: serde_json::Value = read_json(&p).unwrap().unwrap();
+            assert_eq!(loaded["seq"], i);
+        }
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["state.json"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn transient_rename_error_classifies_windows_sharing_and_access_codes() {
+        assert!(is_transient_rename_error(&std::io::Error::from_raw_os_error(5)));
+        assert!(is_transient_rename_error(&std::io::Error::from_raw_os_error(32)));
+        assert!(is_transient_rename_error(&std::io::Error::from_raw_os_error(33)));
+        assert!(is_transient_rename_error(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "locked",
+        )));
+        assert!(!is_transient_rename_error(&std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing",
+        )));
     }
 }
 
