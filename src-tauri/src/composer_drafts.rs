@@ -113,12 +113,12 @@ mod tests {
         // Corrupt the session's message-activity.json with NUL bytes (exact Bug #1 symptom).
         let activity = crate::store::root().unwrap().join("sessions").join("s1").join("message-activity.json");
         std::fs::create_dir_all(activity.parent().unwrap()).unwrap();
-        std::fs::write(&activity, &[0u8; 16]).unwrap();
+        std::fs::write(&activity, [0u8; 16]).unwrap();
 
         // Save one healthy draft and one corrupt NUL-byte draft.
         save("tab-good", "unsent prompt").unwrap();
         let bad_draft = folder().unwrap().join("tab-bad.json");
-        std::fs::write(&bad_draft, &[0u8; 8]).unwrap();
+        std::fs::write(&bad_draft, [0u8; 8]).unwrap();
 
         let loaded = load().unwrap();
         assert_eq!(loaded.get("tab-good").map(String::as_str), Some("unsent prompt"));
