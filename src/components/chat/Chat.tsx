@@ -951,7 +951,7 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
-          {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
+          {!turns.length && !beforeTurns && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>

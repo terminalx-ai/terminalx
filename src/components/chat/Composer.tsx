@@ -798,7 +798,7 @@ export function Composer({
       stacked: true,
     }));
     return [...persons, ...baseMentions.map((entry) => (entry.group ? entry : { ...entry, section: "Files" }))];
-  }, [token, tab.harness, tab.fastMode, tab.id, commands, pluginCommands, fileHits, fileSource, snippets, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
+  }, [token, tab.harness, tab.fastMode, tab.id, commands, pluginCommands, fileHits, fileSource, snippets, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmCommandShown, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -1475,7 +1475,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, swarmAllowed, effectiveSwarm, remoteSwarmClient, remoteSwarmProjectId, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
 
   useEffect(() => {
     if (!sendAfterDictation || dictation.dictating) return;

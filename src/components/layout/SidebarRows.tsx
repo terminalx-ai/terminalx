@@ -137,10 +137,12 @@ export function ProviderIconStack({
   providers,
   selected = false,
   maxVisible = 3,
+  onSelectRow,
 }: {
   providers: readonly string[];
   selected?: boolean;
   maxVisible?: number;
+  onSelectRow?: (event: React.MouseEvent<HTMLSpanElement>) => void;
 }) {
   if (providers.length === 0) return null;
   const chain = providers
@@ -171,7 +173,8 @@ export function ProviderIconStack({
       data-providers={providers.join(",")}
       title={tooltip}
       aria-label={`Providers: ${tooltip}`}
-      className="inline-flex shrink-0 items-center -space-x-1.5"
+      onClick={onSelectRow}
+      className={cn("inline-flex shrink-0 items-center -space-x-1.5", onSelectRow && "cursor-pointer")}
     >
       {visible.map((id, idx) => {
         const isFront = idx === visible.length - 1;
@@ -192,24 +195,21 @@ export function ProviderIconStack({
       {extra > 0 && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <span
-              role="button"
-              tabIndex={0}
+            <button
+              type="button"
               data-testid="provider-icon-overflow"
               aria-label={`Show all ${providers.length} providers`}
               title={`+${extra} more · ${chain}`}
               onClick={(event) => event.stopPropagation()}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-              }}
+              onDoubleClick={(event) => event.stopPropagation()}
               style={{ zIndex: visible.length + 1 }}
               className={cn(
-                "relative inline-flex h-[18px] min-w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-veil-raised px-1 text-3xs font-semibold text-muted-foreground ring-[1.5px] transition-colors hover:bg-veil-strong hover:text-foreground",
+                "relative inline-flex h-[18px] min-w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-veil-raised px-1 text-3xs font-semibold text-muted-foreground ring-[1.5px] outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
                 ringClass,
               )}
             >
               +{extra}
-            </span>
+            </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="start"

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { ArrowRight, ChevronDown, X } from "@/icons";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Markdown } from "@/components/chat/Markdown";
@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
+import type { ChatLinkContext } from "@/lib/chatLinks";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import { buildTranscript } from "@/lib/transcript";
 import { modelLabel } from "@/lib/models";
@@ -59,11 +60,13 @@ export function partitionProviderTabs(
 function ProviderPill({
   entry,
   active,
+  showIcons = true,
   onSelectTab,
   onCloseTab,
 }: {
   entry: TabEntry;
   active: boolean;
+  showIcons?: boolean;
   onSelectTab: (tabId: string) => void;
   onCloseTab?: (tabId: string) => void;
 }) {
@@ -89,16 +92,11 @@ function ProviderPill({
         data-tab-id={entry.id}
         title={model ? `${label} · ${model}` : label}
         onClick={() => {
-          const anchor = document.querySelector<HTMLElement>(`[data-provider-segment="${entry.id}"]`);
-          if (anchor) {
-            anchor.scrollIntoView({ behavior: "smooth", block: "start" });
-            return;
-          }
           if (!active) onSelectTab(entry.id);
         }}
         className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
-        <AgentMark id={provider} className="size-3 shrink-0" decorative brand />
+        {showIcons && <AgentMark id={provider} className="size-3 shrink-0" decorative brand />}
         <span>{entry.title?.trim() || label}</span>
         {model && <span className="hidden max-w-28 truncate text-2xs text-faint sm:inline">· {model}</span>}
       </button>
@@ -126,11 +124,13 @@ function ProviderPill({
 export function SessionProviderBar({
   tabs,
   activeTabId,
+  showIcons = true,
   onSelectTab,
   onCloseTab,
 }: {
   tabs: readonly TabEntry[];
   activeTabId: string;
+  showIcons?: boolean;
   onSelectTab: (tabId: string) => void;
   onCloseTab?: (tabId: string) => void;
 }) {
@@ -152,7 +152,7 @@ export function SessionProviderBar({
       {leading.map((entry, idx) => (
         <span key={entry.id} className="inline-flex shrink-0 items-center gap-1.5">
           {idx > 0 && <ArrowRight className="size-3 shrink-0 text-faint" aria-hidden />}
-          <ProviderPill entry={entry} active={entry.id === activeTabId} onSelectTab={onSelectTab} onCloseTab={onCloseTab} />
+          <ProviderPill entry={entry} active={entry.id === activeTabId} showIcons={showIcons} onSelectTab={onSelectTab} onCloseTab={onCloseTab} />
         </span>
       ))}
       {hidden.length > 0 && (
@@ -186,12 +186,10 @@ export function SessionProviderBar({
                     data-tab-id={entry.id}
                     className="gap-2 text-xs"
                     onSelect={() => {
-                      const anchor = document.querySelector<HTMLElement>(`[data-provider-segment="${entry.id}"]`);
-                      if (anchor) anchor.scrollIntoView({ behavior: "smooth", block: "start" });
-                      else onSelectTab(entry.id);
+                      if (entry.id !== activeTabId) onSelectTab(entry.id);
                     }}
                   >
-                    <AgentMark id={entry.harness} className="size-3.5 shrink-0" decorative brand />
+                    {showIcons && <AgentMark id={entry.harness} className="size-3.5 shrink-0" decorative brand />}
                     <span className="min-w-0 flex-1 truncate">{display}</span>
                     {model && <span className="max-w-24 shrink-0 truncate font-mono text-2xs text-faint">{model}</span>}
                   </DropdownMenuItem>
@@ -204,7 +202,7 @@ export function SessionProviderBar({
       {trailing.map((entry) => (
         <span key={entry.id} className="inline-flex shrink-0 items-center gap-1.5">
           <ArrowRight className="size-3 shrink-0 text-faint" aria-hidden />
-          <ProviderPill entry={entry} active={entry.id === activeTabId} onSelectTab={onSelectTab} onCloseTab={onCloseTab} />
+          <ProviderPill entry={entry} active={entry.id === activeTabId} showIcons={showIcons} onSelectTab={onSelectTab} onCloseTab={onCloseTab} />
         </span>
       ))}
     </div>
@@ -267,15 +265,26 @@ function PriorTabSegment({
   sourceTab,
   nextTab,
   showIcons = true,
+  linkContext,
+  webLinksOnly = false,
+  onLoadTab,
   onOpenTab,
 }: {
   logSessionId: string;
   sourceTab: TabEntry;
   nextTab: TabEntry;
   showIcons?: boolean;
+  linkContext?: ChatLinkContext;
+  webLinksOnly?: boolean;
+  onLoadTab?: (tabId: string) => void;
   onOpenTab: (tabId: string) => void;
 }) {
   const log = useTabLogEvents(logSessionId, sourceTab.id);
+  useEffect(() => {
+    if (log.events.length === 0 && onLoadTab) {
+      onLoadTab(sourceTab.id);
+    }
+  }, [log.events.length, onLoadTab, sourceTab.id]);
   const transcript = useMemo(() => buildTranscript(log.events, false), [log.events]);
   const providerLabel = agentName(sourceTab.harness);
   const model = sourceTab.model ? modelLabel(sourceTab.harness, sourceTab.model) : null;
@@ -318,7 +327,11 @@ function PriorTabSegment({
                       </div>
                     )}
                     <div className="text-sm leading-relaxed text-foreground/90">
-                      <Markdown text={answer} />
+                      <Markdown
+                        text={answer}
+                        linkContext={linkContext}
+                        webLinksOnly={webLinksOnly}
+                      />
                     </div>
                   </div>
                 )}
@@ -347,12 +360,18 @@ export function PriorProviderTimeline({
   tabs,
   activeTab,
   showIcons = true,
+  linkContext,
+  webLinksOnly = false,
+  onLoadTab,
   onOpenTab,
 }: {
   logSessionId: string;
   tabs: readonly TabEntry[];
   activeTab: TabEntry;
   showIcons?: boolean;
+  linkContext?: ChatLinkContext;
+  webLinksOnly?: boolean;
+  onLoadTab?: (tabId: string) => void;
   onOpenTab: (tabId: string) => void;
 }) {
   const ordered = useMemo(() => orderedSessionTabs(tabs), [tabs]);
@@ -369,6 +388,9 @@ export function PriorProviderTimeline({
           sourceTab={sourceTab}
           nextTab={priorTabs[idx + 1] ?? activeTab}
           showIcons={showIcons}
+          linkContext={linkContext}
+          webLinksOnly={webLinksOnly}
+          onLoadTab={onLoadTab}
           onOpenTab={onOpenTab}
         />
       ))}

@@ -37,7 +37,7 @@ import { LeaseBar, NotesPanel, useNowUntil } from "@/components/cloud/CloudColla
 import { SETTINGS_IGNORED_REASON, SETTINGS_LOCKED_REASON, SETTINGS_WITH_NEXT_MESSAGE, TERMINAL_APPROVAL_REASON, presenceTyping, tabGate, useCollab } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
-import { continuationPrompt, launchContinuation, type ContextMode } from "@/lib/continuation";
+import { continuationPrompt, launchContinuation, type ContextMode, type Launched } from "@/lib/continuation";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
@@ -1120,6 +1120,7 @@ export function TabView({
   const [crossAgentBusy, setCrossAgentBusy] = useState(false);
   const [crossAgentError, setCrossAgentError] = useState<string | null>(null);
   const crossAgentRequestIdRef = useRef<string | null>(null);
+  const crossAgentLaunchedRef = useRef<Launched | undefined>(undefined);
 
   const continueCrossAgentDirect = useCallback(async () => {
     const target = pendingCrossAgentSwitch;
@@ -1142,11 +1143,24 @@ export function TabView({
             permissionMode: mode,
           },
           prompt,
-          () => {},
+          (created) => {
+            crossAgentLaunchedRef.current = created;
+          },
+          crossAgentLaunchedRef.current,
         );
-        if (result.stage === "delivered" || result.stage === "input") {
+        if (result.stage === "delivered") {
+          crossAgentLaunchedRef.current = undefined;
           setPendingCrossAgentSwitch(null);
+        } else if (result.stage === "input") {
+          crossAgentLaunchedRef.current = undefined;
+          setPendingCrossAgentSwitch(null);
+          showError("Handoff ready in new chat", result.error, {
+            key: `cross-agent-input:${session.id}:${tab.id}`,
+            tone: "warning",
+            title: "Press Enter to send",
+          });
         } else {
+          if (result.launched) crossAgentLaunchedRef.current = result.launched;
           setCrossAgentError(result.error);
         }
       } else if (handoff) {
@@ -1170,6 +1184,8 @@ export function TabView({
           crossAgentRequestIdRef.current = null;
           setPendingCrossAgentSwitch(null);
         }
+      } else {
+        setCrossAgentError("This workspace is disconnected. Reconnect and try again.");
       }
     } catch (e) {
       setCrossAgentError(errorMessage(e));
@@ -1333,6 +1349,7 @@ export function TabView({
         setCrossAgentError(null);
         setCrossAgentContextMode("focused");
         crossAgentRequestIdRef.current = null;
+        crossAgentLaunchedRef.current = undefined;
         setPendingCrossAgentSwitch(target);
         return;
       }
@@ -2520,12 +2537,16 @@ export function TabView({
         onContinue={() => void continueCrossAgentDirect()}
         onNewTab={() => {
           const target = pendingCrossAgentSwitch;
+          crossAgentLaunchedRef.current = undefined;
+          crossAgentRequestIdRef.current = null;
           setPendingCrossAgentSwitch(null);
           setCrossAgentError(null);
           void openCrossAgentTab(target, false);
         }}
         onCancel={() => {
           if (crossAgentBusy) return;
+          crossAgentLaunchedRef.current = undefined;
+          crossAgentRequestIdRef.current = null;
           setPendingCrossAgentSwitch(null);
           setCrossAgentError(null);
         }}

@@ -219,8 +219,8 @@ describe("flat cloud session rows and authorized owner identity", () => {
   });
 });
 
-describe("cloud sidebar row parity, focus rings, pointer blur, unread dot & treeitem navigation", () => {
-  it("renders unread dot, trailing StatusPinwheel, gates leading StatusMarkIcon by useSidebarVisibility, and blurs on pointer click", () => {
+describe("cloud sidebar row parity, focus rings, pointer blur, unread emphasis & treeitem navigation", () => {
+  it("renders bold unread title without duplicate dot, trailing StatusPinwheel, gates leading StatusMarkIcon by useSidebarVisibility, and blurs on pointer click", () => {
     const value = project(false);
     value.workspaces[0].item.workspace.launch = null;
     const base = loadedSidebarSessions();
@@ -234,8 +234,8 @@ describe("cloud sidebar row parity, focus rings, pointer blur, unread dot & tree
       </SidebarVisibilityContext.Provider>,
     );
     const rows = screen.getAllByTestId("cloud-session-row");
-    expect(within(rows[0]).getByRole("img", { name: "Unread" }).className).toContain("bg-info");
-    expect(rows[0].querySelector("[data-row-title]")).toBeTruthy();
+    expect(within(rows[0]).queryByRole("img", { name: "Unread" })).toBeNull();
+    expect(rows[0].querySelector("[data-row-title]")?.className).toContain("font-semibold");
     expect(rows[1].querySelector('[data-testid="row-status-dot"] [data-status-pinwheel="needs-you"]')).toBeTruthy();
     expect(rows[0].querySelector('[data-testid="status-none"]')).toBeNull();
 

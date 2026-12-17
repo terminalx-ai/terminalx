@@ -414,6 +414,20 @@ export function openSplitFile(sessionId: string, root: string, rel: string, at?:
   return id;
 }
 
+function hashPreviewSrc(src: string): string {
+  // Fast deterministic 64-bit-ish FNV-1a pair so data:image/... URIs never bloat entry.id.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 /**
  * Open (or focus) an inline chat image (data URL, blob URL, external URL, or SVG)
  * directly in the Right Sidebar's media preview tab so images open side-by-side just like code files.
@@ -422,13 +436,30 @@ export function openPanelImage(
   sessionId: string,
   image: { src: string; name?: string; root?: string; rel?: string; source?: string },
 ) {
-  const rel = image.rel?.trim() || image.name?.trim() || "image.png";
+  const baseRel = image.rel?.trim() || image.name?.trim() || "image.png";
   const root = image.root ?? "";
-  const id = JSON.stringify(["panel-image", sessionId, image.src]);
+  const srcHash = hashPreviewSrc(image.src);
+  const id = JSON.stringify(["panel-image", sessionId, srcHash]);
   const existing = state.editors.find((e) => e.id === id);
   if (existing) {
     showPanelFile(existing.id);
     return existing.id;
+  }
+  const takenRels = new Set(
+    state.editors
+      .filter((e) => e.sessionId === sessionId && isPanelEditor(e))
+      .map((e) => e.rel),
+  );
+  let rel = baseRel;
+  let displayName = fileName(baseRel);
+  if (takenRels.has(rel)) {
+    let suffix = 2;
+    const dot = baseRel.lastIndexOf(".");
+    while (takenRels.has(rel)) {
+      rel = dot > 0 ? `${baseRel.slice(0, dot)} (${suffix})${baseRel.slice(dot)}` : `${baseRel} (${suffix})`;
+      displayName = fileName(rel);
+      suffix += 1;
+    }
   }
   const entry: FileEditorEntry = {
     id,
@@ -437,7 +468,7 @@ export function openPanelImage(
     root,
     ...(image.source ? { source: image.source } : {}),
     rel,
-    name: fileName(rel),
+    name: displayName,
     dirty: false,
     kind: "image",
     placement: "panel",

@@ -952,13 +952,40 @@ try {
         await shot(page, "07", "other-agent-choice-hover", theme, { clip: await around(page, dialog, 24) });
         await page.mouse.move(5, 5);
         await page.keyboard.press("Tab");
-        check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-new-tab", "Tab moves to New empty tab");
+        check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-new-tab", "Tab moves to New empty chat");
         await shot(page, "07", "other-agent-choice-focus", theme, { clip: await around(page, dialog, 24) });
         await dialog.getByTestId("cross-agent-cancel").click();
         await page.waitForTimeout(300);
         check(await dialog.count() === 0, "Cancel closes the choice");
         check((await trigger.innerText()).trim() === before, `Cancel changes nothing: ${before} -> ${(await trigger.innerText()).trim()}`);
         await shot(page, "07", "other-agent-choice-cancelled", theme);
+
+        // Continue: 1-click handoff launches Codex · GPT-5.4 directly without a second modal.
+        await page.evaluate(() => {
+          window.__proofContinueCalls = [];
+          const origPrep = window.__PW_STUB__.answers.prepare_continuation;
+          window.__PW_STUB__.answers.prepare_continuation = (args) => {
+            window.__proofContinueCalls.push({ cmd: "prepare_continuation", args });
+            return {
+              sessionId: args.sessionId, tabId: args.tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample",
+              sourceActive: false, transcriptPath: null, fullUnavailableReason: null, lastPrompt: "Tidy the build scripts", lastUpdate: null, partialCapture: null,
+            };
+          };
+          void origPrep;
+        });
+        await trigger.click();
+        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
+        if (await need(dialog, "the choice dialog again", 8_000)) {
+          await dialog.getByTestId("cross-agent-continue").click();
+          await page.waitForTimeout(400);
+          const calls = await page.evaluate(() => window.__proofContinueCalls ?? []);
+          check(calls.some((c) => c.cmd === "prepare_continuation"), `Continue prepares direct handoff: ${JSON.stringify(calls)}`);
+          await shot(page, "07", "other-agent-continue", theme);
+          if (await dialog.count()) {
+            await page.keyboard.press("Escape");
+            await page.waitForTimeout(300);
+          }
+        }
 
         // New empty tab: the app asks for a new Codex tab on GPT-5.4, and this tab's chat stays as it was.
         await page.evaluate(() => {

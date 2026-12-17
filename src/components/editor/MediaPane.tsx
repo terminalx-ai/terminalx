@@ -52,16 +52,6 @@ function DirectImagePane({ entry, visible }: { entry: FileEditorEntry; visible: 
     <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-card outline-none" data-testid="direct-media">
       <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.name}</span>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          className="ml-auto"
-          aria-label="Open fullscreen"
-          title="Open fullscreen"
-          onClick={() => openImageViewer([{ src, name: entry.name }])}
-        >
-          <Maximize2 />
-        </Button>
       </div>
       {error ? (
         <div role="alert" className="space-y-2 p-4 text-sm text-muted-foreground">

@@ -135,6 +135,8 @@ export function CloudDesktopPane({
   const [handError, setHandError] = useState<string | null>(null);
   const [localAgent, setLocalAgent] = useState<{ base: CloudDesktopAgent | null; override: CloudDesktopAgent | null } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const displayMenuRef = useRef<HTMLDivElement | null>(null);
+  const displayTriggerRef = useRef<HTMLButtonElement | null>(null);
   const vncActions = useRef<VncActions | null>(null);
   const backpressureRetried = useRef(false);
   const backpressureTimer = useRef<number | null>(null);
@@ -155,6 +157,33 @@ export function CloudDesktopPane({
     setLastError(null);
     setWatchFallback(null);
   }, [client]);
+
+  // Close the compact Display popover when leaving compact mode, clicking outside, or pressing Escape.
+  useEffect(() => {
+    if (!compact) setDisplayMenuOpen(false);
+  }, [compact]);
+
+  useEffect(() => {
+    if (!displayMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (displayMenuRef.current?.contains(target) || displayTriggerRef.current?.contains(target))) {
+        return;
+      }
+      setDisplayMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setDisplayMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [displayMenuOpen]);
 
   const clearBackpressureTimer = useCallback(() => {
     if (backpressureTimer.current !== null) {
@@ -645,7 +674,7 @@ export function CloudDesktopPane({
     ref={rootRef}
     className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     data-testid="cloud-desktop"
-    onKeyDown={onPaneKeyDown}
+    onKeyDownCapture={onPaneKeyDown}
     onDragEnter={handleDragEnter}
     onDragOver={handleDragOver}
     onDragLeave={handleDragLeave}
@@ -944,6 +973,7 @@ export function CloudDesktopPane({
           )}
           {compact ? (
             <Button
+              ref={displayTriggerRef}
               size="xs"
               variant={displayMenuOpen ? "outline" : "ghost"}
               aria-expanded={displayMenuOpen}
@@ -994,6 +1024,7 @@ export function CloudDesktopPane({
         </div>
         {compact && displayMenuOpen && (
           <div
+            ref={displayMenuRef}
             data-testid="cloud-desktop-display-popover"
             data-toast-avoid=""
             className="absolute bottom-full right-2 z-20 mb-1.5 w-60 rounded-xl border border-hairline-strong bg-popover/95 p-2.5 text-xs shadow-elevated backdrop-blur-sm"

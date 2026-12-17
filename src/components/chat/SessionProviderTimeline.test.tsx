@@ -116,4 +116,24 @@ describe("ProviderIconStack & SessionProviderTimeline", () => {
     fireEvent.click(screen.getAllByTestId("session-provider-overflow-item")[0]);
     expect(onSelect).toHaveBeenCalledWith("t2");
   });
+
+  it("switches tabs deterministically even when a hidden prior segment exists in DOM, and stays usable when showIcons is false", () => {
+    const onSelect = vi.fn();
+    const tabs = [
+      makeTab("t1", "claude", "claude-sonnet-4-6", "2026-12-01T10:00:00Z"),
+      makeTab("t2", "codex", "gpt-5.4", "2026-12-01T10:05:00Z"),
+    ];
+    render(
+      <div>
+        <div className="hidden">
+          <section data-provider-segment="t1" />
+        </div>
+        <SessionProviderBar tabs={tabs} activeTabId="t2" showIcons={false} onSelectTab={onSelect} />
+      </div>,
+    );
+    const pills = screen.getAllByTestId("session-provider-pill");
+    expect(pills).toHaveLength(2);
+    fireEvent.click(pills[0]);
+    expect(onSelect).toHaveBeenCalledWith("t1");
+  });
 });
