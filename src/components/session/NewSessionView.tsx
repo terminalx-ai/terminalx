@@ -86,7 +86,6 @@ import {
   swarmCommandProblem,
   type ParsedSwarmCommand,
 } from "@/lib/swarmCommand";
-import { SwarmConfigControl } from "@/components/chat/SwarmConfigControl";
 import {
   commitSwarmTaskLaunchToStickyConfig,
   newSessionSwarmScopeKey,
@@ -2543,17 +2542,6 @@ export function NewSessionView({
                 )}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  {swarmAllowed && effectiveSwarm.enabled && (
-                    <SwarmConfigControl
-                      scopeKey={swarmScopeKey}
-                      projectPath={projectless || remote ? null : (project?.path ?? preset?.projectPath ?? null)}
-                      remoteTarget={stickyRemoteTarget}
-                      disabled={busy}
-                      remote={!swarmAllowed}
-                      narrow={compact}
-                      testId="new-session-swarm-config"
-                    />
-                  )}
                   <ComposerPermissionMenu
                     picked={permission?.id ?? null}
                     reported={menuSelection.mode}

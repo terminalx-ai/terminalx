@@ -26,7 +26,6 @@ import {
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
-import { SwarmConfigControl } from "./SwarmConfigControl";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
 import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { Button } from "@/components/ui/button";
@@ -2306,16 +2305,6 @@ export function Composer({
                 compactDisabled={disabled || !!heldReason || busy || sending}
                 onCompact={() => onSend("/compact", [])}
                 showQuota
-              />
-            )}
-            {swarmAllowed && effectiveSwarm.enabled && (
-              <SwarmConfigControl
-                scopeKey={swarmScopeKey}
-                projectPath={remote ? null : (swarmSession?.projectPath ?? cwd ?? null)}
-                remoteTarget={stickyRemoteTarget}
-                disabled={disabled}
-                remote={!swarmAllowed}
-                narrow={isNarrow}
               />
             )}
             <ComposerPermissionMenu

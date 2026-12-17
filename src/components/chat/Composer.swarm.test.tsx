@@ -521,8 +521,20 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(2);
   });
 
-  it("keeps Swarm hidden in toolbar when off, toggles it from Composer + menu, and surfaces the active Swarm chip only while enabled", async () => {
-    render(<SwarmComposerHarness onSend={vi.fn().mockResolvedValue(undefined)} allowSwarm />);
+  it("keeps Swarm toolbar button removed (#1965), toggles Swarm mode via + menu, and keeps active Swarm across consecutive tasks", async () => {
+    const t1 = makeSnapshot("swarm-opt-1", "Task 1 via menu");
+    const t2 = makeSnapshot("swarm-opt-2", "Task 2 stays Swarm");
+    let count = 0;
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") {
+        count += 1;
+        return count === 1 ? t1 : t2;
+      }
+      return null;
+    });
+
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
     expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
 
     // Open + menu and toggle Swarm mode on
@@ -531,13 +543,31 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(option.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(option);
 
-    // Active chip appears once enabled
-    const chip = await screen.findByTestId("swarm-config-trigger");
-    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    // Toolbar stays clean per #1965 even when sticky Swarm is active
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
 
-    // Turning it off inside its popover hides the toolbar chip again
-    fireEvent.click(chip);
-    fireEvent.click(await screen.findByTestId("swarm-config-enabled-switch"));
-    await waitFor(() => expect(screen.queryByTestId("swarm-config-trigger")).toBeNull());
+    // Task 1 and Task 2 plain text both stay active Swarm throughout the session
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Task 1 via menu", selectionStart: 15 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toContain("@coordinator");
+
+    fireEvent.change(box, { target: { value: "Task 2 stays Swarm", selectionStart: 18 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0]).toContain("@coordinator");
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+
+    // Reopening + shows Swarm mode active and turning it off restores plain chat
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    const activeOpt = await screen.findByTestId("composer-option-swarm");
+    expect(activeOpt.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(activeOpt);
+
+    fireEvent.change(box, { target: { value: "Plain follow-up", selectionStart: 15 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
+    expect(onSend.mock.calls[2][0]).toBe("Plain follow-up");
   });
 });
