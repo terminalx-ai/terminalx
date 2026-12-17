@@ -3,9 +3,9 @@
  * multi-file diff aggregation, content-hash-invalidated reviewed-file tracking,
  * and inline line-range diff comments with composer prompt formatting.
  *
- * Incorporates patterns adapted from MIT-licensed open-source reference
- * implementations (diff excerpt framing, quote-safe comment formatting, and
- * hash-keyed reviewed-file state).
+ * Incorporates patterns adapted from Orca (`stablyai/orca`, MIT License; see
+ * THIRD-PARTY-NOTICES.md), including diff excerpt framing, quote-safe comment
+ * formatting, and hash-keyed reviewed-file state.
  */
 
 import { useSyncExternalStore } from "react";

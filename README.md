@@ -140,8 +140,17 @@ pnpm tauri:dev
 
 Isolate dev state with `TERMINALX_HOME=~/.terminalx-dev pnpm tauri:dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for required checks and commit conventions, and [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
+## Acknowledgements
+
+TerminalX builds on [Tauri](https://tauri.app), [React](https://react.dev), and [xterm.js](https://xtermjs.org), carries forward the workflow and artwork of [TerminalX Legacy](https://github.com/dudhatparesh/terminalx-app-v3), and incorporates patterns and code adapted from these open-source projects (full copyright notices and licenses in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)):
+
+- **[Orca](https://github.com/stablyai/orca)** *(MIT)* — ACP dialect registry, pooled Codex server, provider relay, terminal handover/emulator, pane/side-chat ergonomics, and mobile architecture.
+- **[MonoCode](https://github.com/hardbeat920/monocode)** *(MIT)* — OAuth-safe process isolation, `SSH_ASKPASS` broker, headless CLI login, Pi RPC driver, native notifications, and directional pane focus.
+- **[T3 Code](https://github.com/pingdotgg/t3code)** *(MIT)* — runtime request recovery, provider adapter and output-hub patterns, SSH fleet failover, composer chips/stashes, and notification timing.
+- **[Paseo](https://github.com/getpaseo/paseo)** *(Apache-2.0)* — presence-aware notification routing, 60 Hz paced text reveal, 3-lane Git concurrency limiting, local-first voice patterns, and ACP agents.
+
+Also inspired by the tools that shaped this category: [Conductor](https://conductor.build), [Paradev](https://github.com/superset-sh/superset) (formerly Superset), [Cursor](https://cursor.com), and [Dray](https://www.drayhq.com).
+
 ## License
 
-MIT — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Provider names are trademarks of their owners.
-
-<sub>Built with [Tauri](https://tauri.app), [React](https://react.dev), and [xterm.js](https://xtermjs.org), inspired by [Conductor](https://conductor.build), [MonoCode](https://github.com/hardbeat920/monocode), [Orca](https://github.com/stablyai/orca), [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Paradev](https://github.com/superset-sh/superset), [Cursor](https://cursor.com), and [Dray](https://www.drayhq.com).</sub>
+MIT — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Provider and connector names and marks are trademarks of their respective owners.

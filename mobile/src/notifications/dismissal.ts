@@ -1,9 +1,10 @@
 /**
  * Cross-device notification dismissal ledger and OS notification tray clearing.
  *
- * MIT License — Ported and adapted for TerminalX Mobile from MIT-licensed
- * cross-device push dismissal ledger patterns, with AsyncStorage persistence
- * and Expo Notifications tray reconciliation.
+ * MIT License — Ported and adapted for TerminalX Mobile from Orca
+ * (`stablyai/orca`, Copyright (c) 2026 Lovecast Inc., MIT License; see
+ * THIRD-PARTY-NOTICES.md) cross-device push dismissal ledger patterns, with
+ * AsyncStorage persistence and Expo Notifications tray reconciliation.
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";

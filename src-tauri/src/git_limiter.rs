@@ -9,8 +9,9 @@
 //! 2. [`GitLane::BackgroundPoll`] — background workspace status/diff polls.
 //! 3. [`GitLane::Checkpoint`] — asynchronous post-turn checkpoint captures.
 //!
-//! Adapted in pure Rust from the 3-lane Git process scheduler architecture
-//! (Apache-2.0 reference design).
+//! Adapted and modified in pure Rust for TerminalX from Paseo's 3-lane Git
+//! process scheduler architecture (`getpaseo/paseo`, Apache-2.0; see
+//! THIRD-PARTY-NOTICES.md).
 
 use std::cell::Cell;
 use std::collections::VecDeque;

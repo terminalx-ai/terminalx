@@ -5,7 +5,9 @@
  * Supports unified and split hunk rendering, old/new line numbers, syntax
  * highlighting, expandable context gaps, and directory/file tree navigation.
  *
- * MIT License — Adapted for TerminalX Mobile from MIT-licensed mobile diff UX patterns.
+ * MIT License — Adapted for TerminalX Mobile from Orca (`stablyai/orca`,
+ * Copyright (c) 2026 Lovecast Inc., MIT License; see THIRD-PARTY-NOTICES.md)
+ * mobile diff UX patterns.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";

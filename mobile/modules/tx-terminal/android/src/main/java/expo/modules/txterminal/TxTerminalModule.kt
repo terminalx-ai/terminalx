@@ -1,4 +1,4 @@
-// MIT License — Adapted for TerminalX Mobile from MIT-licensed open-source reference code.
+// MIT License — Adapted for TerminalX Mobile from Orca (`stablyai/orca`, Copyright (c) 2026 Lovecast Inc., MIT License; see THIRD-PARTY-NOTICES.md).
 package expo.modules.txterminal
 
 import android.content.Context
