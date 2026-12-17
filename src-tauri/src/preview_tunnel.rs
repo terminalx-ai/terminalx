@@ -313,6 +313,7 @@ async fn read_http_head_from<R: AsyncRead + Unpin>(
     }
 }
 
+#[cfg(test)]
 async fn read_http_head_with_timeout<R: AsyncRead + Unpin>(
     reader: &mut R,
     timeout: Duration,

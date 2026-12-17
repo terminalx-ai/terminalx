@@ -970,7 +970,7 @@ fn permission_decision_preserves_optional_message_and_rejects_non_string() {
 
 fn dismiss_removes_terminal_failed_entries_and_offline_cancel_settles_unsent_locally() {
     // Unreachable server: enqueue stores as unsent, offline cancel settles locally without failing.
-    let offline = fixture(&"http://127.0.0.1:9".to_string());
+    let offline = fixture("http://127.0.0.1:9");
     give_key(&offline);
     let unsent = offline.client.enqueue(ORG, WS, "tab-1", "send", json!({ "text": "offline msg" }), true).unwrap();
     assert_eq!(unsent.state, "unsent");
