@@ -634,6 +634,46 @@ fn adopted_any(adopted: &Inherited) -> bool {
     adopted.is_some()
 }
 
+/// Register `--project-root` during boot. A corrupt `projects.json` is
+/// quarantined (preserving exact bytes) rather than aborting server startup,
+/// while `store::projects::list()` keeps returning `Err` on corrupt files.
+fn register_boot_project_root(root: &std::path::Path) -> Result<String> {
+    let root_str = root.to_string_lossy();
+    match crate::store::projects::add(&root_str) {
+        Ok(project) => Ok(project.path),
+        Err(error) if error.chain().any(|cause| cause.is::<serde_json::Error>()) => {
+            if let Ok(projects_path) = crate::store::projects::file_path() {
+                let backup = crate::store::quarantine_corrupt_file(&projects_path, &format!("{error:#}"));
+                log::warn!(
+                    "corrupt projects.json during --project-root boot; quarantined={:?} root={} error={:#}",
+                    backup,
+                    root.display(),
+                    error
+                );
+            } else {
+                log::warn!(
+                    "corrupt projects.json during --project-root boot; root={} error={:#}",
+                    root.display(),
+                    error
+                );
+            }
+            match crate::store::projects::add(&root_str) {
+                Ok(project) => Ok(project.path),
+                Err(retry_error) => {
+                    log::warn!(
+                        "failed to register --project-root after quarantining projects.json; continuing boot root={} error={:#}",
+                        root.display(),
+                        retry_error
+                    );
+                    Ok(crate::store::projects::canonical_directory(&root_str)
+                        .unwrap_or_else(|_| root_str.into_owned()))
+                }
+            }
+        }
+        Err(error) => Err(error).with_context(|| format!("register project {}", root.display())),
+    }
+}
+
 /// The desktop's `setup`, less everything that needs a window. `adopted` is
 /// what the runtime this process was handed over (#765): its terminals,
 /// agent tabs and sockets are taken over before anything is served.
@@ -660,11 +700,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode)
         .then(|| crate::local_runtime::Lifetime::starting(Duration::from_secs(options.idle_grace_seconds)));
     let project_root = match &options.project_root {
-        Some(root) => {
-            let project = crate::store::projects::add(&root.to_string_lossy())
-                .with_context(|| format!("register project {}", root.display()))?;
-            Some(project.path)
-        }
+        Some(root) => Some(register_boot_project_root(root)?),
         None => None,
     };
     // Recovery is a new-owner operation, never an attachment operation. Do it
@@ -1397,5 +1433,40 @@ mod tests {
     fn a_desktop_launch_names_the_runtime_log() {
         let Command::Serve(options) = parse(&args(&["--data-dir", "/home", "--log-file", "/logs/runtime.log"])).unwrap() else { panic!("expected serve") };
         assert_eq!(options.log_file, Some("/logs/runtime.log".into()));
+    }
+
+    #[test]
+    fn boot_project_root_quarantines_corrupt_projects_json_without_breaking_list() {
+        let _home = crate::store::temp_home();
+        let root = crate::store::root().unwrap();
+        let projects_path = crate::store::projects::file_path().unwrap();
+        let corrupt_bytes = b"{invalid";
+        std::fs::write(&projects_path, corrupt_bytes).unwrap();
+
+        // Invariant: projects::list() must still return Err on corrupt projects.json
+        // so sidebar_order() preserves saved order.
+        assert!(crate::store::projects::list().is_err());
+
+        let project_dir = tempfile::tempdir().unwrap();
+        let registered = register_boot_project_root(project_dir.path()).unwrap();
+        let expected = crate::store::projects::canonical_directory(&project_dir.path().to_string_lossy()).unwrap();
+        assert_eq!(registered, expected);
+
+        let backups: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("projects.json.corrupt.") && n.ends_with(".bak"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one quarantined projects.json backup");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), corrupt_bytes);
+
+        let (projects, _) = crate::store::projects::list().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].path, expected);
     }
 }

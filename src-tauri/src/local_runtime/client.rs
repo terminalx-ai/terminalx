@@ -445,7 +445,11 @@ impl Client {
     pub fn liveness(&self, timeout: Duration) -> Result<Value> { liveness(&self.socket, &self.token, timeout) }
 
     pub fn stop_all(&self) -> Result<()> {
-        let _: Value = self.call("runtime.stopAll", json!({"epoch":self.epoch}))?;
+        self.stop_all_within(CALL_TIMEOUT)
+    }
+
+    pub fn stop_all_within(&self, timeout: Duration) -> Result<()> {
+        let _: Value = self.call_within("runtime.stopAll", json!({"epoch":self.epoch}), timeout)?;
         Ok(())
     }
 

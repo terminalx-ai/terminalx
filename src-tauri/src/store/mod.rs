@@ -388,14 +388,64 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
+    #[cfg(unix)]
+    if sync {
+        sync_parent_dir(path);
+    }
     invalidate_log_path_cache(path);
     Ok(true)
+}
+
+#[cfg(unix)]
+fn is_ignorable_dir_sync_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS | libc::EBADF | libc::EROFS)
+    )
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return;
+    };
+    if let Err(error) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+        if is_ignorable_dir_sync_error(&error) {
+            log::debug!("ignoring non-fatal parent directory sync error for {}: {error}", parent.display());
+        } else {
+            log::warn!("failed to sync parent directory {}: {error}", parent.display());
+        }
+    }
 }
 
 #[cfg(windows)]
 fn is_transient_rename_error(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::PermissionDenied
         || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(windows)]
+fn move_file_replace_write_through(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let from_w = crate::win::security::wide_path(from);
+    let to_w = crate::win::security::wide_path(to);
+    // SAFETY: `from_w` and `to_w` are NUL-terminated UTF-16 strings alive for the call.
+    if unsafe {
+        MoveFileExW(
+            from_w.as_ptr(),
+            to_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Rename `from` onto `to`, retrying briefly on Windows when a transient
@@ -406,7 +456,7 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
         const DELAYS_MS: [u64; 7] = [5, 10, 20, 40, 60, 80, 100];
         let mut attempt = 0usize;
         loop {
-            match fs::rename(from, to) {
+            match move_file_replace_write_through(from, to) {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if attempt < DELAYS_MS.len()
@@ -788,6 +838,31 @@ mod tests {
             std::io::ErrorKind::NotFound,
             "missing",
         )));
+    }
+
+    #[test]
+    fn rename_with_retry_replaces_existing_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("next.tmp");
+        let dst = dir.path().join("target.json");
+        fs::write(&dst, b"{\"version\":1}").unwrap();
+        fs::write(&src, b"{\"version\":2}").unwrap();
+        rename_with_retry(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"{\"version\":2}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignorable_dir_sync_error_classifies_non_fatal_fs_codes() {
+        for code in [libc::EINVAL, libc::ENOTSUP, libc::ENOSYS, libc::EBADF, libc::EROFS] {
+            assert!(is_ignorable_dir_sync_error(&std::io::Error::from_raw_os_error(code)));
+        }
+        assert!(is_ignorable_dir_sync_error(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )));
+        assert!(!is_ignorable_dir_sync_error(&std::io::Error::from_raw_os_error(libc::EIO)));
     }
 }
 
