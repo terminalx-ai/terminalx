@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.69
+
+- Cloud VM & Chat-first parity: unified the 3-pane Chat-first layout across Local PC and Cloud VM views, added single-row overlapping provider icons, unified timeline, 1-click mid-chat switching, inline chat media, turn review, and hardened Cloud VM desktop input, adaptive streaming, long-session durability, reconnects, and telemetry (#1945).
+- Swarms & remote sync: shipped persistent 4-layer task inheritance (#1957), `swarm/1` remote RPCs, server-backed sticky Swarm config, a multi-run history switcher, always-accessible Swarm settings with polished popover UX (#1962), aligned workspace labels, MCP `title`/`model`/sharded `add` support, and dense Hive hex label overlap fixes (#1943).
+- Bots & Windows parity: enabled the Windows bots runtime alongside updated Bots UI, settings, and OAuth connectors (#1961), plus native Win32 secure and confirm dialogs for cloud logins (#1945).
+- Browser, agents & build hardening: added native OS clipboard, zoomed overlay framing, console/HAR export, Windows DPAPI import, and CDP/screencast hardening for browser previews (#1942); ensured agents intentionally closed by the app are not shown as failed (#1959); and fixed the `remote/ports.rs` async desktop admission guard compilation error and Rust Clippy lints.
+
 ## 0.2.68
 
 - Agent steering, ACP & Codex reliability: handle `Send now` across all engines and prevent wedged handover turns (#1954), recover stalled ACP `ask_question` turns and route non-PTY tabs to `StructuredStdio` (#1951), avoid false timeout warnings during quiet Codex turns (#1953), and prevent transcript reads from creating phantom background tasks (#1955).

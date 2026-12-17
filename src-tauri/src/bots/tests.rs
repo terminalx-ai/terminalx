@@ -22,7 +22,7 @@ fn changes(events: &mut tokio::sync::broadcast::Receiver<crate::sink::Published>
 #[test]
 fn bots_stay_off_where_they_cannot_be_held_to_their_access() {
     let (_home, sink, _events) = bots_on();
-    assert!(SUPPORTED);
+    const { assert!(SUPPORTED); }
     assert_eq!(enabled(), SUPPORTED);
     let expected = if SUPPORTED { OFF_MESSAGE } else { UNSUPPORTED_MESSAGE };
     assert_eq!((off_message(), BotError::Off.to_string().as_str()), (expected, expected));

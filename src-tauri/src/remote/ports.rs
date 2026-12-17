@@ -572,36 +572,39 @@ impl Ports {
                         release(&stream.peer_window.unacked, count);
                         break "limit";
                     }
-                    #[cfg(any(target_os = "linux", all(test, unix)))]
-                    let _admission = stream.desktop.as_ref().map(|desktop| desktop.collaboration.enter_admission());
-                    #[cfg(any(target_os = "linux", all(test, unix)))]
-                    if stream.desktop.as_ref().is_some_and(|desktop| !(desktop.allowed)()) {
-                        release(&stream.peer_window.unacked, count);
-                        break "revoked";
-                    }
-                    #[cfg(target_os = "linux")]
-                    let _ssh_admission = stream.ssh.as_ref().map(|ssh| ssh.collaboration.enter_admission());
-                    #[cfg(target_os = "linux")]
-                    if stream.ssh.as_ref().is_some_and(|ssh| !(ssh.allowed)()) {
-                        release(&stream.peer_window.unacked, count);
-                        break "revoked";
-                    }
                     let frame_params = json!({ "streamId": stream.id, "data": general_purpose::STANDARD.encode(&buffer[..count]) });
                     if self.desktop {
                         // Use non-fatal backpressure so desktop frame bursts never disconnect the workspace WebSocket.
-                        let mut sent = false;
+                        // Keep the admission guard scoped to each synchronous send attempt so it is never held across an await.
+                        let mut outcome: Option<&'static str> = None;
                         loop {
-                            if peer.hung_up() {
-                                release(&stream.peer_window.unacked, count);
-                                self.end(&stream, None);
-                                return;
-                            }
-                            if peer.try_notify_sized("desktop.data", frame_params.clone(), count) {
-                                sent = true;
+                            let sent = {
+                                if peer.hung_up() {
+                                    release(&stream.peer_window.unacked, count);
+                                    self.end(&stream, None);
+                                    return;
+                                }
+                                #[cfg(any(target_os = "linux", all(test, unix)))]
+                                let _admission = stream.desktop.as_ref().map(|desktop| desktop.collaboration.enter_admission());
+                                #[cfg(any(target_os = "linux", all(test, unix)))]
+                                if stream.desktop.as_ref().is_some_and(|desktop| !(desktop.allowed)()) {
+                                    release(&stream.peer_window.unacked, count);
+                                    outcome = Some("revoked");
+                                    break;
+                                }
+                                if peer.try_notify_sized("desktop.data", frame_params.clone(), count) {
+                                    stream.unacked.fetch_add(count, Ordering::SeqCst);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if sent {
                                 break;
                             }
                             if stream.idle_for() >= idle_timeout {
                                 release(&stream.peer_window.unacked, count);
+                                outcome = Some("idle");
                                 break;
                             }
                             tokio::select! {
@@ -612,11 +615,24 @@ impl Ports {
                                 _ = tokio::time::sleep(Duration::from_millis(25)) => {}
                             }
                         }
-                        if !sent {
-                            break "idle";
+                        if let Some(reason) = outcome {
+                            break reason;
                         }
-                        stream.unacked.fetch_add(count, Ordering::SeqCst);
                     } else {
+                        #[cfg(any(target_os = "linux", all(test, unix)))]
+                        let _admission = stream.desktop.as_ref().map(|desktop| desktop.collaboration.enter_admission());
+                        #[cfg(any(target_os = "linux", all(test, unix)))]
+                        if stream.desktop.as_ref().is_some_and(|desktop| !(desktop.allowed)()) {
+                            release(&stream.peer_window.unacked, count);
+                            break "revoked";
+                        }
+                        #[cfg(target_os = "linux")]
+                        let _ssh_admission = stream.ssh.as_ref().map(|ssh| ssh.collaboration.enter_admission());
+                        #[cfg(target_os = "linux")]
+                        if stream.ssh.as_ref().is_some_and(|ssh| !(ssh.allowed)()) {
+                            release(&stream.peer_window.unacked, count);
+                            break "revoked";
+                        }
                         stream.unacked.fetch_add(count, Ordering::SeqCst);
                         peer.notify_sized("ports.data", frame_params, count);
                     }

@@ -94,15 +94,19 @@ pub fn approve(cwd: &str) -> Result<String> {
 /// slashes (`C:/Users/...`), whereas Rust paths use backslashes (`C:\Users\...`),
 /// so record both forms when `cwd` contains backslashes.
 fn claude_project_keys(cwd: &str) -> Vec<String> {
-    let mut keys = vec![cwd.to_string()];
     #[cfg(windows)]
     {
+        let mut keys = vec![cwd.to_string()];
         let normalized = cwd.strip_prefix(r"\\?\").unwrap_or(cwd).replace('\\', "/");
         if normalized != cwd {
             keys.push(normalized);
         }
+        keys
     }
-    keys
+    #[cfg(not(windows))]
+    {
+        vec![cwd.to_string()]
+    }
 }
 
 /// The config with onboarding answered, and `cwd` marked trusted ONLY when
