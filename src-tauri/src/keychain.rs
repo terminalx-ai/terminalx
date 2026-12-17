@@ -77,8 +77,6 @@ const MACOS_AUTH_FAILED: i32 = -25_293; // errSecAuthFailed
 /// once. Callers hold the Keychain gate across this call.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 fn set_with_acl_recovery<E>(
-    service: &str,
-    account: &str,
     mut set_fn: impl FnMut() -> std::result::Result<(), E>,
     mut delete_fn: impl FnMut() -> std::result::Result<(), E>,
     code_of: impl Fn(&E) -> i32,
@@ -90,7 +88,7 @@ where
         Ok(()) => Ok(()),
         Err(error) if code_of(&error) == MACOS_AUTH_FAILED => {
             log::warn!(
-                "macOS Keychain set failed with errSecAuthFailed (OSStatus={}) for service={service} account={account}; replacing item and retrying once",
+                "macOS Keychain set failed with errSecAuthFailed (OSStatus={}); replacing item and retrying once",
                 code_of(&error)
             );
             match delete_fn() {
@@ -98,14 +96,14 @@ where
                 Err(del_err) if code_of(&del_err) == MACOS_NOT_FOUND => {}
                 Err(del_err) => {
                     log::warn!(
-                        "macOS Keychain delete during ACL recovery failed for service={service} account={account} (OSStatus={}): {del_err}",
+                        "macOS Keychain delete during ACL recovery failed (OSStatus={}): {del_err}",
                         code_of(&del_err)
                     );
                 }
             }
             set_fn().map_err(|retry_err| {
                 log::warn!(
-                    "macOS Keychain set retry failed for service={service} account={account} (OSStatus={}): {retry_err}",
+                    "macOS Keychain set retry failed (OSStatus={}): {retry_err}",
                     code_of(&retry_err)
                 );
                 retry_err.into()
@@ -113,7 +111,7 @@ where
         }
         Err(error) => {
             log::warn!(
-                "macOS Keychain set failed for service={service} account={account} (OSStatus={}): {error}",
+                "macOS Keychain set failed (OSStatus={}): {error}",
                 code_of(&error)
             );
             Err(error.into())
@@ -156,7 +154,7 @@ mod imp {
             Err(error) if error.code() == MACOS_NOT_FOUND => Ok(None),
             Err(error) => {
                 log::warn!(
-                    "macOS Keychain get failed for service={service} account={account} (OSStatus={}): {error}",
+                    "macOS Keychain get failed (OSStatus={}): {error}",
                     error.code()
                 );
                 Err(error.into())
@@ -172,8 +170,6 @@ mod imp {
         }
         let _gate = gate();
         set_with_acl_recovery(
-            service,
-            account,
             || set_generic_password(service, account, secret),
             || delete_generic_password(service, account),
             |error| error.code(),
@@ -192,7 +188,7 @@ mod imp {
             Err(error) if error.code() == MACOS_NOT_FOUND => Ok(()),
             Err(error) => {
                 log::warn!(
-                    "macOS Keychain delete failed for service={service} account={account} (OSStatus={}): {error}",
+                    "macOS Keychain delete failed (OSStatus={}): {error}",
                     error.code()
                 );
                 Err(error.into())
@@ -711,8 +707,6 @@ mod tests {
         let mut sets = 0;
         let mut deletes = 0;
         super::set_with_acl_recovery(
-            "com.terminalx.next.account",
-            "desktop-session",
             || {
                 sets += 1;
                 if sets == 1 {
@@ -734,8 +728,6 @@ mod tests {
         let mut sets = 0;
         let mut deletes = 0;
         let err = super::set_with_acl_recovery(
-            "com.terminalx.next.account",
-            "desktop-session",
             || {
                 sets += 1;
                 Err(FakeSecError(-128))
@@ -754,8 +746,6 @@ mod tests {
         let mut sets = 0;
         let mut deletes = 0;
         assert!(super::set_with_acl_recovery(
-            "com.terminalx.next.account",
-            "desktop-session",
             || {
                 sets += 1;
                 Err(FakeSecError(super::MACOS_AUTH_FAILED))
