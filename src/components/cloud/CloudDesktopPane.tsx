@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { Button } from "@/components/ui/button";
-import { Activity, Clipboard, CloudUpload, Columns2, Copy, Eye, Keyboard, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, SlidersHorizontal, Sparkles } from "@/icons";
+import { Activity, Camera, Clipboard, CloudUpload, Columns2, Copy, Eye, Keyboard, Lock, Maximize2, Minimize2, Monitor, MousePointerClick, PauseCircle, RefreshCw, SlidersHorizontal, Sparkles } from "@/icons";
 import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { VncView, type VncActions, type VncDesktopSize, type VncFitMode, type VncQuality, type VncState } from "@/components/computer/VncView";
 import { errorMessage } from "@/lib/api";
+import { sendBrowserScreenshotToComposer } from "@/lib/browserAnnotations";
 import { copyText } from "@/lib/clipboard";
 import { applyCloudDesktopAgentResult, type CloudDesktopAgent } from "@/lib/cloudBrowser";
 import { CloudDesktopChannel, type CloudDesktopMetrics } from "@/lib/cloudDesktopChannel";
 import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
+import { getSessions } from "@/lib/sessions";
 
 const SETUP_RETRY_MS = 10_000;
 const BACKPRESSURE_RETRY_MS = 250;
@@ -78,6 +80,7 @@ export function CloudDesktopPane({
   expanded = false,
   onToggleExpand,
   compact = false,
+  sessionId,
   onReconnect,
   onStartWorkspace,
   startingWorkspace = false,
@@ -92,6 +95,7 @@ export function CloudDesktopPane({
   expanded?: boolean;
   onToggleExpand?: () => void;
   compact?: boolean;
+  sessionId?: string;
   onReconnect: () => void;
   /** Optional wake callback for stopped workspaces so users can start right from the desktop pane. */
   onStartWorkspace?: () => void;
@@ -103,6 +107,9 @@ export function CloudDesktopPane({
   const [interactive, setInteractive] = useState(true);
   const [focused, setFocused] = useState(false);
   const [fitMode, setFitMode] = useState<VncFitMode>("fit");
+  const [autoResizeOverride, setAutoResizeOverride] = useState<boolean | null>(null);
+  const [sendingScreenshot, setSendingScreenshot] = useState(false);
+  const resizeSession = autoResizeOverride ?? expanded;
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
   const [metrics, setMetrics] = useState<CloudDesktopMetrics | null>(null);
   const [desktopSize, setDesktopSize] = useState<VncDesktopSize | null>(null);
@@ -668,7 +675,7 @@ export function CloudDesktopPane({
           key={String(effectiveControl)}
           openChannel={open}
           control={visible && isInteractive}
-          resizeSession={expanded}
+          resizeSession={resizeSession}
           attempt={attempt}
           fitMode={fitMode}
           quality={effectiveQuality}
@@ -852,8 +859,48 @@ export function CloudDesktopPane({
               >
                 <span>{qualityLabel(qualityMode, effectiveQuality)}</span>
               </Button>
+              <Button
+                size="xs"
+                variant={resizeSession ? "outline" : "ghost"}
+                aria-pressed={resizeSession}
+                data-testid="cloud-desktop-autoresize-toggle"
+                title={resizeSession ? "Auto-resize: On (click to disable)" : "Auto-resize: Off (click to match panel size)"}
+                onClick={() => setAutoResizeOverride((prev) => !(prev ?? expanded))}
+              >
+                <span>Auto-resize</span>
+              </Button>
             </>
           )}
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            data-testid="cloud-desktop-send-screenshot"
+            disabled={state !== "connected" || sendingScreenshot}
+            aria-label="Send screenshot to chat"
+            title="Send screenshot to chat"
+            onClick={() => {
+              if (sendingScreenshot) return;
+              setSendingScreenshot(true);
+              void (async () => {
+                try {
+                  const dataUrl = await vncActions.current?.captureScreenshot();
+                  if (!dataUrl) return;
+                  const targetSessionId = sessionId ?? getSessions().selectedSessionId ?? "";
+                  await sendBrowserScreenshotToComposer({
+                    sessionId: targetSessionId,
+                    pageUrl: workspaceName ? `cloud-desktop://${workspaceName}` : "cloud-desktop://session",
+                    pageTitle: workspaceName ? `Cloud Desktop (${workspaceName})` : "Cloud Desktop",
+                    imageSrc: dataUrl,
+                    fallbackSize: desktopSize ?? undefined,
+                  });
+                } finally {
+                  setSendingScreenshot(false);
+                }
+              })();
+            }}
+          >
+            <Camera className="size-3" aria-hidden />
+          </Button>
           {effectiveControl && !driving && (
             <>
               <Button
@@ -972,6 +1019,18 @@ export function CloudDesktopPane({
                   onClick={() => setQualityMode((mode) => QUALITY_CYCLE[(QUALITY_CYCLE.indexOf(mode) + 1) % QUALITY_CYCLE.length])}
                 >
                   {qualityLabel(qualityMode, effectiveQuality)}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Auto-resize</span>
+                <Button
+                  size="xs"
+                  variant={resizeSession ? "default" : "outline"}
+                  aria-pressed={resizeSession}
+                  data-testid="cloud-desktop-autoresize-toggle"
+                  onClick={() => setAutoResizeOverride((prev) => !(prev ?? expanded))}
+                >
+                  {resizeSession ? "On" : "Off"}
                 </Button>
               </div>
               <div className="flex items-center justify-between gap-2 border-t border-hairline pt-2">

@@ -3,17 +3,20 @@
  * that replay it in the page. Pure: the view measures, this translates.
  */
 
+export type BrowserInputMethod =
+  | "Input.dispatchMouseEvent"
+  | "Input.dispatchKeyEvent"
+  | "Input.insertText"
+  | "Emulation.setDeviceMetricsOverride"
+  | "Emulation.clearDeviceMetricsOverride"
+  | "Emulation.setTouchEmulationEnabled"
+  | "Emulation.setFocusEmulationEnabled"
+  | "Emulation.setEmulatedMedia"
+  | "Emulation.setCPUThrottlingRate"
+  | "Network.emulateNetworkConditions";
+
 export interface PageInputEvent {
-  method:
-    | "Input.dispatchMouseEvent"
-    | "Input.dispatchKeyEvent"
-    | "Input.insertText"
-    | "Emulation.setDeviceMetricsOverride"
-    | "Emulation.clearDeviceMetricsOverride"
-    | "Emulation.setTouchEmulationEnabled"
-    | "Emulation.setFocusEmulationEnabled"
-    | "Emulation.setEmulatedMedia"
-    | "Network.emulateNetworkConditions";
+  method: BrowserInputMethod;
   params: Record<string, unknown>;
 }
 
@@ -343,6 +346,15 @@ export function clearViewportOverrideEvent(): PageInputEvent {
 
 export type ColorSchemeEmulation = "auto" | "light" | "dark";
 export type NetworkThrottlePreset = "online" | "fast3g" | "slow3g" | "offline";
+export type CpuThrottleRate = 1 | 4 | 6;
+
+/** Emulate CPU throttling via CDP `Emulation.setCPUThrottlingRate`. */
+export function cpuThrottleEvent(rate: CpuThrottleRate): PageInputEvent {
+  return {
+    method: "Emulation.setCPUThrottlingRate",
+    params: { rate },
+  };
+}
 
 /** Emulate `prefers-color-scheme` (`""` resets to system/auto). */
 export function colorSchemeEvent(scheme: ColorSchemeEmulation): PageInputEvent {

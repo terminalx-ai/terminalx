@@ -24,6 +24,19 @@ const listBrowserProfiles = vi.fn(async () => ["default", "work"]);
 const openBrowserPage = vi.fn(async () => "page-new");
 const openBrowserTab = vi.fn(async () => "page-new");
 const openExternalWebUrl = vi.fn(async () => undefined);
+const inspectBrowserSnapshot = vi.fn(async () => ({
+  url: "https://example.test/app",
+  title: "Example App",
+  localStorageCount: 1,
+  sessionStorageCount: 1,
+  storageItems: [
+    { store: "localStorage", key: "theme", value: "dark" },
+    { store: "sessionStorage", key: "token", value: "abc" },
+  ],
+  metaTags: [{ name: "description", content: "Test page" }],
+}));
+const readBrowserComputedStyles = vi.fn(async () => ({ selector: "button.primary", styles: { padding: "8px" } }));
+const previewBrowserStyleTweak = vi.fn(async () => undefined);
 
 const mockLastFrame = vi.hoisted(() => ({ value: null as { data: string; format: "png"; width: number; height: number } | null }));
 const browserStoreState = vi.hoisted(() => ({
@@ -42,6 +55,11 @@ const browserStoreState = vi.hoisted(() => ({
       line?: number | null;
       status?: number | null;
       method?: string | null;
+      durationMs?: number | null;
+      startOffsetMs?: number | null;
+      resourceType?: string | null;
+      requestHeaders?: Record<string, string> | null;
+      responseHeaders?: Record<string, string> | null;
       timestamp: number;
     }>
   >,
@@ -71,6 +89,9 @@ vi.mock("@/lib/browser", async (importOriginal) => {
     listBrowserProfiles: (...args: unknown[]) => listBrowserProfiles(...(args as [])),
     openBrowserPage: (...args: unknown[]) => openBrowserPage(...(args as [])),
     openBrowserTab: (...args: unknown[]) => openBrowserTab(...(args as [])),
+    inspectBrowserSnapshot: (...args: unknown[]) => inspectBrowserSnapshot(...(args as [])),
+    readBrowserComputedStyles: (...args: unknown[]) => readBrowserComputedStyles(...(args as [])),
+    previewBrowserStyleTweak: (...args: unknown[]) => previewBrowserStyleTweak(...(args as [])),
     isPanelBrowserPage: () => true,
     lastFrame: () => mockLastFrame.value,
     elementAtPagePoint: vi.fn(async () => "button.primary"),
@@ -880,5 +901,128 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
         profile: "qa-profile",
       }),
     );
+  });
+
+  it("dispatches CPU throttling presets (1x, 4x, 6x) from the Viewport popover", async () => {
+    browserStoreState.screencast = { "page-1": { state: "live" } };
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fireEvent.click(screen.getByTestId("browser-emulate-cpu-4"));
+
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith("page-1", [
+        { method: "Emulation.setCPUThrottlingRate", params: { rate: 4 } },
+      ]),
+    );
+
+    fireEvent.click(screen.getByTestId("browser-emulate-cpu-6"));
+    await waitFor(() =>
+      expect(sendPageInput).toHaveBeenCalledWith("page-1", [
+        { method: "Emulation.setCPUThrottlingRate", params: { rate: 6 } },
+      ]),
+    );
+  });
+
+  it("renders Network Waterfall, resource-type filters, expandable headers, and Inspector tab in BrowserConsoleDrawer", async () => {
+    browserStoreState.consoleEntries = {
+      "page-1": [
+        {
+          pageId: "page-1",
+          kind: "network",
+          level: "info",
+          text: "https://example.test/api/data",
+          url: "https://example.test/api/data",
+          method: "POST",
+          status: 200,
+          resourceType: "Fetch",
+          startOffsetMs: 10,
+          durationMs: 120,
+          requestHeaders: { "content-type": "application/json" },
+          responseHeaders: { "x-cache": "HIT" },
+          timestamp: 1700000000000,
+        },
+        {
+          pageId: "page-1",
+          kind: "network",
+          level: "info",
+          text: "https://example.test/app.js",
+          url: "https://example.test/app.js",
+          method: "GET",
+          status: 200,
+          resourceType: "Script",
+          startOffsetMs: 30,
+          durationMs: 50,
+          timestamp: 1700000000050,
+        },
+      ],
+    };
+
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("browser-console-button"));
+    fireEvent.click(screen.getByTestId("browser-console-filter-network"));
+
+    expect(screen.getByTestId("browser-network-type-filters")).toBeTruthy();
+    expect(screen.getAllByTestId("browser-network-waterfall-bar").length).toBe(2);
+
+    // Filter to Fetch/XHR only
+    fireEvent.click(screen.getByTestId("browser-network-filter-xhr"));
+    expect(screen.getAllByTestId("browser-console-entry").length).toBe(1);
+
+    // Click row to expand request/response headers
+    fireEvent.click(screen.getByTestId("browser-console-status-badge"));
+    const details = screen.getByTestId("browser-network-details");
+    expect(details.textContent).toContain("application/json");
+    expect(details.textContent).toContain("HIT");
+
+    // Switch to Inspector tab
+    fireEvent.click(screen.getByTestId("browser-console-filter-inspector"));
+    const panel = await screen.findByTestId("browser-inspector-panel");
+    await waitFor(() => expect(inspectBrowserSnapshot).toHaveBeenCalledWith("page-1"));
+    expect(panel.textContent).toContain("Example App");
+    expect(panel.textContent).toContain("theme");
+    expect(panel.textContent).toContain("description");
+
+    // Refresh button re-invokes inspectBrowserSnapshot
+    fireEvent.click(screen.getByTestId("browser-inspector-refresh"));
+    await waitFor(() => expect(inspectBrowserSnapshot).toHaveBeenCalledTimes(2));
+  });
+
+  it("copies DevTools URL to clipboard and shows a hint when openExternalWebUrl fails", async () => {
+    openExternalWebUrl.mockRejectedValueOnce(new Error("blocked"));
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    render(
+      <BrowserView
+        session={{ id: "sess-browser" }}
+        page={makePage("https://example.test/app")}
+        active
+      />,
+    );
+
+    fireEvent.pointerDown(screen.getByTestId("browser-toolbar-overflow"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(screen.getByTestId("browser-action-open-devtools"));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("URL copied to clipboard");
   });
 });

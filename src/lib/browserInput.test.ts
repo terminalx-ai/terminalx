@@ -249,4 +249,11 @@ describe("emulation helpers & console formatting", () => {
     expect(stepBrowserZoom(0.75, 50)).toBe(0.5);
     expect(stepBrowserZoom(0.5, 50)).toBe(0.5);
   });
+
+  it("builds Emulation.setCPUThrottlingRate events for 1x, 4x, and 6x", async () => {
+    const { cpuThrottleEvent } = await import("./browserInput");
+    expect(cpuThrottleEvent(1)).toEqual({ method: "Emulation.setCPUThrottlingRate", params: { rate: 1 } });
+    expect(cpuThrottleEvent(4)).toEqual({ method: "Emulation.setCPUThrottlingRate", params: { rate: 4 } });
+    expect(cpuThrottleEvent(6)).toEqual({ method: "Emulation.setCPUThrottlingRate", params: { rate: 6 } });
+  });
 });
