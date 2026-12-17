@@ -310,27 +310,30 @@ try {
           if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
             await swarmOpt.waitFor({ timeout: 5_000 });
             await swarmOpt.click();
-            // Send a plain-text Task 2 cleanly, then reopen + menu so sticky active state is visible in the shot
-            const box = page.locator("[data-composer]");
-            await box.fill("Refactor billing invoice exporter");
-            await box.press("Enter");
-            await page.locator('[data-testid="proof-sent-log"] > div').first().waitFor({ timeout: 10_000 });
-            await menuBtn.click();
-            await swarmOpt.waitFor({ timeout: 10_000 });
           } else {
             await page.keyboard.press("Escape");
           }
         }
+        // Send the exact same plain-text prompt on BEFORE & AFTER so the log proves Swarm dispatch when enabled
+        const box = page.locator("[data-composer]");
+        await box.fill("Refactor billing invoice exporter");
+        await box.press("Enter");
+        await page.locator('[data-testid="proof-sent-log"] > div').first().waitFor({ timeout: 10_000 });
       },
       assertFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
         check((await trigger.count()) === 0, "expected swarm-config-trigger to remain removed even while Swarm mode is active (#1965)");
-        const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
-        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected sticky Swarm mode active in + menu");
         const sent = await page.locator('[data-testid="proof-sent-log"]').textContent();
         check(sent?.includes("@coordinator"), "expected plain-text Task 2 to launch as Swarm coordinator prompt");
         const createdCount = await page.evaluate(() => window.__swarmCreatedCalls?.length ?? 0);
         check(createdCount === 1, `expected swarm_create to run once for plain-text sticky prompt, got ${createdCount}`);
+        const menuBtn = page.locator('[data-testid="composer-options-menu"]');
+        await menuBtn.click();
+        const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
+        await swarmOpt.waitFor({ timeout: 5_000 });
+        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected sticky Swarm mode active in + menu");
+        await page.keyboard.press("Escape");
+        await page.locator('[data-testid="composer-option-swarm"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => {});
         const noHOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
         check(noHOverflow, "expected zero horizontal overflow in composer view");
       },
