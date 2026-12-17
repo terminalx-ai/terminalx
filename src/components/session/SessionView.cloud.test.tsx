@@ -95,8 +95,9 @@ vi.mock("@/components/chat/Composer", () => ({
     commands?: { key: string; load(): Promise<{ commands: { name: string }[]; note: string | null }> } | null;
     files?: { key: string; search(query: string, limit: number): Promise<{ path: string }[]> } | null;
     cwd?: string;
+    allowSwarm?: boolean;
   }) => (
-    <div data-testid="composer" data-cwd={props.cwd ?? ""}>
+    <div data-testid="composer" data-cwd={props.cwd ?? ""} data-allow-swarm={props.allowSwarm ? "true" : "false"}>
       {props.disabledReason && <p role="note">{props.disabledReason}</p>}
       {props.settingsLockedReason && <p data-testid="settings-locked">{props.settingsLockedReason}</p>}
       {props.settingsNote && <p data-testid="settings-note" data-warning={props.settingsNoteWarning ? "true" : "false"}>{props.settingsNote}</p>}
@@ -768,6 +769,38 @@ describe("cloud session actions", () => {
     runtime.tabs = [tabInfo(), tabInfo({ tabId: "t-2", title: "Second" })];
     await act(async () => runtime.connect("participate"));
     await waitFor(() => expect([...document.querySelectorAll('[role="tabpanel"]:not([aria-hidden="true"])')].map((node) => node.id)).toEqual(["session-agent-panel-t-2"]));
+  });
+
+  it("hides provider bar, prior provider timeline, turn provider badges, and swarm controls on multi-tab Cloud VM sessions", async () => {
+    mocks.prefs = { ...mocks.prefs, chatProviderIcons: true };
+    clearSessionTabsUnder(KEY);
+    const listed = runtimeSession();
+    runtime.sessions = [{
+      ...listed,
+      activeTab: "t-2",
+      tabs: [
+        ...listed.tabs,
+        { ...listed.tabs[0], id: "t-2", harness: "codex" },
+      ],
+    }];
+    runtime.tabs = [
+      tabInfo({ tabId: "t-1", harness: "claude", title: "First" }),
+      tabInfo({ tabId: "t-2", harness: "codex", title: "Second" }),
+    ];
+    runtime.events = [
+      ev({ type: "user_message", text: "check the build", queued: false }, "t-2"),
+      ev({ type: "assistant_text", text: "all checks pass" }, "t-2"),
+      ev({ type: "turn_completed", status: "ok", authFailed: false }, "t-2"),
+    ];
+    render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.connect("manage"));
+    await screen.findByText("all checks pass");
+    expect(screen.queryByTestId("session-provider-bar")).toBeNull();
+    expect(screen.queryByTestId("prior-provider-timeline")).toBeNull();
+    expect(screen.queryByTestId("turn-provider-badge")).toBeNull();
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+    expect(screen.getAllByTestId("composer").every((node) => node.dataset.allowSwarm === "false")).toBe(true);
   });
 
   it("keeps the chat inside the window: the tab's body is a flex column the transcript scrolls in", async () => {

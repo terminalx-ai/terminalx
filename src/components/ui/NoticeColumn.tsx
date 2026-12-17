@@ -386,9 +386,10 @@ function applyDeckLayout(root: HTMLElement, cards: HTMLElement[], expanded: bool
 }
 
 /**
- * Where a window's notices show. Waiting notices (e.g. update notices) stay top right, under the
- * tabs (`waiting`). All toasts (`children` and `InNoticeColumn` portals) anchor bottom-right in a
- * compact clubbed deck that expands upward into a scrollable list on hover or keyboard focus.
+ * Where a window's notices show. Optional top-right `waiting` notices stay under the tabs, while
+ * all in-app notices and toasts — including update notices (`children` and `InNoticeColumn`
+ * portals) — anchor bottom-right in a compact clubbed deck that expands upward into a scrollable
+ * list on hover or keyboard focus.
  */
 export function NoticeColumn({ waiting, children, window: kind = "main" }: { waiting?: ReactNode; children: ReactNode; window?: "main" | "floating" }) {
   const place = PLACES[kind];

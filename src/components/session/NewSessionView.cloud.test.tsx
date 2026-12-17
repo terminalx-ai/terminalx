@@ -188,6 +188,13 @@ describe("new session in a cloud project", () => {
     expect(flow.checkCloudPlacement).not.toHaveBeenCalled();
   });
 
+  it("hides the Swarm config button and session provider bar in the cloud new-session view", () => {
+    render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
+    expect(screen.queryByTestId("new-session-swarm-config")).toBeNull();
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+    expect(screen.queryByTestId("session-provider-bar")).toBeNull();
+  });
+
   it("starts in an existing workspace (a wake for a stopped one) with the prompt and the worktree preference", async () => {
     flow.planCloudStart.mockReturnValue({ kind: "wake", node });
     flow.startInWorkspace.mockResolvedValue("cloud:org-a:ws-1:s1");

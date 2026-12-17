@@ -249,6 +249,18 @@ afterEach(() => {
 });
 
 describe("NewSessionView /swarm slash command & bootstrap", () => {
+  it("hides the Swarm config button and session provider bar in New Session and Quick Chat", () => {
+    const { rerender } = render(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+    expect(screen.queryByTestId("new-session-swarm-config")).toBeNull();
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+    expect(screen.queryByTestId("session-provider-bar")).toBeNull();
+
+    rerender(<NewSessionView quick onCreated={vi.fn()} />);
+    expect(screen.queryByTestId("new-session-swarm-config")).toBeNull();
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+    expect(screen.queryByTestId("session-provider-bar")).toBeNull();
+  });
+
   it("lists /swarm in New Chat's / slash menu and inserts '/swarm ' on selection (including projectless chat)", async () => {
     render(<NewSessionView quick onCreated={vi.fn()} />);
     const box = screen.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement;

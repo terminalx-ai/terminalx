@@ -436,9 +436,13 @@ describe("closing a session's last running tab", () => {
     render(<Main />);
     await openSessionRow("Session a", "feature");
     expect(store().selectedSessionId).toBe("a");
-    // `a` stays 1 row in the Left Sidebar with overlapping provider icons, while its provider tabs live inside the chat header.
-    const providerBar = screen.getByTestId("session-provider-bar");
-    fireEvent.click(within(providerBar).getByRole("button", { name: "Close Review" }));
+    expect(screen.queryByTestId("session-provider-bar")).toBeNull();
+    expect(screen.queryByTestId("prior-provider-timeline")).toBeNull();
+    const row = workspaceRow(sessionOf("a")!);
+    const target = row.tabs.find((tab) => tab.kind === "agent" && tab.tab.id === "a3")!;
+    await act(async () => {
+      await closePeer("a", target, row.tabs, getTerminalState().selected.a);
+    });
     await waitFor(() => expect(backend.callsOf("remove_tab")).toEqual([{ sessionId: "a", tabId: "a3" }]));
     await flush();
     expect(screen.queryByTestId("close-undo")).toBeNull();

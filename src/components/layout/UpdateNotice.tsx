@@ -56,9 +56,10 @@ export function UpdateButton({ compact = false }: { compact?: boolean } = {}) {
 }
 
 /**
- * A card in the window's bottom-right corner when an update is found: what it
- * is and a button to install it. "Later" closes it for this version; the
- * sidebar's Update button stays until it is installed.
+ * A notification card in the bottom-right notification deck with other
+ * notifications when an update is found: what it is and a button to install
+ * it. "Later" or Dismiss closes it for this version; the sidebar's Update
+ * button stays until it is installed.
  */
 export function UpdateNotice() {
   const { state, noticeDismissed } = useUpdate();
@@ -70,26 +71,34 @@ export function UpdateNotice() {
       role="status"
       aria-label="Update available"
       data-testid="update-notice"
-      className="pointer-events-auto relative rounded-xl bg-popover p-3.5 text-popover-foreground shadow-surface hairline animate-fade-in"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        dismissUpdateNotice(version);
+      }}
+      className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-popover p-3 text-sm text-card-foreground shadow-surface hairline animate-fade-in"
     >
-      <button type="button" aria-label="Close" onClick={() => dismissUpdateNotice(version)} className="absolute right-2 top-2 rounded-md p-1 text-faint hover:bg-veil-raised hover:text-foreground">
-        <X className="size-3.5" />
-      </button>
-      <div className="flex items-start gap-2.5 pr-5">
-        <ArrowDownToLine className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
-        <div className="min-w-0">
-          <p className="text-sm font-medium">Update available</p>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">TerminalX {version} is ready to install. The app relaunches when it is done.</p>
+      <ArrowDownToLine className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">Update available</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">TerminalX {version} is ready to install. The app relaunches when it is done.</p>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="accent" onClick={() => void installUpdate()}>
+            Update and relaunch
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => dismissUpdateNotice(version)}>
+            Later
+          </Button>
         </div>
       </div>
-      <div className="mt-3 flex justify-end gap-2">
-        <Button size="sm" variant="ghost" onClick={() => dismissUpdateNotice(version)}>
-          Later
-        </Button>
-        <Button size="sm" variant="accent" onClick={() => void installUpdate()}>
-          Update and relaunch
-        </Button>
-      </div>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => dismissUpdateNotice(version)}
+        className="rounded-sm p-0.5 text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <X className="size-3.5" />
+      </button>
     </aside>
   );
 }

@@ -524,10 +524,12 @@ export function AppShell() {
     <SettingsLeaveBoundaryContext.Provider value={settingsBoundary}>
     <div data-app-shell className="flex h-full w-full flex-col bg-(--surface-shell,var(--surface-chrome))">
       <SelfUiAccess />
-      {/* Update notices stay top right under the tabs (`waiting`). All in-app toasts (including merged-workspace
-          clean-up, archive undo, close undo, errors, and status notices) club together into the bottom-right deck
-          and expand upward on hover. The clean-up indicator is last, so the toasts stack with it. */}
-      <NoticeColumn waiting={<UpdateNotice />}>
+      {/* All in-app notices and toasts (including update notices, merged-workspace clean-up, archive undo,
+          close undo, errors, and status notices) club together into the bottom-right deck and expand upward
+          on hover. Update notices come first so newer transient/urgent toasts stack in front of them; the
+          clean-up indicator is last, so the toasts stack with it. */}
+      <NoticeColumn>
+        <UpdateNotice />
         <MergedCleanupNotices />
         <CloseUndoNotices />
         <ArchiveNotices />

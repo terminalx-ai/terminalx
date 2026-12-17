@@ -2027,7 +2027,8 @@ describe("the composer's model picker (PRO-397)", () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["composer-options-menu", "model-picker", "swarm-config-trigger", "permission-mode", "ai-editor", "composer-mic-button", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "ai-editor", "composer-mic-button", "Send"]);
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
     expect(within(toolbar as HTMLElement).getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
 
@@ -2039,6 +2040,15 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(within(popover).getByTestId("composer-overflow-mention")).toBeTruthy();
     expect(within(popover).getByTestId("composer-overflow-dictate")).toBeTruthy();
     expect(within(popover).getByTestId("composer-option-voice-mode")).toBeTruthy();
+  });
+
+  it("hides the swarm config button in both local and remote/cloud composers", () => {
+    const localView = show({ allowSwarm: true, onSwarmCreated: vi.fn() });
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+    localView.unmount();
+
+    show({ remote: true, modelsAreLocal: false, allowSwarm: true, onSwarmCreated: vi.fn() });
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
   });
 
   it("switches to Bypass and back via the unified permission mode dropdown", async () => {

@@ -20,11 +20,16 @@ import { announceProjectAdded, requestProjectSettings } from "@/lib/projectAdded
 // The native side of setting links (PRO-127), through the one link router (PRO-130): the links
 // `desktop_link_take` hands out once, and the ping a link arriving while the app runs sends. Every other
 // command fails as it does outside the app.
-const native = vi.hoisted(() => ({ pending: [] as unknown[], listeners: new Map<string, Set<() => void>>() }));
+const native = vi.hoisted(() => ({
+  pending: [] as unknown[],
+  listeners: new Map<string, Set<() => void>>(),
+  update: null as { id: string; version: string } | null,
+}));
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
   invoke: vi.fn(async (command: string) => {
     if (command === "desktop_link_take") return native.pending.splice(0).map((link) => ({ kind: "settings", ...(link as object) }));
+    if (command === "app_update_check") return native.update;
     throw new Error(`${command} is not available in this test`);
   }),
 }));
@@ -344,6 +349,7 @@ afterEach(async () => {
   cleanup();
   native.pending = [];
   native.listeners.clear();
+  native.update = null;
   forgetSettingToasts();
   dismissUnknownSettingLink();
   await closeAllEditors("checkout:/outside/feature");
@@ -1102,6 +1108,31 @@ it("docks NotificationsOffCard in-flow above the status bar rather than overlapp
   expect(dock.contains(card)).toBe(true);
   expect(container.querySelector('[data-notice-column="top"]')?.contains(card)).toBe(false);
   act(() => resetNotificationsOffForTest());
+});
+
+it("renders the update notice inside the bottom-right notice deck rather than the top-right waiting slot", async () => {
+  const { checkForUpdate } = await import("@/lib/updates");
+  native.update = { id: "upd-placement", version: "9.9.9" };
+  try {
+    const { container } = render(<AppShell />);
+    await act(async () => {
+      await checkForUpdate({ quiet: true });
+    });
+
+    const notice = await screen.findByTestId("update-notice");
+    const bottom = container.querySelector('[data-notice-column="bottom"]');
+    const stack = container.querySelector("[data-notice-stack]");
+    const top = container.querySelector('[data-notice-column="top"]');
+
+    expect(bottom?.contains(notice)).toBe(true);
+    expect(stack?.contains(notice)).toBe(true);
+    expect(top?.contains(notice)).toBe(false);
+  } finally {
+    native.update = null;
+    await act(async () => {
+      await checkForUpdate();
+    });
+  }
 });
 
 it("shows the bottom StatusBar exactly when the Status bar setting is on", async () => {
