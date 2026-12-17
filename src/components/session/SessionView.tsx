@@ -360,6 +360,12 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
     typeof cloud.client.onState === "function"
       ? cloud.client
       : null;
+  const swarmRpcClient =
+    cloud.client &&
+    typeof cloud.client.hasCapability === "function" &&
+    cloud.client.hasCapability("swarm/1")
+      ? cloud.client
+      : null;
   const unifiedWorkspace = useUnifiedWorkspaceClient(unifiedTarget, {
     legacyClient: bridgeableClient,
     replicaCache: null,
@@ -496,6 +502,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         cloudDesktop={cloudDesktop}
         renderDock={renderDock}
         externalBackgroundTasks={externalBackgroundTasks}
+        swarmRpcClient={swarmRpcClient as never}
         onOpenExternalTerminal={canOpenCloudTerminal ? openCloudTerminalInDock : undefined}
         onFocusExternalTerminal={focusCloudTerminalDock}
       />

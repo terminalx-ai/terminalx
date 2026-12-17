@@ -497,4 +497,36 @@ describe("swarmClient remote swarm/1 RPC routing", () => {
       ),
     ).rejects.toThrow(/swarm\/1/i);
   });
+
+  it("preserves prior loaded snapshot on transient refresh failure and clears error on retry", async () => {
+    let failRefresh = false;
+    mocks.listen.mockResolvedValue(() => {});
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "swarm_get_snapshot") {
+        if (failRefresh) throw new Error("Temporary RPC timeout");
+        return makeSnapshot({ title: "Stable Board" });
+      }
+      return null;
+    });
+
+    const { result, unmount } = renderHook(() => useLiveSwarmBoard("swarm-abc", "coordinator"));
+    await waitFor(() => expect(result.current.snapshot?.title).toBe("Stable Board"));
+    expect(result.current.error).toBeNull();
+
+    failRefresh = true;
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.error).toContain("Temporary RPC timeout");
+    expect(result.current.snapshot?.title).toBe("Stable Board");
+
+    failRefresh = false;
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.snapshot?.title).toBe("Stable Board");
+
+    unmount();
+  });
 });

@@ -688,4 +688,93 @@ describe("buildSwarmRunChain", () => {
     ];
     expect(buildSwarmRunChain(cyclic, "c2").map((r) => r.swarmId)).toEqual(["c1", "c2"]);
   });
+
+  it("shows empty swarm command hint when remote session supports swarm/1 and preserves local-only notice when unsupported", async () => {
+    const capableRpc = {
+      connection: { state: "connected" },
+      hasCapability: (cap: string) => cap === "swarm/1",
+      listSwarms: vi.fn(async () => []),
+      getSwarmSnapshot: vi.fn(),
+      postSwarmMessage: vi.fn(),
+      addSwarmWorker: vi.fn(),
+      killSwarmWorker: vi.fn(),
+      getSwarmSticky: vi.fn(async () => ({ scopeKey: "s", config: {} })),
+      setSwarmSticky: vi.fn(async () => ({ scopeKey: "s", config: {} })),
+      onSwarmEvent: vi.fn(() => () => {}),
+    };
+    const { rerender } = render(
+      <LiveSwarmBoard
+        swarmId={null}
+        sessionId="cloud:org-1:ws-1:sess-r1"
+        rpcClient={capableRpc as never}
+      />,
+    );
+    expect(await screen.findByText("No live swarm running")).toBeTruthy();
+    expect(screen.queryByText("Swarm runs from Local PC sessions")).toBeNull();
+
+    const unsupportedRpc = {
+      ...capableRpc,
+      hasCapability: () => false,
+    };
+    rerender(
+      <LiveSwarmBoard
+        swarmId={null}
+        sessionId="cloud:org-1:ws-1:sess-r1"
+        rpcClient={unsupportedRpc as never}
+      />,
+    );
+    expect(screen.getByText("Swarm runs from Local PC sessions")).toBeTruthy();
+  });
+
+  it("resolves active remote swarm bound to the remote session when swarm/1 client is provided", async () => {
+    const remoteSnap: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-remote-99",
+      title: "Remote Cloud Swarm",
+      workers: [
+        {
+          ...initialSnapshot.workers[0],
+          sessionId: "sess-remote-1",
+        },
+      ],
+    };
+    const capableRpc = {
+      connection: { state: "connected" },
+      hasCapability: (cap: string) => cap === "swarm/1",
+      listSwarms: vi.fn(async () => [
+        {
+          swarmId: "swarm-remote-99",
+          title: "Remote Cloud Swarm",
+          goal: "Coordinate remotely",
+          rootDir: "/workspace/repo",
+          workerCount: 1,
+          activeWorkerCount: 1,
+          messageCount: 1,
+          latestSeq: 1,
+          supersededBy: null,
+          createdAt: "2026-12-04T05:00:00Z",
+          updatedAt: "2026-12-04T05:00:00Z",
+        },
+      ]),
+      getSwarmSnapshot: vi.fn(async () => remoteSnap),
+      postSwarmMessage: vi.fn(),
+      addSwarmWorker: vi.fn(),
+      killSwarmWorker: vi.fn(),
+      getSwarmSticky: vi.fn(async () => ({ scopeKey: "sess-remote-1", config: {} })),
+      setSwarmSticky: vi.fn(async () => ({ scopeKey: "sess-remote-1", config: {} })),
+      onSwarmEvent: vi.fn(() => () => {}),
+    };
+
+    render(
+      <LiveSwarmBoard
+        swarmId={null}
+        sessionId="cloud:org-1:ws-1:sess-remote-1"
+        rpcClient={capableRpc as never}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Remote Cloud Swarm");
+    });
+  });
 });
