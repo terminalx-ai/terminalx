@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TabEntry } from "@/types/session";
 import type { SwarmSnapshot } from "@/lib/swarmClient";
@@ -26,6 +26,7 @@ import { Composer } from "./Composer";
 import {
   clearAllSwarmStickyConfigs,
   clearCachedOrchestratorSettings,
+  setSwarmStickyConfig,
 } from "@/lib/swarmConfig";
 import { dismissErrorKey, getErrorToasts, runErrorAction } from "@/lib/errorToasts";
 import {
@@ -467,7 +468,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     );
   });
 
-  it("lets the user toggle sticky Swarm settings via SwarmConfigControl between consecutive tasks (edge case 7)", async () => {
+  it("hides SwarmConfigControl in composer while honoring sticky Swarm config changes between consecutive tasks (edge case 7)", async () => {
     const t1 = makeSnapshot("swarm-toggle-1", "First swarm");
     const t2 = makeSnapshot("swarm-toggle-2", "Second swarm");
     let count = 0;
@@ -481,13 +482,14 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
 
     const onSend = vi.fn().mockResolvedValue(undefined);
     render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
 
-    // Open SwarmConfigControl popover, enable sticky Swarm, set workers=4 & workspace=branch
-    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
-    fireEvent.click(await screen.findByTestId("swarm-config-enabled-switch"));
-    fireEvent.change(screen.getByTestId("swarm-config-workers"), { target: { value: "4" } });
-    fireEvent.change(screen.getByTestId("swarm-config-workspace"), { target: { value: "branch" } });
-    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
+    const scopeKey = `tab:${tab.id}`;
+
+    // Enable sticky Swarm, set workers=4 & workspace=branch
+    act(() => {
+      setSwarmStickyConfig(scopeKey, { enabled: true, workers: 4, workspaceMode: "branch" });
+    });
 
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "First swarm", selectionStart: 11 } });
@@ -497,9 +499,9 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend.mock.calls[0][0]).toContain("Requested worker workspace mode: `branch`");
 
     // Change workers to 2 before Task 2
-    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
-    fireEvent.change(await screen.findByTestId("swarm-config-workers"), { target: { value: "2" } });
-    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
+    act(() => {
+      setSwarmStickyConfig(scopeKey, { workers: 2 });
+    });
 
     fireEvent.change(box, { target: { value: "Second swarm", selectionStart: 12 } });
     fireEvent.keyDown(box, { key: "Enter" });
@@ -508,9 +510,9 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend.mock.calls[1][0]).toContain("Requested worker workspace mode: `branch`");
 
     // Toggle Swarm OFF -> Task 3 runs as normal chat
-    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
-    fireEvent.click(await screen.findByTestId("swarm-config-enabled-switch"));
-    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
+    act(() => {
+      setSwarmStickyConfig(scopeKey, { enabled: false });
+    });
 
     fireEvent.change(box, { target: { value: "Regular follow-up", selectionStart: 17 } });
     fireEvent.keyDown(box, { key: "Enter" });

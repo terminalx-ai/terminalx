@@ -280,3 +280,114 @@ describe("the runtime the update comes with (#766)", () => {
     expect(updater.install).toHaveBeenCalledOnce();
   });
 });
+
+describe("bottom-right notification card layout and deck integration", () => {
+  it("uses the standard notification flex layout with Update CTA before Later and dismisses via the Dismiss button", async () => {
+    await found();
+    const notice = screen.getByTestId("update-notice");
+    expect(notice.tagName).toBe("ASIDE");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.getAttribute("aria-label")).toBe("Update available");
+    expect(notice.className).toContain("flex");
+    expect(notice.className).toContain("items-start");
+    expect(notice.className).toContain("gap-2.5");
+    expect(notice.className).toContain("p-3");
+    expect(notice.className).toContain("text-card-foreground");
+
+    // Three flex items: leading icon, content column, trailing inline Dismiss button.
+    const children = Array.from(notice.children);
+    expect(children).toHaveLength(3);
+    const [icon, content, dismiss] = children;
+    expect(icon.tagName.toLowerCase()).toBe("svg");
+    expect(content.className).toContain("min-w-0");
+    expect(content.className).toContain("flex-1");
+    expect(dismiss).toBe(screen.getByRole("button", { name: "Dismiss" }));
+    expect(dismiss.className).not.toContain("absolute");
+
+    // Left-aligned CTA row inside the content column with Update and relaunch before Later.
+    const updateCta = screen.getByRole("button", { name: "Update and relaunch" });
+    const laterCta = screen.getByRole("button", { name: "Later" });
+    expect(content.contains(updateCta)).toBe(true);
+    expect(content.contains(laterCta)).toBe(true);
+    const ctaRow = updateCta.parentElement!;
+    expect(ctaRow).toBe(laterCta.parentElement);
+    expect(ctaRow.className).toContain("flex");
+    expect(ctaRow.className).not.toContain("justify-end");
+    expect(Array.from(ctaRow.querySelectorAll("button"))).toEqual([updateCta, laterCta]);
+
+    // Dismissing via the trailing Dismiss button hides the notice while keeping the sidebar Update button.
+    fireEvent.click(dismiss);
+    expect(screen.queryByTestId("update-notice")).toBeNull();
+    expect(screen.getByTestId("sidebar-update")).toBeTruthy();
+  });
+
+  it("dismisses the update notice on Escape and stops key propagation", async () => {
+    vi.resetModules();
+    const updates = await import("@/lib/updates");
+    const { UpdateNotice } = await import("./UpdateNotice");
+    updater.check.mockResolvedValue({ version: "9.9.9", downloadAndInstall: updater.install });
+    const parentKeyDown = vi.fn();
+
+    render(
+      <div onKeyDown={parentKeyDown}>
+        <UpdateNotice />
+      </div>,
+    );
+    await act(() => updates.checkForUpdate({ quiet: true }));
+
+    const notice = screen.getByTestId("update-notice");
+    fireEvent.keyDown(notice, { key: "Enter" });
+    expect(screen.getByTestId("update-notice")).toBeTruthy();
+    expect(parentKeyDown).toHaveBeenCalledOnce();
+
+    parentKeyDown.mockClear();
+    fireEvent.keyDown(notice, { key: "Escape" });
+    expect(screen.queryByTestId("update-notice")).toBeNull();
+    expect(parentKeyDown).not.toHaveBeenCalled();
+  });
+
+  it("renders in NoticeColumn's bottom-right stack, clubs with other notices, and leaves the stack cleanly when opening the choice dialog", async () => {
+    vi.resetModules();
+    const updates = await import("@/lib/updates");
+    const { UpdateNotice } = await import("./UpdateNotice");
+    const { NoticeColumn } = await import("@/components/ui/NoticeColumn");
+    runtime.work.mockResolvedValue({ epoch: "owner", work: [terminal], readAt: 1_000 });
+    updater.check.mockResolvedValue({ version: "9.9.9", downloadAndInstall: updater.install });
+
+    render(
+      <NoticeColumn>
+        <div role="status" data-testid="other-notice">Claude Code finished</div>
+        <UpdateNotice />
+      </NoticeColumn>,
+    );
+    await act(() => updates.checkForUpdate({ quiet: true }));
+
+    const notice = screen.getByTestId("update-notice");
+    const topColumn = document.querySelector<HTMLElement>('[data-notice-column="top"]')!;
+    const bottomColumn = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+    const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+
+    expect(notice.closest("[data-notice-column]")).toBe(bottomColumn);
+    expect(topColumn.contains(notice)).toBe(false);
+    expect(stack.contains(notice)).toBe(true);
+    await vi.waitFor(() => expect(stack.dataset.noticeCount).toBe("2"));
+    expect(stack.dataset.noticeStackState).toBe("collapsed");
+
+    // Transitioning to "choosing" opens the modal dialog and removes the card from the stack.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Update and relaunch" }));
+    });
+    expect(screen.getByRole("dialog", { name: "Update to TerminalX 9.9.9" })).toBeTruthy();
+    expect(screen.queryByTestId("update-notice")).toBeNull();
+    await vi.waitFor(() => expect(stack.dataset.noticeCount).toBe("1"));
+    expect(stack.dataset.noticeStackState).toBe("single");
+
+    // Cancelling the modal returns the update notice to the bottom-right stack.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    });
+    expect(screen.queryByTestId("update-choice")).toBeNull();
+    expect(stack.contains(screen.getByTestId("update-notice"))).toBe(true);
+    await vi.waitFor(() => expect(stack.dataset.noticeCount).toBe("2"));
+  });
+});

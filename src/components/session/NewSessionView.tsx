@@ -75,7 +75,6 @@ import { COMMANDS_RESTRICTED_NOTE, remoteProjectFiles, type ComposerCommandList,
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
-import { SwarmConfigControl } from "@/components/chat/SwarmConfigControl";
 import { createSwarm, type SwarmRpcClient } from "@/lib/swarmClient";
 import { parseCloudWorkspaceKey } from "@/types/target";
 import {
@@ -2515,14 +2514,6 @@ export function NewSessionView({
                 )}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <SwarmConfigControl
-                    scopeKey={swarmScopeKey}
-                    projectPath={projectless || remote ? null : (project?.path ?? preset?.projectPath ?? null)}
-                    disabled={busy}
-                    remote={!swarmAllowed}
-                    narrow={compact}
-                    testId="new-session-swarm-config"
-                  />
                   <ComposerPermissionMenu
                     picked={permission?.id ?? null}
                     reported={menuSelection.mode}
