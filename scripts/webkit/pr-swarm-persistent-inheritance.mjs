@@ -302,7 +302,7 @@ try {
       viewport: { width: 760, height: 520 },
       arrangeFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
-        check((await trigger.count()) === 0, "expected swarm-config-trigger hidden by default when Swarm is off");
+        check((await trigger.count()) === 0, "expected swarm-config-trigger removed from Composer toolbar (#1965)");
         const menuBtn = page.locator('[data-testid="composer-options-menu"]');
         if ((await menuBtn.count()) > 0) {
           await menuBtn.click();
@@ -310,33 +310,23 @@ try {
           if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
             await swarmOpt.waitFor({ timeout: 5_000 });
             await swarmOpt.click();
+            // Send a plain-text Task 2 cleanly, then reopen + menu so sticky active state is visible in the shot
+            const box = page.locator("[data-composer]");
+            await box.fill("Refactor billing invoice exporter");
+            await box.press("Enter");
+            await page.locator('[data-testid="proof-sent-log"] > div').first().waitFor({ timeout: 10_000 });
+            await menuBtn.click();
+            await swarmOpt.waitFor({ timeout: 10_000 });
           } else {
             await page.keyboard.press("Escape");
           }
         }
-        if ((await trigger.count()) > 0) {
-          await trigger.click();
-          const toggle = page.locator('[data-testid="swarm-config-enabled-switch"]');
-          await toggle.waitFor({ timeout: 10_000 });
-          if ((await toggle.getAttribute("aria-checked")) !== "true") {
-            await toggle.click();
-          }
-          await page.locator('[data-testid="swarm-config-workers"]').selectOption("3");
-          await page.locator('[data-testid="swarm-config-workspace"]').selectOption("branch");
-          // Close briefly to send a plain-text Task 2, then re-open popover so the UI state is clearly visible in the shot
-          await trigger.click();
-          const box = page.locator("[data-composer]");
-          await box.fill("Refactor billing invoice exporter");
-          await box.press("Enter");
-          await page.locator('[data-testid="proof-sent-log"] > div').first().waitFor({ timeout: 10_000 });
-          await trigger.click();
-          await page.locator('[data-testid="swarm-config-enabled-switch"]').waitFor({ timeout: 10_000 });
-        }
       },
       assertFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
-        check((await trigger.count()) === 1, "expected swarm-config-trigger in composer toolbar");
-        check((await trigger.getAttribute("aria-pressed")) === "true", "expected sticky Swarm enabled");
+        check((await trigger.count()) === 0, "expected swarm-config-trigger to remain removed even while Swarm mode is active (#1965)");
+        const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
+        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected sticky Swarm mode active in + menu");
         const sent = await page.locator('[data-testid="proof-sent-log"]').textContent();
         check(sent?.includes("@coordinator"), "expected plain-text Task 2 to launch as Swarm coordinator prompt");
         const createdCount = await page.evaluate(() => window.__swarmCreatedCalls?.length ?? 0);

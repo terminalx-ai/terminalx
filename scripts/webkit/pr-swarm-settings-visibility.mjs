@@ -307,46 +307,25 @@ try {
       readySelector: "[data-composer]",
       viewport: { width: 760, height: 600 },
       arrangeFn: async (page) => {
-        const trigger = page.locator('[data-testid="swarm-config-trigger"]');
-        if ((await trigger.count()) === 0) {
-          const menuBtn = page.locator('[data-testid="composer-options-menu"]');
-          if ((await menuBtn.count()) > 0) {
+        const menuBtn = page.locator('[data-testid="composer-options-menu"]');
+        await menuBtn.waitFor({ timeout: 10_000 });
+        await menuBtn.click();
+        const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
+        if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
+          await swarmOpt.waitFor({ timeout: 10_000 });
+          if ((await swarmOpt.getAttribute("aria-checked")) !== "true") {
+            await swarmOpt.click();
+            await page.waitForTimeout(100);
             await menuBtn.click();
-            const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
-            if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
-              await swarmOpt.waitFor({ timeout: 5_000 });
-              await swarmOpt.click();
-            } else {
-              await page.keyboard.press("Escape");
-            }
+            await swarmOpt.waitFor({ timeout: 10_000 });
           }
-        }
-        if ((await trigger.count()) === 0 && CAPTURE_ONLY) {
-          return;
-        }
-        await trigger.waitFor({ timeout: 10_000 });
-        await trigger.click();
-        const toggle = page.locator('[data-testid="swarm-config-enabled-switch"]');
-        await toggle.waitFor({ timeout: 10_000 });
-        await page.waitForTimeout(80);
-        const focusedSwitch = await toggle.evaluate((el) => document.activeElement === el);
-        check(focusedSwitch, "expected initial focus on Swarm toggle instead of Close");
-        // Ensure ON before saving project default (Option A turns it ON when enabled via + menu)
-        if ((await toggle.getAttribute("aria-checked")) !== "true") {
-          await toggle.click();
-        }
-        const saveBtn = page.getByRole("button", { name: "Save project default" });
-        if ((await saveBtn.count()) > 0) {
-          await saveBtn.click();
-          await page.waitForTimeout(150);
         }
       },
       assertFn: async (page) => {
-        const dialog = page.getByRole("dialog", { name: "Swarm settings" });
-        const text = await dialog.textContent();
-        check(text?.includes("Project default (on)"), `expected unambiguous Project default (on) label, got: ${text}`);
-        check((await dialog.getByRole("button", { name: "Reset" }).count()) === 0, "expected stale Session Reset button cleared after Save project default");
-        check((await dialog.getByRole("button", { name: "All settings" }).count()) === 1, "expected All settings link in popover");
+        check((await page.locator('[data-testid="swarm-config-trigger"]').count()) === 0, "expected swarm-config-trigger removed from Composer toolbar (#1965)");
+        const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
+        check((await swarmOpt.count()) === 1, "expected Swarm mode toggle inside + menu");
+        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected Swarm mode active after toggle");
       },
     },
   ];
