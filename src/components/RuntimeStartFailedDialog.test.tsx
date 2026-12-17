@@ -130,8 +130,25 @@ it("Quit quits the app", async () => {
   await mounted();
   await changed(startFailed());
   await click("Quit");
+  expect(app.exit).toHaveBeenCalledTimes(1);
   expect(app.exit).toHaveBeenCalledWith(0);
   expect(app.relaunch).not.toHaveBeenCalled();
+  expect(within(dialog()).queryByRole("alert")).toBeNull();
+});
+
+it("wraps long Windows file paths and parse errors without horizontal truncation", async () => {
+  const longError = "terminalx-serve: parse C:\\Users\\Shree\\.raccoon\\sessions\\01a27386-5be3-7abc-89de-0123456789ab\\message-activity.json: expected value at line 1 column 1";
+  await mounted();
+  await changed(startFailed({ code: 1, error: longError }));
+  const errorEl = within(dialog()).getByTestId("runtime-start-error");
+  expect(errorEl.textContent).toBe(longError);
+  expect(errorEl.textContent).toContain("message-activity.json");
+  expect(errorEl.textContent).toContain("expected value at line 1 column 1");
+  expect(errorEl.className).not.toContain("truncate");
+  expect(errorEl.className).toContain("whitespace-pre-wrap");
+  expect(errorEl.className).toContain("break-words");
+  expect(errorEl.className).toContain("[overflow-wrap:anywhere]");
+  expect(errorEl.className).toContain("overflow-y-auto");
 });
 
 it("a short connection gap shows only the reconnecting notice, never the dialog", async () => {

@@ -120,15 +120,24 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
             </DialogDescription>
           </div>
         </div>
-        <div aria-label="What failed" role="group" className="mt-4 rounded-md border border-border bg-well px-3 py-2.5 font-mono text-xs leading-[18px] select-text">
+        <div aria-label="What failed" role="group" className="mt-4 space-y-1 rounded-md border border-border bg-well px-3 py-2.5 font-mono text-xs leading-5 select-text">
           <div className="text-destructive">{endedLine(failed)}</div>
-          {failed.error && <div className="truncate text-foreground/80" title={failed.error}>{failed.error}</div>}
+          {failed.error && (
+            <div
+              className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground/90 scrollbar-thin"
+              data-testid="runtime-start-error"
+            >
+              {failed.error}
+            </div>
+          )}
           <div className="text-faint">{contextLine(failed)}</div>
         </div>
         <p className="mt-3 text-xs text-muted-foreground">Restarting fixes this most of the time. If it comes back, send a report with the logs so we can look.</p>
         {problem && <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p>}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-          <Button variant="ghost" className="shrink-0 whitespace-nowrap text-xs" disabled={busy !== null} onClick={() => void leave("quit")}>Quit</Button>
+          <Button variant="ghost" className="shrink-0 whitespace-nowrap text-xs" disabled={busy !== null} onClick={() => void leave("quit")}>
+            {busy === "quit" ? "Quitting…" : "Quit"}
+          </Button>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <Button variant="outline" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground [&_svg]:size-3.5" onClick={() => void copyLogs()}>
               <Copy />{copied ? "Copied" : "Copy logs"}
