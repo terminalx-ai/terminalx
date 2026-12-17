@@ -637,7 +637,7 @@ struct ProjectsFile {
 /// 1: an issue pipeline's switches are stored only once chosen (#700).
 const PROJECTS_VERSION: u32 = 1;
 
-fn file_path() -> Result<PathBuf> {
+pub(crate) fn file_path() -> Result<PathBuf> {
     Ok(super::root()?.join("projects.json"))
 }
 

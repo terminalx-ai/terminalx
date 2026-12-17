@@ -422,6 +422,11 @@ impl Desktop {
         self.client.stop_all()
     }
 
+    pub fn stop_all_within(&self, timeout: Duration) -> Result<()> {
+        self.registration.wait();
+        self.client.stop_all_within(timeout)
+    }
+
     /// Whether the owner has agreed to stop: it refuses any new work (#730).
     /// `false` when it does not say, as when it does not answer.
     pub fn stopping(&self) -> bool {

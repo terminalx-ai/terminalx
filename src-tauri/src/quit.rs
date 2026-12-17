@@ -31,6 +31,9 @@ const QUIT: &str = "Quit Anyway";
 const STAY: &str = "Keep Running";
 const PROMPT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const PROMPT_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound on waiting for `runtime.stop_all()` during quit so a wedged
+/// sidecar falls through to the force-quit prompt instead of hanging quit.
+const STOP_ALL_TIMEOUT: Duration = Duration::from_secs(7);
 
 #[derive(Serialize)]
 struct Question {
@@ -279,6 +282,28 @@ fn runtime_listener_alive() -> bool {
         .is_some()
 }
 
+fn run_stop_all_bounded<F>(timeout: Duration, stop_fn: F) -> anyhow::Result<()>
+where
+    F: FnOnce() -> anyhow::Result<()> + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("quit-stop-all".into())
+        .spawn(move || {
+            let _ = tx.send(stop_fn());
+        })
+        .map_err(|error| anyhow::anyhow!("spawn stop-all worker: {error}"))?;
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            anyhow::bail!("stopping background runtime timed out after {}s", timeout.as_secs())
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            anyhow::bail!("stop-all worker terminated unexpectedly")
+        }
+    }
+}
+
 fn runtime_question() -> Question {
     Question {
         title: "Keep work running?".into(),
@@ -396,7 +421,7 @@ pub fn held(app: &AppHandle) -> bool {
                     // Authenticated, pinned to the owner generation. An unavailable
                     // owner must not be presented as a successful stop-all, but must
                     // never trap the user in an unclosable app either.
-                    match runtime.stop_all() {
+                    match run_stop_all_bounded(STOP_ALL_TIMEOUT, move || runtime.stop_all_within(STOP_ALL_TIMEOUT)) {
                         Ok(()) => true,
                         Err(error) => {
                             let alive = runtime_listener_alive();
@@ -668,5 +693,33 @@ mod tests {
         ] {
             assert_eq!(question.native_reply(other), PromptReply::Cancel);
         }
+    }
+
+    #[test]
+    fn stop_all_bounded_times_out_when_worker_hangs() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let error = run_stop_all_bounded(Duration::from_millis(60), move || {
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        })
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        drop(release_tx);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "bounded stop_all should time out promptly, took {elapsed:?}"
+        );
+        assert!(
+            error.to_string().contains("timed out"),
+            "expected timeout error, got: {error:#}"
+        );
+    }
+
+    #[test]
+    fn stop_all_bounded_propagates_ok_and_error() {
+        run_stop_all_bounded(Duration::from_secs(1), || Ok(())).unwrap();
+        let error = run_stop_all_bounded(Duration::from_secs(1), || anyhow::bail!("sidecar refused")).unwrap_err();
+        assert!(error.to_string().contains("sidecar refused"), "{error:#}");
     }
 }
