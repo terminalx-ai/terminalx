@@ -94,10 +94,10 @@ impl AccountManager {
                 if crate::data_privacy::enabled() {
                     return Err(NOT_AUTHORIZED);
                 }
-                if let Some((generation, changed)) =
+                if let Some((_, true)) =
                     self.rotate_if_needed(Some((context.generation, token)))
                 {
-                    self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
+                    self.announce();
                 }
                 let refreshed = self
                     .cached_context()

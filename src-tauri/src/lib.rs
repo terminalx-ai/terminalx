@@ -504,7 +504,6 @@ pub fn run() {
     let workspace_config = Arc::new(organization_workspace_config::WorkspaceConfigService::new(account.clone()));
     let organization_environment = Arc::new(organization_environment::OrganizationEnvironmentService::new(account.clone()));
     let cloud_remote = cloud_remote::CloudRemote::new(account.clone(), cloud_workspaces.clone(), cloud_agents.clone());
-    mcp_servers::commands::start_upkeep(account.clone(), cloud_workspaces.clone());
     machines.set_account(account.clone());
     machines.set_phones(pairing.clone());
     let machine_connections = machines::connect::MachineConnections::new(machines.clone(), account.clone());
@@ -635,9 +634,10 @@ pub fn run() {
                 Err(error) => log::warn!("allow attachments in the asset scope: {error:#}"),
             }
             agent_keys.configure(&app.config().identifier);
-            cloud_remote.watch_identity(app.handle().clone());
             account.configure(&app.config().identifier)?;
             account.attach_app(app.handle());
+            cloud_remote.watch_identity(app.handle().clone());
+            mcp_servers::commands::start_upkeep(account.clone(), app.state::<AppState>().cloud_workspaces.clone());
             {
                 let emit_handle = app.handle().clone();
                 app.state::<Arc<swarm_board::SwarmManager>>()
@@ -1928,6 +1928,7 @@ pub fn run() {
                 state.runtime_supervisor.halt();
                 let_go_of_unresponsive_runtime(&state);
                 state.pairing.stop();
+                state.account.shutdown();
                 state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();

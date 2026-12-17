@@ -174,9 +174,11 @@ fn poll(
 /// Remove the runtime's copy of the account session once the last phone is
 /// revoked while the window is detached, unless something here still needs
 /// it: another approved phone, computer operation, a live phone pairing
-/// code, or a window that took over. Only `user_id`'s session that was used
-/// for this round, or a later rotation of it, goes; one that another account
-/// or a new sign-in saved stays. Whether it removed it. Blocking.
+/// code, a window that took over, or a runtime-rotated refresh token that the
+/// desktop Keychain has not adopted yet (`rotated_by_runtime`). Only
+/// `user_id`'s session that was used for this round, or a later rotation of
+/// it, goes; one that another account or a new sign-in saved stays. Whether
+/// it removed it. Blocking.
 ///
 /// It holds the session file's lock, so the window's own update of the copy
 /// (`account.rs`, `sync_runtime_copy`) runs entirely before or after, and the
@@ -195,6 +197,7 @@ fn release_account_copy(host: &MachineHost, phones: &Phones, user_id: &str, used
                     return Ok(false);
                 }
                 match machine_account::load(&host.data_dir)? {
+                    Some(saved) if saved.rotated_by_runtime => Ok(false),
                     Some(saved)
                         if saved.cloud.user_id == user_id
                             && (saved.refresh_token == used.refresh_token
@@ -265,4 +268,57 @@ fn apply(
         generation,
         checked_at,
     }, all_acknowledged))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relay_e2ee::HostKeypair;
+    use crate::remote::server::WorkspaceRpc;
+
+    #[test]
+    fn release_account_copy_keeps_runtime_rotated_session_and_removes_unrotated_one() {
+        let _home = crate::store::temp_home();
+        let data = tempfile::tempdir().unwrap();
+        let sink = Arc::new(crate::sink::BroadcastSink::new(8));
+        let terminals = Arc::new(crate::pty::Terminals::new());
+        let sessions = crate::session::SessionManager::new(
+            sink.clone(),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            terminals.clone(),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let key = HostKeypair::from_secret([13; 32]);
+        let rpc = WorkspaceRpc::machine(
+            crate::remote::machine::Identity { machine_id: key.host_id(), has_window: false },
+            1,
+            sink.clone(),
+            terminals,
+            None,
+        )
+        .unwrap();
+        let lifetime = crate::local_runtime::Lifetime::new(Duration::from_secs(60));
+        let host = MachineHost::idle_for_test(data.path(), rpc, key);
+        let phones = Phones::new(sessions, sink, lifetime, || {}).unwrap();
+
+        let mut rotated: Session = serde_json::from_value(machine_account::tests::session_body()).unwrap();
+        rotated.rotated_by_runtime = true;
+        machine_account::save(&host.data_dir, &rotated).unwrap();
+        assert!(
+            !release_account_copy(&host, &phones, &rotated.cloud.user_id, &rotated).unwrap(),
+            "runtime-rotated session must stay until desktop adopts it into Keychain"
+        );
+        assert!(machine_account::load(&host.data_dir).unwrap().is_some());
+
+        let unrotated: Session = serde_json::from_value(machine_account::tests::session_body()).unwrap();
+        machine_account::save(&host.data_dir, &unrotated).unwrap();
+        assert!(
+            release_account_copy(&host, &phones, &unrotated.cloud.user_id, &unrotated).unwrap(),
+            "unrotated session copy is removed once no phone or computer needs it"
+        );
+        assert!(machine_account::load(&host.data_dir).unwrap().is_none());
+    }
 }

@@ -5,22 +5,37 @@ import type { PairingStatus } from "@/types/pairing";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listener: null as null | ((event: { payload: PairingStatus }) => void) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (_event, listener) => { mocks.listener = listener; return () => {}; }) }));
-const access = vi.hoisted(() => ({ plans: false, signingIn: false, privacy: { ready: true, enabled: false, managed: false } }));
+const access = vi.hoisted(() => ({
+  plans: false,
+  signingIn: false,
+  unreadable: false,
+  lastError: null as string | null,
+  privacy: { ready: true, enabled: false, managed: false },
+}));
 vi.mock("@/lib/dataPrivacy", async (original) => ({
   ...await original<typeof import("@/lib/dataPrivacy")>(),
   useDataPrivacy: () => access.privacy,
 }));
 vi.mock("@/lib/account", () => ({
-  signIn: vi.fn(), signOut: vi.fn(), openPasteLink: vi.fn(), cancelSignIn: vi.fn(),
+  signIn: vi.fn(), signOut: vi.fn(), openPasteLink: vi.fn(), cancelSignIn: vi.fn(), refreshAccount: vi.fn(),
   // Read by the app's key handling, which a key press in a menu reaches.
   getAccount: () => ({ ready: true, busy: false, status: { state: "signed-out", identity: null, organizations: [] } }),
-  useAccount: () => access.signingIn ? { ready: true, busy: false, status: { state: "signing-in", identity: null, lastError: null } } : ({
-    ready: true, busy: false,
-    status: {
-      state: "signed-in", identity: { name: "Ada", email: "ada@example.invalid", organizationId: "org-a" },
-      organizations: access.plans ? [{ id: "org-a", plan: { plan: "free" } }] : [],
-    },
-  }),
+  useAccount: () => access.signingIn
+    ? { ready: true, busy: false, status: { state: "signing-in", identity: null, lastError: null } }
+    : access.unreadable
+      ? {
+          ready: true,
+          busy: false,
+          status: { state: "signed-out", identity: null, sessionUnreadable: true, lastError: access.lastError },
+        }
+      : ({
+          ready: true, busy: false,
+          status: {
+            state: "signed-in", identity: { name: "Ada", email: "ada@example.invalid", organizationId: "org-a" },
+            lastError: access.lastError,
+            organizations: access.plans ? [{ id: "org-a", plan: { plan: "free" } }] : [],
+          },
+        }),
 }));
 
 import { bootPairing } from "@/lib/pairing";
@@ -39,6 +54,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.plans = false;
   access.signingIn = false;
+  access.unreadable = false;
+  access.lastError = null;
   access.privacy.enabled = false;
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
@@ -184,5 +201,46 @@ describe.each([false, true])("a sign-in waiting on the browser (compact: %s)", (
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     act(() => { vi.advanceTimersByTime(60_000); globalThis.dispatchEvent(new Event("focus")); });
     expect(screen.queryByRole("menuitem", { name: "Cancel sign-in" })).toBeNull();
+  });
+});
+
+describe.each([false, true])("unreadable saved session and signed-in persistence warning (compact: %s)", (compact) => {
+  it("shows a distinct Session locked / Retry state and calls refreshAccount on click", async () => {
+    const account = await import("@/lib/account");
+    let resolveRetry!: () => void;
+    vi.mocked(account.refreshAccount).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveRetry = resolve; }));
+    access.unreadable = true;
+    access.lastError = "The saved TerminalX account session could not be read from macOS Keychain.";
+    render(<AccountSidebarEntry onOpenAccount={mocks.open} compact={compact} />);
+
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+    const trigger = compact
+      ? screen.getByTestId("sidebar-account-compact")
+      : screen.getByTestId("sidebar-account-unreadable");
+    expect(trigger.getAttribute("title")).toBe(access.lastError);
+    if (!compact) {
+      expect(trigger.textContent).toContain("Session locked");
+      expect(trigger.textContent).toContain("Retry");
+    }
+
+    fireEvent.click(trigger);
+    expect(account.refreshAccount).toHaveBeenCalledOnce();
+    expect(trigger.matches(":disabled")).toBe(true);
+    await act(async () => resolveRetry());
+    expect(trigger.matches(":disabled")).toBe(false);
+  });
+
+  it("shows a subtle warning indicator and tooltip when a signed-in session has a lastError", async () => {
+    publish(connected);
+    access.lastError = "Signed in for this run, but macOS Keychain could not save the session.";
+    render(<AccountSidebarEntry onOpenAccount={mocks.open} compact={compact} />);
+
+    expect(screen.getByTestId("sidebar-account-warning")).toBeTruthy();
+    const trigger = compact
+      ? screen.getByRole("button", { name: "Account" })
+      : screen.getByRole("button", { name: "Ada" });
+    expect(trigger.getAttribute("title")).toContain(access.lastError);
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect((await screen.findByRole("alert")).textContent).toBe(access.lastError);
   });
 });

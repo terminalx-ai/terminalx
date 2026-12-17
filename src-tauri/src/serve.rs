@@ -508,7 +508,7 @@ fn run(options: Options) -> Result<()> {
         });
         Ok(())
     };
-    shutdown(&mut runtime);
+    shutdown(&mut runtime, &data_dir);
     println!("{}", json!({ "type": "stopped", "ok": outcome.is_ok() }));
     outcome
 }
@@ -1184,7 +1184,7 @@ fn start_relay_host(
     });
 }
 
-fn shutdown(runtime: &mut Runtime) {
+fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     if let Some(lifetime)=&runtime.lifetime { lifetime.begin_shutdown(); }
     #[cfg(unix)]
     if let Some(guest)=&runtime.guest {guest.shutdown();}
@@ -1194,6 +1194,14 @@ fn shutdown(runtime: &mut Runtime) {
     let panes: Vec<_> = runtime.terminals.panes().into_iter().map(|pane| pane.id).collect();
     runtime.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
     runtime.host.kill_all_and_wait(Duration::from_secs(5));
+    // Hold the shared account session lock through the rest of shutdown so any
+    // in-flight `AccountLink::fresh_session()` finishes saving `session.json`
+    // and no new refresh begins before exit.
+    let _account_lock = if crate::machine_account::session_path(data_dir).exists() {
+        crate::machine_account::acquire_lock(data_dir, Duration::from_secs(5)).ok()
+    } else {
+        None
+    };
     if let Err(error) = crate::store::activity::shutdown() {
         log::error!("flush activity on exit: {error:#}");
     }

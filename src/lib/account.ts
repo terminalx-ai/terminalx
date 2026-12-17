@@ -41,6 +41,7 @@ const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 let refreshTimer: number | null = null;
 let refreshTimerTransient = false;
+let transientRetryAction: (() => void) | null = null;
 let transientRefreshRetries = 0;
 const TRANSIENT_RETRY_BASE_MS = 5_000;
 const TRANSIENT_RETRY_MAX_MS = 60_000;
@@ -98,9 +99,11 @@ function applyStatus(status: AccountStatus) {
     forgetOrganizationRoster(orgId);
     forgetCloudOrg(orgId, status.state === "signed-in" ? (status.identity?.email ?? null) : null);
   }
-  // Signing out here (not a launch that finds nobody signed in) forgets the
-  // setup records: they name organizations and hold a prepared prompt.
-  if (state.status.state === "signed-in" && status.state === "signed-out") forgetOtherSetups(null);
+  // Signing out here (not a launch that finds nobody signed in, and never a
+  // Keychain read failure) forgets the setup records: they name organizations
+  // and hold a prepared prompt.
+  const realSignOut = state.status.state === "signed-in" && status.state === "signed-out" && !status.sessionUnreadable;
+  if (realSignOut) forgetOtherSetups(null);
   // Local mirrors of cloud workspaces (PRO-25) go with the access to them:
   // all of them at sign-out, an organization's when the person leaves it.
   // Whoever is signed in now owns the mirrors on this computer. One made
@@ -109,7 +112,7 @@ function applyStatus(status: AccountStatus) {
   // The email is passed only so an owner recorded before the account id was
   // used can be recognised as the same person's and rewritten.
   void claimCloudMirrorOwner(mirrorOwnerOf(status), status.state === "signed-in" ? (status.identity?.email ?? null) : null);
-  if (state.status.state === "signed-in" && status.state === "signed-out") void purgeCloudMirrors(() => false);
+  if (realSignOut) void purgeCloudMirrors(() => false);
   else {
     const left = new Set(leftMemberships(state.status, status));
     if (left.size > 0) void purgeCloudMirrors((orgId) => !left.has(orgId));
@@ -334,22 +337,62 @@ export function cloudChange(before: AccountStatus, after: AccountStatus): { kind
   return { kind: "orgs", left: [...keptCloudOrgs(before)].filter((orgId) => !kept.has(orgId)) };
 }
 
-function scheduleRefresh(status: AccountStatus) {
+function clearRefreshTimer() {
+  if (refreshTimer != null && typeof window !== "undefined") window.clearTimeout(refreshTimer);
+  refreshTimer = null;
+  refreshTimerTransient = false;
+  transientRetryAction = null;
+  transientRefreshRetries = 0;
+}
+
+function scheduleTransientRetry(run: () => void) {
   if (typeof window === "undefined") return;
-  if (privacyEnabled() || status.state !== "signed-in" || status.expiresAt == null) {
-    if (refreshTimer != null) window.clearTimeout(refreshTimer);
+  // Always point an active transient timer at the latest recovery action so
+  // a state transition (e.g. boot IPC error -> native sessionUnreadable event)
+  // never fires a stale no-op callback.
+  transientRetryAction = run;
+  // Keep an already-scheduled transient retry timer instead of resetting it on
+  // unrelated status updates (such as a role-refresh poll).
+  if (refreshTimer != null && refreshTimerTransient) return;
+  if (refreshTimer != null) window.clearTimeout(refreshTimer);
+  // Retry promptly with bounded exponential backoff (5s -> 10s -> 20s -> 40s -> 60s)
+  // so transient server-restart drops, Keychain read failures, or startup IPC errors
+  // recover cleanly without turning a transient failure into a local sign-out.
+  const delay = Math.min(TRANSIENT_RETRY_BASE_MS * 2 ** transientRefreshRetries, TRANSIENT_RETRY_MAX_MS);
+  refreshTimerTransient = true;
+  refreshTimer = window.setTimeout(() => {
+    const action = transientRetryAction;
+    transientRetryAction = null;
     refreshTimer = null;
     refreshTimerTransient = false;
-    transientRefreshRetries = 0;
+    transientRefreshRetries = Math.min(transientRefreshRetries + 1, 4);
+    action?.();
+  }, delay);
+}
+
+function scheduleRefresh(status: AccountStatus) {
+  if (typeof window === "undefined") return;
+  if (privacyEnabled()) {
+    clearRefreshTimer();
+    return;
+  }
+
+  // A saved session that could not be read from the system credential store
+  // is not a sign-out: keep retrying with bounded backoff so a transient
+  // Keychain lock or post-update hiccup recovers automatically.
+  if (status.state === "signed-out" && status.sessionUnreadable) {
+    scheduleTransientRetry(() => void refreshAccount());
+    return;
+  }
+
+  if (status.state !== "signed-in" || status.expiresAt == null) {
+    clearRefreshTimer();
     return;
   }
 
   const untilRefresh = status.expiresAt - Date.now() - 60_000;
   if (untilRefresh > 0) {
-    if (refreshTimer != null) window.clearTimeout(refreshTimer);
-    refreshTimer = null;
-    refreshTimerTransient = false;
-    transientRefreshRetries = 0;
+    clearRefreshTimer();
     const delay = Math.min(untilRefresh, 2_147_000_000);
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null;
@@ -359,21 +402,7 @@ function scheduleRefresh(status: AccountStatus) {
     return;
   }
 
-  // Keep an already-scheduled transient retry timer instead of resetting it on
-  // unrelated status updates (such as a role-refresh poll).
-  if (refreshTimer != null && refreshTimerTransient) return;
-  if (refreshTimer != null) window.clearTimeout(refreshTimer);
-  // Retry promptly with bounded exponential backoff (5s -> 10s -> 20s -> 40s -> 60s)
-  // so transient server-restart drops recover well inside the server replay window,
-  // without turning a transient failure into a local sign-out.
-  const delay = Math.min(TRANSIENT_RETRY_BASE_MS * 2 ** transientRefreshRetries, TRANSIENT_RETRY_MAX_MS);
-  refreshTimerTransient = true;
-  refreshTimer = window.setTimeout(() => {
-    refreshTimer = null;
-    refreshTimerTransient = false;
-    transientRefreshRetries = Math.min(transientRefreshRetries + 1, 4);
-    void refreshAccount();
-  }, delay);
+  scheduleTransientRetry(() => void refreshAccount());
 }
 
 /** For stores outside React (the cloud catalog). */
@@ -394,34 +423,66 @@ export function useAccount(): AccountState {
   );
 }
 
-let booted: Promise<void> | null = null;
+let statusListened = false;
+let privacySubscribed = false;
+let windowListenersAttached = false;
+let bootCompleted = false;
+let bootFlight: Promise<void> | null = null;
+
+function attachWindowListeners() {
+  if (windowListenersAttached) return;
+  windowListenersAttached = true;
+  // A silent token refresh can bring new organizations, capabilities or a
+  // new active organization; the native side announces it, and a focus
+  // re-reads it too, in case an announcement was missed.
+  if (typeof window !== "undefined") window.addEventListener("focus", refreshOnFocus);
+  // Nothing is refused when someone is added back to an organization (or
+  // accepts an invite in the browser), so while the window can be seen the
+  // list is also read again about once a minute, and when it is shown again.
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", refreshWhenShown);
+  if (typeof window !== "undefined") window.setInterval(refreshWhileVisible, VISIBLE_REFRESH_MS);
+}
+
 export function bootAccount(): Promise<void> {
-  return (booted ??= (async () => {
+  if (bootCompleted) return Promise.resolve();
+  if (bootFlight) return bootFlight;
+  const flight: Promise<void> = (async () => {
     try {
-      await listen<AccountStatus>("account_status", (event) => applyStatus(event.payload));
-      subscribeDataPrivacy(() => {
-        syncRosterContext(state.status);
-        set({ status: { ...state.status } });
-        scheduleRefresh(state.status);
-        if (!privacyEnabled()) { void refreshAccount(); void refreshAccountRoles(true); }
-      });
+      if (!statusListened) {
+        await listen<AccountStatus>("account_status", (event) => {
+          bootCompleted = true;
+          applyStatus(event.payload);
+        });
+        statusListened = true;
+      }
+      if (!privacySubscribed) {
+        subscribeDataPrivacy(() => {
+          syncRosterContext(state.status);
+          set({ status: { ...state.status } });
+          scheduleRefresh(state.status);
+          if (!privacyEnabled()) {
+            if (!bootCompleted) void bootAccount();
+            else { void refreshAccount(); void refreshAccountRoles(true); }
+          }
+        });
+        privacySubscribed = true;
+      }
+      attachWindowListeners();
       applyStatus(await api.accountStatus());
+      bootCompleted = true;
       // The saved session's organizations and roles are as old as its last
       // token refresh (or the last launch): read them again, without holding up the first paint.
       void refreshAccountRoles(true);
-      // A silent token refresh can bring new organizations, capabilities or a
-      // new active organization; the native side announces it, and a focus
-      // re-reads it too, in case an announcement was missed.
-      if (typeof window !== "undefined") window.addEventListener("focus", refreshOnFocus);
-      // Nothing is refused when someone is added back to an organization (or
-      // accepts an invite in the browser), so while the window can be seen the
-      // list is also read again about once a minute, and when it is shown again.
-      if (typeof document !== "undefined") document.addEventListener("visibilitychange", refreshWhenShown);
-      if (typeof window !== "undefined") window.setInterval(refreshWhileVisible, VISIBLE_REFRESH_MS);
     } catch (error) {
+      attachWindowListeners();
       set({ status: { ...signedOut, lastError: errorMessage(error) }, ready: true });
+      scheduleTransientRetry(() => void bootAccount());
     }
-  })());
+  })().finally(() => {
+    if (bootFlight === flight) bootFlight = null;
+  });
+  bootFlight = flight;
+  return flight;
 }
 
 const FOCUS_REFRESH_MS = 5_000;
@@ -430,6 +491,14 @@ function refreshOnFocus() {
   const now = Date.now();
   if (now - lastFocusRefresh < FOCUS_REFRESH_MS) return;
   lastFocusRefresh = now;
+  if (!bootCompleted) {
+    void bootAccount();
+    return;
+  }
+  if (reported.state === "signed-out" && reported.sessionUnreadable) {
+    void refreshAccount();
+    return;
+  }
   // The status, and (at most once a minute, throttled natively) the
   // organizations and roles from the server.
   void refreshAccountRoles();

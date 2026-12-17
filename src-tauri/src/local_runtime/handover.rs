@@ -525,9 +525,24 @@ pub(crate) fn begin(lifetime: &super::Lifetime, params: Value) -> Result<Value, 
     }
 }
 
+/// Hold the shared account session lock while handing over, when a runtime
+/// session copy exists, so `exec()` cannot interrupt an in-flight token
+/// rotation before its rotated refresh token is saved. `session.lock` is
+/// opened with `O_CLOEXEC`, so `exec()` releases it atomically on success and
+/// `Drop` releases it if the handover aborts.
+fn hold_account_lock(home: &Path, settle: Duration) -> Result<Option<std::fs::File>> {
+    if !crate::machine_account::session_path(home).exists() {
+        return Ok(None);
+    }
+    crate::machine_account::acquire_lock(home, settle)
+        .map(Some)
+        .map_err(|error| Unsettled(format!("An account refresh is under way: {error:#}")).into())
+}
+
 /// Hold everything still, write the record, and exec `binary`. Returns only
 /// when the handover is off, with everything going on as before.
 fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Sender<Result<(), ControlError>>, go: &std::sync::mpsc::Receiver<()>, agreed: &[String], settle: Duration) -> Result<()> {
+    let _account_lock = hold_account_lock(&runtime.home, settle)?;
     // No Local VM work is live but what the reader agreed to cut, and none
     // starts until the exec or until the handover is off.
     let _vm = crate::local_vm::supervisor::prepare_handover(settle, agreed).map_err(|error| Unsettled(format!("{error:#}")))?;
@@ -1603,5 +1618,38 @@ mod tests {
         assert!(verify_release_signature(&bin, &mut tampered_sums).is_err(), "tampered binary against SHA256SUMS must fail");
 
         TEST_SIGNING_KEY.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[test]
+    fn handover_waits_for_in_flight_account_refresh_lock_before_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        // No shared session file: no lock needed.
+        assert!(hold_account_lock(dir.path(), Duration::from_millis(20)).unwrap().is_none());
+
+        let session: crate::machine_account::Session =
+            serde_json::from_value(crate::machine_account::tests::session_body()).unwrap();
+        crate::machine_account::save(dir.path(), &session).unwrap();
+
+        // While an account refresh holds `session.lock`, handover yields as
+        // `Unsettled` (`handover_busy`) instead of exec'ing mid-refresh.
+        let held = crate::machine_account::acquire_lock(dir.path(), Duration::from_secs(1)).unwrap();
+        let error = hold_account_lock(dir.path(), Duration::from_millis(30)).unwrap_err();
+        assert!(error.is::<Unsettled>(), "expected Unsettled, got {error:#}");
+        assert_eq!(failed(error).code, "handover_busy");
+
+        // Once the refresh finishes and drops the lock, `converge` succeeds.
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            drop(held);
+        });
+        let runtime = Scripted::default();
+        let home = dir.path().to_path_buf();
+        converge(runtime.within(Duration::from_secs(5)), QUICK, &runtime, |settle| {
+            let guard = hold_account_lock(&home, settle)?;
+            assert!(guard.is_some());
+            Ok(())
+        })
+        .unwrap();
+        releaser.join().unwrap();
     }
 }

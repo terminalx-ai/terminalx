@@ -675,3 +675,219 @@ it("retries an expired signed-in session with short bounded backoff during a ser
     vi.useRealTimers();
   }
 });
+
+describe("sessionUnreadable and startup IPC recovery", () => {
+  it("retries an unreadable saved session with bounded backoff and stops once signed in", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const unreadable = {
+        state: "signed-out" as const,
+        identity: null,
+        expiresAt: null,
+        lastError: "The saved TerminalX account session could not be read from macOS Keychain.",
+        sessionUnreadable: true,
+      };
+      const recovered = {
+        ...signedIn(true),
+        expiresAt: Date.now() + 30 * 60_000,
+        lastError: null,
+      };
+      let statusCalls = 0;
+      mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+        if (command === "account_status") {
+          statusCalls++;
+          return statusCalls >= 3 ? recovered : unreadable;
+        }
+        if (command === "account_refresh_roles") return { status: statusCalls >= 3 ? recovered : unreadable, fresh: false };
+        if (command === "cloud_mirror_list") return [];
+        if (command.startsWith("cloud_mirror_")) return 0;
+        return [];
+      });
+      const account = await import("./account");
+      await account.bootAccount();
+      expect(statusCalls).toBe(1);
+      expect(account.getAccount().status.sessionUnreadable).toBe(true);
+
+      // First retry fires at 5s.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(statusCalls).toBe(2);
+      expect(account.getAccount().status.sessionUnreadable).toBe(true);
+
+      // Second retry backs off to 10s and recovers.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(statusCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(statusCalls).toBe(3);
+      expect(account.getAccount().status.state).toBe("signed-in");
+      expect(account.getAccount().status.sessionUnreadable).toBeUndefined();
+
+      // Once signed in with a fresh expiry, no further 5s/10s/20s retries fire.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(statusCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries account_status on window focus when the saved session is unreadable", async () => {
+    vi.resetModules();
+    const unreadable = {
+      state: "signed-out" as const,
+      identity: null,
+      expiresAt: null,
+      lastError: "The saved TerminalX account session could not be read from macOS Keychain.",
+      sessionUnreadable: true,
+    };
+    const recovered = signedIn(true);
+    let calls = 0;
+    mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+      if (command === "account_status") {
+        calls++;
+        return calls >= 2 ? recovered : unreadable;
+      }
+      if (command === "account_refresh_roles") return { status: unreadable, fresh: false };
+      if (command === "cloud_mirror_list") return [];
+      if (command.startsWith("cloud_mirror_")) return 0;
+      return [];
+    });
+    let onFocus: (() => void) | null = null;
+    const addListener = vi.spyOn(window, "addEventListener").mockImplementation((type, listener) => {
+      if (type === "focus" && typeof listener === "function") onFocus = listener as () => void;
+    });
+    try {
+      const account = await import("./account");
+      await account.bootAccount();
+      expect(account.getAccount().status.sessionUnreadable).toBe(true);
+      expect(onFocus).not.toBeNull();
+
+      mocks.invoke.mockClear();
+      onFocus!();
+      await vi.waitFor(() => expect(account.getAccount().status.state).toBe("signed-in"));
+      expect(calls).toBe(2);
+      expect(mocks.invoke.mock.calls.some(([command]) => command === "account_status")).toBe(true);
+      expect(mocks.invoke.mock.calls.some(([command]) => command === "account_refresh_roles")).toBe(false);
+    } finally {
+      addListener.mockRestore();
+    }
+  });
+
+  it("does not forget setups or purge cloud mirrors on a transition to sessionUnreadable", async () => {
+    vi.resetModules();
+    const active = {
+      ...signedIn(true),
+      context: { scope: "s", revision: "s:1", account: "acct-1" },
+    };
+    const purged: unknown[] = [];
+    mocks.invoke.mockReset().mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "account_status") return active;
+      if (command === "account_refresh_roles") return { status: active, fresh: true };
+      if (command === "cloud_mirror_list") return [{ organizationId: "org-a", workspaceId: "ws-1" }];
+      if (command === "cloud_mirror_purge") { purged.push(args); return 1; }
+      if (command.startsWith("cloud_mirror_")) return 0;
+      return [];
+    });
+    const account = await import("./account");
+    const setups = await import("./organizationSetup");
+    localStorage.clear();
+    await account.bootAccount();
+    setups.saveSetup("a@example.com", { ...setups.newSetup("Team", "req-1", 1), organizationId: "org-a", step: "compute" });
+
+    mocks.listeners.get("account_status")!({
+      payload: {
+        state: "signed-out",
+        identity: null,
+        expiresAt: null,
+        lastError: "Keychain locked.",
+        sessionUnreadable: true,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(setups.loadSetups("a@example.com")).toHaveLength(1);
+    expect(purged).toEqual([]);
+  });
+
+  it("recovers from a transient bootAccount IPC error via bounded backoff instead of staying wedged", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const recovered = {
+        ...signedIn(true),
+        expiresAt: Date.now() + 30 * 60_000,
+      };
+      let attempts = 0;
+      mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+        if (command === "account_status") {
+          attempts++;
+          if (attempts === 1) throw new Error("IPC temporarily unavailable");
+          return recovered;
+        }
+        if (command === "account_refresh_roles") return { status: recovered, fresh: true };
+        if (command === "cloud_mirror_list") return [];
+        if (command.startsWith("cloud_mirror_")) return 0;
+        return [];
+      });
+      const account = await import("./account");
+      await account.bootAccount();
+      expect(attempts).toBe(1);
+      expect(account.getAccount().ready).toBe(true);
+      expect(account.getAccount().status.state).toBe("signed-out");
+      expect(account.getAccount().status.lastError).toBe("IPC temporarily unavailable");
+
+      // Retries after 5s and recovers cleanly.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempts).toBe(2);
+      expect(account.getAccount().status.state).toBe("signed-in");
+      expect(account.getAccount().status.lastError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("replaces a pending bootAccount retry action when a native sessionUnreadable event arrives before the timer fires", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const unreadable = {
+        state: "signed-out" as const,
+        identity: null,
+        expiresAt: null,
+        lastError: "The saved TerminalX account session could not be read from macOS Keychain.",
+        sessionUnreadable: true,
+      };
+      const recovered = {
+        ...signedIn(true),
+        expiresAt: Date.now() + 30 * 60_000,
+        lastError: null,
+      };
+      let attempts = 0;
+      mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+        if (command === "account_status") {
+          attempts++;
+          if (attempts === 1) throw new Error("IPC temporarily unavailable");
+          return recovered;
+        }
+        if (command === "account_refresh_roles") return { status: recovered, fresh: true };
+        if (command === "cloud_mirror_list") return [];
+        if (command.startsWith("cloud_mirror_")) return 0;
+        return [];
+      });
+      const account = await import("./account");
+      await account.bootAccount();
+      expect(attempts).toBe(1);
+
+      // Before the 5s bootAccount retry timer fires, native pushes a sessionUnreadable event
+      // which marks bootCompleted = true and asks scheduleRefresh to retry via refreshAccount().
+      mocks.listeners.get("account_status")!({ payload: unreadable });
+      expect(account.getAccount().status.sessionUnreadable).toBe(true);
+
+      // When the 5s timer fires, it must invoke refreshAccount() (not a no-op bootAccount()).
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempts).toBe(2);
+      expect(account.getAccount().status.state).toBe("signed-in");
+      expect(account.getAccount().status.sessionUnreadable).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
