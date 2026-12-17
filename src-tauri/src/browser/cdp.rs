@@ -151,6 +151,16 @@ pub fn format_devtools_url(port: u16, frontend_url: &str) -> String {
         format!("http://127.0.0.1:{port}/json")
     } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
+    } else if let Some(rest) = trimmed
+        .strip_prefix("devtools://devtools/")
+        .or_else(|| trimmed.strip_prefix("devtools://"))
+    {
+        let rest = rest.trim_start_matches('/');
+        if rest.is_empty() {
+            format!("http://127.0.0.1:{port}/json")
+        } else {
+            format!("http://127.0.0.1:{port}/devtools/{rest}")
+        }
     } else if trimmed.starts_with('/') {
         format!("http://127.0.0.1:{port}{trimmed}")
     } else {
@@ -707,6 +717,52 @@ pub fn inject_cookies_for_session(
     .map_err(|e| BrowserError::new("browser_error", e))
 }
 
+/// Best-effort probe of localhost DevTools debug ports (`/json/version` ->
+/// `Network.getAllCookies`) used when SQLite cookies are blocked by Windows
+/// App-Bound Encryption (`v20`).
+pub fn fetch_live_cdp_cookies(ports: &[u16]) -> Option<Vec<Value>> {
+    let probe_agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_millis(200))
+        .timeout(Duration::from_millis(1200))
+        .build();
+    for &port in ports {
+        let version_url = format!("http://127.0.0.1:{port}/json/version");
+        let Ok(resp) = probe_agent.get(&version_url).call() else {
+            continue;
+        };
+        let Ok(info) = resp.into_json::<Value>() else {
+            continue;
+        };
+        let ws_url = info
+            .get("webSocketDebuggerUrl")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                list_page_targets(port)
+                    .ok()
+                    .and_then(|targets| targets.into_iter().find(|t| !t.ws_url.is_empty()).map(|t| t.ws_url))
+            });
+        let Some(ws_url) = ws_url else {
+            continue;
+        };
+        let cookies = block_on_cdp(async move {
+            let conn = PageConnection::connect(&ws_url).await?;
+            let reply = conn.call("Network.getAllCookies", json!({})).await?;
+            Ok(reply
+                .get("cookies")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default())
+        });
+        if let Ok(cookies) = cookies {
+            if !cookies.is_empty() {
+                return Some(cookies);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,6 +789,18 @@ mod tests {
         assert_eq!(
             format_devtools_url(9222, "/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/A"),
             "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/A"
+        );
+        assert_eq!(
+            format_devtools_url(9222, "devtools://devtools/bundled/inspector.html?ws=127.0.0.1:9222/devtools/page/A"),
+            "http://127.0.0.1:9222/devtools/bundled/inspector.html?ws=127.0.0.1:9222/devtools/page/A"
+        );
+        assert_eq!(
+            format_devtools_url(9222, "devtools://bundled/inspector.html?ws=127.0.0.1:9222/devtools/page/A"),
+            "http://127.0.0.1:9222/devtools/bundled/inspector.html?ws=127.0.0.1:9222/devtools/page/A"
+        );
+        assert_eq!(
+            format_devtools_url(9222, "devtools://devtools/"),
+            "http://127.0.0.1:9222/json"
         );
         assert_eq!(
             format_devtools_url(9222, "https://chrome-devtools-frontend.appspot.com/serve_rev/@abc/inspector.html"),

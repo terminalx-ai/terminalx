@@ -264,7 +264,13 @@ pub struct ConsoleEntryPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_offset_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_headers: Option<HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_headers: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_text: Option<String>,
     pub timestamp: u64,
@@ -603,6 +609,7 @@ pub(crate) struct TrackedNetworkRequest {
     pub url: String,
     pub started_ms: u64,
     pub resource_type: Option<String>,
+    pub request_headers: Option<HashMap<String, String>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -880,6 +887,7 @@ struct StreamState {
     hidpi_refresh_at: Option<tokio::time::Instant>,
     network_requests: HashMap<String, TrackedNetworkRequest>,
     network_request_order: VecDeque<String>,
+    stream_started_ms: u64,
     frame_generation: Arc<AtomicU64>,
     last_settle_generation: Option<u64>,
     first_frame_seen: bool,
@@ -918,6 +926,7 @@ impl StreamState {
             hidpi_refresh_at: None,
             network_requests: HashMap::new(),
             network_request_order: VecDeque::new(),
+            stream_started_ms: now_ms(),
             frame_generation: Arc::new(AtomicU64::new(0)),
             last_settle_generation: None,
             first_frame_seen: false,
@@ -1245,6 +1254,36 @@ fn first_stack_location(stack_trace: Option<&Value>) -> (Option<String>, Option<
     (url, line)
 }
 
+const MAX_CAPTURED_HEADERS: usize = 16;
+
+fn sanitize_headers(raw: Option<&Value>) -> Option<HashMap<String, String>> {
+    let obj = raw?.as_object()?;
+    let mut out = HashMap::new();
+    for (k, v) in obj {
+        if out.len() >= MAX_CAPTURED_HEADERS {
+            break;
+        }
+        let lower = k.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "cookie" | "set-cookie" | "authorization" | "proxy-authorization"
+        ) {
+            continue;
+        }
+        let val_str = match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let truncated: String = val_str.chars().take(256).collect();
+        out.insert(k.clone(), truncated);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 /// Parse CDP console, exception, log, and network failure events into a
 /// normalized `ConsoleEntryPayload` for the `browser_console_entry` event.
 pub(crate) fn parse_console_entry(
@@ -1252,6 +1291,7 @@ pub(crate) fn parse_console_entry(
     method: &str,
     params: &Value,
     network_requests: &HashMap<String, TrackedNetworkRequest>,
+    stream_started_ms: u64,
 ) -> Option<ConsoleEntryPayload> {
     match method {
         "Runtime.consoleAPICalled" => {
@@ -1281,7 +1321,10 @@ pub(crate) fn parse_console_entry(
                 status: None,
                 method: None,
                 duration_ms: None,
+                start_offset_ms: None,
                 resource_type: None,
+                request_headers: None,
+                response_headers: None,
                 error_text: None,
                 timestamp: cdp_timestamp_ms(params.get("timestamp")),
             })
@@ -1327,7 +1370,10 @@ pub(crate) fn parse_console_entry(
                 status: None,
                 method: None,
                 duration_ms: None,
+                start_offset_ms: None,
                 resource_type: None,
+                request_headers: None,
+                response_headers: None,
                 error_text: None,
                 timestamp: cdp_timestamp_ms(params.get("timestamp")),
             })
@@ -1363,7 +1409,10 @@ pub(crate) fn parse_console_entry(
                 status: None,
                 method: None,
                 duration_ms: None,
+                start_offset_ms: None,
                 resource_type: None,
+                request_headers: None,
+                response_headers: None,
                 error_text: None,
                 timestamp: cdp_timestamp_ms(entry.get("timestamp")),
             })
@@ -1387,6 +1436,9 @@ pub(crate) fn parse_console_entry(
             let req_method = tracked.map(|t| t.method.clone()).filter(|s| !s.is_empty());
             let now = now_ms();
             let duration_ms = tracked.map(|t| now.saturating_sub(t.started_ms));
+            let start_offset_ms = tracked.map(|t| t.started_ms.saturating_sub(stream_started_ms));
+            let request_headers = tracked.and_then(|t| t.request_headers.clone());
+            let response_headers = sanitize_headers(response.get("headers"));
             let resource_type = params
                 .get("type")
                 .and_then(Value::as_str)
@@ -1416,7 +1468,10 @@ pub(crate) fn parse_console_entry(
                 status: Some(status),
                 method: req_method,
                 duration_ms,
+                start_offset_ms,
                 resource_type,
+                request_headers,
+                response_headers,
                 error_text: None,
                 timestamp: now,
             })
@@ -1436,6 +1491,8 @@ pub(crate) fn parse_console_entry(
             let req_method = tracked.map(|t| t.method.clone()).filter(|s| !s.is_empty());
             let now = now_ms();
             let duration_ms = tracked.map(|t| now.saturating_sub(t.started_ms));
+            let start_offset_ms = tracked.map(|t| t.started_ms.saturating_sub(stream_started_ms));
+            let request_headers = tracked.and_then(|t| t.request_headers.clone());
             let resource_type = params
                 .get("type")
                 .and_then(Value::as_str)
@@ -1457,7 +1514,10 @@ pub(crate) fn parse_console_entry(
                 status: None,
                 method: req_method,
                 duration_ms,
+                start_offset_ms,
                 resource_type,
+                request_headers,
+                response_headers: None,
                 error_text: Some(error_text.to_string()),
                 timestamp: now,
             })
@@ -2170,6 +2230,7 @@ fn handle_event(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
+                let request_headers = sanitize_headers(req.get("headers"));
                 state.track_network_request(
                     req_id,
                     TrackedNetworkRequest {
@@ -2177,6 +2238,7 @@ fn handle_event(
                         url: req_url,
                         started_ms: now_ms(),
                         resource_type,
+                        request_headers,
                     },
                 );
             }
@@ -2191,7 +2253,7 @@ fn handle_event(
         | "Log.entryAdded"
         | "Network.responseReceived"
         | "Network.loadingFailed" => {
-            if let Some(entry) = parse_console_entry(page_id, method, &params, &state.network_requests) {
+            if let Some(entry) = parse_console_entry(page_id, method, &params, &state.network_requests, state.stream_started_ms) {
                 console_batcher.push(rt, entry);
             }
             if method == "Network.loadingFailed" {
@@ -2297,7 +2359,7 @@ mod tests {
             },
             "timestamp": 1700000000123.0
         });
-        let entry = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &err_params, &reqs).unwrap();
+        let entry = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &err_params, &reqs, 0).unwrap();
         assert_eq!(entry.page_id, "bp-1");
         assert_eq!(entry.kind, "console");
         assert_eq!(entry.level, "error");
@@ -2310,7 +2372,7 @@ mod tests {
             "type": "warning",
             "args": [{ "type": "string", "value": "Deprecated API" }]
         });
-        let warn = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &warn_params, &reqs).unwrap();
+        let warn = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &warn_params, &reqs, 0).unwrap();
         assert_eq!(warn.level, "warning");
         assert_eq!(warn.text, "Deprecated API");
 
@@ -2318,12 +2380,12 @@ mod tests {
             "type": "log",
             "args": [{ "type": "boolean", "value": true }, { "type": "undefined" }]
         });
-        let info = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &info_params, &reqs).unwrap();
+        let info = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &info_params, &reqs, 0).unwrap();
         assert_eq!(info.level, "info");
         assert_eq!(info.text, "true undefined");
 
         let assert_params = json!({ "type": "assert", "args": [] });
-        let assert_entry = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &assert_params, &reqs).unwrap();
+        let assert_entry = parse_console_entry("bp-1", "Runtime.consoleAPICalled", &assert_params, &reqs, 0).unwrap();
         assert_eq!(assert_entry.level, "error");
         assert_eq!(assert_entry.text, "Assertion failed");
     }
@@ -2344,7 +2406,7 @@ mod tests {
                 }
             }
         });
-        let entry = parse_console_entry("bp-2", "Runtime.exceptionThrown", &params, &reqs).unwrap();
+        let entry = parse_console_entry("bp-2", "Runtime.exceptionThrown", &params, &reqs, 0).unwrap();
         assert_eq!(entry.page_id, "bp-2");
         assert_eq!(entry.kind, "exception");
         assert_eq!(entry.level, "error");
@@ -2358,6 +2420,7 @@ mod tests {
     fn parses_network_response_received_errors_and_ignores_ok() {
         let mut reqs = HashMap::new();
         let started = now_ms().saturating_sub(25);
+        let stream_started = started.saturating_sub(100);
         reqs.insert(
             "req-404".into(),
             TrackedNetworkRequest {
@@ -2365,6 +2428,7 @@ mod tests {
                 url: "https://api.test/missing".into(),
                 started_ms: started,
                 resource_type: Some("Fetch".into()),
+                request_headers: Some(HashMap::from([("accept".into(), "application/json".into())])),
             },
         );
         reqs.insert(
@@ -2374,6 +2438,7 @@ mod tests {
                 url: "https://api.test/submit".into(),
                 started_ms: started,
                 resource_type: Some("XHR".into()),
+                request_headers: None,
             },
         );
 
@@ -2381,14 +2446,22 @@ mod tests {
             "requestId": "req-200",
             "response": { "url": "https://api.test/ok", "status": 200, "statusText": "OK" }
         });
-        assert_eq!(parse_console_entry("bp-1", "Network.responseReceived", &ok_params, &reqs), None);
+        assert_eq!(parse_console_entry("bp-1", "Network.responseReceived", &ok_params, &reqs, stream_started), None);
 
         let warn_params = json!({
             "requestId": "req-404",
             "type": "Fetch",
-            "response": { "url": "https://api.test/missing", "status": 404, "statusText": "Not Found" }
+            "response": {
+                "url": "https://api.test/missing",
+                "status": 404,
+                "statusText": "Not Found",
+                "headers": {
+                    "content-type": "application/json",
+                    "set-cookie": "secret=1"
+                }
+            }
         });
-        let warn = parse_console_entry("bp-1", "Network.responseReceived", &warn_params, &reqs).unwrap();
+        let warn = parse_console_entry("bp-1", "Network.responseReceived", &warn_params, &reqs, stream_started).unwrap();
         assert_eq!(warn.kind, "network");
         assert_eq!(warn.level, "warning");
         assert_eq!(warn.status, Some(404));
@@ -2396,6 +2469,16 @@ mod tests {
         assert_eq!(warn.url.as_deref(), Some("https://api.test/missing"));
         assert_eq!(warn.resource_type.as_deref(), Some("Fetch"));
         assert!(warn.duration_ms.is_some());
+        assert_eq!(warn.start_offset_ms, Some(100));
+        assert_eq!(
+            warn.request_headers.as_ref().and_then(|h| h.get("accept")).map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            warn.response_headers.as_ref().and_then(|h| h.get("content-type")).map(String::as_str),
+            Some("application/json")
+        );
+        assert!(!warn.response_headers.as_ref().unwrap().contains_key("set-cookie"));
         assert_eq!(warn.error_text, None);
         assert!(warn.text.contains("404"));
 
@@ -2403,7 +2486,7 @@ mod tests {
             "requestId": "req-500",
             "response": { "url": "https://api.test/submit", "status": 503, "statusText": "Service Unavailable" }
         });
-        let err = parse_console_entry("bp-1", "Network.responseReceived", &err_params, &reqs).unwrap();
+        let err = parse_console_entry("bp-1", "Network.responseReceived", &err_params, &reqs, stream_started).unwrap();
         assert_eq!(err.kind, "network");
         assert_eq!(err.level, "error");
         assert_eq!(err.status, Some(503));
@@ -2414,7 +2497,7 @@ mod tests {
             "requestId": "req-500",
             "errorText": "net::ERR_CONNECTION_REFUSED"
         });
-        let fail = parse_console_entry("bp-1", "Network.loadingFailed", &fail_params, &reqs).unwrap();
+        let fail = parse_console_entry("bp-1", "Network.loadingFailed", &fail_params, &reqs, stream_started).unwrap();
         assert_eq!(fail.kind, "network");
         assert_eq!(fail.level, "error");
         assert_eq!(fail.url.as_deref(), Some("https://api.test/submit"));
@@ -2422,6 +2505,7 @@ mod tests {
         assert_eq!(fail.error_text.as_deref(), Some("net::ERR_CONNECTION_REFUSED"));
         assert_eq!(fail.resource_type.as_deref(), Some("XHR"));
         assert!(fail.duration_ms.is_some());
+        assert_eq!(fail.start_offset_ms, Some(100));
         assert!(fail.text.contains("net::ERR_CONNECTION_REFUSED"));
 
         let canceled_params = json!({
@@ -2430,10 +2514,24 @@ mod tests {
             "errorText": "net::ERR_ABORTED"
         });
         assert_eq!(
-            parse_console_entry("bp-1", "Network.loadingFailed", &canceled_params, &reqs),
+            parse_console_entry("bp-1", "Network.loadingFailed", &canceled_params, &reqs, stream_started),
             None,
             "canceled navigation/abort requests must not flood the console drawer"
         );
+    }
+
+    #[test]
+    fn sanitize_headers_redacts_secrets_and_caps_at_16() {
+        let mut raw = serde_json::Map::new();
+        raw.insert("Cookie".into(), json!("session=secret"));
+        raw.insert("Authorization".into(), json!("Bearer secret"));
+        for i in 0..24 {
+            raw.insert(format!("x-hdr-{i}"), json!(format!("val-{i}")));
+        }
+        let sanitized = sanitize_headers(Some(&Value::Object(raw))).unwrap();
+        assert_eq!(sanitized.len(), 16);
+        assert!(!sanitized.contains_key("Cookie"));
+        assert!(!sanitized.contains_key("Authorization"));
     }
 
     #[test]
@@ -2447,6 +2545,7 @@ mod tests {
                     url: format!("https://example.test/{i}"),
                     started_ms: i as u64,
                     resource_type: Some("Fetch".into()),
+                    request_headers: None,
                 },
             );
         }
