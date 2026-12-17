@@ -11,9 +11,11 @@
 //!    converts markdown, fenced code blocks, URLs, and deep file paths into concise
 //!    spoken summaries.
 //!
-//! Adapted from Apache-2.0 / MIT local-first voice architecture patterns, rewritten in
-//! pure Rust for TerminalX. Compiles cleanly in both desktop (`desktop` feature) and
-//! headless `terminalx-serve` (`--no-default-features`) workspace builds.
+//! Adapted and modified in pure Rust for TerminalX from Paseo's local-first
+//! voice architecture patterns (`getpaseo/paseo`, Apache-2.0; see
+//! THIRD-PARTY-NOTICES.md) and Silero/sherpa-onnx conventions. Compiles cleanly
+//! in both desktop (`desktop` feature) and headless `terminalx-serve`
+//! (`--no-default-features`) workspace builds.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;

@@ -1,8 +1,9 @@
 /**
  * Offline transcript, session, and workspace replica cache for TerminalX Mobile.
  *
- * MIT License — Ported and adapted from MIT-licensed SQLite row-store replica
- * cache patterns. Supports a native SQLite driver (`expo-sqlite` compatible)
+ * MIT License — Ported and adapted from Orca (`stablyai/orca`, Copyright (c)
+ * 2026 Lovecast Inc., MIT License; see THIRD-PARTY-NOTICES.md) SQLite row-store
+ * replica cache patterns. Supports a native SQLite driver (`expo-sqlite` compatible)
  * with automatic AsyncStorage and in-memory fallbacks so Vitest, Expo Go, and
  * web work seamlessly without native SQLite binaries.
  */

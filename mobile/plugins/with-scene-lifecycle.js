@@ -1,7 +1,8 @@
 /**
  * Expo config plugin adopting the iOS 27 `UIScene` lifecycle (`EXExpoAppSceneDelegate`).
  *
- * MIT License — Ported and adapted for TerminalX Mobile from MIT-licensed open-source reference code.
+ * MIT License — Ported and adapted for TerminalX Mobile from Orca
+ * (`stablyai/orca`, Copyright (c) 2026 Lovecast Inc., MIT License; see THIRD-PARTY-NOTICES.md).
  */
 import { withAppDelegate, withInfoPlist } from "expo/config-plugins";
 

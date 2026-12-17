@@ -1,9 +1,10 @@
 /**
  * Grapheme-safe 60 Hz paced text reveal for streaming assistant responses.
  *
- * Adapted from MIT-licensed paced streaming reveal patterns. Re-implemented
- * for TerminalX mobile with pure fence-state tracking and a React 60 Hz
- * requestAnimationFrame hook.
+ * Adapted and modified for TerminalX Mobile from Paseo's Apache-2.0 paced
+ * streaming reveal design (`getpaseo/paseo`, see THIRD-PARTY-NOTICES.md).
+ * Re-implemented for TerminalX mobile with pure fence-state tracking and a
+ * React 60 Hz requestAnimationFrame hook.
  */
 import { useEffect, useState } from "react";
 

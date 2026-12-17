@@ -1,10 +1,11 @@
 /**
  * 60Hz grapheme-safe paced reveal for streaming assistant text.
  *
- * Adapted from the Apache-2.0 paced text-reveal design (using `Intl.Segmenter`
+ * Adapted and modified for TerminalX from Paseo's Apache-2.0 paced text-reveal
+ * design (`getpaseo/paseo`, see THIRD-PARTY-NOTICES.md) — using `Intl.Segmenter`
  * grapheme clusters, a 150 ms backlog-proportional drain horizon, 0 ms
  * leading-edge flush, trailing cluster protection, and partial closing-fence
- * withholding).
+ * withholding.
  *
  * All policy functions are pure so they can be tested deterministically
  * without a renderer; `usePacedTextReveal` layers a 60 Hz animation-frame

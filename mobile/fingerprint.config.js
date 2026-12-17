@@ -2,7 +2,8 @@
 /**
  * Expo Fingerprint configuration for OTA runtime-version safety.
  *
- * MIT License — Ported and adapted for TerminalX Mobile from MIT-licensed open-source reference code.
+ * MIT License — Ported and adapted for TerminalX Mobile from Orca
+ * (`stablyai/orca`, Copyright (c) 2026 Lovecast Inc., MIT License; see THIRD-PARTY-NOTICES.md).
  *
  * Injects the app's major version (which Expo's default fingerprint ignores) so
  * OTA JavaScript bundles can never target an incompatible store binary, and

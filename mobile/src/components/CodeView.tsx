@@ -1,10 +1,11 @@
 /**
  * Mobile virtualized source code and diff line renderer.
  *
- * MIT License — Ported and adapted for TerminalX Mobile from MIT-licensed
- * split-gutter code viewer patterns, with TerminalX theme tokens, built-in
- * lightweight syntax tokenization, dual-column line numbers, and expandable
- * context controls.
+ * MIT License — Ported and adapted for TerminalX Mobile from Orca
+ * (`stablyai/orca`, Copyright (c) 2026 Lovecast Inc., MIT License; see
+ * THIRD-PARTY-NOTICES.md) split-gutter code viewer patterns, with TerminalX
+ * theme tokens, built-in lightweight syntax tokenization, dual-column line
+ * numbers, and expandable context controls.
  */
 import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from "react-native";
