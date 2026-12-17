@@ -49,7 +49,7 @@ try {
 
     const checks = {
       "three grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["Settings", "Projects", "Not in Project"]),
-      "Settings lists all eight primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Browser"]),
+      "Settings lists all nine primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Browser", "Bots"]),
       "Projects starts collapsed by default": collapsedByDefault,
       "Projects expands on click to reveal all repositories": expandedOnClick && repoCount === projectCount,
       "Not in Project lists Conversations": conversationsVisibleWhenCollapsed,

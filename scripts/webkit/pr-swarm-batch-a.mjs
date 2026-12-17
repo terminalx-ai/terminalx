@@ -274,11 +274,15 @@ try {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
         if (!CAPTURE_ONLY) {
           await page.locator('[data-testid="swarm-config-trigger"][aria-pressed="true"]').waitFor({ timeout: 10_000 });
+          await trigger.click();
+          await page.locator('[data-testid="swarm-config-enabled-switch"]').waitFor({ timeout: 10_000 });
         } else {
-          await page.waitForTimeout(250);
+          await page.waitForTimeout(300);
+          if ((await trigger.count()) > 0) {
+            await trigger.click();
+            await page.locator('[data-testid="swarm-config-enabled-switch"]').waitFor({ timeout: 5_000 }).catch(() => {});
+          }
         }
-        await trigger.click();
-        await page.locator('[data-testid="swarm-config-enabled-switch"]').waitFor({ timeout: 10_000 });
       },
       assertFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');

@@ -302,10 +302,25 @@ try {
       viewport: { width: 760, height: 520 },
       arrangeFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
+        check((await trigger.count()) === 0, "expected swarm-config-trigger hidden by default when Swarm is off");
+        const menuBtn = page.locator('[data-testid="composer-options-menu"]');
+        if ((await menuBtn.count()) > 0) {
+          await menuBtn.click();
+          const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
+          if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
+            await swarmOpt.waitFor({ timeout: 5_000 });
+            await swarmOpt.click();
+          } else {
+            await page.keyboard.press("Escape");
+          }
+        }
         if ((await trigger.count()) > 0) {
           await trigger.click();
-          await page.locator('[data-testid="swarm-config-enabled-switch"]').waitFor({ timeout: 10_000 });
-          await page.locator('[data-testid="swarm-config-enabled-switch"]').click();
+          const toggle = page.locator('[data-testid="swarm-config-enabled-switch"]');
+          await toggle.waitFor({ timeout: 10_000 });
+          if ((await toggle.getAttribute("aria-checked")) !== "true") {
+            await toggle.click();
+          }
           await page.locator('[data-testid="swarm-config-workers"]').selectOption("3");
           await page.locator('[data-testid="swarm-config-workspace"]').selectOption("branch");
           // Close briefly to send a plain-text Task 2, then re-open popover so the UI state is clearly visible in the shot

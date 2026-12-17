@@ -308,14 +308,33 @@ try {
       viewport: { width: 760, height: 600 },
       arrangeFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
+        if ((await trigger.count()) === 0) {
+          const menuBtn = page.locator('[data-testid="composer-options-menu"]');
+          if ((await menuBtn.count()) > 0) {
+            await menuBtn.click();
+            const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
+            if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
+              await swarmOpt.waitFor({ timeout: 5_000 });
+              await swarmOpt.click();
+            } else {
+              await page.keyboard.press("Escape");
+            }
+          }
+        }
+        if ((await trigger.count()) === 0 && CAPTURE_ONLY) {
+          return;
+        }
+        await trigger.waitFor({ timeout: 10_000 });
         await trigger.click();
         const toggle = page.locator('[data-testid="swarm-config-enabled-switch"]');
         await toggle.waitFor({ timeout: 10_000 });
         await page.waitForTimeout(80);
         const focusedSwitch = await toggle.evaluate((el) => document.activeElement === el);
         check(focusedSwitch, "expected initial focus on Swarm toggle instead of Close");
-        // Toggle ON so Save project default promotes enabled=true and clears session sticky override cleanly
-        await toggle.click();
+        // Ensure ON before saving project default (Option A turns it ON when enabled via + menu)
+        if ((await toggle.getAttribute("aria-checked")) !== "true") {
+          await toggle.click();
+        }
         const saveBtn = page.getByRole("button", { name: "Save project default" });
         if ((await saveBtn.count()) > 0) {
           await saveBtn.click();

@@ -98,10 +98,62 @@ export const SWARM_STATE = {
   },
 };
 
-export const MountBoard = ({ initialTab, width }) => (
+export const DENSE_DONE_STATE = {
+  swarmId: 'swarm-proof-dense',
+  title: 'Cloud VM Desktop Parity Delivery',
+  goal: 'Verify dense completed Swarm Hive renders crisp pinwheel status marks without viewport overflow.',
+  createdAt: ago(120),
+  updatedAt: ago(2),
+  workers: [
+    { id: 'coordinator', name: 'coordinator', role: 'Coordinator', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'Coordinate threads', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 3 },
+    { id: 'fix-shell', name: 'fix-shell', role: 'Fix Shell', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'shell', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
+    { id: 'fix-desktop', name: 'fix-desktop', role: 'Fix Desktop', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'desktop', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
+    { id: 'fix-chat', name: 'fix-chat', role: 'Fix Chat', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'chat', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
+    { id: 'fix-panel', name: 'fix-panel', role: 'Fix Panel', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'panel', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
+    { id: 'fix-sidebar', name: 'fix-sidebar', role: 'Fix Sidebar', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'sidebar', workspaceMode: 'share', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 1 },
+    { id: 'audit-shell', name: 'audit-shell', role: 'Audit Shell', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'audit', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+    { id: 'audit-chat', name: 'audit-chat', role: 'Audit Chat', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'audit', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+    { id: 'audit-desk', name: 'audit-desk', role: 'Audit Desk', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'audit', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+    { id: 'audit-panel', name: 'audit-panel', role: 'Audit Panel', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'audit', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+    { id: 'audit-side', name: 'audit-side', role: 'Audit Side', model: 'claude-sonnet-4-6', state: 'waiting', ownedSlice: 'audit', workspaceMode: 'inherit', machineTarget: { kind: 'local', hostId: 'local' }, lastPostSeq: 2 },
+  ],
+  messages: [
+    { seq: 1, sender: 'fix-shell', text: '@coordinator [done] Parity shell fixes merged.', createdAt: ago(15) },
+    { seq: 2, sender: 'audit-side', text: '@coordinator [done] All 5 audit checks passed.', createdAt: ago(8) },
+    { seq: 3, sender: 'coordinator', text: '11 of 11 tasks completed cleanly.', createdAt: ago(2) },
+  ],
+  threads: [],
+  overview: {
+    revision: 6,
+    source: 'coordinator',
+    updatedAt: ago(2),
+    overview: {
+      version: 1,
+      goal: { title: 'Cloud VM Desktop Parity Delivery', line: 'Complete parity delivery and post-fix verification.' },
+      tasks: [
+        { id: 'd1', title: 'Fix shell parity', owners: ['fix-shell'], state: 'done' },
+        { id: 'd2', title: 'Fix desktop parity', owners: ['fix-desktop'], state: 'done' },
+        { id: 'd3', title: 'Fix chat parity', owners: ['fix-chat'], state: 'done' },
+        { id: 'd4', title: 'Fix panel parity', owners: ['fix-panel'], state: 'done' },
+        { id: 'd5', title: 'Fix sidebar parity', owners: ['fix-sidebar'], state: 'done' },
+        { id: 'd6', title: 'Audit shell', owners: ['audit-shell'], state: 'done' },
+        { id: 'd7', title: 'Audit chat', owners: ['audit-chat'], state: 'done' },
+        { id: 'd8', title: 'Audit desktop', owners: ['audit-desk'], state: 'done' },
+        { id: 'd9', title: 'Audit panel', owners: ['audit-panel'], state: 'done' },
+        { id: 'd10', title: 'Audit sidebar', owners: ['audit-side'], state: 'done' },
+        { id: 'd11', title: 'Final signoff', owners: ['coordinator'], state: 'done' },
+      ],
+      threads: [
+        { id: 'delivery', title: 'Cloud VM Desktop Parity Delivery', tasks: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10', 'd11'] },
+      ],
+    },
+  },
+};
+
+export const MountBoard = ({ initialTab, width, state = SWARM_STATE }) => (
   <TooltipProvider>
     <div className="bg-background text-foreground" style={{ width, height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <SwarmBoardView state={SWARM_STATE} initialTab={initialTab} isLive hideExpandToggle onAddWorker={() => {}} />
+      <SwarmBoardView state={state} initialTab={initialTab} isLive hideExpandToggle onAddWorker={() => {}} />
     </div>
   </TooltipProvider>
 );
@@ -111,6 +163,10 @@ const SCENES = {
   graph: String.raw`
 import { MountBoard } from '/proof-shared.tsx';
 export function mount(root) { root.render(<MountBoard initialTab="graph" width={540} />); }
+`,
+  denseDone: String.raw`
+import { MountBoard, DENSE_DONE_STATE } from '/proof-shared.tsx';
+export function mount(root) { root.render(<MountBoard initialTab="graph" width={540} state={DENSE_DONE_STATE} />); }
 `,
   overview: String.raw`
 import { MountBoard } from '/proof-shared.tsx';
@@ -230,6 +286,42 @@ try {
           options.join("|") === "coordinator's checkout|same checkout|own branch worktree",
           `expected updated workspace options, got: ${options.join("|")}`,
         );
+      },
+    },
+    {
+      nn: "05",
+      slug: "swarm-hive-dense-done",
+      entry: "denseDone",
+      viewport: { width: 540, height: 680 },
+      assertFn: async (page) => {
+        const rects = await page.locator("svg svg.status-pinwheel").evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const r = node.getBoundingClientRect();
+            return { w: r.width, h: r.height, state: node.getAttribute("data-status-pinwheel") };
+          }),
+        );
+        check(rects.length >= 1, `expected nested done pinwheel SVG inside Hive, got ${rects.length}`);
+        for (const r of rects) {
+          check(
+            r.w > 0 && r.w <= 24 && r.h > 0 && r.h <= 24,
+            `expected bounded nested pinwheel <=24px, got ${JSON.stringify(r)}`,
+          );
+        }
+        const zoomIn = page.getByRole("button", { name: /zoom in/i });
+        if ((await zoomIn.count()) > 0) {
+          await zoomIn.click();
+          const zoomedRects = await page.locator("svg svg.status-pinwheel").evaluateAll((nodes) =>
+            nodes.map((node) => {
+              const r = node.getBoundingClientRect();
+              return { w: r.width, h: r.height };
+            }),
+          );
+          for (const r of zoomedRects) {
+            check(r.w <= 32 && r.h <= 32, `expected zoomed nested pinwheel <=32px, got ${JSON.stringify(r)}`);
+          }
+          const resetBtn = page.getByRole("button", { name: /reset zoom/i });
+          if ((await resetBtn.count()) > 0) await resetBtn.click();
+        }
       },
     },
   ];
