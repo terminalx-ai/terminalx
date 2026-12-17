@@ -63,6 +63,7 @@ export function StatusPinwheel({
   label,
   decorative = false,
   iconBox = false,
+  svgSize,
   active = true,
   className,
   ref,
@@ -75,6 +76,8 @@ export function StatusPinwheel({
   decorative?: boolean;
   /** Sized like a drawn icon (16 by attribute, no size class), so the place's own `[&_svg]:size-*` rule sets the box. */
   iconBox?: boolean;
+  /** Explicit numeric SVG user-space size (`width`/`height` attrs) when nested inside an outer `<svg>`. */
+  svgSize?: number;
   /** Hold the still frame for a historical or paused activity. */
   active?: boolean;
   className?: string;
@@ -86,20 +89,21 @@ export function StatusPinwheel({
   const name = label ?? PINWHEEL_LABEL[state];
   // The experimental matrix grid stands for "working" everywhere it is shown; every other state keeps the four dots.
   if (matrix && state === "working") {
-    return <MatrixWorkingIndicator label={name} decorative={decorative} active={active} className={className} {...data} />;
+    return <MatrixWorkingIndicator label={name} decorative={decorative} active={active} svgSize={svgSize} className={className} {...data} />;
   }
   const a11y = decorative ? { "aria-hidden": true as const } : { role: "img" as const, "aria-label": name };
+  const resolvedSize = svgSize ?? (iconBox ? 16 : undefined);
   return (
     <svg
       ref={ref}
       {...a11y}
       {...data}
       viewBox="0 0 16 16"
-      {...(iconBox ? { width: 16, height: 16 } : {})}
+      {...(resolvedSize != null ? { width: resolvedSize, height: resolvedSize } : {})}
       focusable="false"
       data-status-pinwheel={state}
       data-motion={!active || reduced ? "still" : "live"}
-      className={cn("status-pinwheel shrink-0 overflow-visible", !iconBox && "size-3.5", TONE[state], className)}
+      className={cn("status-pinwheel shrink-0 overflow-visible", resolvedSize == null && "size-3.5", TONE[state], className)}
     >
       {ARMS.map((angle, arm) => (
         <g key={angle} transform={`rotate(${angle} 8 8)`} style={{ "--pinwheel-arm": arm } as CSSProperties}>

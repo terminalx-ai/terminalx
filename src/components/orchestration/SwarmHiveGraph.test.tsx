@@ -380,3 +380,119 @@ it("spaces 5 worker labels in a multi-column hex cleanly without horizontal or v
     expect(label.text.length).toBeLessThanOrEqual(8);
   }
 });
+
+it("gives nested StatusPinwheel SVGs explicit numeric user-space width/height so done/working/failed marks never expand across the Hive canvas", () => {
+  const workers: SwarmWorker[] = [
+    worker("coordinator"),
+    { ...worker("w-done"), state: "waiting" },
+    { ...worker("w-work"), state: "working" },
+    { ...worker("w-stop"), state: "stopped" },
+  ];
+  render(
+    <SwarmHoneycombGraph
+      workers={workers}
+      overview={{
+        version: 1,
+        goal: { title: "Parity" },
+        tasks: [
+          { id: "t1", title: "Done task", state: "done", owners: ["w-done"] },
+          { id: "t2", title: "Live task", state: "active", owners: ["w-work"] },
+          { id: "t3", title: "Stopped task", state: "failed", owners: ["w-stop"] },
+        ],
+        threads: [
+          { id: "delivery", title: "Cloud VM Desktop Parity Delivery", tasks: ["t1"] },
+          { id: "live-work", title: "Active checks", tasks: ["t2"] },
+        ],
+      }}
+    />,
+  );
+
+  const deliveryPinwheel = screen.getByTestId("swarm-honeycomb-status-delivery").querySelector("svg");
+  expect(deliveryPinwheel).toBeTruthy();
+  expect(Number(deliveryPinwheel?.getAttribute("width"))).toBe(12);
+  expect(Number(deliveryPinwheel?.getAttribute("height"))).toBe(12);
+
+  const workingBeePinwheel = screen.getByTestId("swarm-honeycomb-cell-w-work").querySelector("svg.status-pinwheel");
+  expect(workingBeePinwheel).toBeTruthy();
+  expect(Number(workingBeePinwheel?.getAttribute("width"))).toBe(8);
+  expect(Number(workingBeePinwheel?.getAttribute("height"))).toBe(8);
+
+  const errorBeePinwheel = screen.getByTestId("swarm-honeycomb-dot-error-w-stop").querySelector("svg.status-pinwheel");
+  expect(errorBeePinwheel).toBeTruthy();
+  expect(Number(errorBeePinwheel?.getAttribute("width"))).toBe(8);
+  expect(Number(errorBeePinwheel?.getAttribute("height"))).toBe(8);
+});
+
+it("keeps 11-worker done/working/failed Hive pinwheels bounded and preserves hex selection on zoom", () => {
+  const names = [
+    "fix-she",
+    "fix-des",
+    "fix-chat",
+    "fix-pan",
+    "fix-sid",
+    "audit-s",
+    "audit-c",
+    "audit-d",
+    "audit-p",
+    "audit-x",
+    "verify",
+  ];
+  const workers: SwarmWorker[] = [
+    worker("coordinator"),
+    ...names.map((name, idx) => ({
+      ...worker(name),
+      state: idx === 9 ? ("working" as const) : idx === 10 ? ("stopped" as const) : ("waiting" as const),
+    })),
+  ];
+  render(
+    <SwarmHoneycombGraph
+      workers={workers}
+      overview={{
+        version: 1,
+        goal: { title: "Parity" },
+        tasks: names.map((name, idx) => ({
+          id: `t-${idx}`,
+          title: `Task ${idx}`,
+          state: idx < 9 ? ("done" as const) : idx === 9 ? ("active" as const) : ("failed" as const),
+          owners: [name],
+        })),
+        threads: [
+          {
+            id: "delivery",
+            title: "Cloud VM Desktop Parity Delivery",
+            tasks: names.slice(0, 6).map((_, idx) => `t-${idx}`),
+          },
+          {
+            id: "audits",
+            title: "Audit follow-ups",
+            tasks: names.slice(6).map((_, idx) => `t-${idx + 6}`),
+          },
+        ],
+      }}
+    />,
+  );
+
+  const pinwheels = document.querySelectorAll("svg.status-pinwheel");
+  expect(pinwheels.length).toBeGreaterThanOrEqual(3);
+  for (const svg of pinwheels) {
+    const w = Number(svg.getAttribute("width"));
+    const h = Number(svg.getAttribute("height"));
+    expect(w).toBeGreaterThan(0);
+    expect(w).toBeLessThanOrEqual(12);
+    expect(h).toBeGreaterThan(0);
+    expect(h).toBeLessThanOrEqual(12);
+  }
+
+  const hex = screen.getByTestId("swarm-honeycomb-group-delivery");
+  fireEvent.click(hex);
+  expect(hex.getAttribute("data-selected")).toBe("true");
+  expect(screen.getByTestId("swarm-honeycomb-detail").textContent).toContain(
+    "Cloud VM Desktop Parity Delivery",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /zoom in/i }));
+  expect(screen.getByTestId("swarm-honeycomb-group-delivery").getAttribute("data-selected")).toBe(
+    "true",
+  );
+  expect(screen.getByTestId("swarm-honeycomb-detail")).toBeTruthy();
+});

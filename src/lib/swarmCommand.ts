@@ -9,16 +9,18 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { normalizeHandle, type SwarmMachineTarget } from "@/lib/swarmBoard";
-import { isLocalKey } from "@/types/target";
+import { isLocalKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import {
   addSwarmWorker,
   createSwarm,
   getSwarmSnapshot,
   listSwarms,
+  resolveRemoteSwarmClient,
   subscribeSwarmBoardEvents,
   type SwarmMember,
   type SwarmSnapshot,
   type SwarmSummary,
+  type SwarmTransportTarget,
   type SwarmWorkspaceMode,
 } from "@/lib/swarmClient";
 
@@ -84,6 +86,7 @@ const noopSubscribe = () => () => {};
 const MAX_SWARMS_TO_INSPECT = 40;
 
 interface CachedSwarmRecord {
+  bucket: string;
   signature: string;
   updatedAt: string;
   activeWorkerCount: number;
@@ -97,10 +100,37 @@ let swarmSessionIds = new Map<string, ReadonlySet<string>>();
 let supersededSwarmIds = new Map<string, string>();
 let sessionSwarmVersion = 0;
 let hydratedOnce = false;
-let inFlightRefresh: Promise<void> | null = null;
+const hydratedBuckets = new Set<string>();
+const inFlightRefreshes = new Map<string, Promise<void>>();
 const sessionSwarmListeners = new Set<() => void>();
 let boardEventUnlisten: (() => void) | null = null;
 let boardEventSubscribing = false;
+
+function extractRuntimeSessionId(sessionId: string | undefined): string | undefined {
+  const trimmed = sessionId?.trim();
+  if (!trimmed) return undefined;
+  return (
+    parseCloudWorkspaceKey(trimmed)?.sessionId ??
+    parseMachineKey(trimmed)?.sessionId ??
+    trimmed
+  );
+}
+
+function remoteBucketKey(remoteTarget?: SwarmTransportTarget): string {
+  if (!remoteTarget) return "local";
+  if ("target" in remoteTarget && remoteTarget.target && remoteTarget.target.kind !== "local") {
+    const t = remoteTarget.target;
+    return t.kind === "machine"
+      ? `machine:${t.machineId}:${t.projectId ?? ""}`
+      : `cloud:${t.organizationId}:${t.workspaceId}`;
+  }
+  if ("kind" in remoteTarget && remoteTarget.kind !== "local") {
+    return remoteTarget.kind === "machine"
+      ? `machine:${remoteTarget.machineId}:${remoteTarget.projectId ?? ""}`
+      : `cloud:${remoteTarget.organizationId}:${remoteTarget.workspaceId}`;
+  }
+  return "remote-client";
+}
 
 function notifySessionSwarmListeners(): void {
   sessionSwarmVersion += 1;
@@ -275,7 +305,8 @@ export function registerSwarmSnapshot(snapshot: SwarmSnapshot): void {
   const activeWorkerCount = members.filter((m) => isLiveWorkerState(m.state)).length;
   const updatedAt = snapshot.updatedAt || snapshot.createdAt || "";
   const latestSeq = snapshot.messages?.reduce((max, m) => Math.max(max, m.seq), 0) ?? 0;
-  snapshotCache.set(snapshot.swarmId, {
+  snapshotCache.set(`local\u0000${snapshot.swarmId}`, {
+    bucket: "local",
     signature: `${updatedAt}:${members.length}:${latestSeq}`,
     updatedAt,
     activeWorkerCount,
@@ -291,7 +322,8 @@ export function resetSwarmSessionCache(): void {
   swarmSessionIds = new Map();
   supersededSwarmIds = new Map();
   hydratedOnce = false;
-  inFlightRefresh = null;
+  hydratedBuckets.clear();
+  inFlightRefreshes.clear();
   if (boardEventUnlisten) {
     boardEventUnlisten();
     boardEventUnlisten = null;
@@ -334,9 +366,18 @@ export function subscribeSessionSwarms(listener: () => void): () => void {
   };
 }
 
-export function getSessionSwarmInfo(sessionId: string | undefined): SessionSwarmInfo {
-  if (!sessionId || !isLocalKey(sessionId)) return EMPTY_SESSION_SWARM_INFO;
-  return sessionInfoBySession.get(sessionId) ?? EMPTY_SESSION_SWARM_INFO;
+export function getSessionSwarmInfo(
+  sessionId: string | undefined,
+  allowRemote = false,
+): SessionSwarmInfo {
+  if (!sessionId || (!allowRemote && !isLocalKey(sessionId))) return EMPTY_SESSION_SWARM_INFO;
+  const direct = sessionInfoBySession.get(sessionId);
+  if (direct) return direct;
+  const runtimeSid = extractRuntimeSessionId(sessionId);
+  if (runtimeSid && runtimeSid !== sessionId) {
+    return sessionInfoBySession.get(runtimeSid) ?? EMPTY_SESSION_SWARM_INFO;
+  }
+  return EMPTY_SESSION_SWARM_INFO;
 }
 
 /**
@@ -354,6 +395,7 @@ export function resolveEffectiveSwarmId(
 ): string | null {
   if (!explicitOrActiveId) return sessionResolvedId;
   if (!sessionId || explicitOrActiveId === sessionResolvedId) return explicitOrActiveId;
+  const runtimeSid = extractRuntimeSessionId(sessionId);
   const chosenExplicitly = activeSwarmExplicit && explicitOrActiveId === activeSwarmId;
   if (!chosenExplicitly) {
     let current = explicitOrActiveId;
@@ -364,12 +406,18 @@ export function resolveEffectiveSwarmId(
       if (!next || seen.has(next)) break;
       seen.add(next);
       current = next;
-      if (swarmSessionIds.get(current)?.has(sessionId)) matched = current;
+      const sessions = swarmSessionIds.get(current);
+      if (sessions?.has(sessionId) || (runtimeSid && sessions?.has(runtimeSid))) matched = current;
     }
     if (matched) return matched;
   }
   const boundSessions = swarmSessionIds.get(explicitOrActiveId);
-  if (boundSessions && boundSessions.size > 0 && !boundSessions.has(sessionId)) {
+  if (
+    boundSessions &&
+    boundSessions.size > 0 &&
+    !boundSessions.has(sessionId) &&
+    !(runtimeSid && boundSessions.has(runtimeSid))
+  ) {
     return sessionResolvedId;
   }
   return explicitOrActiveId;
@@ -377,15 +425,19 @@ export function resolveEffectiveSwarmId(
 
 /**
  * Refresh persisted swarms from the backend (`swarm_list` + cached `swarm_get_snapshot`)
- * and update the per-session swarm & legacy worker tab index.
+ * or remote `swarm/1` RPC host and update the per-session swarm & legacy worker tab index.
  */
 export async function refreshSessionSwarms(
   sessionId?: string,
   tabIds?: readonly string[],
+  remoteTarget?: SwarmTransportTarget,
 ): Promise<void> {
-  if (sessionId !== undefined && !isLocalKey(sessionId)) return;
-  if (inFlightRefresh) {
-    await inFlightRefresh;
+  const isRemoteSession = sessionId !== undefined && !isLocalKey(sessionId);
+  if (isRemoteSession && !remoteTarget) return;
+  const bucket = remoteTarget ? remoteBucketKey(remoteTarget) : "local";
+  const inFlight = inFlightRefreshes.get(bucket);
+  if (inFlight) {
+    await inFlight;
     if (sessionId && tabIds && tabIds.length > 0 && !sessionInfoBySession.has(sessionId)) {
       rebuildSessionSwarmIndex({ sessionId, tabIds: new Set(tabIds) });
     }
@@ -394,28 +446,41 @@ export async function refreshSessionSwarms(
 
   const run = (async () => {
     try {
-      const summaries = await listSwarms();
+      if (remoteTarget) {
+        const remoteCtx = await resolveRemoteSwarmClient(remoteTarget).catch(() => null);
+        if (!remoteCtx || !remoteCtx.client.hasCapability("swarm/1")) {
+          hydratedBuckets.add(bucket);
+          notifySessionSwarmListeners();
+          return;
+        }
+      }
+      const summaries = await listSwarms(undefined, remoteTarget);
       if (!Array.isArray(summaries)) {
-        hydratedOnce = true;
+        if (bucket === "local") hydratedOnce = true;
+        hydratedBuckets.add(bucket);
         notifySessionSwarmListeners();
         return;
       }
 
       const inspected = summaries.slice(0, MAX_SWARMS_TO_INSPECT);
-      const liveIds = new Set(inspected.map((s) => s.swarmId));
-      for (const cachedId of snapshotCache.keys()) {
-        if (!liveIds.has(cachedId)) snapshotCache.delete(cachedId);
+      const liveKeys = new Set(inspected.map((s) => `${bucket}\u0000${s.swarmId}`));
+      for (const [cachedKey, record] of snapshotCache.entries()) {
+        if (record.bucket === bucket && !liveKeys.has(cachedKey)) {
+          snapshotCache.delete(cachedKey);
+        }
       }
 
       await Promise.all(
         inspected.map(async (summary: SwarmSummary) => {
           const sig = `${summary.updatedAt}:${summary.workerCount}:${summary.latestSeq}`;
-          const existing = snapshotCache.get(summary.swarmId);
+          const cacheKey = `${bucket}\u0000${summary.swarmId}`;
+          const existing = snapshotCache.get(cacheKey);
           if (existing && existing.signature === sig) return;
           try {
-            const snapshot = await getSwarmSnapshot(summary.swarmId);
+            const snapshot = await getSwarmSnapshot(summary.swarmId, remoteTarget);
             if (!snapshot || typeof snapshot.swarmId !== "string") return;
-            snapshotCache.set(summary.swarmId, {
+            snapshotCache.set(cacheKey, {
+              bucket,
               signature: sig,
               updatedAt: summary.updatedAt || snapshot.updatedAt || snapshot.createdAt || "",
               activeWorkerCount: summary.activeWorkerCount ?? 0,
@@ -427,7 +492,8 @@ export async function refreshSessionSwarms(
         }),
       );
 
-      hydratedOnce = true;
+      if (bucket === "local") hydratedOnce = true;
+      hydratedBuckets.add(bucket);
       rebuildSessionSwarmIndex(
         sessionId && tabIds && tabIds.length > 0
           ? { sessionId, tabIds: new Set(tabIds) }
@@ -436,14 +502,15 @@ export async function refreshSessionSwarms(
       // Always notify once after hydration so resolving flags settle even when 0 swarms exist.
       notifySessionSwarmListeners();
     } catch {
-      hydratedOnce = true;
+      if (bucket === "local") hydratedOnce = true;
+      hydratedBuckets.add(bucket);
       notifySessionSwarmListeners();
     } finally {
-      inFlightRefresh = null;
+      inFlightRefreshes.delete(bucket);
     }
   })();
 
-  inFlightRefresh = run;
+  inFlightRefreshes.set(bucket, run);
   await run;
 }
 
@@ -454,25 +521,34 @@ export async function refreshSessionSwarms(
 export function useSessionSwarmInfo(
   sessionId: string | undefined,
   tabIds?: readonly string[],
+  remoteTarget?: SwarmTransportTarget,
 ): SessionSwarmInfo & { resolving: boolean } {
-  const localSessionId = sessionId && isLocalKey(sessionId) ? sessionId : undefined;
-  const tabKeySignature = localSessionId && tabIds && tabIds.length > 0 ? tabIds.join("\0") : "";
+  const allowRemote = Boolean(remoteTarget);
+  const lookupSessionId =
+    sessionId && (isLocalKey(sessionId) || allowRemote) ? sessionId : undefined;
+  const bucket = remoteTarget ? remoteBucketKey(remoteTarget) : "local";
+  const tabKeySignature = lookupSessionId && tabIds && tabIds.length > 0 ? tabIds.join("\0") : "";
   useSyncExternalStore(
-    localSessionId ? subscribeSessionSwarms : noopSubscribe,
-    () => (localSessionId ? sessionSwarmVersion : 0),
+    lookupSessionId ? subscribeSessionSwarms : noopSubscribe,
+    () => (lookupSessionId ? sessionSwarmVersion : 0),
     () => 0,
   );
 
   useEffect(() => {
-    if (!localSessionId) return;
-    void refreshSessionSwarms(localSessionId, tabKeySignature ? tabKeySignature.split("\0") : undefined);
-  }, [localSessionId, tabKeySignature]);
+    if (!lookupSessionId) return;
+    void refreshSessionSwarms(
+      lookupSessionId,
+      tabKeySignature ? tabKeySignature.split("\0") : undefined,
+      remoteTarget,
+    );
+  }, [lookupSessionId, tabKeySignature, bucket]);
 
-  if (!localSessionId) {
+  if (!lookupSessionId) {
     return { ...EMPTY_SESSION_SWARM_INFO, resolving: false };
   }
-  const info = getSessionSwarmInfo(localSessionId);
-  const resolving = !info.swarmId && (!hydratedOnce || inFlightRefresh !== null);
+  const info = getSessionSwarmInfo(lookupSessionId, allowRemote);
+  const isHydrated = bucket === "local" ? hydratedOnce || hydratedBuckets.has(bucket) : hydratedBuckets.has(bucket);
+  const resolving = !info.swarmId && (!isHydrated || inFlightRefreshes.has(bucket));
   return { ...info, resolving };
 }
 
@@ -484,10 +560,11 @@ export function useSessionSwarmInfo(
 export function useResolvedSwarmId(
   explicitSwarmId: string | null,
   sessionId: string | undefined,
+  remoteTarget?: SwarmTransportTarget,
 ): { swarmId: string | null; resolving: boolean } {
   const activeSwarmId = useActiveSwarmId();
   const lookupSessionId = explicitSwarmId ? undefined : sessionId;
-  const sessionInfo = useSessionSwarmInfo(lookupSessionId);
+  const sessionInfo = useSessionSwarmInfo(lookupSessionId, undefined, remoteTarget);
   if (explicitSwarmId) {
     return { swarmId: explicitSwarmId, resolving: false };
   }

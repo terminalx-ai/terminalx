@@ -1239,3 +1239,39 @@ it("restores remembered Swarm tab across session switches and remounts when swar
   render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-swarm-restore" />);
   expect(screen.getByTestId("panel-core-tab-swarm").getAttribute("aria-selected")).toBe("true");
 });
+
+it("exposes the Swarm hub entry and live tab on remote sessions when swarmRpcClient supports swarm/1", async () => {
+  const swarmRpc = {
+    connection: { state: "connected" },
+    hasCapability: (cap: string) => cap === "swarm/1",
+    listSwarms: vi.fn(async () => []),
+    getSwarmSnapshot: vi.fn(),
+    postSwarmMessage: vi.fn(),
+    addSwarmWorker: vi.fn(),
+    killSwarmWorker: vi.fn(),
+    getSwarmSticky: vi.fn(async () => ({ scopeKey: "sess-remote", config: {} })),
+    setSwarmSticky: vi.fn(async () => ({ scopeKey: "sess-remote", config: {} })),
+    onSwarmEvent: vi.fn(() => () => {}),
+  };
+
+  render(
+    <RightPanel
+      cwd="/workspace/repo"
+      gitSource={{ cloud: true, key: "cloud:w|repo", workStatus: workStatus } as never}
+      sessionId="cloud:org-1:ws-1:sess-remote"
+      swarmRpcClient={swarmRpc as never}
+    />,
+  );
+
+  const hubBtn = screen.getByTestId("hub-open-swarm");
+  expect(hubBtn).toBeTruthy();
+  fireEvent.click(hubBtn);
+
+  expect(screen.getByTestId("panel-core-tab-swarm").getAttribute("aria-selected")).toBe("true");
+  expect(liveSwarmMounted).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      sessionId: "cloud:org-1:ws-1:sess-remote",
+      rpcClient: swarmRpc,
+    }),
+  );
+});

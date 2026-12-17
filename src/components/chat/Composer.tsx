@@ -22,6 +22,7 @@ import {
   commitSwarmTaskLaunchToStickyConfig,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
+  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
@@ -2142,6 +2143,17 @@ export function Composer({
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
             onTogglePlanMode={() => (isPlanMode ? exitPlanMode() : chooseMode(tab.harness, "plan", onSetMode))}
+            swarmActive={swarmAllowed && effectiveSwarm.enabled}
+            swarmSummary={
+              swarmAllowed && effectiveSwarm.enabled
+                ? `${effectiveSwarm.workers ? `${effectiveSwarm.workers}w` : "Auto"} · ${effectiveSwarm.workspaceMode === "branch" ? "branch" : effectiveSwarm.workspaceMode === "share" ? "same" : "coord"}`
+                : undefined
+            }
+            onToggleSwarm={
+              swarmAllowed
+                ? () => setSwarmStickyConfig(swarmScopeKey, { enabled: !effectiveSwarm.enabled }, stickyRemoteTarget)
+                : undefined
+            }
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}

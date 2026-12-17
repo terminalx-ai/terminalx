@@ -1030,7 +1030,7 @@ export function SwarmHoneycombGraph({
                           data-testid={`swarm-honeycomb-status-${cell.id}`}
                           transform={`translate(${cell.x - 6} ${cell.y - cell.r * 0.45 - 24})`}
                         >
-                          <StatusPinwheel state={cell.status} decorative className="size-3" />
+                          <StatusPinwheel state={cell.status} decorative svgSize={12} />
                         </g>
                       )}
                       {titleLines.map((line, i) => (
@@ -1114,14 +1114,14 @@ export function SwarmHoneycombGraph({
                                 data-testid={`swarm-honeycomb-dot-error-${handle}`}
                                 transform={`translate(${bx + beeSize - 4} ${by - 2})`}
                               >
-                                <StatusPinwheel state="failed" decorative className="size-2" />
+                                <StatusPinwheel state="failed" decorative svgSize={8} />
                               </g>
                             ) : renderState === "working" || renderState === "blocked" ? (
                               <g transform={`translate(${bx + beeSize - 4} ${by - 2})`}>
                                 <StatusPinwheel
                                   state={renderState === "working" ? "working" : "stopped"}
                                   decorative
-                                  className="size-2"
+                                  svgSize={8}
                                 />
                               </g>
                             ) : null}

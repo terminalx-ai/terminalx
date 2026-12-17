@@ -10,7 +10,7 @@ import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
-import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Network, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentMark } from "@/components/AgentMark";
@@ -92,6 +92,7 @@ import {
   promoteSessionStickyToNewSession,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
+  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
@@ -1313,7 +1314,7 @@ export function NewSessionView({
     const swarmLaunch = resolveSwarmTaskLaunch({
       text: draftText,
       hasAttachments: hasImages,
-      swarmAllowed: !remote,
+      swarmAllowed,
       effectiveConfig: effectiveSwarm,
     });
     if (swarmLaunch?.explicitCommand) {
@@ -1502,7 +1503,7 @@ export function NewSessionView({
     const swarmLaunch = resolveSwarmTaskLaunch({
       text: draftText,
       hasAttachments: hasImages,
-      swarmAllowed: !remote,
+      swarmAllowed,
       effectiveConfig: effectiveSwarm,
     });
     if (swarmLaunch?.explicitCommand) {
@@ -2405,6 +2406,33 @@ export function NewSessionView({
                           );
                         })}
                       </div>
+
+                      {swarmAllowed && (
+                        <>
+                          <div className="my-1.5 border-t border-hairline" />
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={effectiveSwarm.enabled}
+                              data-testid="new-session-option-swarm"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                setSwarmStickyConfig(
+                                  swarmScopeKey,
+                                  { enabled: !effectiveSwarm.enabled },
+                                  stickyRemoteTarget,
+                                );
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                            >
+                              <Network className={cn("size-3.5 shrink-0", effectiveSwarm.enabled ? "text-accent" : "text-muted-foreground")} aria-hidden />
+                              <span className="flex-1">Swarm mode</span>
+                              <Check className={effectiveSwarm.enabled ? "size-3.5 shrink-0 text-accent" : "size-3.5 shrink-0 invisible"} aria-hidden />
+                            </button>
+                          </div>
+                        </>
+                      )}
 
                       {onOpenSettings && (
                         <>

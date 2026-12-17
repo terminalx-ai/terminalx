@@ -271,19 +271,21 @@ try {
       readySelector: "[data-composer]",
       viewport: { width: 760, height: 600 },
       arrangeFn: async (page) => {
-        const trigger = page.locator('[data-testid="swarm-config-trigger"]');
+        const menuBtn = page.locator('[data-testid="composer-options-menu"]');
+        await menuBtn.waitFor({ timeout: 10_000 });
+        await menuBtn.click();
         if (!CAPTURE_ONLY) {
-          await page.locator('[data-testid="swarm-config-trigger"][aria-pressed="true"]').waitFor({ timeout: 10_000 });
+          await page.locator('[data-testid="composer-option-swarm"][aria-checked="true"]').waitFor({ timeout: 10_000 });
         } else {
           await page.waitForTimeout(250);
         }
-        await trigger.click();
-        await page.locator('[data-testid="swarm-config-enabled-switch"]').waitFor({ timeout: 10_000 });
       },
       assertFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
-        check((await trigger.getAttribute("aria-pressed")) === "true", "expected Composer hydrated with server sticky enabled=true");
-        const label = await trigger.textContent();
+        check((await trigger.count()) === 0, "expected swarm-config-trigger to stay removed from Composer toolbar (#1965)");
+        const opt = page.locator('[data-testid="composer-option-swarm"]');
+        check((await opt.getAttribute("aria-checked")) === "true", "expected Composer + menu Swarm mode hydrated with server sticky enabled=true");
+        const label = await opt.textContent();
         check(label?.includes("4w") && label?.includes("branch"), `expected synced '4w · branch' summary, got '${label}'`);
       },
     },

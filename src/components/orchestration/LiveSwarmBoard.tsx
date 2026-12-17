@@ -21,6 +21,7 @@ import type { SwarmWorker } from "@/lib/swarmBoard";
 import { useSessionSelector } from "@/lib/sessions";
 import {
   listSwarms,
+  resolveRemoteSwarmClient,
   useLiveSwarmBoard,
   type SwarmRemoteOptions,
   type SwarmRpcClient,
@@ -234,7 +235,36 @@ export function LiveSwarmBoard({
     };
   }, [remoteTargetKey, rpcClient, resolvedRemoteTarget]);
 
-  const { swarmId: effectiveSwarmId, resolving } = useResolvedSwarmId(swarmId, sessionId);
+  const isRemoteSession = Boolean(sessionId && !isLocalKey(sessionId));
+  const explicitRpcSupported = rpcClient ? rpcClient.hasCapability("swarm/1") : null;
+  const [probedRemoteSwarm, setProbedRemoteSwarm] = useState(false);
+
+  useEffect(() => {
+    if (!isRemoteSession || explicitRpcSupported !== null || !remoteOptions) {
+      setProbedRemoteSwarm(false);
+      return undefined;
+    }
+    let active = true;
+    void resolveRemoteSwarmClient(remoteOptions)
+      .then((remoteCtx) => {
+        if (active) setProbedRemoteSwarm(Boolean(remoteCtx?.client.hasCapability("swarm/1")));
+      })
+      .catch(() => {
+        if (active) setProbedRemoteSwarm(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isRemoteSession, explicitRpcSupported, remoteOptions]);
+
+  const remoteSwarmSupported = explicitRpcSupported ?? probedRemoteSwarm;
+  const resolvedRemoteArg = !isRemoteSession || remoteSwarmSupported ? remoteOptions : undefined;
+
+  const { swarmId: effectiveSwarmId, resolving } = useResolvedSwarmId(
+    swarmId,
+    sessionId,
+    resolvedRemoteArg,
+  );
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
   const [swarmSummaries, setSwarmSummaries] = useState<SwarmSummary[]>([]);
 
@@ -326,7 +356,7 @@ export function LiveSwarmBoard({
   });
 
   if (!effectiveSwarmId && !resolving) {
-    const isRemoteSession = Boolean(sessionId && !isLocalKey(sessionId));
+    const showLocalOnlyHint = isRemoteSession && !remoteSwarmSupported;
     return (
       <div
         data-testid="live-swarm-empty"
@@ -339,10 +369,10 @@ export function LiveSwarmBoard({
           <SwarmMascotAvatar isCoordinator size={36} />
           <div className="space-y-1">
             <p className="text-sm font-medium text-foreground">
-              {isRemoteSession ? "Swarm runs from Local PC sessions" : "No live swarm running"}
+              {showLocalOnlyHint ? "Swarm runs from Local PC sessions" : "No live swarm running"}
             </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {isRemoteSession ? (
+              {showLocalOnlyHint ? (
                 <>
                   Multi-agent Swarms coordinate from your local desktop runtime. Start a swarm in a Local PC session and target a Cloud VM with{" "}
                   <code className="mx-0.5 whitespace-nowrap rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">

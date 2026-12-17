@@ -233,6 +233,7 @@ export interface RightPanelNewTabHubProps {
   hasPorts: boolean;
   portsCount: number;
   hasComputer: boolean;
+  hasSwarm?: boolean;
   isCloudDesktop?: boolean;
   isRemote?: boolean;
   hasTerminals: boolean;
@@ -340,6 +341,7 @@ export function RightPanelNewTabHub({
   hasPorts,
   portsCount,
   hasComputer,
+  hasSwarm,
   isCloudDesktop = false,
   isRemote = false,
   hasTerminals,
@@ -460,7 +462,7 @@ export function RightPanelNewTabHub({
           icon: MessageCircleQuestion,
           onSelect: () => onOpenHubTab("side-question"),
         },
-        ...(!isRemote
+        ...(hasSwarm ?? !isRemote
           ? [{
               id: "swarm",
               testId: "hub-open-swarm",
@@ -483,7 +485,7 @@ export function RightPanelNewTabHub({
       ];
       return items;
     },
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, isCloudDesktop, isRemote, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, hasSwarm, isCloudDesktop, isRemote, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
   const secondaryActions = useMemo<LauncherActionRow[]>(() => {

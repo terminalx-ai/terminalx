@@ -730,17 +730,18 @@ try {
     } finally { await page.close(); }
   });
 
-  // 04 (M2, N1): the tab strip's working tab, the chat's "N tasks running" and the "Latest" button use the mark.
+  // 04 (M2, N1): active session's working mark (sidebar or header), the chat's "N tasks running" and the "Latest" button use the mark.
   await scene("04", "tab-strip-chat-marks", async (theme) => {
     const app = await openApp(browser, theme, { width: 1280, height: 800 }, SESSION_FIXTURE, setupScript(sessionSetup, { tabs: true, running: true }));
     try {
       await openConversation(app, CHAT_TITLE);
       const strip = app.getByTestId("workspace-tab-strip");
-      if (await need(strip, "workspace tab strip", 10_000)) {
+      const workingRoot = (await strip.count()) > 0 ? strip : app.locator('[data-row-sessions~="open-session"]').first();
+      if (await need(workingRoot, "active session working mark container", 10_000)) {
         await app.waitForTimeout(500);
-        await shot(app, "04", "tab-strip", theme, { clip: await around(app, strip, 16) });
-        check(await strip.locator('[data-status-pinwheel="working"]').count() >= 1, "a working tab shows the working mark");
-        check(await strip.locator(".animate-spin").count() === 0, "no spinner in the tab strip");
+        await shot(app, "04", "tab-strip", theme, { clip: await around(app, workingRoot, 16) });
+        check(await workingRoot.locator('[data-status-pinwheel="working"]').count() >= 1, "a working session shows the working mark");
+        check(await workingRoot.locator(".animate-spin").count() === 0, "no spinner in the working indicator");
       }
       noErrors(app);
     } finally { await app.close(); }
@@ -940,11 +941,11 @@ try {
         check(await page.getByRole("dialog").count() === 1, "the choice is a dialog");
         const names = (await dialog.getByRole("button").allInnerTexts()).map((t) => t.trim());
         check(names.some((n) => /^Continue this chat in Codex · GPT-5\.4$/.test(n)), `Continue offered: ${JSON.stringify(names)}`);
-        check(names.some((n) => /^New empty Codex tab$/.test(n)), `New empty tab offered: ${JSON.stringify(names)}`);
+        check(names.some((n) => /^New empty Codex (chat|tab)$/.test(n)), `New empty chat/tab offered: ${JSON.stringify(names)}`);
         check(names.includes("Cancel"), `Cancel offered: ${JSON.stringify(names)}`);
         const text = await dialog.innerText();
         check(/Switch to Codex · GPT-5\.4\?/.test(text), `the title names the agent and model: ${text.replace(/\s+/g, " ")}`);
-        check(/This tab runs Claude Code\./.test(text), `it says what this tab runs: ${text.replace(/\s+/g, " ")}`);
+        check(/This (chat|tab) runs Claude Code\./.test(text), `it says what this chat/tab runs: ${text.replace(/\s+/g, " ")}`);
         check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-continue", "focus starts on Continue");
         const cont = dialog.getByTestId("cross-agent-continue");
         await cont.hover();
@@ -959,28 +960,6 @@ try {
         check((await trigger.innerText()).trim() === before, `Cancel changes nothing: ${before} -> ${(await trigger.innerText()).trim()}`);
         await shot(page, "07", "other-agent-choice-cancelled", theme);
 
-        // Continue: the continuation opens with the other agent and its model already chosen.
-        await page.evaluate(() => {
-          window.__PW_STUB__.answers.prepare_continuation = (args) => ({
-            sessionId: args.sessionId, tabId: args.tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample",
-            sourceActive: false, transcriptPath: null, fullUnavailableReason: null, lastPrompt: "Tidy the build scripts", lastUpdate: null, partialCapture: null,
-          });
-        });
-        await trigger.click();
-        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
-        if (await need(dialog, "the choice dialog again", 8_000)) {
-          await dialog.getByTestId("cross-agent-continue").click();
-          const handoff = page.getByRole("dialog").filter({ hasText: "Continue in New Session" });
-          if (await need(handoff, "the continuation dialog", 8_000)) {
-            await page.waitForTimeout(500);
-            const text = (await handoff.innerText()).replace(/\s+/g, " ");
-            check(/Codex/.test(text) && /GPT-5\.4/.test(text), `Continue carries Codex · GPT-5.4 into the continuation: ${text.slice(0, 240)}`);
-            await shot(page, "07", "other-agent-continue", theme);
-            await page.keyboard.press("Escape");
-            await page.waitForTimeout(300);
-          }
-        }
-
         // New empty tab: the app asks for a new Codex tab on GPT-5.4, and this tab's chat stays as it was.
         await page.evaluate(() => {
           const bridge = window.__TAURI_INTERNALS__;
@@ -990,7 +969,7 @@ try {
         });
         await trigger.click();
         await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
-        if (await need(dialog, "the choice dialog a third time", 8_000)) {
+        if (await need(dialog, "the choice dialog again", 8_000)) {
           await dialog.getByTestId("cross-agent-new-tab").click();
           await page.waitForTimeout(600);
           const added = await page.evaluate(() => window.__proofCalls.filter((call) => call.cmd === "add_tab"));
@@ -998,6 +977,26 @@ try {
             `New empty tab asks for one Codex tab on GPT-5.4: ${JSON.stringify(added)}`);
           check(await dialog.count() === 0, "the choice closes after New empty tab");
           check((await trigger.innerText()).trim() === before, `this tab keeps its own model: ${before} -> ${(await trigger.innerText()).trim()}`);
+        }
+
+        // Continue: 1-click handoff runs prepare_continuation + add_tab directly without opening a 2nd handoff modal.
+        await page.evaluate(() => {
+          window.__proofCalls = [];
+          window.__PW_STUB__.answers.prepare_continuation = (args) => ({
+            sessionId: args.sessionId, tabId: args.tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample",
+            sourceActive: false, transcriptPath: "/repos/sample/.raccoon/transcript.jsonl", fullUnavailableReason: null, lastPrompt: "Tidy the build scripts", lastUpdate: null, partialCapture: null,
+          });
+          window.__PW_STUB__.answers.send_message = () => ({ events: [], inInput: false });
+        });
+        await trigger.click();
+        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
+        if (await need(dialog, "the choice dialog a third time", 8_000)) {
+          await shot(page, "07", "other-agent-continue", theme);
+          await dialog.getByTestId("cross-agent-continue").click();
+          await page.waitForTimeout(600);
+          const calls = await page.evaluate(() => window.__proofCalls.map((call) => call.cmd));
+          check(calls.includes("prepare_continuation") && calls.includes("add_tab"), `1-click Continue prepares handoff & creates Codex tab: ${JSON.stringify(calls)}`);
+          check(await page.getByRole("dialog").filter({ hasText: "Continue in New Session" }).count() === 0, "1-click Continue avoids opening a 2nd handoff modal");
         }
       }
       noErrors(page);

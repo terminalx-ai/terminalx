@@ -17,7 +17,7 @@ import {
 } from "@/lib/swarmConfig";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
-import type { SwarmWorkspaceMode } from "@/lib/swarmClient";
+import type { SwarmTransportTarget, SwarmWorkspaceMode } from "@/lib/swarmClient";
 
 const WORKSPACE_OPTIONS: readonly { value: SwarmWorkspaceMode; label: string }[] = [
   { value: "inherit", label: "Coordinator" },
@@ -56,6 +56,7 @@ function enabledScopeCopy(enabled: boolean, source: SwarmConfigSource): string {
 export interface SwarmConfigControlProps {
   scopeKey: string | null | undefined;
   projectPath?: string | null;
+  remoteTarget?: SwarmTransportTarget;
   disabled?: boolean;
   remote?: boolean;
   narrow?: boolean;
@@ -70,6 +71,7 @@ export interface SwarmConfigControlProps {
 export function SwarmConfigControl({
   scopeKey,
   projectPath,
+  remoteTarget,
   disabled = false,
   remote = false,
   narrow = false,
@@ -109,21 +111,25 @@ export function SwarmConfigControl({
     if (coordDraft === null) return;
     const trimmed = coordDraft.trim();
     setCoordDraft(null);
-    setSwarmStickyConfig(scopeKey, { coordinatorModel: trimmed || null });
+    setSwarmStickyConfig(scopeKey, { coordinatorModel: trimmed || null }, remoteTarget);
   };
   const commitWorker = () => {
     if (workerDraft === null) return;
     const trimmed = workerDraft.trim();
     setWorkerDraft(null);
-    setSwarmStickyConfig(scopeKey, { workerModel: trimmed || null });
+    setSwarmStickyConfig(scopeKey, { workerModel: trimmed || null }, remoteTarget);
   };
   const commitTarget = () => {
     if (targetDraft === null) return;
     const trimmed = targetDraft.trim();
     setTargetDraft(null);
-    setSwarmStickyConfig(scopeKey, {
-      machineTarget: trimmed ? (parseMachineTargetToken(trimmed) ?? null) : null,
-    });
+    setSwarmStickyConfig(
+      scopeKey,
+      {
+        machineTarget: trimmed ? (parseMachineTargetToken(trimmed) ?? null) : null,
+      },
+      remoteTarget,
+    );
   };
 
   const saveDefault = async (targetProject?: string | null) => {
@@ -162,7 +168,7 @@ export function SwarmConfigControl({
           ? { swarmDefaultTarget: targetStr }
           : {}),
       });
-      resetSwarmStickyConfig(scopeKey);
+      resetSwarmStickyConfig(scopeKey, remoteTarget);
       setSaveNotice(targetProject ? "Saved as project default." : "Saved as global default.");
     } catch {
       setSaveNotice("Couldn't save defaults right now.");
@@ -233,7 +239,7 @@ export function SwarmConfigControl({
             data-testid="swarm-config-enabled-switch"
             aria-label="Run consecutive tasks as Swarm"
             checked={resolved.enabled}
-            onCheckedChange={(checked) => setSwarmStickyConfig(scopeKey, { enabled: checked })}
+            onCheckedChange={(checked) => setSwarmStickyConfig(scopeKey, { enabled: checked }, remoteTarget)}
           />
         </div>
 
@@ -256,9 +262,13 @@ export function SwarmConfigControl({
               value={resolved.workers === null ? "" : String(resolved.workers)}
               onChange={(e) => {
                 const v = e.target.value;
-                setSwarmStickyConfig(scopeKey, {
-                  workers: v === "" ? null : Number.parseInt(v, 10),
-                });
+                setSwarmStickyConfig(
+                  scopeKey,
+                  {
+                    workers: v === "" ? null : Number.parseInt(v, 10),
+                  },
+                  remoteTarget,
+                );
               }}
             >
               <option value="">Auto</option>
@@ -281,9 +291,13 @@ export function SwarmConfigControl({
               className={selectClass}
               value={resolved.workspaceMode}
               onChange={(e) =>
-                setSwarmStickyConfig(scopeKey, {
-                  workspaceMode: e.target.value as SwarmWorkspaceMode,
-                })
+                setSwarmStickyConfig(
+                  scopeKey,
+                  {
+                    workspaceMode: e.target.value as SwarmWorkspaceMode,
+                  },
+                  remoteTarget,
+                )
               }
             >
               {WORKSPACE_OPTIONS.map((opt) => (
@@ -393,7 +407,7 @@ export function SwarmConfigControl({
               variant="ghost"
               className="text-muted-foreground"
               onClick={() => {
-                resetSwarmStickyConfig(scopeKey);
+                resetSwarmStickyConfig(scopeKey, remoteTarget);
                 setSaveNotice("Reset session overrides.");
               }}
             >

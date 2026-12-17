@@ -89,6 +89,11 @@ ${TAURI_STUB_RAW}
     projects: [{ path: "/repo/app", name: "app", kind: "git" }],
     lastSelected: "/repo/app",
   };
+  answers.list_harnesses = [{ id: "claude", name: "Claude Code", available: true }];
+  answers.check_agent_readiness = { state: "ready", checkedAt: null, version: null };
+  answers.agent_accounts_list = { agent: "claude", accounts: [] };
+  answers.work_status = { branch: "main", defaultBranch: "main" };
+  answers.list_workspaces = [];
   answers.list_models = [
     { id: "claude-sonnet-4-6", label: "Sonnet 4.6", harness: "claude", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
   ];
@@ -121,7 +126,7 @@ const SHARED = String.raw`
 import React, { useState } from 'react';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { SettingsPage } from '/src/components/settings/SettingsPage.tsx';
-import { Composer } from '/src/components/chat/Composer.tsx';
+import { NewSessionView } from '/src/components/session/NewSessionView.tsx';
 
 export const COMPOSER_TAB = {
   id: 'tab-proof-vis-1',
@@ -148,25 +153,11 @@ export function MountSettings({ initialTab, initialProjectPath }) {
   );
 }
 
-export function MountComposer() {
-  const [draft, setDraft] = useState('');
+export function MountNewSession() {
   return (
     <TooltipProvider>
-      <div className="bg-background text-foreground flex h-screen flex-col justify-end p-4">
-        <Composer
-          tab={COMPOSER_TAB}
-          cwd="/repo/app"
-          busy={false}
-          draft={draft}
-          onDraftChange={setDraft}
-          onSend={async () => {}}
-          onStop={() => {}}
-          onSetModel={() => {}}
-          onSetEffort={() => {}}
-          onSetMode={() => {}}
-          allowSwarm
-          richEditor={false}
-        />
+      <div className="bg-background text-foreground h-screen w-screen overflow-hidden flex flex-col">
+        <NewSessionView onCreated={() => {}} useWorktree={false} onUseWorktreeChange={() => {}} />
       </div>
     </TooltipProvider>
   );
@@ -186,9 +177,9 @@ export function mount(root) { root.render(<MountSettings initialTab="general" />
 import { MountSettings } from '/proof-shared.tsx';
 export function mount(root) { root.render(<MountSettings initialTab="repositories.rootPath" initialProjectPath="/repo/app" />); }
 `,
-  popover: String.raw`
-import { MountComposer } from '/proof-shared.tsx';
-export function mount(root) { root.render(<MountComposer />); }
+  newSession: String.raw`
+import { MountNewSession } from '/proof-shared.tsx';
+export function mount(root) { root.render(<MountNewSession />); }
 `,
 };
 
@@ -302,32 +293,35 @@ try {
     },
     {
       nn: "04",
-      slug: "swarm-popover-focus-and-save",
-      entry: "popover",
-      readySelector: "[data-composer]",
-      viewport: { width: 760, height: 600 },
+      slug: "new-session-swarm-menu",
+      entry: "newSession",
+      readySelector: '[data-testid="new-session-add-context"]',
+      viewport: { width: 920, height: 680 },
       arrangeFn: async (page) => {
-        const trigger = page.locator('[data-testid="swarm-config-trigger"]');
-        await trigger.click();
-        const toggle = page.locator('[data-testid="swarm-config-enabled-switch"]');
-        await toggle.waitFor({ timeout: 10_000 });
-        await page.waitForTimeout(80);
-        const focusedSwitch = await toggle.evaluate((el) => document.activeElement === el);
-        check(focusedSwitch, "expected initial focus on Swarm toggle instead of Close");
-        // Toggle ON so Save project default promotes enabled=true and clears session sticky override cleanly
-        await toggle.click();
-        const saveBtn = page.getByRole("button", { name: "Save project default" });
-        if ((await saveBtn.count()) > 0) {
-          await saveBtn.click();
-          await page.waitForTimeout(150);
+        const menuBtn = page.locator('[data-testid="new-session-add-context"]');
+        await menuBtn.waitFor({ timeout: 10_000 });
+        await menuBtn.click();
+        const swarmOpt = page.locator('[data-testid="new-session-option-swarm"]');
+        if ((await swarmOpt.count()) > 0 || !CAPTURE_ONLY) {
+          await swarmOpt.waitFor({ timeout: 10_000 });
+          if ((await swarmOpt.getAttribute("aria-checked")) !== "true") {
+            await swarmOpt.click();
+            await page.waitForTimeout(100);
+            await menuBtn.click();
+            await swarmOpt.waitFor({ timeout: 10_000 });
+          }
+          await swarmOpt.scrollIntoViewIfNeeded();
+        } else {
+          const bypass = page.getByText("Bypass permissions").first();
+          if ((await bypass.count()) > 0) await bypass.scrollIntoViewIfNeeded();
         }
       },
       assertFn: async (page) => {
-        const dialog = page.getByRole("dialog", { name: "Swarm settings" });
-        const text = await dialog.textContent();
-        check(text?.includes("Project default (on)"), `expected unambiguous Project default (on) label, got: ${text}`);
-        check((await dialog.getByRole("button", { name: "Reset" }).count()) === 0, "expected stale Session Reset button cleared after Save project default");
-        check((await dialog.getByRole("button", { name: "All settings" }).count()) === 1, "expected All settings link in popover");
+        check((await page.locator('[data-testid="new-session-swarm-config"]').count()) === 0, "expected new-session-swarm-config removed from toolbar (#1965)");
+        check((await page.locator('[data-testid="swarm-config-trigger"]').count()) === 0, "expected swarm-config-trigger removed from toolbar (#1965)");
+        const swarmOpt = page.locator('[data-testid="new-session-option-swarm"]');
+        check((await swarmOpt.count()) === 1, "expected Swarm mode toggle inside New Session + menu");
+        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected Swarm mode active after toggle");
       },
     },
   ];

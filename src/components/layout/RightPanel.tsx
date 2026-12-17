@@ -53,7 +53,7 @@ import {
   useActiveSwarmId,
   useSessionSwarmInfo,
 } from "@/lib/swarmCommand";
-import { getSwarmSnapshot } from "@/lib/swarmClient";
+import { getSwarmSnapshot, type SwarmRpcClient, type SwarmTransportTarget } from "@/lib/swarmClient";
 import { setupActive, useWorkspaceSetup } from "@/lib/workspaceSetup";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
@@ -266,6 +266,7 @@ export const RightPanel = memo(function RightPanel({
   dock,
   renderDock,
   externalBackgroundTasks,
+  swarmRpcClient,
   onOpenExternalTerminal,
   onFocusExternalTerminal,
   onClose,
@@ -326,6 +327,8 @@ export const RightPanel = memo(function RightPanel({
   renderDock?: (onHideDock: () => void) => ReactNode;
   /** Live remote terminals (e.g. Cloud VM shells) surfaced in the Right Panel Hub's Background Tasks section. */
   externalBackgroundTasks?: readonly RightPanelBackgroundTask[];
+  /** Connected remote RPC client advertising `swarm/1` for remote Swarm Board rendering. */
+  swarmRpcClient?: SwarmRpcClient | null;
   /** Open a new terminal in an external dock (e.g. Cloud VM or Paired Machine) from the Right Panel Hub. */
   onOpenExternalTerminal?: () => void;
   /** Focus an existing terminal in an external dock (e.g. clicking a Cloud VM background task in the Hub). */
@@ -335,10 +338,15 @@ export const RightPanel = memo(function RightPanel({
 }) {
   const prefs = usePrefs();
   const isRemote = Boolean(fileSource || gitSource?.cloud || cloudDesktop);
+  const hasRemoteSwarm = Boolean(isRemote && swarmRpcClient?.hasCapability("swarm/1"));
+  const swarmTarget = useMemo<SwarmTransportTarget | undefined>(
+    () => (hasRemoteSwarm && swarmRpcClient ? { client: swarmRpcClient } : undefined),
+    [hasRemoteSwarm, swarmRpcClient],
+  );
   const activeSwarmId = useActiveSwarmId();
-  const localSwarmSessionId = !isRemote ? sessionId : undefined;
-  const sessionSwarm = useSessionSwarmInfo(localSwarmSessionId);
-  const effectiveSwarmId = isRemote ? null : resolveEffectiveSwarmId(activeSwarmId, localSwarmSessionId, sessionSwarm.swarmId);
+  const swarmLookupSessionId = !isRemote || hasRemoteSwarm ? sessionId : undefined;
+  const sessionSwarm = useSessionSwarmInfo(swarmLookupSessionId, undefined, swarmTarget);
+  const effectiveSwarmId = !isRemote || hasRemoteSwarm ? resolveEffectiveSwarmId(activeSwarmId, swarmLookupSessionId, sessionSwarm.swarmId) : null;
   const editorsState = useEditors();
   const terminalsState = useTerminals();
   const resolvedSendCommentsToChat = useMemo(
@@ -374,7 +382,7 @@ export const RightPanel = memo(function RightPanel({
 
   const isCoreTabAvailable = useCallback(
     (candidate: PanelTab): boolean => {
-      if (candidate === "swarm") return !isRemote;
+      if (candidate === "swarm") return !isRemote || hasRemoteSwarm;
       if (candidate === "artifacts") return hasArtifactsTab;
       if (candidate === "ports") return !!ports;
       if (candidate === "computer") return computer || !!cloudDesktop;
@@ -382,7 +390,7 @@ export const RightPanel = memo(function RightPanel({
       if (candidate === "simulator") return !isRemote;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote],
+    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote, hasRemoteSwarm],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -711,10 +719,10 @@ export const RightPanel = memo(function RightPanel({
       setActiveAuxTab(null);
       setChoice({ sessionId: current.current, tab: nextTab });
       if (nextTab === "swarm" && current.current) {
-        void refreshSessionSwarms(current.current);
+        void refreshSessionSwarms(current.current, undefined, swarmTarget);
       }
     },
-    [isCoreTabAvailable],
+    [isCoreTabAvailable, swarmTarget],
   );
 
   const openHubTab = useCallback((hubTab: RightPanelHubTabId) => {
@@ -1118,7 +1126,7 @@ export const RightPanel = memo(function RightPanel({
       return;
     }
     let cancelled = false;
-    void getSwarmSnapshot(effectiveSwarmId)
+    void getSwarmSnapshot(effectiveSwarmId, swarmTarget)
       .then((snapshot) => {
         if (!cancelled) setSwarmWorkers(snapshot.workers ?? []);
       })
@@ -1128,7 +1136,7 @@ export const RightPanel = memo(function RightPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeAuxTab, effectiveSwarmId, refreshTick]);
+  }, [activeAuxTab, effectiveSwarmId, refreshTick, swarmTarget]);
 
   useEffect(() => {
     if (optimistic || !isGit || (branch !== undefined && !labelMode)) return;
@@ -2020,6 +2028,7 @@ export const RightPanel = memo(function RightPanel({
               hasPorts={!!ports}
               portsCount={portsCount}
               hasComputer={computer || !!cloudDesktop}
+              hasSwarm={!isRemote || hasRemoteSwarm}
               isCloudDesktop={!!cloudDesktop}
               isRemote={isRemote}
               hasTerminals={Boolean(terminals || dock || renderDock)}
@@ -2342,6 +2351,7 @@ export const RightPanel = memo(function RightPanel({
                 key={`${effectiveSwarmId ?? "none"}:${refreshTick}`}
                 swarmId={effectiveSwarmId}
                 sessionId={sessionId}
+                rpcClient={hasRemoteSwarm ? swarmRpcClient : undefined}
                 onSelectWorker={handleSelectSwarmWorker}
                 onOpenWorkerTab={handleOpenSwarmWorkerTab}
                 hideExpandToggle

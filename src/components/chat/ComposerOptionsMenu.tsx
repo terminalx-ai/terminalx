@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
-import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, History, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
+import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, History, Link2, MessageCircleQuestion, Mic, Network, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 
@@ -18,6 +18,10 @@ export function ComposerOptionsMenu({
   planModeActive = false,
   planModeLocked = null,
   onTogglePlanMode,
+  swarmActive = false,
+  swarmSummary,
+  swarmDisabledReason = null,
+  onToggleSwarm,
   hasSnippets = false,
   snippetsShortcut,
   onOpenSnippets,
@@ -61,6 +65,10 @@ export function ComposerOptionsMenu({
   planModeActive?: boolean;
   planModeLocked?: string | null;
   onTogglePlanMode?: () => void;
+  swarmActive?: boolean;
+  swarmSummary?: string;
+  swarmDisabledReason?: string | null;
+  onToggleSwarm?: () => void;
   hasSnippets?: boolean;
   snippetsShortcut?: string;
   onOpenSnippets?: () => void;
@@ -118,6 +126,7 @@ export function ComposerOptionsMenu({
   const hasComposerEntries = Boolean(
     onLinkIssue ||
       (canPlanMode && onTogglePlanMode) ||
+      onToggleSwarm ||
       (hasSnippets && onOpenSnippets) ||
       (!hasSnippets && onCreateSnippet) ||
       onSearchHistory ||
@@ -303,6 +312,23 @@ export function ComposerOptionsMenu({
                     <Shield aria-hidden className={planModeActive ? "text-info" : "text-muted-foreground"} />
                     <span className="flex-1">Plan mode</span>
                     {planModeActive && <Check aria-hidden className="size-3.5 text-info" />}
+                  </button>
+                )}
+                {onToggleSwarm && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={swarmActive}
+                    disabled={disabled || !!swarmDisabledReason}
+                    title={swarmDisabledReason ?? undefined}
+                    onClick={runAndClose(onToggleSwarm)}
+                    data-testid="composer-option-swarm"
+                    className={rowClass}
+                  >
+                    <Network aria-hidden className={swarmActive ? "text-accent" : "text-muted-foreground"} />
+                    <span className="min-w-0 flex-1 truncate">Swarm mode</span>
+                    {swarmSummary && <span className="ml-auto pl-2 text-2xs text-faint">{swarmSummary}</span>}
+                    <Check aria-hidden className={swarmActive ? "size-3.5 text-accent" : "size-3.5 invisible"} />
                   </button>
                 )}
                 {onLinkIssue && (
