@@ -144,7 +144,11 @@ const startsVite = (name) => {
 // its page 20 s). Unbounded, the first four in the list are all Vite checks and start together. Two is a choice, not
 // a measurement against three: it halves that start, and with 13 Vite checks among 128 no worker is left without a
 // check to run for it until only Vite checks remain.
-const viteAtOnce = 2;
+const viteAtOnce = (() => {
+  const override = Number(process.env.WEBKIT_VITE_JOBS);
+  if (Number.isInteger(override) && override > 0) return override;
+  return process.platform === "win32" ? 1 : 2;
+})();
 
 /**
  * The checks that run alone, each with why: they measure against the clock, so other checks competing for the
