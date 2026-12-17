@@ -26,138 +26,28 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-hero-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.png" />
-    <img src="docs/assets/readme-hero-dark.png" width="960" alt="TerminalX with three projects in the sidebar, a Claude Code session that added coupon codes to a checkout and is now opening a pull request, and the right panel listing Changes, Files, Terminal, Browser, Simulator, Swarm and Plugins" />
+    <img src="docs/assets/readme-hero-dark.png" width="960" alt="TerminalX with three projects in the sidebar, a Claude Code session opening a pull request, and the right panel listing Changes, Files, Terminal, Browser, Simulator, Swarm and Plugins" />
   </picture>
 </p>
 
-<p align="center"><sub>Every session is its own worktree. Claude Code, Codex and Gemini CLI work side by side across three projects.</sub></p>
+<p align="center"><sub>Every session is its own worktree. Claude Code, Codex, and Gemini CLI work side by side across projects.</sub></p>
 
-TerminalX runs Claude Code, Codex and 22 other agent CLIs on your machine and
-gives them one native app. Every session is its own git worktree, so agents
-work in parallel without touching each other's files. Start a task from an
-issue, watch it in chat, step into a terminal, review the diff and open the
-pull request without leaving the window.
+TerminalX runs Claude Code, Codex, and 22 other agent CLIs on your own subscriptions inside one native app. Every session gets its own git worktree, so agents work in parallel without touching each other's files — from issue to chat, diff review, and pull request in one window.
 
-## Why TerminalX
+## What you get
 
-- **Your subscriptions, not ours.** TerminalX brings no compute and resells no
-  tokens. It drives the `claude`, `codex` and other CLIs you are already
-  signed in to.
-- **Every agent in one place.** 24 agents are built in, and any agent that
-  speaks the [Agent Client Protocol](https://agentclientprotocol.com) can be
-  added.
-- **One worktree per session.** Parallel agents never collide; finishing a
-  session offers to remove its checkout, and deletion is guarded by unpushed
-  commits and open pull requests.
-- **Run it anywhere.** This Mac, a paired Windows PC, a headless Linux server
-  over SSH, or a TerminalX Cloud workspace, all in the same sidebar.
-- **Private by default.** No telemetry, no analytics, no crash reporting.
-  Accounts are optional, and everything local works signed out.
-- **Native and fast.** Tauri, Rust and React. One signed app with a
-  background runtime that hands running sessions over in place when it updates.
-- **Open source.** MIT licensed.
+- **Your subscriptions, every agent.** Drives the CLIs you already pay for — no resold tokens, no lock-in. 24 agents built in plus any [ACP](https://agentclientprotocol.com) agent, with structured chat, five [permission modes](docs/PERMISSION-MODES.md), undo/rewind, and on-device macOS voice dictation.
+- **Parallel worktrees, zero collisions.** Every session runs in its own git worktree with optional [setup scripts](docs/WORKSPACE-SETUP.md). Track all projects from the Agent Dashboard, split up to four panes, schedule automations, or use **Swarm Mode** to fan tasks across collaborating worker agents.
+- **Issues to pull requests.** Start sessions from GitHub or Linear issues, review turn-scoped or full diffs next to an editor and persistent terminals, run automated second-session PR reviews, and merge when ready.
+- **Tools built for agents.** In-app browser (with click-to-attach DOM/React source), iOS/Android simulators, cross-platform computer use, a first-party CLI (`terminalx` / `tnx`), built-in MCP server, plugin marketplace, and chat-approved 1Password (`op://`) secrets.
+- **Run anywhere, reply from your phone.** Pair a Mac, Windows PC, [headless Linux server](docs/HEADLESS-SERVER.md) over SSH, or TerminalX Cloud workspace via the background runtime (`terminalx-serve`), and approve or reply from the [iOS/Android companion](mobile/README.md).
+- **Private, native, and open.** Built with Tauri, Rust, and React under the MIT license. Zero telemetry, zero analytics, and everything local works signed out.
 
-## Features
-
-### Agents and chat
-
-- **Structured chat engine** for Claude Code (stream-json), Codex (a pooled
-  app-server) and ACP agents, with recovery of a reply that was cut off and a
-  stall watchdog.
-- **Permission cards** in the chat, five [permission modes](docs/PERMISSION-MODES.md)
-  mapped onto each CLI's own flags, and plans approved from a plan card.
-- **A composer that never hides**: `@` file mentions, `/` slash commands with
-  their own icons, images by drop or paste, model search and favourites, and
-  follow-ups queued while a turn runs.
-- **Undo, edit and rewind**: undo to any point with a file-diff preview first,
-  edit a sent message inline, and rewind for every agent.
-- **Voice**: dictation on macOS (hold Right ⌥, or ⇧⌘D) with Apple's on-device
-  recogniser or optional local models (Parakeet, Nemotron, Canary, Whisper),
-  and Voice Mode for hands-free conversation. Audio never leaves the machine.
-- **Quick chats need no project**: a floating chat window opens from any app
-  with ⌥⇧Space for a question or a one-off command, and moves into a
-  project when it turns into real work.
-
-### Parallel work and orchestration
-
-- **Agent dashboard** (⌘1): every session across every project in three
-  columns — needs you, working, done — with search, filters and keyboard
-  navigation.
-- **Swarm Mode**: a coordinator agent splits a task across worker agents that
-  share a live message board, `@mention` each other and report back.
-- **Up to four panes** side by side, each keeping its width.
-- **Automations**: scheduled prompts on any repository, with run timeouts and
-  Linear-aware templates.
-- **Bots** *(experimental)*: Slack and Telegram bots that start and follow
-  sessions for you.
-
-### Code, git and review
-
-- **Issues from GitHub and Linear** (⌘I): start a session on an issue and
-  TerminalX opens the pull request, has a second session review it, takes the
-  findings back, and stops at *Ready to merge* unless you allow merging.
-  Jira and GitLab are behind Settings → Experimental.
-- **Turn-scoped review**: the last turn's diff or the whole session's, with
-  repository status, history and pull requests in the right panel.
-- **File explorer** (⌥⌘4) with git status badges, **editor tabs** with a
-  gutter against HEAD and Markdown preview, ⌘P quick open and ⇧⌘F search.
-- **Full-height shell tabs** (⌘J) whose processes, scrollback and working
-  directories survive tab and session switches.
-- **Workspace setup scripts** that prepare every new worktree, with live
-  output, Stop and Rerun. See [docs/WORKSPACE-SETUP.md](docs/WORKSPACE-SETUP.md).
-
-### Tools for your agents
-
-- **Built-in browser**: agents navigate, click and screenshot, and you can
-  pick a page element or a rendered React component and attach its source to
-  the chat.
-- **iOS and Android simulator dock** beside the agent, which can tap, type and
-  check its own work.
-- **Computer use**: `terminalx computer …` gives agents accessibility
-  snapshots, screenshots, clicks and typing on macOS 14+, Linux (AT-SPI) and
-  Windows (UI Automation).
-- **Built-in MCP server**: agents list projects and sessions, and can create,
-  prompt and archive sessions when you allow it.
-- **Plugins**: a marketplace in the Plugins view, including Google Workspace
-  (Docs, Sheets, Slides, Drive, Calendar, Gmail), plus skills installed from
-  any Git repository.
-- **1Password secrets**: an agent asks for an `op://` secret and you approve it
-  in the chat.
-
-### Machines, cloud and phone
-
-- **Machines**: pair a Mac, a Windows PC or a headless Linux server, or add one
-  from `~/.ssh/config` in a click; TerminalX deploys its runtime there. Chat,
-  approvals, terminals, files and git run on that computer. See the
-  [Machines guide](docs/MACHINES-GUIDE.md) and
-  [headless server guide](docs/HEADLESS-SERVER.md).
-- **A background runtime** (`terminalx-serve`) owns the sessions and hands
-  them over in place when it updates.
-- **TerminalX Cloud workspaces** for organizations where they are enabled,
-  attached through an end-to-end encrypted relay.
-- **Phone companion** for iPhone and Android (built from source today; see
-  [mobile/README.md](mobile/README.md)): get notified when an agent needs
-  you, approve, reply and review diffs.
-
-### And the rest
-
-- **A first-party CLI**: `terminalx` (or `tnx`) drives projects, sessions,
-  tabs, transcripts, permission cards, worktrees and issues through the
-  running app's authenticated control socket.
-- **Usage at a glance**: Claude, Codex and Antigravity limits and when they
-  reset.
-- **Shortcuts you can change** in Settings → Shortcuts. Shortcuts here are
-  the macOS defaults; on Windows and Linux ⌘ is Ctrl and ⌥ is Alt.
-- **Notifications graded by attention** with click-to-focus, Onyx light and
-  dark themes, nine code themes, and a pixel raccoon that potters about while you wait.
-
-The [changelog](CHANGELOG.md) is the full list; the app renders it in
-Settings → About.
+See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ## Supported agents
 
-Built in, offered in the agent picker and in Settings → Agents, with
-readiness checks and install hints for each:
+24 agents are built in with readiness checks and install hints:
 
 <p>
   <kbd>Claude Code</kbd> <kbd>Codex</kbd> <kbd>OpenCode</kbd>
@@ -169,96 +59,64 @@ readiness checks and install hints for each:
   <kbd>dsh</kbd> <kbd>fx</kbd>
 </p>
 
-Claude Code, Codex and OpenCode have their own engines; the rest run over
-ACP. To add another ACP agent, browse the ACP registry or enter its command
-in Settings → Agents after turning on Settings → Experimental → Custom ACP
-agents.
+Claude Code, Codex, and OpenCode run on native engines; the rest run over [ACP](https://agentclientprotocol.com). Add any other ACP agent via the registry or command in **Settings → Agents** (enable **Settings → Experimental → Custom ACP agents**).
 
 ## Install
 
-### macOS
+### macOS (Apple Silicon)
 
-[Download TerminalX for macOS](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-aarch64.dmg)
-(Apple silicon). Open the `.dmg` and drag TerminalX to Applications. Each
-release is also on the [Releases page](https://github.com/terminalx-ai/terminalx/releases)
-with a `SHA256SUMS` file.
+[Download `TerminalX-latest-aarch64.dmg`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-aarch64.dmg) and drag TerminalX to Applications (all builds and `SHA256SUMS` are on [Releases](https://github.com/terminalx-ai/terminalx/releases)). You also need at least one installed, signed-in agent CLI such as `claude` or `codex`.
 
-You also need at least one agent CLI installed and signed in, for example
-`claude` or `codex`. TerminalX runs them; it does not replace them.
+<details>
+<summary>Verify macOS signature</summary>
 
-The app and disk image are signed with a Developer ID certificate, notarized
-by Apple and stapled. To check a download yourself:
+The app and `.dmg` are Developer ID signed, Apple notarized, and stapled. Both commands below should report `accepted` and `source=Notarized Developer ID`:
 
 ```sh
 spctl -a -vv -t open --context context:primary-signature TerminalX-latest-aarch64.dmg
 spctl -a -vv /Applications/TerminalX.app
 ```
 
-Both should say `accepted` and `source=Notarized Developer ID`. Once installed,
-updates are signed, verified against a key compiled into the app, and install
-only when you press Install.
+</details>
 
-### Headless server
+### Headless server (Linux / macOS)
 
-Run the TerminalX runtime on a Linux server or an unattended Mac and drive it
-from TerminalX on your own computer:
+Run the TerminalX runtime on a remote server and drive it from your desktop:
 
 ```sh
 curl -fsSL https://terminalx.ai/install.sh | sh
 ```
 
-See [docs/HEADLESS-SERVER.md](docs/HEADLESS-SERVER.md) for requirements and
-pairing.
+See [docs/HEADLESS-SERVER.md](docs/HEADLESS-SERVER.md) for requirements and pairing.
 
-### Windows and Linux
+### Windows & Linux
 
-No Windows or Linux build is published yet, so build TerminalX from source.
-You need:
+Prebuilt binaries are not published yet; build from source below.
 
-- **Rust** through `rustup`, which installs the toolchain `rust-toolchain.toml`
-  names on the first build.
-- **Node** 24 or newer (`.nvmrc`) and **pnpm** (`corepack enable`).
-- **On Windows**: the Visual Studio Build Tools with the C++ workload, the
-  WebView2 runtime (part of Windows 11), and **Git for Windows**, whose
-  `sh.exe` runs setup, archive and action scripts.
-- **On Linux**, as Debian and Ubuntu name the packages: `libwebkit2gtk-4.1-dev`,
-  `libappindicator3-dev`, `librsvg2-dev`, `libasound2-dev`, `patchelf`, `clang`,
-  `cmake`, `rpm`, `file` and `xdg-utils`. The release workflow builds on
-  Ubuntu 22.04 with these.
+<details>
+<summary>Build from source (Windows & Linux)</summary>
 
-Then, in a POSIX shell (Git Bash on Windows):
+**Prerequisites:** Rust via `rustup` (uses `rust-toolchain.toml`), Node 24+ (`.nvmrc`), and `pnpm` (`corepack enable`).
+- **Windows:** Visual Studio Build Tools (C++ workload), WebView2 runtime, and Git for Windows (`sh.exe`).
+- **Linux (Debian/Ubuntu):** `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `libasound2-dev`, `patchelf`, `clang`, `cmake`, `rpm`, `file`, and `xdg-utils`.
+
+In a POSIX shell (Git Bash on Windows):
 
 ```sh
 pnpm install
-# Windows: an installer
+# Windows (.exe installer)
 pnpm tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
-# Linux: an AppImage, a .deb and a .rpm
+# Linux (AppImage, .deb, .rpm)
 pnpm tauri build --bundles appimage,deb,rpm --config '{"bundle":{"createUpdaterArtifacts":false}}'
 ```
 
-The `--config` override skips the signed update archives, which need the
-release signing key. The results are in `src-tauri/target/release/bundle/`:
-`nsis/` holds a `-setup.exe` that installs TerminalX for your user only, and
-`appimage/`, `deb/` and `rpm/` hold the Linux packages. Releases carry no
-Windows or Linux update yet, so build again to update. On Linux the
-system-wide quick-chat shortcut and computer-use screenshots need X11.
+Packages are written to `src-tauri/target/release/bundle/`. On Linux, the global quick-chat shortcut and computer-use screenshots require X11.
 
-## Private by default
+</details>
 
-TerminalX has **no telemetry, no analytics and no crash reporting**. Signed
-out, it makes no account, directory or relay request. Your agents talk to
-Anthropic, OpenAI and the rest under your own login; TerminalX does not proxy,
-inspect or re-send that traffic.
+## Privacy
 
-Everything else it may contact — the optional account, relay and cloud API,
-GitHub and Linear through your own credentials, usage checks, model
-downloads, and the update feed — is listed host by host, with when and what
-it carries, in [docs/PRIVACY.md](docs/PRIVACY.md). **Data privacy mode**
-(Settings → Account) blocks all optional checks and remote connections.
-
-The same page lists every file TerminalX writes outside your repository,
-including the one key it sets in `~/.claude.json` and the managed Codex home
-that leaves your `~/.codex` untouched.
+TerminalX has **no telemetry, no analytics, and no crash reporting**. Signed out, it makes zero account, directory, or relay requests, and your agents talk directly to their providers under your own credentials. Every optional outbound connection and file written outside your repo is listed in [docs/PRIVACY.md](docs/PRIVACY.md); **Data privacy mode** (Settings → Account) blocks all optional network calls.
 
 ## Documentation
 
@@ -266,12 +124,12 @@ that leaves your `~/.codex` untouched.
 | --- | --- |
 | [Machines](docs/MACHINES-GUIDE.md) | Pairing other computers and working on them |
 | [Headless server](docs/HEADLESS-SERVER.md) | Installing and pairing the runtime on a server |
-| [Permission modes](docs/PERMISSION-MODES.md) | The five modes and the exact CLI flags each one sets |
+| [Permission modes](docs/PERMISSION-MODES.md) | The five modes and exact CLI flags each one sets |
 | [Workspace setup](docs/WORKSPACE-SETUP.md) | Setup scripts for new worktrees |
-| [Privacy and data](docs/PRIVACY.md) | Every outbound connection and every file written outside your repo |
-| [Releasing](docs/RELEASING.md) | Dev and release builds, signing and the update feed |
-| [Phone app](mobile/README.md) | Building the iPhone and Android companion |
-| [Changelog](CHANGELOG.md) | What has shipped, release by release |
+| [Privacy and data](docs/PRIVACY.md) | Every outbound connection and file written outside your repo |
+| [Releasing](docs/RELEASING.md) | Dev/release builds, signing, and the update feed |
+| [Phone companion](mobile/README.md) | Building the iOS and Android companion |
+| [Changelog](CHANGELOG.md) | Release-by-release history |
 
 ## Development
 
@@ -280,57 +138,10 @@ pnpm install
 pnpm tauri:dev
 ```
 
-Use `TERMINALX_HOME=~/.raccoon-dev pnpm tauri:dev` to keep dev state apart
-from an installed app. The checks a change must pass and the commit
-conventions are in [CONTRIBUTING.md](CONTRIBUTING.md).
-
-| Path | What lives there |
-| --- | --- |
-| `src/` | React 19 UI |
-| `src-tauri/` | Rust app, background runtime (`terminalx-serve`), agent harnesses and CLI |
-| `packages/` | Shared TypeScript packages, including the workspace RPC client |
-| `mobile/` | Expo phone companion for iPhone and Android |
-| `native/` | Computer-use helpers for macOS, Linux and Windows, and the launcher |
-| `skills/`, `skill-guides/` | Agent skills TerminalX installs, such as `terminalx-cli` |
-| `scripts/` | Build, release, WebKit fixture and repository-invariant scripts |
-
-## Security
-
-Found something? See [SECURITY.md](SECURITY.md). Please do not open a public
-issue for a vulnerability.
+Isolate dev state with `TERMINALX_HOME=~/.terminalx-dev pnpm tauri:dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for required checks and commit conventions, and [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
 ## License
 
-MIT. See [LICENSE](LICENSE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
-for the licences of everything TerminalX bundles or links against. Provider
-names are trademarks of their owners.
+MIT — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Provider names are trademarks of their owners.
 
-## Acknowledgements
-
-TerminalX is the native successor to TerminalX Legacy, and it carries that
-app's workflow and community forward.
-
-It also exists because other people built this category first and built it
-well. Each shaped how it thinks, and any of them may suit you better:
-
-- [Conductor](https://conductor.build) — a workspace is a git worktree, and
-  parallel agents each deserve their own.
-- [MonoCode](https://github.com/hardbeat920/monocode) — a desktop UI over the
-  agent CLIs you already have, rather than a service that resells them.
-- [Orca](https://github.com/stablyai/orca) — terminals, editor, git and review
-  gathered around the agents instead of beside them.
-- [T3 Code](https://github.com/pingdotgg/t3code) — one fast interface for every
-  agent, with performance treated as a feature.
-- [Paseo](https://github.com/getpaseo/paseo) — one daemon behind every client,
-  from desktop to phone.
-- [Paradev](https://github.com/superset-sh/superset) (formerly Superset) —
-  running many agents at once without ceremony, terminal first.
-- [Cursor](https://cursor.com) — an agent conversation next to an editor and a
-  diff, polished until it felt ordinary.
-- [Dray](https://www.drayhq.com) — Claude Code and Codex together, with issues
-  and pull requests where the work already is.
-
-Built on [Tauri](https://tauri.app), [React](https://react.dev) and
-[xterm.js](https://xtermjs.org), and it drives
-[Claude Code](https://claude.com/claude-code),
-[Codex](https://github.com/openai/codex) and every agent listed above.
+<sub>Built with [Tauri](https://tauri.app), [React](https://react.dev), and [xterm.js](https://xtermjs.org), inspired by [Conductor](https://conductor.build), [MonoCode](https://github.com/hardbeat920/monocode), [Orca](https://github.com/stablyai/orca), [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Paradev](https://github.com/superset-sh/superset), [Cursor](https://cursor.com), and [Dray](https://www.drayhq.com).</sub>
