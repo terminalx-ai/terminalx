@@ -772,7 +772,6 @@ describe("cloud session actions", () => {
   });
 
   it("hides provider bar, prior provider timeline, turn provider badges, and swarm controls on multi-tab Cloud VM sessions", async () => {
-    mocks.prefs = { ...mocks.prefs, chatProviderIcons: true };
     clearSessionTabsUnder(KEY);
     const listed = runtimeSession();
     runtime.sessions = [{

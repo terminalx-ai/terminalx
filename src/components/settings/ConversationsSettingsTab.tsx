@@ -88,18 +88,6 @@ export function ConversationsSettingsTab() {
             />
           }
         />
-
-        <SettingsCardRow
-          label="Chat provider icons"
-          description="Show provider icons, the provider switcher bar, and handoff badges inside multi-provider chats."
-          control={
-            <Switch
-              aria-label="Chat provider icons"
-              checked={prefs.chatProviderIcons}
-              onCheckedChange={(chatProviderIcons) => setPrefs({ chatProviderIcons })}
-            />
-          }
-        />
       </SettingsCardGroup>
 
       <SettingsCardGroup title="Workspaces & Follow-ups">

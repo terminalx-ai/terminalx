@@ -176,9 +176,6 @@ export function GeneralTab() {
         <RegisteredSetting setting="general.sidebarProviderIcons"
           control={<Switch aria-label="Sidebar provider icons" checked={prefs.sidebarProviderIcons} onCheckedChange={(v) => setPrefs({ sidebarProviderIcons: v })} />}
         />
-        <RegisteredSetting setting="general.chatProviderIcons"
-          control={<Switch aria-label="Chat provider icons" checked={prefs.chatProviderIcons} onCheckedChange={(v) => setPrefs({ chatProviderIcons: v })} />}
-        />
         <RegisteredSetting setting="general.secondOpinionButton"
           control={<Switch aria-label="Second opinion button" checked={prefs.secondOpinionButton} onCheckedChange={(v) => setPrefs({ secondOpinionButton: v })} />}
         />
