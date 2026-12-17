@@ -292,6 +292,16 @@ export function useIssuesBrowser(
   const [claimsAvailable, setClaimsAvailable] = useState(false);
   const [claimsReason, setClaimsReason] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const providerRef = useRef(provider);
+
+  useEffect(() => {
+    if (providerRef.current !== provider) {
+      providerRef.current = provider;
+      setIssues([]);
+      setClaims([]);
+      setError(null);
+    }
+  }, [provider]);
 
   const canDrive = deviceScope !== undefined ? deviceScope === "driver" : resolvedCanDrive;
   const readOnly = isProviderReadOnly(provider, capabilities);
@@ -362,6 +372,7 @@ export function useIssuesBrowser(
       }
     } catch (cause: unknown) {
       if (seq !== seqRef.current) return;
+      setIssues([]);
       setError(cause instanceof Error ? cause.message : "Could not load issues.");
     } finally {
       if (seq === seqRef.current) setLoading(false);

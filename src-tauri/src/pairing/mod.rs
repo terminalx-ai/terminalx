@@ -1474,6 +1474,32 @@ impl PairingManager {
         }
     }
 
+    /// Direct LAN WebSocket origin check:
+    /// - Absent `Origin` (iOS/desktop native clients): allowed.
+    /// - Single `Origin` strictly equal to `http://<Host>` or `https://<Host>` (React Native's
+    ///   Android `WebSocketModule.getDefaultOrigin` injects this automatically for `ws://`/`wss://`):
+    ///   allowed, because this port only speaks WebSocket and never serves HTML pages.
+    /// - Any other `Origin` (e.g. cross-origin browser page, `null`, multiple headers): rejected.
+    fn is_allowed_direct_origin(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> bool {
+        let mut origins = headers.get_all("origin").iter();
+        let Some(origin) = origins.next() else {
+            return true;
+        };
+        if origins.next().is_some() {
+            return false;
+        }
+        let Some(origin) = origin.to_str().ok() else {
+            return false;
+        };
+        let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        let Some(authority) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else {
+            return false;
+        };
+        !host.is_empty() && authority.eq_ignore_ascii_case(host)
+    }
+
     /// One caller on the window's own listener, from `peer`: served until it
     /// ends, its listener closes, or the listen setting stops answering its
     /// address (PRO-495). The caller closes `stream` after.
@@ -1497,9 +1523,11 @@ impl PairingManager {
                 tokio_tungstenite::tungstenite::handshake::server::Response,
                 tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
             > {
-                // Native mobile/desktop clients do not send browser Origin headers;
-                // reject browser pages attempting cross-origin localhost WS floods.
-                if req.headers().contains_key("origin") {
+                // Reject cross-origin browser pages attempting localhost/LAN WS floods.
+                // React Native's Android WebSocketModule unconditionally injects a default
+                // `Origin: http://<Host>` matching the WS target; this listener never serves
+                // HTML, so only that exact single same-host Origin (or no Origin) is allowed.
+                if !PairingManager::is_allowed_direct_origin(req.headers()) {
                     let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
                         "Forbidden browser origin".into(),
                     ));
@@ -3013,5 +3041,34 @@ mod tests {
         assert_eq!(PairingManager::host_name("u1"), "Studio");
         // Another account on this Mac never saw that name.
         assert_ne!(PairingManager::host_name("u2"), "Studio");
+    }
+
+    #[test]
+    fn direct_origin_allows_android_same_host_and_rejects_browsers() {
+        use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue};
+
+        // Native client without Origin (iOS / desktop).
+        let mut h = HeaderMap::new();
+        h.insert("host", HeaderValue::from_static("192.168.1.13:6768"));
+        assert!(PairingManager::is_allowed_direct_origin(&h));
+
+        // React Native Android WebSocketModule default Origin matching Host.
+        h.insert("origin", HeaderValue::from_static("http://192.168.1.13:6768"));
+        assert!(PairingManager::is_allowed_direct_origin(&h));
+
+        // Cross-origin browser pages must still be rejected.
+        h.insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert!(!PairingManager::is_allowed_direct_origin(&h));
+
+        h.insert("origin", HeaderValue::from_static("http://localhost:3000"));
+        assert!(!PairingManager::is_allowed_direct_origin(&h));
+
+        h.insert("origin", HeaderValue::from_static("null"));
+        assert!(!PairingManager::is_allowed_direct_origin(&h));
+
+        // Duplicate Origin headers must be rejected.
+        h.insert("origin", HeaderValue::from_static("http://192.168.1.13:6768"));
+        h.append("origin", HeaderValue::from_static("https://evil.example"));
+        assert!(!PairingManager::is_allowed_direct_origin(&h));
     }
 }

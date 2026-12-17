@@ -2,6 +2,7 @@
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WAITING_AFTER_MS } from "./connection-view";
 
 // PRO-50: what the app tells the connection when it goes to the home screen and comes back.
 const fake = vi.hoisted(() => ({
@@ -181,4 +182,22 @@ it("asks for the reading again on refreshNetwork, and keeps the last one when th
   await settle();
   expect(fake.refreshed).toBe(2);
   expect(seen.current!.online).toBe(false);
+});
+
+it("resets connectionWaiting and clears stale errors when the phone returns online", async () => {
+  vi.useFakeTimers();
+  try {
+    await act(async () => fake.stage!("reconnecting", 1));
+    await act(async () => fake.network!({ type: "none", isConnected: false, details: null }));
+    await act(async () => { vi.advanceTimersByTime(WAITING_AFTER_MS); });
+    expect(seen.current!.online).toBe(false);
+    expect(seen.current!.connectionWaiting).toBe(true);
+
+    await act(async () => fake.network!({ type: "wifi", isConnected: true, details: { ipAddress: "192.168.1.5" } }));
+    expect(seen.current!.online).toBe(true);
+    expect(seen.current!.connectionWaiting).toBe(false);
+    expect(seen.current!.error).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

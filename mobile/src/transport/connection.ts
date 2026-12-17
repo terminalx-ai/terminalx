@@ -243,7 +243,12 @@ export class HostConnection {
   networkChanged(network: PhoneNetwork): void {
     const previous = this.network;
     this.network = network;
-    if (!previous || previous.key === network.key || !network.online || !this.active || this.backgrounded) return;
+    if (!network.online || !this.active || this.backgrounded) return;
+    if (!previous || previous.key === network.key) {
+      if (!this.client && !this.heldByMac) this.retryNow();
+      return;
+    }
+    if (!previous.online) this.flaps = 0;
     this.log("info", "Network changed", `${previous.label} → ${network.label}`);
     if (this.shown === "connected") this.beginQuiet();
     this.reconnectNow("the network changed");

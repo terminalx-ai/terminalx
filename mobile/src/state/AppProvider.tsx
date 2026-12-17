@@ -310,6 +310,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (connectionStage === "connected" && activeHostId) sendHeldMessages(activeHostId);
   }, [activeHostId, connectionStage]);
   const [online, setOnline] = useState(true);
+  const onlineRef = useRef(true);
   // NetInfo hands the fresh reading to its listener (below). Any failure (no native module, say) leaves the last one.
   // On iOS it gives back the last reachability callback's reading, not a new one, so it cannot mend a stale reading there.
   const refreshNetwork = useCallback(() => { void Promise.resolve().then(() => NetInfo.refresh()).catch(() => undefined); }, []);
@@ -696,7 +697,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const catchUp = () => {
       setConnectionEpoch((epoch) => epoch + 1);
-      setError((current) => current === UNREACHABLE ? null : current);
+      setError(null);
       const started = performance.now();
       const generation = selectionGeneration.current;
       void refreshSessions().then(() => {
@@ -870,13 +871,58 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [activeHostId, api, connectionEpoch, connectionStage, foreground, prefetchOn]);
 
   // Changing networks races the paths again, rather than waiting for a dead one to time out (#666).
-  useEffect(() => NetInfo.addEventListener((state) => {
-    const network = phoneNetwork(state);
-    if (!network) return;
-    setOnline(network.online);
-    connection.networkChanged(network);
-    hostPool.networkChanged(network);
-  }), [connection, hostPool]);
+  useEffect(() => {
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+    const applyNetwork = (state: Parameters<typeof phoneNetwork>[0]) => {
+      if (!active) return;
+      const network = phoneNetwork(state);
+      if (!network) return;
+      const wasOnline = onlineRef.current;
+      onlineRef.current = network.online;
+      setOnline(network.online);
+      clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
+      connection.networkChanged(network);
+      hostPool.networkChanged(network);
+      if (!wasOnline && network.online) {
+        // Returning from offline: clear stale offline/transport errors and restart the 15 s
+        // waiting clock so screens immediately show "Connecting…" instead of a stale error.
+        setError(null);
+        if (
+          activeHostRef.current &&
+          connectionStageRef.current !== "connected" &&
+          connectionStageRef.current !== "idle" &&
+          connectionStageRef.current !== "disconnected-on-mac"
+        ) {
+          setConnectionSince(Date.now());
+          // Android often emits isConnected=true shortly before DHCP/routing finishes; nudge
+          // once after a brief settle if the first immediate reconnect attempt hasn't connected.
+          recoveryTimer = setTimeout(() => {
+            recoveryTimer = undefined;
+            if (!active || !onlineRef.current || !activeHostRef.current) return;
+            if (
+              connectionStageRef.current !== "connected" &&
+              connectionStageRef.current !== "idle" &&
+              connectionStageRef.current !== "disconnected-on-mac"
+            ) {
+              refreshNetwork();
+              if (typeof connection.retryNow === "function") connection.retryNow();
+            }
+          }, 1_500);
+        }
+      }
+    };
+    const unsubscribe = NetInfo.addEventListener(applyNetwork);
+    if (typeof NetInfo.fetch === "function") {
+      void Promise.resolve().then(() => NetInfo.fetch()).then(applyNetwork).catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      clearTimeout(recoveryTimer);
+      unsubscribe();
+    };
+  }, [connection, hostPool, refreshNetwork]);
 
   const retryConnection = useCallback(() => {
     if (connectionStageRef.current !== "connected" && connectionStageRef.current !== "disconnected-on-mac") setConnectionSince(Date.now());

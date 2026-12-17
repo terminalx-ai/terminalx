@@ -1,7 +1,9 @@
-import { memo, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { Platform, Pressable, SectionList, StyleSheet, Text, View } from "react-native";
 import {
   ArrowRightLeft,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
   Columns3,
@@ -98,6 +100,29 @@ export function UnifiedDashboardView({
   refreshControl,
 }: UnifiedDashboardViewProps) {
   const { palette } = useTheme();
+  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => new Set());
+  const toggleSection = useCallback((sectionKey: string) => {
+    setCollapsedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionKey)) next.delete(sectionKey);
+      else next.add(sectionKey);
+      return next;
+    });
+  }, []);
+  const querying = query.trim().length > 0;
+  const visibleSections = useMemo(
+    () =>
+      model.sections.map((section) => {
+        const collapsed = !querying && collapsedKeys.has(section.key);
+        return {
+          ...section,
+          totalCount: section.data.length,
+          collapsed,
+          data: collapsed ? [] : section.data,
+        };
+      }),
+    [collapsedKeys, model.sections, querying],
+  );
 
   const listHeader = (
     <View style={styles.listHeader}>
@@ -193,9 +218,9 @@ export function UnifiedDashboardView({
   );
 
   return (
-    <SectionList<UnifiedDashboardItem, UnifiedDashboardSection>
+    <SectionList<UnifiedDashboardItem, UnifiedDashboardSection & { totalCount: number; collapsed: boolean }>
       testID="unified-dashboard-list"
-      sections={model.sections}
+      sections={visibleSections}
       keyExtractor={(item) => item.key}
       contentInsetAdjustmentBehavior="never"
       keyboardShouldPersistTaps="handled"
@@ -210,9 +235,15 @@ export function UnifiedDashboardView({
       refreshControl={refreshControl}
       ListHeaderComponent={listHeader}
       renderSectionHeader={({ section }) => (
-        <UnifiedSectionHeader section={section} groupBy={groupBy} />
+        <UnifiedSectionHeader
+          section={section}
+          groupBy={groupBy}
+          totalCount={section.totalCount}
+          collapsed={section.collapsed}
+          onToggle={() => toggleSection(section.key)}
+        />
       )}
-      renderSectionFooter={() => <View style={styles.sectionGap} />}
+      renderSectionFooter={({ section }) => <View style={section.collapsed ? styles.sectionGapCollapsed : styles.sectionGap} />}
       renderItem={({ item, index, section }) => (
         <UnifiedDashboardRow
           item={item}
@@ -317,11 +348,18 @@ function HostBannerRow({
 function UnifiedSectionHeader({
   section,
   groupBy,
+  totalCount,
+  collapsed,
+  onToggle,
 }: {
   section: UnifiedDashboardSection;
   groupBy: UnifiedGroupBy;
+  totalCount: number;
+  collapsed: boolean;
+  onToggle(): void;
 }) {
   const { palette } = useTheme();
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
 
   if (groupBy === "status" && section.lane) {
     const tone = laneAccentColor(section.lane, palette);
@@ -331,12 +369,17 @@ function UnifiedSectionHeader({
         : (paletteTint(tone, "24") ?? palette.raised);
     const titleColor = section.lane === "done" ? palette.muted : tone;
     return (
-      <View
+      <Pressable
         testID={`lane-header-${section.lane}`}
-        accessibilityRole="header"
-        style={styles.sectionHeader}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !collapsed }}
+        accessibilityLabel={`${LANE_HEADER_TITLE[section.lane]} ${totalCount}`}
+        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+        onPress={onToggle}
+        style={({ pressed }) => [styles.sectionHeader, pressed && styles.sectionHeaderPressed]}
       >
         <View style={styles.sectionHeaderLeft}>
+          <Chevron size={14} color={palette.muted} strokeWidth={2} />
           <LiveStatusGroupIcon
             status={LANE_LIVE_STATUS[section.lane]}
             palette={palette}
@@ -350,22 +393,27 @@ function UnifiedSectionHeader({
         </View>
         <View style={[styles.countPill, { backgroundColor: pillBg }]}>
           <Text style={[styles.countPillText, { color: titleColor }]}>
-            {section.data.length}
+            {totalCount}
           </Text>
         </View>
-      </View>
+      </Pressable>
     );
   }
 
   const isCloud = section.originKind === "cloud";
   const isOffline = !isCloud && section.connectionStage && section.connectionStage !== "connected";
   return (
-    <View
+    <Pressable
       testID={`machine-header-${section.key}`}
-      accessibilityRole="header"
-      style={styles.sectionHeader}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: !collapsed }}
+      accessibilityLabel={`${section.title} ${totalCount}`}
+      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+      onPress={onToggle}
+      style={({ pressed }) => [styles.sectionHeader, pressed && styles.sectionHeaderPressed]}
     >
       <View style={styles.sectionHeaderLeft}>
+        <Chevron size={14} color={palette.muted} strokeWidth={2} />
         {isCloud ? (
           <Cloud size={14} color={palette.success} strokeWidth={2} />
         ) : isOffline ? (
@@ -384,10 +432,10 @@ function UnifiedSectionHeader({
       </View>
       <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
         <Text style={[styles.countPillText, { color: palette.muted }]}>
-          {section.data.length}
+          {totalCount}
         </Text>
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -698,9 +746,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
-    marginTop: 10,
-    marginBottom: 8,
+    minHeight: 32,
+    marginTop: 8,
+    marginBottom: 6,
     marginHorizontal: 20,
+  },
+  sectionHeaderPressed: {
+    opacity: 0.65,
   },
   sectionHeaderLeft: {
     flex: 1,
@@ -742,6 +794,9 @@ const styles = StyleSheet.create({
   },
   sectionGap: {
     height: 8,
+  },
+  sectionGapCollapsed: {
+    height: 2,
   },
   card: {
     marginHorizontal: 16,
