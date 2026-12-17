@@ -22,12 +22,15 @@ export function MatrixWorkingIndicator({
   label = "Working",
   decorative = false,
   active = true,
+  svgSize,
   ...data
 }: {
   className?: string;
   label?: string;
   decorative?: boolean;
   active?: boolean;
+  /** Numeric user-space size when nested inside another `<svg>` (`width`/`height` attrs). */
+  svgSize?: number;
 } & { [key: `data-${string}`]: string | undefined }) {
   const animated = active && !useReducedMotion();
   const a11y = decorative ? { "aria-hidden": true as const } : { role: "img" as const, "aria-label": label };
@@ -37,7 +40,8 @@ export function MatrixWorkingIndicator({
       data-testid="matrix-working-indicator"
       {...data}
       viewBox="0 0 16 16"
-      className={cn("size-3.5 shrink-0 text-info", className)}
+      {...(svgSize != null ? { width: svgSize, height: svgSize } : {})}
+      className={cn("shrink-0 text-info", svgSize == null && "size-3.5", className)}
       fill="currentColor"
       data-animated={animated || undefined}
       data-motion={animated ? "live" : "still"}
