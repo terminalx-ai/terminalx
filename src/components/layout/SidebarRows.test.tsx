@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentTabRow, BrowserTabRow, DiffStats, ShellTabRow, StatusStripe, TreeGroup, TreeNode, TreeRow, TreeToggle } from "./SidebarRows";
+import { AgentTabRow, BrowserTabRow, DiffStats, ProviderIconStack, ShellTabRow, StatusStripe, TreeGroup, TreeNode, TreeRow, TreeToggle, uniqueProviderStack } from "./SidebarRows";
 
 afterEach(cleanup);
 
@@ -81,5 +81,42 @@ describe("tab status marks", () => {
     });
     expect(new Set(classes.map(({ cls }) => cls)).size).toBe(1);
     expect(classes.map(({ state }) => state)).toEqual(["working", "needs-you", null, null]);
+  });
+});
+
+describe("the sidebar provider icon stack", () => {
+  const tab = (id: string, harness: string, extra: { swarmWorker?: string; front?: string } = {}) => ({ id, harness, ...extra });
+
+  it("lists each provider once, in order, with the active provider on top", () => {
+    expect(uniqueProviderStack([tab("t1", "claude"), tab("t2", "antigravity"), tab("t3", "claude")], "t2")).toEqual(["claude", "antigravity"]);
+    render(<ProviderIconStack providers={["claude", "antigravity", "codex"]} selected />);
+    const stack = screen.getByTestId("provider-icon-stack");
+    expect(stack.getAttribute("title")).toBe("Claude → Antigravity → Codex (active)");
+    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(3);
+  });
+
+  it("never counts Swarm worker tabs or plain terminal tabs as providers", () => {
+    const tabs = [
+      tab("main", "antigravity"),
+      ...["worker-1", "worker-2", "worker-3"].map((name, i) => tab(`w${i}`, "antigravity", { swarmWorker: name })),
+      tab("cw", "codex", { swarmWorker: "verifier" }),
+      tab("sh", "codex", { front: "terminal" }),
+      tab("cl", "claude"),
+    ];
+    expect(uniqueProviderStack(tabs, "cl")).toEqual(["antigravity", "claude"]);
+    // A Claude chat with Codex workers is still a single-provider session: no stack.
+    expect(uniqueProviderStack([tab("cl", "claude"), tab("cw", "codex", { swarmWorker: "verifier" })], "cl")).toEqual(["claude"]);
+  });
+
+  it("shows three icons and a +N menu listing every provider for 4 or more", async () => {
+    render(<ProviderIconStack providers={["claude", "antigravity", "codex", "cursor", "gemini"]} selected />);
+    const stack = screen.getByTestId("provider-icon-stack");
+    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(3);
+    const overflow = screen.getByTestId("provider-icon-overflow");
+    expect(overflow.textContent).toBe("+2");
+    fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
+    const menu = await screen.findByTestId("provider-icon-overflow-menu");
+    expect(menu.textContent).toContain("5 providers used");
+    expect(menu.textContent).toContain("Gemini CLI");
   });
 });

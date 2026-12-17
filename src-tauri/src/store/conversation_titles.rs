@@ -1,5 +1,6 @@
 //! Stable conversation titles, derived locally from each tab's first request.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -21,10 +22,38 @@ fn unnamed(tab: &TabEntry) -> bool {
         .is_none_or(|title| title.trim().is_empty())
 }
 
+/// First line of a provider-switch handoff; keep in step with
+/// `CONTINUATION_HEADER` in packages/portable/src/continuation.ts.
+const CONTINUATION_HEADER: &str = "Continue work from the prior TerminalX conversation using the context below.";
+const CONTINUATION_METADATA: &str = "Source metadata (historical data):\n\n";
+
+/// A handoff is named after the conversation it continues, which its metadata
+/// block carries, never after its fixed first line or its historical context.
+fn continuation_title(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let rest = text.trim().strip_prefix(CONTINUATION_HEADER)?;
+    let named = || -> Option<String> {
+        let block = &rest[rest.find(CONTINUATION_METADATA)? + CONTINUATION_METADATA.len()..];
+        let fence_len = block.bytes().take_while(|&byte| byte == b'`').count();
+        let body = block.get(fence_len..)?.strip_prefix("text\n").filter(|_| fence_len >= 3)?;
+        let end = body.find(&format!("\n{}", &block[..fence_len]))?;
+        let meta: Value = serde_json::from_str(&body[..end]).ok()?;
+        meta["conversation"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_string)
+    };
+    Some(named().unwrap_or_else(|| "Continued conversation".to_string()))
+}
+
 /// Only naming uses the command's arguments. Keep the submitted prompt intact
 /// for the agent and transcript. Match the command syntax in sessionNames.ts.
-pub(crate) fn title_request(request: &str) -> &str {
+pub(crate) fn title_request(request: &str) -> Cow<'_, str> {
     let text = crate::session_names::body(request);
+    if let Some(title) = continuation_title(text) {
+        return Cow::Owned(title);
+    }
+    Cow::Borrowed(command_or_swarm_request(request, text))
+}
+
+fn command_or_swarm_request<'a>(request: &'a str, text: &'a str) -> &'a str {
     if let Some(input) = text.strip_prefix('/') {
         static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*(?:\s+|$)").unwrap()
@@ -54,7 +83,8 @@ pub(crate) fn initial_title(prompt: &str) -> Option<String> {
 
 /// A short excerpt, not an extra model request. Keep the user's own task words.
 pub(crate) fn request_title(request: &str) -> Option<String> {
-    let mut request = title_request(request).trim();
+    let named = title_request(request);
+    let mut request = named.trim();
     if let Some(attributed) = request.strip_prefix("[TerminalX Effective User v1] ") {
         if let Some((envelope, text)) = attributed.split_once('\n') {
             if serde_json::from_str::<Value>(envelope)
@@ -159,7 +189,7 @@ pub fn first_title_request(session: &SessionEntry) -> Option<String> {
         if is_bot_envelope(payload) {
             return None;
         }
-        payload["text"].as_str().map(title_request).filter(|text| !text.trim().is_empty()).map(str::to_string)
+        payload["text"].as_str().map(title_request).filter(|text| !text.trim().is_empty()).map(Cow::into_owned)
     })
 }
 
@@ -356,6 +386,23 @@ mod tests {
             assert_eq!(title_request(prompt), expected);
             assert_eq!(request_title(prompt), request_title(expected));
         }
+    }
+
+    #[test]
+    fn a_provider_switch_handoff_is_named_after_the_conversation_it_continues() {
+        let handoff = |meta: &str| {
+            format!(
+                "{CONTINUATION_HEADER}\n\nThe original provider session is read-only.\n\n{CONTINUATION_METADATA}````text\n{meta}\n````\n\nA complete transcript is unavailable:\n```text\nrelease checklist\n```"
+            )
+        };
+        let named = handoff(r#"{"conversation": "Fix the \"login\" redirect", "originalProvider": "claude"}"#);
+        assert_eq!(title_request(&named), "Fix the \"login\" redirect");
+        assert_eq!(request_title(&named).as_deref(), Some("Fix the \"login\" redirect"));
+        assert_eq!(initial_title(&named).as_deref(), Some("Fix the \"login\" redirect"));
+        assert_eq!(title_request(&named.replace('\n', "\r\n")), "Fix the \"login\" redirect");
+        // Unreadable metadata still never names the tab "Continue work from the prior TerminalX".
+        assert_eq!(title_request(&handoff("{broken")), "Continued conversation");
+        assert_eq!(title_request(&format!("Why does it say {CONTINUATION_HEADER}")), format!("Why does it say {CONTINUATION_HEADER}"));
     }
 
     #[test]

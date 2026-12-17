@@ -8,6 +8,7 @@ import { formatSize } from "@/lib/workspaceSizes";
 import type { WorkspaceState } from "@/types/session";
 import { cn } from "@/lib/cn";
 import { recentTime } from "@/lib/time";
+import { isSwarmWorkerTab } from "@/lib/tabFront";
 import { TAB_STATUS_LABEL, type TabStatus } from "@/types/session";
 import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 
@@ -105,13 +106,15 @@ export function TabStatusMark({ status, children }: { status: TabStatus | null |
  * the active tab's provider last so it renders on top/front of an overlapping icon stack.
  */
 export function uniqueProviderStack(
-  tabs: readonly { harness: string; id?: string; tabId?: string }[],
+  tabs: readonly { harness: string; id?: string; tabId?: string; swarmWorker?: string | null; front?: string | null }[],
   activeTabId?: string | null,
 ): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
   let activeProvider: string | null = null;
   for (const tab of tabs) {
+    // Swarm workers and plain shells are not providers the chat switched to.
+    if (tab.front === "terminal" || isSwarmWorkerTab(tab)) continue;
     const id = tab.harness?.trim().toLowerCase();
     if (!id) continue;
     const key = tab.id ?? tab.tabId;

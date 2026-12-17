@@ -24,6 +24,7 @@ import type { Turn } from "@/lib/transcript";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { setPrefs } from "@/lib/prefs";
+import { continuationPrompt } from "@terminalx/portable/continuation";
 
 /** A tool row's running mark (the turn header's own pinwheel is not one), or a spinner left anywhere. */
 const RUNNING_MARK = 'svg.animate-spin, [data-testid="tool-running"]';
@@ -607,7 +608,7 @@ describe("a turn's order and its failure", () => {
     expect(within(screen.getByTestId("turn-failure")).queryByRole("button", { name: "Sign in again" })).toBeNull();
   });
 
-  it("shows one error card with its time, Retry and Retry in a new tab", () => {
+  it("shows one error card with its time, Retry and Retry in a new chat", () => {
     const onRetry = vi.fn();
     const onRetryInNewChat = vi.fn();
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z", durationMs: 9000 }, finalText: "Anthropic error: overloaded (529)", work: [{ kind: "error", key: "e8", seq: 8, text: "Anthropic error: overloaded (529)" }] } as unknown as Turn;
@@ -617,15 +618,15 @@ describe("a turn's order and its failure", () => {
     expect(card.querySelector("time")?.getAttribute("dateTime")).toBe("2026-10-03T00:01:00.000Z");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getByRole("button", { name: "Retry in a new tab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry in a new chat" }));
     expect(onRetryInNewChat).toHaveBeenCalledWith(value);
   });
 
-  it("shows Retry in a new tab off, with why, where the session cannot open one (#1289)", () => {
+  it("shows Retry in a new chat off, with why, where the session cannot open one (#1289)", () => {
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z" }, finalText: "overloaded", work: [{ kind: "error", key: "e8", seq: 8, text: "overloaded" }] } as unknown as Turn;
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} retryInNewChatUnavailable="not from here" />);
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
-    const off = screen.getByRole("button", { name: /^Retry in a new tab/ }) as HTMLButtonElement;
+    const off = screen.getByRole("button", { name: /^Retry in a new chat/ }) as HTMLButtonElement;
     expect(off.disabled).toBe(true);
     expect(screen.getByTestId("retry-in-new-chat-unavailable").getAttribute("title")).toBe("not from here");
   });
@@ -1853,5 +1854,33 @@ describe("the status pinwheel in a turn", () => {
     );
     expect(screen.getByTestId("activity-group-toggle").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("activity-group-body").textContent).toContain("needle-match");
+  });
+});
+
+describe("a provider-switch handoff prompt", () => {
+  const handoff = continuationPrompt({
+    sessionId: "s", tabId: "source", title: "Fix the login redirect", cwd: "/repos/sample", provider: "claude",
+    providerSessionId: "original", sourceActive: false, transcriptPath: null, fullUnavailableReason: null,
+    lastPrompt: "continue", lastUpdate: "The form needs one more field.", partialCapture: "Assistant: The settings page saves twice.",
+  }, "focused");
+
+  it("shows a compact 'Continued from' card instead of the full historical context, which stays one click away", () => {
+    const value = turn([]);
+    value.prompt!.text = handoff;
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    const card = screen.getByTestId("continuation-user-bubble");
+    expect(card.textContent).toContain("Continued from Claude");
+    expect(card.textContent).toContain("Fix the login redirect");
+    const details = card.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(within(card).getByText("Handoff context")).toBeTruthy();
+    fireEvent.click(within(card).getByText("Handoff context"));
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("The settings page saves twice.");
+  });
+
+  it("keeps ordinary prompts as plain bubbles", () => {
+    render(<TurnBlock turn={turn([])} sessionId="s" stream={[]} working={false} />);
+    expect(screen.queryByTestId("continuation-user-bubble")).toBeNull();
   });
 });

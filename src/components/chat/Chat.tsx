@@ -188,8 +188,6 @@ export const Chat = memo(function Chat({
   onEditPrompt,
   onEditMessage,
   webLinksOnly = false,
-  beforeTurns,
-  showProviderBadge = false,
   emptyState,
 }: {
   sessionId: string;
@@ -293,10 +291,6 @@ export const Chat = memo(function Chat({
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
-  /** Optional prior-provider segments rendered above this tab's turns inside the same scroller. */
-  beforeTurns?: ReactNode;
-  /** Stamp each turn with its provider brand logo + model chip (used on multi-provider sessions). */
-  showProviderBadge?: boolean;
   /** Custom empty-state content shown when the conversation has no turns yet. */
   emptyState?: ReactNode;
 }) {
@@ -951,12 +945,11 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
-          {!turns.length && !beforeTurns && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
+          {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
-          {beforeTurns}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
           {turns.slice(start, end).map((rawTurn, i) => {
             const t = remote ? sanitizeRemoteTurn(rawTurn) : rawTurn;
@@ -1008,7 +1001,6 @@ export const Chat = memo(function Chat({
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 signIn={isLast && !sending ? signIn : undefined}
                 agent={agent}
-                showProviderBadge={showProviderBadge}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}
                 compactBottom={isLast && activeBackgroundTasks.length > 0}

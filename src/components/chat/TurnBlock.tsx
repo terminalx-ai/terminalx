@@ -7,7 +7,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
-import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -26,6 +25,7 @@ import { Markdown } from "./Markdown";
 import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
+import { parseContinuationPrompt, type ParsedContinuationPrompt } from "@terminalx/portable/continuation";
 import { ChatLink } from "./ChatLink";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
@@ -138,8 +138,6 @@ interface TurnProps {
   turnIndex?: number;
   /** The agent's name, for what a message taken mid-turn says ("Codex reads it at its next tool call"). */
   agent?: { id: string; name: string };
-  /** Show a subtle provider brand icon + model badge in the turn footer (for multi-provider sessions). */
-  showProviderBadge?: boolean;
   /** When the agent started working on the running turn (ms): the working line counts up from it. */
   workingSince?: number;
   /** Send a failed turn's prompt again, as a new message; absent where that cannot be done. */
@@ -168,7 +166,6 @@ interface TurnProps {
 
 function TurnBody({
   agent,
-  showProviderBadge = false,
   turn,
   swarmBoardId,
   liveSteps,
@@ -809,7 +806,7 @@ function TurnBody({
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} agentId={agent?.id} showProviderBadge={showProviderBadge} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
       </div>
     </div>
@@ -1003,12 +1000,10 @@ function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
  * and output speed (PRO-378), a copy of the answer, read aloud on hover, a "…" menu with what can be done from this
  * turn (PRO-379), and a second opinion.
  */
-function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, agentId, showProviderBadge = false, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
+function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
   showSecondOpinionButton: boolean;
   hasWorkedHeader: boolean;
   turn: Turn;
-  agentId?: string;
-  showProviderBadge?: boolean;
   sessionId: string;
   tabId?: string;
   outcome: Outcome | null;
@@ -1061,21 +1056,8 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, agentId, s
   const label = [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
-  const turnProvider = turn.agent || agentId || null;
-  const turnModel = turnProvider && turn.model ? modelLabel(turnProvider, turn.model) : null;
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
-      {showProviderBadge && turnProvider && (
-        <span
-          data-testid="turn-provider-badge"
-          data-provider={turnProvider}
-          className="inline-flex items-center gap-1 rounded-full bg-veil-raised/80 px-1.5 py-0.5 text-2xs text-muted-foreground"
-        >
-          <AgentMark id={turnProvider} className="size-3 shrink-0" decorative brand />
-          <span className="font-medium text-foreground/90">{agentDisplayName(turnProvider)}</span>
-          {turnModel && <span className="text-faint">· {turnModel}</span>}
-        </span>
-      )}
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
           {outcome && !quiet && <OutcomeIcon tone={outcome.tone} />}
@@ -1346,6 +1328,77 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   );
 }
 
+/**
+ * The prompt a provider switch starts the new agent with. It carries the
+ * earlier conversation as context, so the bubble names the conversation it
+ * continues and keeps that context folded; Copy and Edit still use all of it.
+ */
+function ContinuationBubble({
+  handoff,
+  text,
+  name,
+  linkContext,
+  layout,
+  media,
+  files,
+  author,
+  footerNotes,
+  section,
+  time,
+  steered,
+}: {
+  handoff: ParsedContinuationPrompt;
+  text: string;
+  name: string;
+  linkContext?: { sessionId: string; cwd: string };
+  layout: "chat" | "wide";
+  media?: ReactNode;
+  files?: ReactNode;
+  author?: ReactNode;
+  footerNotes?: ReactNode;
+  section?: ReturnType<typeof useSearchSection>;
+  time?: ReactNode;
+  steered: boolean;
+}) {
+  const [open, setOpen] = useDisclosure(name);
+  const from = handoff.originalProvider ? agentDisplayName(handoff.originalProvider) : null;
+  return (
+    <div
+      data-testid="continuation-user-bubble"
+      className={cn(
+        "min-w-0 flex flex-col prompt-bubble rounded-[16px] border-[0.5px] bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+        layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
+        steered ? "border-info/40" : "border-hairline",
+      )}
+    >
+      {/* The bubble is capped (.prompt-bubble): the header and footer keep their size and only
+          the scroll box below shrinks, as in the plain prompt bubble. */}
+      <div className="shrink-0">
+        {media}
+        {files}
+        {author}
+        <div className="flex min-w-0 items-center gap-1.5">
+          {handoff.originalProvider && <AgentMark id={handoff.originalProvider} className="size-3.5 shrink-0" decorative brand />}
+          <span className="font-medium text-foreground">{from ? `Continued from ${from}` : "Continued from an earlier conversation"}</span>
+        </div>
+        {handoff.conversation && <p className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground" title={handoff.conversation}>{handoff.conversation}</p>}
+      </div>
+      <div data-chat-scrollbox="prompt" className="mt-2 min-h-0 -mr-3 pr-3 scrollbar-visible">
+        <details className="text-xs text-muted-foreground" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">Handoff context</summary>
+          <div className="mt-1.5 border-l border-hairline pl-2 whitespace-pre-wrap wrap-anywhere select-text">
+            <div {...section}><LinkedText text={text} context={linkContext} /></div>
+          </div>
+        </details>
+      </div>
+      <div className="shrink-0">
+        {footerNotes}
+        {time}
+      </div>
+    </div>
+  );
+}
+
 function InitiatingPrompt({ name, text, linkContext }: { name: string; text: string; linkContext?: { sessionId: string; cwd: string } }) {
   const [open, setOpen] = useDisclosure(name);
   return (
@@ -1602,9 +1655,11 @@ function ReaderMessage({
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
   const swarmUserPrompt = useMemo(() => parseSwarmUserPrompt(message.text), [message.text]);
+  // A provider switch sends the whole earlier conversation as context: show where it came from, not all of it.
+  const handoff = useMemo(() => (swarmUserPrompt ? null : parseContinuationPrompt(message.text)), [message.text, swarmUserPrompt]);
   const swarmMessage = useMemo(
-    () => (swarmUserPrompt ? null : parseSwarmChatMessage(message.text)),
-    [message.text, swarmUserPrompt],
+    () => (swarmUserPrompt || handoff ? null : parseSwarmChatMessage(message.text)),
+    [message.text, swarmUserPrompt, handoff],
   );
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
@@ -1791,6 +1846,21 @@ function ReaderMessage({
           footerNotes={deliveryNotes}
           section={message.seq == null ? undefined : section}
           dimmed={Boolean(message.replaced || message.withdrawn)}
+          steered={Boolean(steered)}
+        />
+      ) : handoff ? (
+        <ContinuationBubble
+          handoff={handoff}
+          text={message.text}
+          name={`handoff:${message.seq ?? "pending"}`}
+          linkContext={linkContext}
+          layout={layout}
+          media={mediaNode}
+          files={filesNode}
+          author={authorNode}
+          footerNotes={deliveryNotes}
+          section={message.seq == null ? undefined : section}
+          time={<BubbleTime ts={message.messageTs} />}
           steered={Boolean(steered)}
         />
       ) : swarmMessage ? (
