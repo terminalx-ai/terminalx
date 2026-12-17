@@ -914,9 +914,6 @@ export function AppProvider({ children }: PropsWithChildren) {
       }
     };
     const unsubscribe = NetInfo.addEventListener(applyNetwork);
-    if (typeof NetInfo.fetch === "function") {
-      void Promise.resolve().then(() => NetInfo.fetch()).then(applyNetwork).catch(() => undefined);
-    }
     return () => {
       active = false;
       clearTimeout(recoveryTimer);
