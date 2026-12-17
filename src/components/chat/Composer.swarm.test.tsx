@@ -520,4 +520,24 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend.mock.calls[2][0]).toBe("Regular follow-up");
     expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(2);
   });
+
+  it("keeps Swarm hidden in toolbar when off, toggles it from Composer + menu, and surfaces the active Swarm chip only while enabled", async () => {
+    render(<SwarmComposerHarness onSend={vi.fn().mockResolvedValue(undefined)} allowSwarm />);
+    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
+
+    // Open + menu and toggle Swarm mode on
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    const option = await screen.findByTestId("composer-option-swarm");
+    expect(option.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(option);
+
+    // Active chip appears once enabled
+    const chip = await screen.findByTestId("swarm-config-trigger");
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+
+    // Turning it off inside its popover hides the toolbar chip again
+    fireEvent.click(chip);
+    fireEvent.click(await screen.findByTestId("swarm-config-enabled-switch"));
+    await waitFor(() => expect(screen.queryByTestId("swarm-config-trigger")).toBeNull());
+  });
 });

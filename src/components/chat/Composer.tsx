@@ -22,9 +22,11 @@ import {
   commitSwarmTaskLaunchToStickyConfig,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
+  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
+import { SwarmConfigControl } from "./SwarmConfigControl";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
 import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { Button } from "@/components/ui/button";
@@ -2142,6 +2144,17 @@ export function Composer({
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
             onTogglePlanMode={() => (isPlanMode ? exitPlanMode() : chooseMode(tab.harness, "plan", onSetMode))}
+            swarmActive={swarmAllowed && effectiveSwarm.enabled}
+            swarmSummary={
+              swarmAllowed && effectiveSwarm.enabled
+                ? `${effectiveSwarm.workers ? `${effectiveSwarm.workers}w` : "Auto"} · ${effectiveSwarm.workspaceMode === "branch" ? "branch" : effectiveSwarm.workspaceMode === "share" ? "same" : "coord"}`
+                : undefined
+            }
+            onToggleSwarm={
+              swarmAllowed
+                ? () => setSwarmStickyConfig(swarmScopeKey, { enabled: !effectiveSwarm.enabled }, stickyRemoteTarget)
+                : undefined
+            }
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}
@@ -2293,6 +2306,16 @@ export function Composer({
                 compactDisabled={disabled || !!heldReason || busy || sending}
                 onCompact={() => onSend("/compact", [])}
                 showQuota
+              />
+            )}
+            {swarmAllowed && effectiveSwarm.enabled && (
+              <SwarmConfigControl
+                scopeKey={swarmScopeKey}
+                projectPath={remote ? null : (swarmSession?.projectPath ?? cwd ?? null)}
+                remoteTarget={stickyRemoteTarget}
+                disabled={disabled}
+                remote={!swarmAllowed}
+                narrow={isNarrow}
               />
             )}
             <ComposerPermissionMenu

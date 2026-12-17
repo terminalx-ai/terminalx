@@ -278,6 +278,19 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     expect(chip.querySelector("[data-testid='slash-icon-swarm-bee']")).not.toBeNull();
   });
 
+  it("toggles Swarm from NewSessionView + menu and renders the active chip only while enabled", async () => {
+    render(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+    expect(screen.queryByTestId("new-session-swarm-config")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    const opt = await screen.findByTestId("new-session-option-swarm");
+    expect(opt.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(opt);
+
+    const chip = await screen.findByTestId("new-session-swarm-config");
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("validates bare /swarm and invalid --workers with an inline alert while preserving the draft", async () => {
     const onCreated = vi.fn();
     render(<NewSessionView onCreated={onCreated} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
