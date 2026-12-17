@@ -760,6 +760,61 @@ describe("PRO-636 IssuesBrowserScreen", () => {
     expect(container.querySelector('[data-testid="new-issue-button"]')).toBeNull();
   });
 
+  it("auto-selects default project for GitHub issues and renders a clean setup state when Linear is not connected", async () => {
+    mocks.app = createMockApp();
+    mocks.app.api.issuesList.mockImplementation(async ({ provider, projectId }: any) => {
+      if (provider === "linear") {
+        throw new Error("Linear is not connected, or its API key was revoked. Add a key in Settings → Integrations.");
+      }
+      if (provider === "github" && !projectId) {
+        throw new Error("GitHub issues.list requires projectId or sessionId");
+      }
+      return {
+        provider,
+        issues: [
+          makeIssue({
+            provider: "github",
+            id: "gh-42",
+            identifier: "#42",
+            title: "Fix mobile reconnect",
+          }),
+        ],
+        capabilities: {
+          workflowStates: false,
+          closeReasons: true,
+          priority: false,
+          multiAssignee: true,
+          maxAssignees: 10,
+          readOnly: false,
+        },
+      };
+    });
+
+    await act(async () => {
+      root.render(<IssuesBrowserScreen />);
+    });
+
+    // Linear not connected: clean setup state with Retry, no red error banner, no bogus "No matching issues"
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="issues-setup-state"]')).not.toBeNull();
+    });
+    expect(container.querySelector('[data-testid="issues-setup-state"]')?.textContent).toContain("Linear isn’t connected");
+    expect(container.querySelector('[data-testid="issues-error-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="issues-empty-state"]')).toBeNull();
+
+    // Switching to GitHub auto-passes projectId from newSessionOptions and loads GitHub issues cleanly
+    await act(async () => {
+      (container.querySelector('[data-testid="provider-tab-github"]') as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="issue-row-#42"]')).not.toBeNull();
+    });
+    expect(container.querySelector('[data-testid="github-project-switcher"]')).not.toBeNull();
+    expect(mocks.app.api.issuesList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: "github", projectId: "proj-1" }),
+    );
+  });
+
   it("shows unsupported-host message when host does not advertise issuesPipeline", async () => {
     mocks.app = createMockApp({ supported: false });
 

@@ -788,6 +788,18 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     return () => { stop(); earlierRequest.current = null; };
   }, [app.api, app.connection, connected, epoch, hostId, sessionId, tabId, retry, setEvents, setHasMore, setBefore]);
 
+  // Clear stale load errors and retry automatically when the phone returns online.
+  const wasOnlineRef = useRef(app.online);
+  useEffect(() => {
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = app.online;
+    if (!wasOnline && app.online) {
+      setLoadError(null);
+      setEarlierError(null);
+      if (connected) setRetry((n) => n + 1);
+    }
+  }, [app.online, connected]);
+
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;

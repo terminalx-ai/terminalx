@@ -69,12 +69,13 @@ fn resolve_issue_target(
     project_id: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<Target> {
-    let project_path = resolve_project_path(connection, project_id, session_id)?;
+    let project_path = resolve_project_path(connection, project_id, session_id)?
+        .or_else(|| if provider == Provider::Github { resolve_default_github_project_path() } else { None });
     let path_ref = match (provider, project_path.as_deref()) {
         (Provider::Github, Some(p)) => p,
         (Provider::Github, None) => {
             return Err(rpc_err(RpcError::invalid(
-                "GitHub issue operations require projectId or sessionId",
+                "No project added on this computer. Add a GitHub repository in TerminalX first.",
             )));
         }
         (_, Some(p)) => p,
@@ -299,6 +300,29 @@ struct PipelineConfigureParams {
 // Issue handlers
 // ---------------------------------------------------------------------------
 
+fn resolve_default_github_project_path() -> Option<PathBuf> {
+    if let Ok((list, last_selected)) = projects::list() {
+        let active: Vec<_> = list.into_iter().filter(|p| !p.archived).collect();
+        if let Some(ref last) = last_selected {
+            if let Some(found) = active.iter().find(|p| p.path == *last && p.kind == projects::ProjectKind::Git) {
+                return Some(PathBuf::from(&found.path));
+            }
+        }
+        if let Some(git) = active.iter().find(|p| p.kind == projects::ProjectKind::Git) {
+            return Some(PathBuf::from(&git.path));
+        }
+        if let Some(first) = active.first() {
+            return Some(PathBuf::from(&first.path));
+        }
+    }
+    if let Ok(sessions) = index::load() {
+        if let Some(session) = sessions.into_iter().find(|s| !s.archived && !s.project_path.is_empty()) {
+            return Some(PathBuf::from(session.project_path));
+        }
+    }
+    None
+}
+
 pub(super) fn issues_list(connection: &MobileConnection, params: Value) -> Result<Value> {
     let p: IssuesListParams = parse_params(params)?;
     let filter = IssueFilter {
@@ -313,9 +337,11 @@ pub(super) fn issues_list(connection: &MobileConnection, params: Value) -> Resul
     let capabilities = IssueCapabilities::of(p.provider);
     let issues = match p.provider {
         Provider::Github => {
-            let Some(project_path) = resolve_project_path(connection, p.project_id.as_deref(), p.session_id.as_deref())? else {
+            let project_path = resolve_project_path(connection, p.project_id.as_deref(), p.session_id.as_deref())?
+                .or_else(resolve_default_github_project_path);
+            let Some(project_path) = project_path else {
                 return Err(rpc_err(RpcError::invalid(
-                    "GitHub issues.list requires projectId or sessionId",
+                    "No project added on this computer. Add a GitHub repository in TerminalX first.",
                 )));
             };
             crate::issues::github_list(&project_path, &filter)

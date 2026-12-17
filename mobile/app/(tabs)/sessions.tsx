@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Archive, ArrowRightLeft, ChevronDown, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
+import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
@@ -67,10 +67,11 @@ import { useTheme } from "@mobile/ui/theme";
 type SessionsGroupBy = "project" | "status";
 
 /** The filter & grouping last chosen, for as long as the app runs. */
-const chosen: { filter: SessionListFilter; liveStatus: LiveStatusFilter; groupBy: SessionsGroupBy } = {
+const chosen: { filter: SessionListFilter; liveStatus: LiveStatusFilter; groupBy: SessionsGroupBy; collapsed: Set<string> } = {
   filter: "all",
   liveStatus: "all",
   groupBy: "project",
+  collapsed: new Set<string>(),
 };
 const rememberFilter = (filter: SessionListFilter) => { chosen.filter = filter; };
 const rememberLiveStatus = (liveStatus: LiveStatusFilter) => { chosen.liveStatus = liveStatus; };
@@ -116,6 +117,16 @@ function SessionsScreen() {
   const setLiveStatusFilter = (next: LiveStatusFilter) => { rememberLiveStatus(next); setLiveStatusFilterState(next); };
   const [groupBy, setGroupByState] = useState<SessionsGroupBy>(() => chosen.groupBy);
   const setGroupBy = (next: SessionsGroupBy) => { rememberGroupBy(next); setGroupByState(next); };
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set(chosen.collapsed));
+  const toggleSection = useCallback((sectionKey: string) => {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionKey)) next.delete(sectionKey);
+      else next.add(sectionKey);
+      chosen.collapsed = next;
+      return next;
+    });
+  }, []);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const insets = useSafeAreaInsets();
@@ -328,6 +339,19 @@ function SessionsScreen() {
     if (groupBy === "status" || activeLiveStatus !== "all") return base;
     return withPinnedCloud(base, cloudRows, activeFilter, querying);
   }, [activeFilter, activeLiveStatus, cloudRows, groupBy, querying, rows]);
+  const visibleSections = useMemo(
+    () =>
+      sections.map((section) => {
+        const collapsed = !querying && Boolean(section.title) && collapsedSections.has(section.key);
+        return {
+          ...section,
+          totalCount: section.data.length,
+          collapsed,
+          data: collapsed ? [] : section.data,
+        };
+      }),
+    [collapsedSections, querying, sections],
+  );
   const mergedCandidates = useMemo(() => mergedCleanupCandidates(rows), [rows]);
   const selectableRows = useMemo(() => sections.flatMap((section) => section.data.filter((row): row is ChatRow => !isCloudRow(row))), [sections]);
   const bulkEnabled = connected && !isUnified && lifecycle.canMutate && !lifecycle.checking;
@@ -1008,7 +1032,7 @@ function SessionsScreen() {
         />
       ) : (
         <SectionList
-          sections={sections}
+          sections={visibleSections}
           keyExtractor={(item) => item.key}
           contentInsetAdjustmentBehavior="never"
           keyboardShouldPersistTaps="handled"
@@ -1021,16 +1045,21 @@ function SessionsScreen() {
           refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={headerHeight} />}
           ListHeaderComponent={listHeader}
           renderSectionHeader={({ section }) => {
+            const Chevron = section.collapsed ? ChevronRight : ChevronDown;
             const liveGroup = liveStatusFromSectionKey(section.key);
             if (liveGroup) {
               const tone = liveStatusColor(liveGroup, palette);
               return (
-                <View
+                <Pressable
                   testID={`status-group-header-${liveGroup}`}
-                  accessibilityRole="header"
-                  accessibilityLabel={`${section.title} ${section.data.length}`}
-                  style={styles.sectionLine}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: !section.collapsed }}
+                  accessibilityLabel={`${section.title} ${section.totalCount}`}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => toggleSection(section.key)}
+                  style={({ pressed }) => [styles.sectionLine, pressed && styles.sectionPressed]}
                 >
+                  <Chevron size={14} color={palette.muted} strokeWidth={2} />
                   <LiveStatusGroupIcon
                     status={liveGroup}
                     palette={palette}
@@ -1041,24 +1070,48 @@ function SessionsScreen() {
                   <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: liveGroup === "idle" ? palette.muted : tone }]}>
                     {section.title}
                   </Text>
-                  <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.data.length}</Text>
-                </View>
+                  <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
+                </Pressable>
               );
             }
             if (section.key === PINNED_SECTION) {
               // Pinned, with a pin as the Mac's sidebar draws it (02.04).
               return (
-                <View accessibilityRole="header" accessibilityLabel="Pinned" style={styles.sectionLine}>
+                <Pressable
+                  testID="section-header-pinned"
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: !section.collapsed }}
+                  accessibilityLabel={`Pinned ${section.totalCount}`}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => toggleSection(section.key)}
+                  style={({ pressed }) => [styles.sectionLine, pressed && styles.sectionPressed]}
+                >
+                  <Chevron size={14} color={palette.muted} strokeWidth={2} />
                   <Pin size={12} color={palette.muted} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.muted }]}>{section.title}</Text>
-                </View>
+                  <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
+                </Pressable>
               );
             }
             return section.title
-              ? <Text accessibilityRole="header" numberOfLines={1} style={[styles.section, { color: palette.muted }]}>{section.title}</Text>
+              ? (
+                <Pressable
+                  testID={`project-group-header-${section.key}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: !section.collapsed }}
+                  accessibilityLabel={`${section.title} ${section.totalCount}`}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => toggleSection(section.key)}
+                  style={({ pressed }) => [styles.sectionLine, pressed && styles.sectionPressed]}
+                >
+                  <Chevron size={14} color={palette.muted} strokeWidth={2} />
+                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.muted }]}>{section.title}</Text>
+                  <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
+                </Pressable>
+              )
               : null;
           }}
-          renderSectionFooter={() => <View style={styles.sectionGap} />}
+          renderSectionFooter={({ section }) => <View style={section.collapsed ? styles.sectionGapCollapsed : styles.sectionGap} />}
           renderItem={({ item, index, section }) =>
             isCloudRow(item)
               ? (
@@ -1250,12 +1303,14 @@ const styles = StyleSheet.create({
   retry: { minHeight: 34, paddingHorizontal: 14 },
   // A section's name over its card, as 22.04: small capitals, quiet.
   section: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, textTransform: "uppercase", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
-  sectionLine: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
+  sectionLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, marginTop: 6, marginBottom: 6, marginHorizontal: 20 },
+  sectionPressed: { opacity: 0.65 },
   sectionText: { marginTop: 0, marginBottom: 0, marginHorizontal: 0, flexShrink: 1 },
   sectionCount: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   // A cloud row sits in the card its section's other rows do.
   cloudRow: { marginHorizontal: 16 },
   sectionGap: { height: 10 },
+  sectionGapCollapsed: { height: 2 },
   footnote: { fontSize: 14, textAlign: "center", marginTop: 8 },
   toast: {
     position: "absolute",

@@ -503,6 +503,19 @@ describe("path failures, cancellations and network changes", () => {
     expect(mocks.clients.length).toBeGreaterThan(sockets);
     expect(live()).toHaveLength(1);
   });
+
+  it("cuts short reconnect backoff when a fresh online network reading arrives while disconnected", async () => {
+    connection.start(host, credential); await flush();
+    // Finish the initial attempt so the loop enters its reconnect backoff delay.
+    for (const client of mocks.clients) if (client.state === "connecting") client.close();
+    await flush();
+    expect(live()).toHaveLength(0);
+    const before = mocks.clients.length;
+    mocks.reachable.add(lan);
+    connection.networkChanged(wifi); await flush();
+    expect(mocks.clients.length).toBeGreaterThan(before);
+    expect(live()).toHaveLength(1);
+  });
 });
 
 // #670: what ended a connection, and trying again without waiting out the delay.

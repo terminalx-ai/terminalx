@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { AppState } from "react-native";
-import { createContext, useContext, useEffect, useState, useSyncExternalStore, type PropsWithChildren } from "react";
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type PropsWithChildren } from "react";
 import { refreshStoredSession } from "../auth/native";
 import { AUTH_CONFIG } from "../auth/protocol";
 import packageJson from "../../package.json";
@@ -105,6 +105,16 @@ export function CloudProvider({ children }: PropsWithChildren) {
     });
     return () => subscription.remove();
   }, [catalog]);
+
+  const wasOnlineRef = useRef(app.online);
+  useEffect(() => {
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = app.online;
+    if (!wasOnline && app.online && catalog) {
+      catalog.resume();
+      void catalog.refresh();
+    }
+  }, [app.online, catalog]);
 
   return <CloudContext.Provider value={catalog}>{children}</CloudContext.Provider>;
 }

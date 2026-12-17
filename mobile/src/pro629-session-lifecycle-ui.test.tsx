@@ -708,6 +708,18 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(byTestId("status-group-header-unread")).not.toBeNull();
     expect(byTestId("status-group-header-idle")).not.toBeNull();
     await clickTestId("sessions-group-by-project");
+
+    // Collapsing and expanding a project header hides/shows its rows.
+    const projectHeader = byTestId("project-group-header-project:raccoon");
+    expect(projectHeader).not.toBeNull();
+    await clickTestId("project-group-header-project:raccoon");
+    expect(byTestId("session-row-s-run")).toBeNull();
+    expect(byTestId("session-row-s-unread")).toBeNull();
+    expect(byTestId("session-row-s-idle")).toBeNull();
+    await clickTestId("project-group-header-project:raccoon");
+    expect(byTestId("session-row-s-run")).not.toBeNull();
+    expect(byTestId("session-row-s-unread")).not.toBeNull();
+    expect(byTestId("session-row-s-idle")).not.toBeNull();
   });
 
   it("opens long-press action sheet for Drivers and handles Rename, Pin, and Archive with Undo", async () => {

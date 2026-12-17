@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
   Platform,
@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   Circle,
   CircleDot,
+  FolderGit2,
   Layers,
   Lock,
   Plus,
@@ -29,7 +30,7 @@ import {
   Users,
   X,
 } from "lucide-react-native";
-import type { DeviceScope, Issue, IssueProvider } from "@mobile/data/host-api";
+import type { DeviceScope, Issue, IssueProvider, NewSessionProject } from "@mobile/data/host-api";
 import {
   ISSUES_PIPELINE_UNAVAILABLE_MESSAGE,
   JIRA_READ_ONLY_MESSAGE,
@@ -72,6 +73,71 @@ const CLAIM_FILTERS: readonly { key: IssueClaimFilter; label: string }[] = [
   { key: "only_mine", label: "Only mine" },
 ];
 
+interface IssueSetupState {
+  title: string;
+  detail: string;
+}
+
+function classifyIssueSetupError(
+  error: string | null,
+  provider: IssueProvider,
+  hostLabel: string,
+): IssueSetupState | null {
+  if (!error) return null;
+  const lower = error.toLowerCase();
+  if (
+    provider === "linear" &&
+    (lower.includes("not connected") || lower.includes("api key") || lower.includes("not signed in"))
+  ) {
+    return {
+      title: "Linear isn’t connected",
+      detail: `Connect Linear in TerminalX Settings → Integrations on ${hostLabel}, then tap Retry.`,
+    };
+  }
+  if (
+    provider === "github" &&
+    (lower.includes("requires projectid") ||
+      lower.includes("no project") ||
+      lower.includes("not a git") ||
+      lower.includes("no github remote"))
+  ) {
+    return {
+      title: "Select a GitHub project",
+      detail: `Add or select a GitHub repository in TerminalX on ${hostLabel} to browse GitHub issues.`,
+    };
+  }
+  if (
+    provider === "github" &&
+    (lower.includes("not signed in") || lower.includes("gh auth") || lower.includes("not logged into"))
+  ) {
+    return {
+      title: "GitHub isn’t connected",
+      detail: `Sign in to GitHub (gh auth login) or Settings → Integrations on ${hostLabel}, then tap Retry.`,
+    };
+  }
+  if (
+    provider === "jira" &&
+    (lower.includes("jiraprojectkey") || lower.includes("not connected") || lower.includes("not configured"))
+  ) {
+    return {
+      title: "Jira isn’t configured",
+      detail: `Connect Jira and choose a Jira project key in TerminalX Settings → Integrations on ${hostLabel}.`,
+    };
+  }
+  return null;
+}
+
+function pickDefaultProject(projects: readonly NewSessionProject[]): NewSessionProject | null {
+  if (!projects.length) return null;
+  return (
+    projects.find((p) => p.lastUsed && p.git) ??
+    projects.find((p) => p.lastUsed) ??
+    projects.find((p) => p.git) ??
+    projects[0] ??
+    null
+  );
+}
+
 export default function IssuesBrowserScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -93,23 +159,47 @@ export default function IssuesBrowserScreen() {
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
   const [claimFilter, setClaimFilter] = useState<IssueClaimFilter>("all");
   const [deviceScope, setDeviceScope] = useState<DeviceScope | null | undefined>(undefined);
+  const [projects, setProjects] = useState<NewSessionProject[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(params.projectId);
+  const [projectsLoaded, setProjectsLoaded] = useState<boolean>(Boolean(params.projectId || params.sessionId));
 
   const linked = app.connectionStage === "connected" && Boolean(app.activeHost);
 
   useEffect(() => {
-    if (!linked || typeof app.api?.deviceScope !== "function") {
-      if (!linked) setDeviceScope(null);
+    if (!linked) {
+      setDeviceScope(null);
       return;
     }
     let active = true;
-    void app.api
-      .deviceScope()
-      .then((scope) => {
-        if (active) setDeviceScope(scope);
-      })
-      .catch(() => {
-        if (active) setDeviceScope(null);
-      });
+    if (typeof app.api?.deviceScope === "function") {
+      void app.api
+        .deviceScope()
+        .then((scope) => {
+          if (active) setDeviceScope(scope);
+        })
+        .catch(() => {
+          if (active) setDeviceScope(null);
+        });
+    }
+    if (typeof app.api?.newSessionOptions === "function") {
+      void app.api
+        .newSessionOptions()
+        .then((opts) => {
+          if (!active) return;
+          const list = opts?.projects ?? [];
+          setProjects(list);
+          setSelectedProjectId((prev) => {
+            if (prev && list.some((p) => p.id === prev)) return prev;
+            return prev ?? pickDefaultProject(list)?.id;
+          });
+          setProjectsLoaded(true);
+        })
+        .catch(() => {
+          if (active) setProjectsLoaded(true);
+        });
+    } else {
+      setProjectsLoaded(true);
+    }
     return () => {
       active = false;
     };
@@ -126,18 +216,38 @@ export default function IssuesBrowserScreen() {
     [selectedLabel],
   );
 
+  const effectiveProjectId = selectedProjectId ?? params.projectId;
+  const effectiveSessionId = params.sessionId ?? (!effectiveProjectId ? app.sessions?.[0]?.id : undefined);
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === effectiveProjectId) ?? null,
+    [effectiveProjectId, projects],
+  );
+  const effectiveProjectName = selectedProject?.name ?? params.projectName;
+  const githubReady = provider !== "github" || Boolean(effectiveProjectId || effectiveSessionId) || projectsLoaded;
+
   const browser = useIssuesBrowser(linked ? app.api : null, {
     provider,
-    projectId: params.projectId,
-    sessionId: params.sessionId,
+    projectId: effectiveProjectId,
+    sessionId: effectiveSessionId,
     state: stateFilter === "all" ? undefined : stateFilter,
     search: searchInput.trim() || undefined,
     assignedToMe: assignedToMe || undefined,
     labels: activeLabels,
     claimFilter,
     deviceScope,
-    enabled: linked,
+    enabled: linked && githubReady,
   });
+
+  // Auto-refresh issues if the phone just returned online.
+  const wasOnlineRef = useRef(app.online ?? true);
+  useEffect(() => {
+    const isOnline = app.online ?? true;
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = isOnline;
+    if (!wasOnline && isOnline && linked && githubReady) {
+      void browser.refresh();
+    }
+  }, [app.online, browser.refresh, githubReady, linked]);
 
   const availableLabels = useMemo(() => {
     const map = new Map<string, string>();
@@ -173,7 +283,11 @@ export default function IssuesBrowserScreen() {
   };
 
   const hostLabel = app.activeHost ? hostDisplayName(app.activeHost) : "No computer";
-  const subtitle = [params.projectName || null, hostLabel].filter(Boolean).join(" · ");
+  const subtitle = [effectiveProjectName || null, hostLabel].filter(Boolean).join(" · ");
+  const setupState = useMemo(
+    () => classifyIssueSetupError(browser.error, provider, hostLabel),
+    [browser.error, hostLabel, provider],
+  );
 
   const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
   const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
@@ -186,9 +300,9 @@ export default function IssuesBrowserScreen() {
       params: {
         issueId: item.id,
         provider: normalizeProvider(item.provider, provider),
-        ...(params.projectId ? { projectId: params.projectId } : {}),
-        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-        ...(params.projectName ? { projectName: params.projectName } : {}),
+        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+        ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+        ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
       },
     });
   };
@@ -198,9 +312,9 @@ export default function IssuesBrowserScreen() {
       pathname: "/issues/new",
       params: {
         provider: provider === "jira" ? "linear" : provider,
-        ...(params.projectId ? { projectId: params.projectId } : {}),
-        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-        ...(params.projectName ? { projectName: params.projectName } : {}),
+        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+        ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+        ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
       },
     });
   };
@@ -331,6 +445,54 @@ export default function IssuesBrowserScreen() {
             );
           })}
         </View>
+
+        {/* GitHub Project Switcher */}
+        {browser.supported && provider === "github" && projects.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterChips}
+            testID="github-project-switcher"
+          >
+            {projects.map((proj) => {
+              const selected = proj.id === effectiveProjectId;
+              return (
+                <Pressable
+                  key={proj.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Project ${proj.name}`}
+                  accessibilityState={{ selected }}
+                  testID={`github-project-chip-${proj.id}`}
+                  onPress={() => setSelectedProjectId(proj.id)}
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: selected ? accentSoft : palette.raised,
+                      borderColor: selected ? accentBorder : palette.border,
+                    },
+                  ]}
+                >
+                  <FolderGit2
+                    size={13}
+                    color={selected ? palette.accent : palette.muted}
+                    strokeWidth={2}
+                  />
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      {
+                        color: selected ? palette.accent : palette.ink,
+                        fontWeight: selected ? "600" : "500",
+                      },
+                    ]}
+                  >
+                    {proj.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         {/* Search Bar */}
         {browser.supported ? (
@@ -582,7 +744,7 @@ export default function IssuesBrowserScreen() {
                 </View>
               ) : null}
 
-              {browser.error ? (
+              {browser.error && !setupState ? (
                 <View
                   accessibilityRole="alert"
                   testID="issues-error-banner"
@@ -633,7 +795,12 @@ export default function IssuesBrowserScreen() {
                 title={`Loading ${providerLabel(provider)} issues`}
                 detail="Fetching open issues and team work claims…"
               />
-            ) : (
+            ) : setupState ? (
+              <View style={styles.stateWrap} testID="issues-setup-state">
+                <EmptyState title={setupState.title} detail={setupState.detail} />
+                <Button label="Retry" kind="secondary" onPress={() => void browser.refresh()} />
+              </View>
+            ) : browser.error ? undefined : (
               <View style={styles.stateWrap} testID="issues-empty-state">
                 <EmptyState
                   title={hasActiveFilters ? "No matching issues" : `No ${providerLabel(provider)} issues`}
