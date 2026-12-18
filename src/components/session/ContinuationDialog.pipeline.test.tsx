@@ -114,7 +114,7 @@ it.each(["absent", "merged", "cleaned"])("starts a real new session in the same 
   await startWithEverySwitchOff(launchSession);
   await waitFor(() => expect(mocks.send).toHaveBeenCalled());
   const created = mocks.invoke.mock.calls.find(([command]) => command === "create_session");
-  expect(created?.[1].req).toMatchObject({ projectPath: "/repo", cwd: launchSession.cwd, useWorktree: false, title: "Work" });
+  expect(created?.[1].req).toMatchObject({ projectPath: "/repo", cwd: launchSession.cwd, useWorktree: false, title: "Work (fork)" });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_start")).toBe(false);
   expect(mocks.add).not.toHaveBeenCalled();

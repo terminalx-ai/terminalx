@@ -1886,7 +1886,7 @@ describe("a provider-switch handoff prompt", () => {
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
     const marker = screen.getByTestId("provider-switch-marker");
     expect(marker.textContent).not.toContain("Switched");
-    expect(marker.textContent).toContain("Continued from");
+    expect(marker.textContent).toContain("Forked from");
     expect(marker.textContent).toContain("Fix the login redirect");
   });
 

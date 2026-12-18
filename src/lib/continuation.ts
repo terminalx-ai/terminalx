@@ -216,6 +216,16 @@ export async function moveChatToProject(
     : { ...result, error: `${result.error} ${unarchived}` };
 }
 
+/**
+ * A conversation continued as a new session is named as a fork of it, as a
+ * session fork is, so the two rows in the list can be told apart. A chat with
+ * no title yet keeps none, and the new session is named as any other.
+ */
+export function forkTitle(title: string): string {
+  const own = title.trim();
+  return own ? `${own} (fork)` : title;
+}
+
 /** Continue in a different destination without changing or archiving the source. */
 export async function launchContinuationInDestination(
   context: ContinuationContext, to: ProjectDestination | null, settings: LaunchSettings, prompt: string,
@@ -227,9 +237,10 @@ export async function launchContinuationInDestination(
   try {
     await ensureAvailable(settings.harness);
     if (!launched) {
+      const title = forkTitle(context.title);
       const session = to
-        ? await api.createSession({ projectPath: to.projectPath, title: context.title, useWorktree: to.worktree, onMain: !to.worktree, ...(to.cwd ? { cwd: to.cwd } : {}), ...onAccount(settings) })
-        : await api.createQuickChat({ title: context.title, ...(quickCwd ? { cwd: quickCwd } : {}), ...onAccount(settings) });
+        ? await api.createSession({ projectPath: to.projectPath, title, useWorktree: to.worktree, onMain: !to.worktree, ...(to.cwd ? { cwd: to.cwd } : {}), ...onAccount(settings) })
+        : await api.createQuickChat({ title, ...(quickCwd ? { cwd: quickCwd } : {}), ...onAccount(settings) });
       upsertSession(session);
       selectSession(session.id);
       const tab = session.tabs[0];

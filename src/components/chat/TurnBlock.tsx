@@ -1345,7 +1345,7 @@ function ProviderSwitchMarker({
   section,
 }: {
   from: string | null;
-  /** Title of the conversation it continues, said when the agent did not change. */
+  /** Title of the conversation it continues, said when the agent did not change, as a fork is. */
   conversation?: string | null;
   to?: string | null;
   model?: string | null;
@@ -1353,7 +1353,7 @@ function ProviderSwitchMarker({
   section?: ReturnType<typeof useSearchSection>;
 }) {
   const toModel = to && model ? modelLabel(to, model) : null;
-  // A new agent is a switch; the same agent (a new session, another computer) only carries the conversation on.
+  // A new agent is a switch; the same agent (a new session, another computer) reads as a fork of it.
   const switched = !!from && !!to && from !== to;
   return (
     <div role="note" data-testid="provider-switch-marker" className="flex w-full items-center gap-3 self-stretch text-xs text-muted-foreground">
@@ -1367,9 +1367,9 @@ function ProviderSwitchMarker({
               <span className="font-medium text-foreground/90">{agentDisplayName(to!)}{toModel ? ` · ${toModel}` : ""}</span>
             </>
           ) : conversation ? (
-            <>Continued from <span className="font-medium text-foreground/90">“{conversation}”</span></>
+            <>Forked from <span className="font-medium text-foreground/90">“{conversation}”</span></>
           ) : (
-            `Continued from ${from ? agentDisplayName(from) : "an earlier chat"}`
+            `Forked from ${from ? agentDisplayName(from) : "an earlier chat"}`
           )}
         </span>
         {switched && <AgentMark id={to!} className="size-3.5 shrink-0" decorative brand />}
