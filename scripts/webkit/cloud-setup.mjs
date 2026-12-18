@@ -140,8 +140,9 @@ async function flowAt(browser, server, step, colorScheme, envStatus = environmen
   const { settings } = await openSettingsSection(page, "Account", { subTab: "Organizations" });
   const statusBarInSettings = await page.locator("[data-status-bar]").count();
   await page.evaluate(() => window.__PW_STUB__.emit?.("status_bar_settings", window.__PW_STUB__.answers.status_bar_settings));
-  // Organizations lives under Account -> Organizations; an organization's General offers to finish its setup.
-  await settings.getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^Demo/ }).click();
+  // Organizations lives under Organizations in the sidebar and Account -> Organizations; an organization's General offers to finish its setup.
+  await settings.getByTestId("organization-switcher-trigger").click();
+  await page.getByRole("listbox", { name: "Organizations" }).getByRole("option", { name: /^D?Demo/ }).click();
   await page.getByRole("button", { name: "Finish setting up Demo" }).click();
   await page.locator(`[data-testid="cloud-setup-flow"][data-step="${step}"]`).waitFor();
   return { page, statusBarInSettings };

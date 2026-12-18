@@ -283,7 +283,8 @@ try {
       })();`,
     });
     const { settings: cloudSettings } = await openSettingsSection(cloud, "Account", { subTab: "Organizations" });
-    await cloudSettings.getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^Demo/ }).click();
+    await cloudSettings.getByTestId("organization-switcher-trigger").click();
+    await cloud.getByRole("listbox", { name: "Organizations" }).getByRole("option", { name: /^D?Demo/ }).click();
     await cloudSettings.getByRole("group", { name: "Demo settings", exact: true }).getByRole("button", { name: "Agent logins", exact: true }).click();
     await cloud.getByTestId("agent-logins").getByRole("button", { name: "Disconnect", exact: true }).click();
     if (!ready) {

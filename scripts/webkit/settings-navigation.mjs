@@ -48,7 +48,7 @@ try {
     const repoCount = await repositories.locator("button[title]").count();
 
     const checks = {
-      "three grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["Settings", "Projects", "Not in Project"]),
+      "four grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["Settings", "Projects", "Organizations", "Not in Project"]),
       "Settings lists all nine primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Browser", "Bots"]),
       "Projects starts collapsed by default": collapsedByDefault,
       "Projects expands on click to reveal all repositories": expandedOnClick && repoCount === projectCount,

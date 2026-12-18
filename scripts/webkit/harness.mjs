@@ -225,6 +225,13 @@ export async function openSettingsSection(page, primaryTab, { subTab, group } = 
       await toggle.click();
     }
   }
+  if (group === "Organizations" && primaryTab !== "Organizations" && !(primaryTab instanceof RegExp && primaryTab.test("Organizations"))) {
+    const toggle = scope.locator('button[aria-controls="settings-organizations-list"]');
+    await toggle.waitFor();
+    if ((await toggle.getAttribute("aria-expanded")) === "false") {
+      await toggle.click();
+    }
+  }
   const primary = typeof primaryTab === "string"
     ? scope.getByRole("button", { name: primaryTab, exact: true })
     : scope.getByRole("button", { name: primaryTab });

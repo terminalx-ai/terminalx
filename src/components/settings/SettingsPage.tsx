@@ -33,7 +33,6 @@ import {
   Palette,
   PanelLeft,
   Plug,
-  Plus,
   Return,
   Search,
   Server,
@@ -76,6 +75,7 @@ import {
   roleManagesOrganizationPage,
   type OrganizationPage,
 } from "./OrganizationSettings";
+import { OrganizationSwitcherDropdown } from "./OrganizationSwitcherDropdown";
 import { BotsSettingsTab } from "./BotsSettingsTab";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
 import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
@@ -256,8 +256,6 @@ const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSect
 /** The row kept at a user-file key, for the Can't save toast to name. */
 const userKeySettingTitle = (key: string) => SETTINGS_ROWS.find((row) => row.layout !== "content" && userFileKeys(row.storage.location).includes(key))?.title;
 
-const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
-
 interface Destination {
   path?: string;
   row?: SettingId;
@@ -433,6 +431,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     () => initial.section === "repositories" && Boolean(project?.path),
   );
   const hasActiveProject = !searching && !dedicated && section === "repositories" && Boolean(project?.path);
+  const [organizationsOpen, setOrganizationsOpen] = useState(
+    () => initial.section === "organizations" && Boolean(organization?.id),
+  );
+  const hasActiveOrganization = !searching && !dedicated && section === "organizations";
 
   const organizationPageShown: OrganizationPage = organization
     ? (() => {
@@ -488,6 +490,12 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       setProjectsOpen(true);
     }
   }, [section, project?.path, openRequest]);
+
+  useEffect(() => {
+    if (section === "organizations" && organization?.id) {
+      setOrganizationsOpen(true);
+    }
+  }, [section, organization?.id, openRequest]);
 
   const hasChildOverlay = useCallback(
     () =>
@@ -625,6 +633,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setProjectPath(to.path);
     setProjectPage(to.page ?? null);
     if (next === "repositories" && to.path) setProjectsOpen(true);
+    if (next === "organizations" && to.organization) setOrganizationsOpen(true);
     setOrganizationId(to.organization);
     setOrganizationPage(to.organizationPage ?? null);
     setTarget(to.row ?? null);
@@ -648,10 +657,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       setProjectPath(repositories[0].path);
       setProjectPage("general");
     }
-    if (tab.id !== "account") {
-      setOrganizationId(undefined);
-      setOrganizationPage(null);
-    }
+    setOrganizationId(undefined);
+    setOrganizationPage(null);
     setTarget(null);
     changeQuery("");
     setSearchOpen(false);
@@ -956,6 +963,100 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 )}
               </div>
 
+              <div role="group" aria-labelledby="settings-group-organizations" className="mt-4 flex flex-col border-t border-hairline/60 pt-3.5">
+                {memberships.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-expanded={organizationsOpen}
+                      aria-controls="settings-organizations-list"
+                      onClick={() => setOrganizationsOpen((open) => !open)}
+                      className={cn(
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-2xs font-semibold uppercase tracking-[0.06em] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        hasActiveOrganization && !organizationsOpen
+                          ? "bg-selected/70 text-foreground hover:bg-selected"
+                          : "text-faint hover:bg-surface-hover/70 hover:text-muted-foreground",
+                      )}
+                    >
+                      <ChevronRight
+                        aria-hidden
+                        className={cn(
+                          "size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                          organizationsOpen && "rotate-90",
+                        )}
+                      />
+                      <span id="settings-group-organizations" className="truncate">Organizations</span>
+                      {!organizationsOpen && (
+                        <span className="ml-auto flex shrink-0 items-center gap-1">
+                          {pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
+                          <span
+                            aria-hidden
+                            className="shrink-0 rounded-full bg-well px-1.5 py-0.5 text-2xs font-medium leading-none tabular-nums text-faint"
+                          >
+                            {memberships.length}
+                          </span>
+                        </span>
+                      )}
+                    </button>
+                    <div
+                      id="settings-organizations-list"
+                      hidden={!organizationsOpen}
+                      className={cn(
+                        "ml-2.5 mt-1 flex flex-col gap-0.5 border-l border-hairline/70 pl-2",
+                        !organizationsOpen && "hidden",
+                      )}
+                    >
+                      {organizationsOpen && (
+                        <>
+                          <button
+                            type="button"
+                            aria-current={hasActiveOrganization && !organization ? "page" : undefined}
+                            aria-pressed={hasActiveOrganization && !organization}
+                            onClick={() => chooseOrganization(null)}
+                            className={projectNavClass(hasActiveOrganization && !organization)}
+                          >
+                            <Building2 aria-hidden className="size-3.5 shrink-0" />
+                            <span className="truncate">All organizations</span>
+                            {pendingInvites > 0 && <InviteBadge count={pendingInvites} className="ml-auto" />}
+                          </button>
+                          {memberships.map((candidate) => {
+                            const selectedOrg = hasActiveOrganization && organization?.id === candidate.id;
+                            const name = organizationName(candidate);
+                            return (
+                              <button
+                                key={candidate.id}
+                                type="button"
+                                title={name}
+                                aria-current={selectedOrg ? "page" : undefined}
+                                aria-pressed={selectedOrg}
+                                onClick={() => chooseOrganization(candidate.id)}
+                                className={projectNavClass(selectedOrg)}
+                              >
+                                <OrgMark name={name} avatarUrl={candidate.avatarUrl} />
+                                <span className="truncate">{name}</span>
+                              </button>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div id="settings-group-organizations" className={navSectionHeadingClass}>Organizations</div>
+                    <button
+                      type="button"
+                      aria-current={hasActiveOrganization ? "page" : undefined}
+                      onClick={() => chooseOrganization(null)}
+                      className={navClass(hasActiveOrganization)}
+                    >
+                      <span className="truncate">Organizations</span>
+                      {pendingInvites > 0 && <InviteBadge count={pendingInvites} className="ml-auto" />}
+                    </button>
+                  </>
+                )}
+              </div>
+
               <div role="group" aria-labelledby="settings-group-not-in-project" className="mt-4 flex flex-col gap-0.5 border-t border-hairline/60 pt-3.5">
                 <div id="settings-group-not-in-project" className={navSectionHeadingClass}>Not in Project</div>
                 <button
@@ -983,11 +1084,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 <div className="border-t border-hairline px-3 py-2">
                   <button
                     type="button"
-                    aria-current={!searching && primaryTab === "account" ? "page" : undefined}
+                    aria-current={!searching && primaryTab === "account" && section !== "organizations" ? "page" : undefined}
                     onClick={() => choosePrimaryTab(accountTabSpec)}
                     className={cn(
                       "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                      !searching && primaryTab === "account"
+                      !searching && primaryTab === "account" && section !== "organizations"
                         ? "bg-selected font-medium text-foreground"
                         : "text-foreground/90 hover:bg-surface-hover hover:text-foreground",
                     )}
@@ -1271,51 +1372,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           <span aria-current="page" className="whitespace-nowrap text-muted-foreground">{organizationPageLabel}</span>
                         </nav>
                       )}
-                      <div role="group" aria-label="Organizations" className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          aria-current={!organization ? "page" : undefined}
-                          onClick={() => chooseOrganization(null)}
-                          className={subTabClass(!organization)}
-                        >
-                          <Building2 aria-hidden className="size-3.5 shrink-0" />
-                          <span>All organizations</span>
-                          <InviteBadge count={pendingInvites} />
-                        </button>
-                        {memberships.map((candidate) => {
-                          const selectedOrg = organization?.id === candidate.id;
-                          const name = organizationName(candidate);
-                          return (
-                            <button
-                              key={candidate.id}
-                              type="button"
-                              title={name}
-                              aria-pressed={selectedOrg}
-                              onClick={() => chooseOrganization(candidate.id)}
-                              className={cn(
-                                "inline-flex h-8 max-w-full items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                                selectedOrg
-                                  ? "border-ring/50 bg-selected text-foreground"
-                                  : "border-hairline bg-surface-subtle text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                              )}
-                            >
-                              <OrgMark name={name} />
-                              <span className="truncate">{name}</span>
-                              <span className="shrink-0 text-xs font-normal text-faint">{ROLE_LABEL[candidate.role] ?? candidate.role}</span>
-                            </button>
-                          );
-                        })}
-                        {!privacy && (
-                          <button
-                            type="button"
-                            onClick={createOrganization}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-dashed border-hairline-strong px-3 text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                          >
-                            <Plus aria-hidden className="size-3.5 shrink-0" />
-                            <span>Create organization</span>
-                          </button>
-                        )}
-                      </div>
+                      <OrganizationSwitcherDropdown
+                        memberships={memberships}
+                        selectedOrganization={organization}
+                        pendingInvites={pendingInvites}
+                        canCreate={!privacy}
+                        onSelectOrganization={(id) => chooseOrganization(id)}
+                        onCreateOrganization={createOrganization}
+                      />
                       {organization && (
                         <div role="group" aria-label={`${organizationName(organization)} settings`} className="flex flex-wrap items-center gap-1 border-t border-hairline pt-2.5">
                           {organizationPages(organization, organization.id === activeOrganizationId, phase2Ready(account, organization.id, "desktopBilling")).map((entry) => {
