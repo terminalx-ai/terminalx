@@ -972,6 +972,212 @@ pub async fn browser_element_at(state: State<'_, crate::AppState>, page_id: Stri
     .map_err(err)?
 }
 
+async fn eval_page_js(rt: Arc<BrowserRuntime>, page_id: &str, expression: String) -> CmdResult<Value> {
+    if rt.screencasts.is_live(page_id) {
+        match rt.screencasts.eval_live(page_id, &expression).await {
+            Ok(val) => return Ok(val),
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let page_id = page_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = rt.pages.get(&page_id).ok_or_else(|| "The page is no longer open.".to_string())?;
+        let target = rt.target(page).map_err(err)?;
+        super::cdp::call_on_page(
+            &rt,
+            &target,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+const INSPECT_SNAPSHOT_SCRIPT: &str = r#"(() => {
+    const cap = (s, max) => {
+        const str = String(s ?? '');
+        return str.length > max ? str.slice(0, max) : str;
+    };
+    const storageItems = [];
+    let localStorageCount = 0;
+    let sessionStorageCount = 0;
+    const readStore = (store, label) => {
+        try {
+            if (!store) return 0;
+            const len = store.length || 0;
+            for (let i = 0; i < len && storageItems.length < 40; i++) {
+                const key = store.key(i);
+                if (key === null) continue;
+                storageItems.push({
+                    store: label,
+                    key: cap(key, 128),
+                    value: cap(store.getItem(key), 256),
+                });
+            }
+            return len;
+        } catch {
+            return 0;
+        }
+    };
+    localStorageCount = readStore(window.localStorage, 'local');
+    sessionStorageCount = readStore(window.sessionStorage, 'session');
+    const metaTags = [];
+    for (const el of document.querySelectorAll('meta')) {
+        if (metaTags.length >= 40) break;
+        const name = el.getAttribute('name') || el.getAttribute('property') || el.getAttribute('http-equiv');
+        const content = el.getAttribute('content');
+        if (name && content !== null) {
+            metaTags.push({ name: cap(name, 128), content: cap(content, 256) });
+        }
+    }
+    return JSON.stringify({
+        url: cap(window.location.href, 2048),
+        title: cap(document.title, 256),
+        localStorageCount,
+        sessionStorageCount,
+        storageItems,
+        metaTags,
+    });
+})()"#;
+
+pub(crate) fn build_read_styles_script(selector: &str) -> Result<String, String> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("Selector must be between 1 and 512 characters.".into());
+    }
+    let selector_json = serde_json::to_string(trimmed).map_err(err)?;
+    Ok(format!(
+        r#"(() => {{
+    const selector = {selector_json};
+    const el = document.querySelector(selector);
+    if (!el) return JSON.stringify({{ found: false }});
+    const cs = getComputedStyle(el);
+    return JSON.stringify({{
+        found: true,
+        selector,
+        styles: {{
+            display: cs.display,
+            padding: cs.padding,
+            margin: cs.margin,
+            gap: cs.gap,
+            fontSize: cs.fontSize,
+            fontWeight: cs.fontWeight,
+            color: cs.color,
+            backgroundColor: cs.backgroundColor,
+            borderRadius: cs.borderRadius
+        }}
+    }});
+}})()"#
+    ))
+}
+
+pub(crate) fn sanitize_style_tweaks(styles: &std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for (k, v) in styles {
+        if out.len() >= 32 {
+            break;
+        }
+        let key = k.trim();
+        if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            continue;
+        }
+        let val = v.trim();
+        if val.len() > 256 || val.chars().any(|c| c.is_control() || matches!(c, ';' | '{' | '}')) {
+            continue;
+        }
+        let lower_val = val.to_ascii_lowercase();
+        if lower_val.contains("url(") || lower_val.contains("expression(") || lower_val.contains("javascript:") {
+            continue;
+        }
+        out.insert(key.to_string(), val.to_string());
+    }
+    out
+}
+
+pub(crate) fn build_preview_style_tweak_script(
+    selector: &str,
+    styles: &std::collections::HashMap<String, String>,
+) -> Result<String, String> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("Selector must be between 1 and 512 characters.".into());
+    }
+    let sanitized = sanitize_style_tweaks(styles);
+    let selector_json = serde_json::to_string(trimmed).map_err(err)?;
+    let styles_json = serde_json::to_string(&sanitized).map_err(err)?;
+    Ok(format!(
+        r#"(() => {{
+    const el = document.querySelector({selector_json});
+    if (!el) return "not_found";
+    const styles = {styles_json};
+    for (const [k, v] of Object.entries(styles)) {{
+        if (k.includes('-')) {{
+            if (v === '') el.style.removeProperty(k);
+            else el.style.setProperty(k, v);
+        }} else {{
+            el.style[k] = v;
+        }}
+    }}
+    return "ok";
+}})()"#
+    ))
+}
+
+/// Capture a lightweight live DOM/storage/meta snapshot for the inline
+/// Inspector tab (`browser_inspect_snapshot`).
+#[tauri::command]
+pub async fn browser_inspect_snapshot(state: State<'_, crate::AppState>, page_id: String) -> CmdResult<Value> {
+    let val = eval_page_js(runtime(&state), &page_id, INSPECT_SNAPSHOT_SCRIPT.to_string()).await?;
+    let raw = extract_eval_string(&val);
+    if raw.is_empty() {
+        return Err("Could not inspect page.".into());
+    }
+    serde_json::from_str(&raw).map_err(err)
+}
+
+/// Read computed layout & typography styles for a CSS selector in the live page.
+#[tauri::command]
+pub async fn browser_read_computed_styles(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    selector: String,
+) -> CmdResult<Value> {
+    let script = build_read_styles_script(&selector)?;
+    let val = eval_page_js(runtime(&state), &page_id, script).await?;
+    let raw = extract_eval_string(&val);
+    if raw.is_empty() {
+        return Err("Could not read computed styles.".into());
+    }
+    let parsed: Value = serde_json::from_str(&raw).map_err(err)?;
+    if parsed.get("found").and_then(Value::as_bool) != Some(true) {
+        return Err("No element matched selector.".into());
+    }
+    Ok(serde_json::json!({
+        "selector": parsed.get("selector").cloned().unwrap_or_else(|| Value::String(selector)),
+        "styles": parsed.get("styles").cloned().unwrap_or_else(|| serde_json::json!({})),
+    }))
+}
+
+/// Preview inline style overrides on `document.querySelector(selector)` in the
+/// live page (empty string values revert the inline override).
+#[tauri::command]
+pub async fn browser_preview_style_tweak(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    selector: String,
+    styles: std::collections::HashMap<String, String>,
+) -> CmdResult<()> {
+    let script = build_preview_style_tweak_script(&selector, &styles)?;
+    let val = eval_page_js(runtime(&state), &page_id, script).await?;
+    if extract_eval_string(&val) == "not_found" {
+        return Err("No element matched selector.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1080,5 +1286,27 @@ mod tests {
         assert!(script.contains("const matchCase = true;"));
         assert!(script.contains("window.__txFindState"));
         assert!(script.contains("tx-find-active"));
+    }
+
+    #[test]
+    fn style_tweak_sanitization_blocks_unsafe_values_and_escapes_selectors() {
+        let mut raw = std::collections::HashMap::new();
+        raw.insert("padding".into(), "12px 16px".into());
+        raw.insert("color".into(), "".into());
+        raw.insert("bad;key".into(), "red".into());
+        raw.insert("background".into(), "url(https://evil.test/x)".into());
+        raw.insert("margin".into(), "10px; position: fixed".into());
+        let sanitized = sanitize_style_tweaks(&raw);
+        assert_eq!(sanitized.get("padding").map(String::as_str), Some("12px 16px"));
+        assert_eq!(sanitized.get("color").map(String::as_str), Some(""));
+        assert!(!sanitized.contains_key("bad;key"));
+        assert!(!sanitized.contains_key("background"));
+        assert!(!sanitized.contains_key("margin"));
+
+        let script = build_preview_style_tweak_script("div[data-x=\"a'b\"]", &raw).unwrap();
+        assert!(script.contains(r#"document.querySelector("div[data-x=\"a'b\"]")"#));
+        let read_script = build_read_styles_script("button.primary").unwrap();
+        assert!(read_script.contains(r#"const selector = "button.primary";"#));
+        assert!(build_read_styles_script("").is_err());
     }
 }

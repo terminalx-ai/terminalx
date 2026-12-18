@@ -208,4 +208,26 @@ describe("BrowserImportDialog", () => {
     expect(screen.queryByTestId("import-domain-site-00.example")).toBeNull();
     expect(screen.getByRole("button", { name: "Clear (2)" })).toBeTruthy();
   });
+
+  it("shows an actionable v20 warning banner when skippedV20 > 0 or usedLiveCdp is true", async () => {
+    mocks.importCookies.mockResolvedValueOnce({
+      sourceId: "chrome:Default",
+      profileId: "default",
+      imported: 4,
+      skipped: 2,
+      domainsImported: 1,
+      skippedV20: 2,
+      usedLiveCdp: true,
+    });
+
+    render(<BrowserImportDialog open onOpenChange={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("import-domain-github.com"));
+    fireEvent.click(screen.getByTestId("browser-import-submit"));
+
+    const warning = await screen.findByTestId("browser-import-v20-warning");
+    expect(warning.textContent).toContain("2");
+    expect(warning.textContent).toContain("v20");
+    expect(warning.textContent).toContain("--remote-debugging-port=9222");
+    expect(warning.textContent).toContain("live Chrome DevTools");
+  });
 });

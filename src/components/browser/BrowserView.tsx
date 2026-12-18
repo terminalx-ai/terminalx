@@ -66,6 +66,8 @@ import {
   openBrowserPage,
   openBrowserTab,
   pasteBrowserText,
+  previewBrowserStyleTweak,
+  readBrowserComputedStyles,
   sendPageInput,
   setPreviewSettings,
   setScreencast,
@@ -86,6 +88,7 @@ import {
   ZOOM_LEVELS,
   colorSchemeEvent,
   computeViewportMetrics,
+  cpuThrottleEvent,
   editingCommand,
   focusEmulationEvent,
   formatConsoleEntriesForChat,
@@ -106,6 +109,7 @@ import {
   viewportEvent,
   wheelEvent,
   wheelPixels,
+  type CpuThrottleRate,
   type PageInputEvent,
   type RectBox,
   type ViewportPresetId,
@@ -561,6 +565,11 @@ export function BrowserView({
     if (!streaming || !settings?.networkPreset) return;
     void sendPageInput(page.id, [networkThrottleEvent(settings.networkPreset)]).catch((e) => setError(errorMessage(e)));
   }, [streaming, settings?.networkPreset, page.id]);
+
+  useEffect(() => {
+    if (!streaming || !settings?.cpuRate) return;
+    void sendPageInput(page.id, [cpuThrottleEvent(settings.cpuRate)]).catch((e) => setError(errorMessage(e)));
+  }, [streaming, settings?.cpuRate, page.id]);
 
   /** The press the page holds (to release it however the gesture ends), and the last press, for counting clicks. */
   const held = useRef<{ point: { x: number; y: number }; button: number; count: number } | null>(null);
@@ -1057,7 +1066,16 @@ export function BrowserView({
   const handleOpenDevTools = () => {
     void run("devtools", async () => {
       const url = await getBrowserDevtoolsUrl(page.id);
-      await openExternalWebUrl(url, { allowHttp: true });
+      try {
+        await openExternalWebUrl(url, { allowHttp: true });
+      } catch {
+        try {
+          await copyText(url);
+          setError(`Could not open DevTools externally — URL copied to clipboard: ${url}`);
+        } catch {
+          setError(`Could not open DevTools externally. Open manually: ${url}`);
+        }
+      }
     });
   };
 
@@ -1175,7 +1193,8 @@ export function BrowserView({
   const consoleIssueCount = errorCount + warningCount;
   const colorScheme = settings?.colorScheme ?? "auto";
   const networkPreset = settings?.networkPreset ?? "online";
-  const emulationActive = colorScheme !== "auto" || networkPreset !== "online";
+  const cpuRate: CpuThrottleRate = settings?.cpuRate ?? 1;
+  const emulationActive = colorScheme !== "auto" || networkPreset !== "online" || cpuRate !== 1;
   const viewportActive = viewportMode !== "fit" || zoom !== "fit" || emulationActive;
 
   const viewportBadge =
@@ -1581,6 +1600,35 @@ export function BrowserView({
                         className={cn(
                           "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           networkPreset === opt.id
+                            ? "border-accent/60 bg-selected text-foreground"
+                            : "border-hairline bg-well text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 border-t border-hairline pt-2.5">
+                  <span className="font-medium text-foreground">CPU</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { rate: 1, label: "1×" },
+                        { rate: 4, label: "4×" },
+                        { rate: 6, label: "6×" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.rate}
+                        type="button"
+                        aria-pressed={cpuRate === opt.rate}
+                        data-testid={`browser-emulate-cpu-${opt.rate}`}
+                        onClick={() => setPreviewSettings(page.id, { cpuRate: opt.rate })}
+                        className={cn(
+                          "h-7 rounded-md border px-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          cpuRate === opt.rate
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
                         )}
@@ -2103,6 +2151,21 @@ export function BrowserView({
             inspectPoint={inspectPoint ?? (isArtifact ? undefined : defaultScreencastInspect)}
             pageUrl={effectiveUrl}
             onEmitToPrompt={handleEmitVisualAnnotations}
+            onReadStyles={
+              isArtifact
+                ? undefined
+                : async (selector) => {
+                    const res = await readBrowserComputedStyles(page.id, selector);
+                    return res?.styles ?? null;
+                  }
+            }
+            onPreviewStyle={
+              isArtifact
+                ? undefined
+                : async (selector, styles) => {
+                    await previewBrowserStyleTweak(page.id, selector, styles);
+                  }
+            }
             onClose={() => setInspecting(false)}
             compact={compact}
           />
@@ -2112,6 +2175,7 @@ export function BrowserView({
       {consoleOpen && !isArtifact && (
         <BrowserConsoleDrawer
           entries={consoleEntries}
+          pageId={page.id}
           pageUrl={effectiveUrl}
           onClear={() => clearBrowserConsole(page.id)}
           onSendToChat={handleSendConsoleToChat}

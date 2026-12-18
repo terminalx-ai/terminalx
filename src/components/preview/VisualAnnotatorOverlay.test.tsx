@@ -183,4 +183,65 @@ describe("VisualAnnotatorOverlay (PRO-615)", () => {
     await Promise.resolve();
     expect(screen.queryByTestId("visual-annotator-editor")).toBeNull();
   });
+
+  it("supports live Style Tweaks, Reset, and emits structured CSS diff into the prompt", async () => {
+    const onReadStyles = vi.fn(async () => ({
+      display: "flex",
+      padding: "8px",
+      margin: "0px",
+      gap: "4px",
+      fontSize: "14px",
+      color: "rgb(0, 0, 0)",
+      backgroundColor: "rgb(255, 255, 255)",
+    }));
+    const onPreviewStyle = vi.fn(async () => undefined);
+    const onEmitToPrompt = vi.fn();
+
+    render(
+      <VisualAnnotatorOverlay
+        active
+        pageUrl="https://example.test/ui"
+        inspectPoint={() => ({
+          ...SAMPLE_TARGET,
+          componentName: "Card",
+          filePath: "src/Card.tsx",
+          lineNumber: 12,
+          columnNumber: 3,
+          ownerStack: [],
+          selector: ".card-box",
+          tagName: "div",
+          textPreview: "Hello",
+          rect: { x: 10, y: 10, width: 100, height: 50 },
+        })}
+        onReadStyles={onReadStyles}
+        onPreviewStyle={onPreviewStyle}
+        onEmitToPrompt={onEmitToPrompt}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("visual-annotator-stage"), { clientX: 20, clientY: 20 });
+    expect(await screen.findByTestId("visual-annotator-style-tweaks")).toBeTruthy();
+    expect(onReadStyles).toHaveBeenCalledWith(".card-box");
+
+    const paddingInput = (await screen.findByTestId("visual-annotator-style-padding")) as HTMLInputElement;
+    expect(paddingInput.value).toBe("8px");
+
+    fireEvent.change(paddingInput, { target: { value: "16px" } });
+    expect(onPreviewStyle).toHaveBeenCalledWith(".card-box", { padding: "16px" });
+
+    // Reset reverts edited style
+    fireEvent.click(screen.getByTestId("visual-annotator-style-reset"));
+    expect(onPreviewStyle).toHaveBeenCalledWith(".card-box", { padding: "" });
+    expect(paddingInput.value).toBe("8px");
+
+    // Edit again and save without extra note text
+    fireEvent.change(paddingInput, { target: { value: "20px" } });
+    fireEvent.click(screen.getByTestId("visual-annotator-save"));
+
+    fireEvent.click(screen.getByTestId("visual-annotator-emit"));
+    await waitFor(() => expect(onEmitToPrompt).toHaveBeenCalledTimes(1));
+    const [promptBlock] = onEmitToPrompt.mock.calls[0];
+    expect(promptBlock).toContain(".card-box {");
+    expect(promptBlock).toContain("padding: 8px -> 20px;");
+  });
 });

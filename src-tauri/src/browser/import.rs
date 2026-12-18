@@ -75,6 +75,10 @@ pub struct BrowserImportResult {
     pub profile_id: String,
     pub imported: usize,
     pub skipped: usize,
+    #[serde(default)]
+    pub skipped_v20: usize,
+    #[serde(default)]
+    pub used_live_cdp: bool,
     pub domains_imported: usize,
 }
 
@@ -1180,6 +1184,62 @@ pub(crate) fn extract_cookies_from_db(
     Ok((cookies, domains, skipped_v20))
 }
 
+const LIVE_CDP_PROBE_PORTS: &[u16] = &[9222, 9223, 9224, 9229];
+
+fn filter_live_cdp_cookies(raw_cookies: Vec<Value>, selected_domains: &[String]) -> (Vec<Value>, HashSet<String>) {
+    let mut cookies = Vec::new();
+    let mut domains = HashSet::new();
+    for raw in raw_cookies {
+        if cookies.len() >= MAX_IMPORT_COOKIES {
+            break;
+        }
+        let Some(domain) = raw.get("domain").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(name) = raw.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !domain_matches_filter(domain, selected_domains) {
+            continue;
+        }
+        let value = raw.get("value").and_then(Value::as_str).unwrap_or("");
+        let path = raw.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("/");
+        let secure = raw.get("secure").and_then(Value::as_bool).unwrap_or(false);
+        let http_only = raw.get("httpOnly").and_then(Value::as_bool).unwrap_or(false);
+        let mut param = json!({
+            "name": name,
+            "value": value,
+            "domain": domain,
+            "path": path,
+            "secure": secure,
+            "httpOnly": http_only,
+        });
+        if let Some(ss) = raw.get("sameSite").and_then(Value::as_str) {
+            if ss != "None" || secure {
+                param["sameSite"] = Value::String(ss.to_string());
+            }
+        }
+        if let Some(expires) = raw.get("expires").and_then(Value::as_f64) {
+            if expires > 0.0 {
+                param["expires"] = json!(expires);
+            }
+        }
+        domains.insert(normalize_domain(domain));
+        cookies.push(param);
+    }
+    (cookies, domains)
+}
+
+fn try_live_cdp_cookies(selected_domains: &[String]) -> Option<(Vec<Value>, HashSet<String>)> {
+    let raw = cdp::fetch_live_cdp_cookies(LIVE_CDP_PROBE_PORTS)?;
+    let (cookies, domains) = filter_live_cdp_cookies(raw, selected_domains);
+    if cookies.is_empty() {
+        None
+    } else {
+        Some((cookies, domains))
+    }
+}
+
 /// Import cookies from a discovered desktop browser profile into a managed
 /// TerminalX browser profile via CDP `Storage.setCookies`.
 pub fn import_cookies(
@@ -1203,10 +1263,23 @@ pub fn import_cookies(
     let (cookies, domain_set, skipped_v20) = extracted?;
     if cookies.is_empty() {
         if skipped_v20 > 0 {
+            if let Some((live_cookies, live_domains)) = try_live_cdp_cookies(&selected_domains) {
+                let session = rt.session_for(&profile.id)?;
+                let (imported, skipped) = cdp::inject_cookies_for_session(rt, &session, live_cookies)?;
+                return Ok(BrowserImportResult {
+                    source_id: source.id,
+                    profile_id: profile.id,
+                    imported,
+                    skipped: skipped + skipped_v20,
+                    skipped_v20,
+                    used_live_cdp: true,
+                    domains_imported: live_domains.len(),
+                });
+            }
             return Err(BrowserError::new(
                 "browser_import_app_bound",
                 format!(
-                    "Skipped {skipped_v20} cookie(s) protected by Windows App-Bound Encryption (v20), which cannot be decrypted without elevation. Import from Firefox or sign in directly in the TerminalX browser."
+                    "Skipped {skipped_v20} cookie(s) protected by Windows App-Bound Encryption (v20), which cannot be decrypted without elevation. Import from Firefox, launch Chrome with --remote-debugging-port=9222, or sign in directly in the TerminalX browser."
                 ),
             ));
         }
@@ -1215,6 +1288,8 @@ pub fn import_cookies(
             profile_id: profile.id,
             imported: 0,
             skipped: 0,
+            skipped_v20: 0,
+            used_live_cdp: false,
             domains_imported: 0,
         });
     }
@@ -1226,6 +1301,8 @@ pub fn import_cookies(
         profile_id: profile.id,
         imported,
         skipped: skipped + skipped_v20,
+        skipped_v20,
+        used_live_cdp: false,
         domains_imported: domain_set.len(),
     })
 }
@@ -1424,5 +1501,92 @@ Path=/tmp/custom-ff
         })
         .to_string();
         assert_eq!(parse_windows_local_state_dpapi_blob(&local_state).as_deref(), Some(b"sealed_bytes".as_slice()));
+    }
+
+    #[test]
+    fn browser_import_result_serializes_v20_and_live_cdp_fields() {
+        let result = BrowserImportResult {
+            source_id: "chrome-default".into(),
+            profile_id: "default".into(),
+            imported: 4,
+            skipped: 2,
+            skipped_v20: 2,
+            used_live_cdp: true,
+            domains_imported: 1,
+        };
+        let serialized = serde_json::to_value(&result).unwrap();
+        assert_eq!(serialized["skippedV20"], json!(2));
+        assert_eq!(serialized["usedLiveCdp"], json!(true));
+
+        let roundtrip: BrowserImportResult = serde_json::from_value(json!({
+            "sourceId": "chrome-default",
+            "profileId": "default",
+            "imported": 1,
+            "skipped": 0,
+            "domainsImported": 1
+        }))
+        .unwrap();
+        assert_eq!(roundtrip.skipped_v20, 0);
+        assert!(!roundtrip.used_live_cdp);
+    }
+
+    #[test]
+    fn extract_cookies_counts_v20_skips_alongside_decryptable_cookies() {
+        use aes_gcm::aead::Aead;
+        use aes_gcm::{Aes256Gcm, KeyInit};
+
+        let key = [7u8; 32];
+        let nonce = [3u8; 12];
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let ct = cipher.encrypt((&nonce).into(), b"ok_cookie".as_slice()).unwrap();
+        let mut v10_blob = b"v10".to_vec();
+        v10_blob.extend_from_slice(&nonce);
+        v10_blob.extend_from_slice(&ct);
+
+        let mut v20_blob = b"v20".to_vec();
+        v20_blob.extend_from_slice(&nonce);
+        v20_blob.extend_from_slice(&ct);
+
+        let v10_hex: String = v10_blob.iter().map(|b| format!("{b:02x}")).collect();
+        let v20_hex: String = v20_blob.iter().map(|b| format!("{b:02x}")).collect();
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("Cookies");
+        let setup_sql = format!(
+            "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, samesite INTEGER);
+             INSERT INTO cookies VALUES('.github.com','ok','',X'{v10_hex}','/',0,1,1,0);
+             INSERT INTO cookies VALUES('.github.com','app_bound','',X'{v20_hex}','/',0,1,1,0);"
+        );
+        if let Some(bin) = find_sqlite3_binary() {
+            let status = Command::new(bin).arg(&db_path).arg(&setup_sql).status().unwrap();
+            assert!(status.success());
+        } else {
+            let py = "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); con.executescript(sys.argv[2]); con.commit()";
+            let out = run_python_script(py, &db_path, &setup_sql).unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        let (cookies, domains, skipped_v20) = extract_cookies_from_db(
+            &db_path,
+            BrowserFamily::Chromium,
+            &[ChromiumKey::Aes256Gcm(key)],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(domains.len(), 1);
+        assert_eq!(skipped_v20, 1);
+    }
+
+    #[test]
+    fn filter_live_cdp_cookies_respects_selected_domains() {
+        let raw = vec![
+            json!({ "name": "sid", "value": "123", "domain": ".github.com", "path": "/", "secure": true, "httpOnly": true, "sameSite": "Lax" }),
+            json!({ "name": "other", "value": "456", "domain": ".example.com", "path": "/" }),
+        ];
+        let (filtered, domains) = filter_live_cdp_cookies(raw, &["github.com".into()]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0]["name"], "sid");
+        assert!(domains.contains("github.com"));
     }
 }

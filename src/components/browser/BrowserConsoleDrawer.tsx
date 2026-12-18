@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -15,6 +8,7 @@ import {
   Copy,
   Download,
   Globe,
+  RefreshCw,
   Send,
   Terminal,
   Trash2,
@@ -30,7 +24,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
-import type { BrowserConsoleEntry } from "@/lib/browser";
+import {
+  inspectBrowserSnapshot,
+  type BrowserConsoleEntry,
+  type BrowserInspectSnapshot,
+} from "@/lib/browser";
 import {
   buildConsoleJsonExport,
   buildNetworkHarExport,
@@ -39,11 +37,14 @@ import {
 } from "@/lib/browserInput";
 import { cn } from "@/lib/cn";
 
-export type ConsoleFilter = "all" | "errors" | "network";
+export type ConsoleFilter = "all" | "errors" | "network" | "inspector";
+export type NetworkResourceFilter = "all" | "xhr" | "script" | "assets";
 
 export interface BrowserConsoleDrawerProps {
   entries: readonly BrowserConsoleEntry[];
+  pageId?: string;
   pageUrl?: string;
+  onInspectSnapshot?: (pageId: string) => Promise<BrowserInspectSnapshot>;
   onClear: () => void;
   onSendToChat: (entries: readonly BrowserConsoleEntry[]) => void;
   onClose: () => void;
@@ -115,28 +116,82 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
+function matchesNetworkResourceType(entry: BrowserConsoleEntry, typeFilter: NetworkResourceFilter): boolean {
+  if (typeFilter === "all") return true;
+  const rt = (entry.resourceType ?? "").trim().toLowerCase();
+  if (typeFilter === "xhr") return rt === "fetch" || rt === "xhr";
+  if (typeFilter === "script") return rt === "script";
+  return rt !== "fetch" && rt !== "xhr" && rt !== "script";
+}
+
+function HeaderEntries({ title, headers }: { title: string; headers?: Record<string, string> | null }) {
+  const rows = headers ? Object.entries(headers) : [];
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-0.5">
+      <div className="font-sans text-3xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</div>
+      <div className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded border border-hairline bg-card/70 px-2 py-1 text-3xs">
+        {rows.map(([key, value]) => (
+          <div key={key} className="contents">
+            <span className="font-medium text-muted-foreground">{key}:</span>
+            <span className="break-all text-foreground">{value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Collapsible & resizable bottom Console & Network drawer for BrowserView.
- * Displays live console messages, uncaught exceptions, and network requests
- * with filtering, scroll-lock, per-entry copy, JSON/HAR export, and send-to-chat.
+ * Displays live console messages, uncaught exceptions, network requests with
+ * waterfall timing and header inspection, and an inline page Inspector tab.
  */
 export function BrowserConsoleDrawer({
   entries,
+  pageId,
   pageUrl = "",
+  onInspectSnapshot,
   onClear,
   onSendToChat,
   onClose,
 }: BrowserConsoleDrawerProps) {
   const [filter, setFilter] = useState<ConsoleFilter>("all");
+  const [networkTypeFilter, setNetworkTypeFilter] = useState<NetworkResourceFilter>("all");
   const [height, setHeight] = useState(DEFAULT_DRAWER_HEIGHT);
   const [scrollLocked, setScrollLocked] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedBundle, setCopiedBundle] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [snapshot, setSnapshot] = useState<BrowserInspectSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const bundleTimerRef = useRef<number | null>(null);
+
+  const loadSnapshot = useCallback(async () => {
+    const targetId = pageId ?? "";
+    const loader = onInspectSnapshot ?? (targetId ? inspectBrowserSnapshot : null);
+    if (!loader) return;
+    setSnapshotLoading(true);
+    setSnapshotError(null);
+    try {
+      const next = await loader(targetId);
+      setSnapshot(next);
+    } catch (cause) {
+      setSnapshotError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSnapshotLoading(false);
+    }
+  }, [onInspectSnapshot, pageId]);
+
+  useEffect(() => {
+    if (filter === "inspector") {
+      void loadSnapshot();
+    }
+  }, [filter, loadSnapshot]);
 
   useEffect(() => {
     return () => {
@@ -157,9 +212,26 @@ export function BrowserConsoleDrawer({
 
   const filtered = useMemo(() => {
     if (filter === "errors") return entries.filter(isErrorEntry);
-    if (filter === "network") return entries.filter((e) => e.kind === "network");
+    if (filter === "network") {
+      return entries.filter((e) => e.kind === "network" && matchesNetworkResourceType(e, networkTypeFilter));
+    }
+    if (filter === "inspector") return [];
     return entries;
-  }, [entries, filter]);
+  }, [entries, filter, networkTypeFilter]);
+
+  const waterfallRange = useMemo(() => {
+    if (filter !== "network" || filtered.length === 0) return { minStart: 0, span: 1 };
+    let minStart = Infinity;
+    let maxEnd = 0;
+    for (const e of filtered) {
+      const start = e.startOffsetMs != null && Number.isFinite(e.startOffsetMs) ? Math.max(0, e.startOffsetMs) : 0;
+      const dur = e.durationMs != null && Number.isFinite(e.durationMs) ? Math.max(0, e.durationMs) : 0;
+      if (start < minStart) minStart = start;
+      if (start + dur > maxEnd) maxEnd = start + dur;
+    }
+    if (!Number.isFinite(minStart)) minStart = 0;
+    return { minStart, span: Math.max(1, maxEnd - minStart) };
+  }, [filter, filtered]);
 
   const sendableEntries = useMemo(() => {
     const issues = filtered.filter(isIssueEntry);
@@ -288,6 +360,7 @@ export function BrowserConsoleDrawer({
     { id: "all", label: "All", count: counts.all },
     { id: "errors", label: "Errors", count: counts.errors },
     { id: "network", label: "Network", count: counts.network },
+    { id: "inspector", label: "Inspector", count: 0 },
   ];
 
   return (
@@ -433,8 +506,132 @@ export function BrowserConsoleDrawer({
         </div>
       </div>
 
-      {/* Entries list */}
+      {/* Network resource-type sub-filter pills */}
+      {filter === "network" && (
+        <div
+          role="group"
+          aria-label="Network resource types"
+          data-testid="browser-network-type-filters"
+          className="flex shrink-0 items-center gap-1 border-b border-hairline bg-well/60 px-2.5 py-1"
+        >
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "xhr", label: "Fetch/XHR" },
+              { id: "script", label: "Script" },
+              { id: "assets", label: "Assets" },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              aria-pressed={networkTypeFilter === pill.id}
+              data-testid={`browser-network-filter-${pill.id}`}
+              onClick={() => setNetworkTypeFilter(pill.id)}
+              className={cn(
+                "rounded-full px-2 py-0.5 text-3xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                networkTypeFilter === pill.id
+                  ? "bg-selected text-foreground shadow-hairline"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Entries list or Inspector panel */}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {filter === "inspector" ? (
+          <div
+            data-testid="browser-inspector-panel"
+            className="min-h-0 flex-1 overflow-y-auto scrollbar-thin bg-well/40 p-2.5 text-xs"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate font-medium text-foreground">
+                  {snapshot?.title || "Page Inspector"}
+                </div>
+                <div className="truncate font-mono text-3xs text-muted-foreground">
+                  {snapshot?.url || pageUrl || "about:blank"}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="browser-inspector-refresh"
+                disabled={snapshotLoading}
+                onClick={() => void loadSnapshot()}
+                className="shrink-0 gap-1 rounded-full"
+              >
+                <RefreshCw className={cn("size-3", snapshotLoading && "animate-spin")} />
+                <span>Refresh</span>
+              </Button>
+            </div>
+
+            {snapshotError && (
+              <div role="alert" className="mb-2 rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-2xs text-destructive">
+                {snapshotError}
+              </div>
+            )}
+
+            {snapshotLoading && !snapshot ? (
+              <div className="py-4 text-center text-2xs text-muted-foreground">Loading page snapshot…</div>
+            ) : snapshot ? (
+              <div className="space-y-3">
+                <div>
+                  <div className="mb-1 flex items-center gap-2 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <span>Storage</span>
+                    <span className="font-mono font-normal normal-case tabular-nums">
+                      localStorage: {snapshot.localStorageCount} · sessionStorage: {snapshot.sessionStorageCount}
+                    </span>
+                  </div>
+                  {snapshot.storageItems.length === 0 ? (
+                    <div className="rounded border border-hairline bg-card/60 px-2 py-1.5 text-2xs text-muted-foreground">
+                      No storage items recorded.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-hairline rounded border border-hairline bg-card/60 font-mono text-3xs">
+                      {snapshot.storageItems.map((item, i) => (
+                        <div key={`${item.store}-${item.key}-${i}`} className="flex items-start gap-2 px-2 py-1">
+                          <span className="shrink-0 rounded bg-well px-1 py-0.5 text-muted-foreground">{item.store}</span>
+                          <span className="shrink-0 font-medium text-foreground">{item.key}</span>
+                          <span className="min-w-0 flex-1 break-all text-muted-foreground">{item.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="mb-1 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Meta Tags ({snapshot.metaTags.length})
+                  </div>
+                  {snapshot.metaTags.length === 0 ? (
+                    <div className="rounded border border-hairline bg-card/60 px-2 py-1.5 text-2xs text-muted-foreground">
+                      No meta tags found.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-hairline rounded border border-hairline bg-card/60 font-mono text-3xs">
+                      {snapshot.metaTags.map((tag, i) => (
+                        <div key={`${tag.name}-${i}`} className="flex items-start gap-2 px-2 py-1">
+                          <span className="shrink-0 font-medium text-foreground">{tag.name}</span>
+                          <span className="min-w-0 flex-1 break-all text-muted-foreground">{tag.content}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="py-4 text-center text-2xs text-muted-foreground">
+                Open a live browser page to inspect storage and meta tags.
+              </div>
+            )}
+          </div>
+        ) : (
         <div
           ref={listRef}
           onScroll={onListScroll}
@@ -459,9 +656,16 @@ export function BrowserConsoleDrawer({
                     : entry.url
                   : null;
                 const message = entry.text || entry.errorText || "(empty message)";
-                const collapsible = isLongMessage(message);
+                const isNetwork = entry.kind === "network";
+                const collapsible = isNetwork || isLongMessage(message);
                 const expanded = expandedKeys.has(entryKey);
                 const copied = copiedKey === entryKey;
+
+                const startOffset = entry.startOffsetMs != null && Number.isFinite(entry.startOffsetMs) ? Math.max(0, entry.startOffsetMs) : 0;
+                const dur = entry.durationMs != null && Number.isFinite(entry.durationMs) ? Math.max(0, entry.durationMs) : 0;
+                const showWaterfall = filter === "network" && isNetwork && (entry.startOffsetMs != null || entry.durationMs != null);
+                const wfLeft = Math.min(98, Math.max(0, ((startOffset - waterfallRange.minStart) / waterfallRange.span) * 100));
+                const wfWidth = Math.min(100 - wfLeft, Math.max(2, (dur / waterfallRange.span) * 100));
 
                 return (
                   <li
@@ -475,7 +679,7 @@ export function BrowserConsoleDrawer({
                     )}
                   >
                     <span className="mt-0.5 shrink-0" aria-hidden>
-                      {entry.kind === "network" ? (
+                      {isNetwork ? (
                         <Globe className="size-3" />
                       ) : isErr ? (
                         <AlertCircle className="size-3" />
@@ -487,8 +691,14 @@ export function BrowserConsoleDrawer({
                     </span>
 
                     <div className="min-w-0 flex-1 break-words">
-                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                        {entry.kind === "network" && (entry.method || entry.status != null) && (
+                      <div
+                        className={cn(
+                          "flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5",
+                          isNetwork && "cursor-pointer",
+                        )}
+                        onClick={isNetwork ? () => toggleExpanded(entryKey) : undefined}
+                      >
+                        {isNetwork && (entry.method || entry.status != null) && (
                           <span
                             data-testid="browser-console-status-badge"
                             className={cn(
@@ -500,12 +710,12 @@ export function BrowserConsoleDrawer({
                             {entry.status != null ? ` ${entry.status}` : ""}
                           </span>
                         )}
-                        {entry.kind === "network" && entry.resourceType && (
+                        {isNetwork && entry.resourceType && (
                           <span className="shrink-0 text-3xs text-muted-foreground">
                             {entry.resourceType}
                           </span>
                         )}
-                        {entry.kind === "network" && entry.durationMs != null && Number.isFinite(entry.durationMs) && (
+                        {isNetwork && entry.durationMs != null && Number.isFinite(entry.durationMs) && (
                           <span
                             data-testid="browser-console-duration"
                             className="shrink-0 text-3xs text-muted-foreground tabular-nums"
@@ -516,7 +726,7 @@ export function BrowserConsoleDrawer({
                         <span
                           className={cn(
                             "whitespace-pre-wrap",
-                            collapsible && !expanded && "line-clamp-3",
+                            !isNetwork && collapsible && !expanded && "line-clamp-3",
                           )}
                         >
                           {message}
@@ -530,7 +740,59 @@ export function BrowserConsoleDrawer({
                           </span>
                         )}
                       </div>
-                      {collapsible && (
+                      {showWaterfall && (
+                        <div
+                          className="relative mt-1 h-1.5 w-full overflow-hidden rounded-full bg-veil"
+                          aria-label="Request timing waterfall"
+                        >
+                          <div
+                            data-testid="browser-network-waterfall-bar"
+                            style={{ left: `${wfLeft}%`, width: `${wfWidth}%` }}
+                            className={cn(
+                              "absolute top-0 bottom-0 rounded-full",
+                              isErr ? "bg-destructive/75" : isWarn ? "bg-warning/75" : "bg-accent/75",
+                            )}
+                          />
+                        </div>
+                      )}
+                      {isNetwork && expanded && (
+                        <div
+                          data-testid="browser-network-details"
+                          className="mt-1.5 space-y-1.5 rounded border border-hairline bg-well/80 p-2 text-3xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span>
+                              <strong className="text-muted-foreground">Method:</strong>{" "}
+                              {(entry.method || "GET").toUpperCase()}
+                            </span>
+                            {entry.status != null && (
+                              <span>
+                                <strong className="text-muted-foreground">Status:</strong> {entry.status}
+                              </span>
+                            )}
+                            {entry.startOffsetMs != null && (
+                              <span>
+                                <strong className="text-muted-foreground">Start:</strong>{" "}
+                                {Math.round(entry.startOffsetMs)}ms
+                              </span>
+                            )}
+                            {entry.durationMs != null && (
+                              <span>
+                                <strong className="text-muted-foreground">Duration:</strong>{" "}
+                                {Math.round(entry.durationMs)}ms
+                              </span>
+                            )}
+                          </div>
+                          {entry.url && (
+                            <div className="break-all">
+                              <strong className="text-muted-foreground">URL:</strong> {entry.url}
+                            </div>
+                          )}
+                          <HeaderEntries title="Request Headers" headers={entry.requestHeaders} />
+                          <HeaderEntries title="Response Headers" headers={entry.responseHeaders} />
+                        </div>
+                      )}
+                      {!isNetwork && collapsible && (
                         <button
                           type="button"
                           data-testid="browser-console-expand-entry"
@@ -577,8 +839,9 @@ export function BrowserConsoleDrawer({
             </ul>
           )}
         </div>
+        )}
 
-        {scrollLocked && filtered.length > 0 && (
+        {scrollLocked && filter !== "inspector" && filtered.length > 0 && (
           <Button
             type="button"
             variant="secondary"

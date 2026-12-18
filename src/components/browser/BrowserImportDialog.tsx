@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, CheckCircle2, Globe, KeyRound, Plus, RefreshCw, Search, X } from "@/icons";
+import { Check, CheckCircle2, Globe, Info, KeyRound, Plus, RefreshCw, Search, TriangleAlert, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -8,10 +8,10 @@ import {
   browser as browserApi,
   errorMessage,
   type BrowserImportDomain,
-  type BrowserImportResult,
   type BrowserImportSource,
   type BrowserProfile,
 } from "@/lib/api";
+import type { BrowserImportResult } from "@/lib/browser";
 import { cn } from "@/lib/cn";
 
 type ScopeMode = "all" | "selected";
@@ -539,18 +539,49 @@ export function BrowserImportDialog({
         )}
 
         {result && (
-          <div
-            role="status"
-            data-testid="browser-import-result"
-            className="flex items-center gap-2 rounded-lg border border-add/40 bg-add/10 px-3 py-2 text-xs text-foreground"
-          >
-            <CheckCircle2 aria-hidden className="size-4 shrink-0 text-add" />
-            <span>
-              Imported <strong>{result.imported}</strong> {result.imported === 1 ? "cookie" : "cookies"} across{" "}
-              <strong>{result.domainsImported}</strong> {result.domainsImported === 1 ? "site" : "sites"} into{" "}
-              <strong>{targetProfileLabel}</strong>.
-              {result.skipped > 0 ? ` (${result.skipped} skipped)` : ""}
-            </span>
+          <div className="space-y-2">
+            <div
+              role="status"
+              data-testid="browser-import-result"
+              className="flex items-center gap-2 rounded-lg border border-add/40 bg-add/10 px-3 py-2 text-xs text-foreground"
+            >
+              <CheckCircle2 aria-hidden className="size-4 shrink-0 text-add" />
+              <span>
+                Imported <strong>{result.imported}</strong> {result.imported === 1 ? "cookie" : "cookies"} across{" "}
+                <strong>{result.domainsImported}</strong> {result.domainsImported === 1 ? "site" : "sites"} into{" "}
+                <strong>{targetProfileLabel}</strong>.
+                {result.skipped > 0 ? ` (${result.skipped} skipped)` : ""}
+              </span>
+            </div>
+
+            {((result.skippedV20 ?? 0) > 0 || result.usedLiveCdp) && (
+              <div
+                role="status"
+                data-testid="browser-import-v20-warning"
+                className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              >
+                {(result.skippedV20 ?? 0) > 0 ? (
+                  <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+                ) : (
+                  <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-accent" />
+                )}
+                <div className="space-y-0.5">
+                  {(result.skippedV20 ?? 0) > 0 && (
+                    <p>
+                      <strong>{result.skippedV20}</strong> Chrome <code className="font-mono">v20</code> app-bound{" "}
+                      {result.skippedV20 === 1 ? "cookie was" : "cookies were"} skipped. To import remaining sessions,
+                      import from Firefox or launch Chrome with{" "}
+                      <code className="font-mono">--remote-debugging-port=9222</code>.
+                    </p>
+                  )}
+                  {result.usedLiveCdp && (
+                    <p className="text-muted-foreground">
+                      Used live Chrome DevTools debugging session to read app-bound cookies.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

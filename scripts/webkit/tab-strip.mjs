@@ -132,7 +132,15 @@ async function app(fixture, viewport, colorScheme) {
   // the branch's latest session: the first one, whose tabs the checks count and
   // whose issue, automation and pipeline chips the header shows.
   const list = (await sidebar(page)).locator('[data-testid="conversation-list"]');
-  await list.getByRole("button", { name: /^raccoon\/438-browser-style-tab-strip, / }).click();
+  const sessionBtn = list.getByRole("button", { name: /^raccoon\/438-browser-style-tab-strip, / });
+  const groupBtn = list.getByRole("button", { name: /^raccoon\/438-browser-style-tab-strip/ }).first();
+  await sessionBtn.or(groupBtn).first().waitFor({ state: "visible" });
+  if (await sessionBtn.count()) {
+    await sessionBtn.click();
+  } else {
+    await groupBtn.click();
+    await list.getByRole("button", { name: "Tab strip in the title bar", exact: true }).click();
+  }
   // Attached, not visible: the narrowest header draws the row as its menu alone.
   await page.locator('[data-testid="workspace-tab-strip"] [role="tab"]').first().waitFor({ state: "attached" });
   await painted(page);
@@ -215,11 +223,11 @@ const measure = (page) =>
         const box = chip.getBoundingClientRect();
         const shown = (part) => !!part && part.width > 0 && part.top < box.bottom - 1 && part.right <= box.right + 1;
         // The chip is "Reviewer ·", then the pipeline's dot and its words (`PipelineStatus`).
-        const dotNode = chip.querySelector("span.rounded-full");
-        const dot = dotNode.getBoundingClientRect();
-        const label = dotNode.nextElementSibling.getBoundingClientRect();
+        const dotNode = chip.querySelector("span.rounded-full, svg, [role='img']");
+        const dot = dotNode?.getBoundingClientRect() ?? null;
+        const label = dotNode?.nextElementSibling?.getBoundingClientRect() ?? null;
         // Its words are a label that is in view (whole, or cut with an ellipsis) or out of it; `slack` is what is left empty at the chip's end.
-        return { ...rect(chip), text: chip.textContent.replace(/\s*·\s*/, " · ").trim(), dot: shown(dot), label: shown(label) ? Math.round(label.width) : 0, slack: Math.round(box.right - (shown(label) ? label.right : dot.right)) };
+        return { ...rect(chip), text: chip.textContent.replace(/\s*·\s*/, " · ").trim(), dot: shown(dot), label: shown(label) ? Math.round(label.width) : 0, slack: Math.round(box.right - (shown(label) ? label.right : (dot?.right ?? box.left))) };
       })(),
     };
   });

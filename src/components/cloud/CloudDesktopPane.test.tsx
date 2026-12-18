@@ -16,8 +16,18 @@ const fixture = vi.hoisted(() => ({
   sendCtrlAltDel: vi.fn(),
   releaseModifiers: vi.fn(),
   focus: vi.fn(),
+  captureScreenshot: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
+  sendBrowserScreenshotToComposer: vi.fn(async () => ({ tabId: "tab-1", prompt: "shot", storedPath: null })),
   writeRemoteFile: vi.fn(async () => ({ etag: "e1", version: "1", size: 4 })),
   copyText: vi.fn(async () => undefined),
+}));
+
+vi.mock("@/lib/browserAnnotations", () => ({
+  sendBrowserScreenshotToComposer: fixture.sendBrowserScreenshotToComposer,
+}));
+
+vi.mock("@/lib/sessions", () => ({
+  getSessions: () => ({ selectedSessionId: "sess-cloud" }),
 }));
 
 vi.mock("@terminalx/portable/workspaceFiles", () => ({
@@ -45,9 +55,10 @@ vi.mock("@/lib/cloudDesktopChannel", () => ({
 }));
 
 vi.mock("@/components/computer/VncView", () => ({
-  VncView: ({ attempt, control, fitMode, quality, onState, onFocusChange, onDesktopSize, onClipboardFallback, actionsRef, openChannel }: {
+  VncView: ({ attempt, control, resizeSession, fitMode, quality, onState, onFocusChange, onDesktopSize, onClipboardFallback, actionsRef, openChannel }: {
     attempt: number;
     control: boolean;
+    resizeSession?: boolean;
     fitMode?: VncFitMode;
     quality?: VncQuality;
     onState: (state: VncState) => void;
@@ -65,12 +76,14 @@ vi.mock("@/components/computer/VncView", () => ({
         sendCtrlAltDel: fixture.sendCtrlAltDel,
         releaseModifiers: fixture.releaseModifiers,
         focus: fixture.focus,
+        captureScreenshot: fixture.captureScreenshot,
       };
     }
     return <div
       data-testid="fixture-vnc"
       data-attempt={attempt}
       data-control={control}
+      data-resize={resizeSession ? "true" : "false"}
       data-fit={fitMode ?? "fit"}
       data-quality={quality ?? "sharp"}
     >
@@ -547,4 +560,41 @@ it("pauses interactive input on Shift+Escape and resets stale failure when clien
   rerender(<CloudDesktopPane client={clientB} asleep={false} control onReconnect={vi.fn()} />);
   expect(screen.getByTestId("fixture-vnc")).toBeTruthy();
   expect(screen.getByTestId("cloud-desktop-reconnect-button")).toBeTruthy();
+});
+
+it("toggles Auto-resize and sends a VNC screenshot to chat", async () => {
+  render(
+    <CloudDesktopPane
+      client={client}
+      asleep={false}
+      control
+      expanded={false}
+      workspaceName="dev-vm"
+      sessionId="sess-cloud"
+      onReconnect={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+
+  const vnc = screen.getByTestId("fixture-vnc");
+  expect(vnc.getAttribute("data-resize")).toBe("false");
+
+  const resizeToggle = screen.getByTestId("cloud-desktop-autoresize-toggle");
+  expect(resizeToggle.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(resizeToggle);
+  expect(resizeToggle.getAttribute("aria-pressed")).toBe("true");
+  expect(vnc.getAttribute("data-resize")).toBe("true");
+
+  const shotBtn = screen.getByTestId("cloud-desktop-send-screenshot");
+  fireEvent.click(shotBtn);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(fixture.captureScreenshot).toHaveBeenCalledTimes(1);
+  expect(fixture.sendBrowserScreenshotToComposer).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionId: "sess-cloud",
+      imageSrc: "data:image/png;base64,iVBORw0KGgo=",
+    }),
+  );
 });

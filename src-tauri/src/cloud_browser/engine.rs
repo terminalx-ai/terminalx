@@ -620,6 +620,106 @@ async fn act(browser: &Browser, tool: &str, arguments: &Value) -> Result<Value, 
             }
             settle().await;
         }
+        "back" | "forward" => {
+            let history = browser.cdp.call("Page.getNavigationHistory", json!({}), page).await?;
+            let current = history["currentIndex"].as_u64().ok_or("Could not read navigation history.")? as usize;
+            let entries = history["entries"].as_array().ok_or("Could not read navigation history.")?;
+            let target_idx = if tool == "back" {
+                current.checked_sub(1).ok_or("Already at the beginning of history.")?
+            } else {
+                let next = current + 1;
+                if next >= entries.len() {
+                    return Err("Already at the end of history.".into());
+                }
+                next
+            };
+            let entry_id = entries[target_idx]["id"].as_i64().ok_or("Invalid history entry.")?;
+            browser.cdp.call("Page.navigateToHistoryEntry", json!({ "entryId": entry_id }), page).await?;
+            settle().await;
+        }
+        "reload" => {
+            browser.cdp.call("Page.reload", json!({ "ignoreCache": false }), page).await?;
+            settle().await;
+        }
+        "hover" => {
+            let selector = arguments["selector"].as_str().ok_or("Give a CSS selector to hover.")?;
+            let (x, y) = locate(browser, None, Some(selector)).await?;
+            browser
+                .cdp
+                .call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y }), page)
+                .await?;
+        }
+        "scroll" => {
+            let dx = arguments["dx"].as_f64().unwrap_or(0.0);
+            let dy = arguments["dy"].as_f64().unwrap_or(0.0);
+            if !dx.is_finite() || !dy.is_finite() {
+                return Err("Scroll deltas must be finite numbers.".into());
+            }
+            browser
+                .cdp
+                .call(
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseWheel", "x": 100.0, "y": 100.0, "deltaX": dx, "deltaY": dy }),
+                    page,
+                )
+                .await?;
+        }
+        "wait" => {
+            let max_ms = arguments["ms"].as_u64().unwrap_or(5_000).min(10_000);
+            if let Some(selector) = arguments["selector"].as_str().filter(|s| !s.trim().is_empty()) {
+                let sel_json = serde_json::to_string(selector).map_err(|e| e.to_string())?;
+                let expr = format!("Boolean(document.querySelector({sel_json}))");
+                let deadline = tokio::time::Instant::now() + Duration::from_millis(max_ms);
+                loop {
+                    let reply = browser
+                        .cdp
+                        .call("Runtime.evaluate", json!({ "expression": expr, "returnByValue": true }), page)
+                        .await?;
+                    if reply["result"]["value"].as_bool() == Some(true) {
+                        break;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(format!("Timed out waiting for selector {selector}."));
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+            } else {
+                let ms = arguments["ms"].as_u64().unwrap_or(500).min(10_000);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+        }
+        "evaluate" => {
+            let expression = arguments["expression"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("Give a JavaScript expression to evaluate.")?;
+            let reply = browser
+                .cdp
+                .call(
+                    "Runtime.evaluate",
+                    json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
+                    page,
+                )
+                .await?;
+            if reply["exceptionDetails"].is_object() {
+                let msg = reply["exceptionDetails"]["exception"]["description"]
+                    .as_str()
+                    .or_else(|| reply["exceptionDetails"]["text"].as_str())
+                    .unwrap_or("Script evaluation failed");
+                return Err(msg.to_string());
+            }
+            let formatted = if !reply["result"]["value"].is_null() {
+                match &reply["result"]["value"] {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }
+            } else if reply["result"]["type"].as_str() == Some("undefined") {
+                "undefined".into()
+            } else {
+                "null".into()
+            };
+            return Ok(text_result(formatted, false));
+        }
         "read" => {
             let read = browser.cdp.call("Runtime.evaluate", json!({ "expression": "JSON.stringify([document.title, location.href, document.body ? document.body.innerText : ''])", "returnByValue": true }), page).await?;
             let [title, url, text]: [String; 3] = read["result"]["value"].as_str().and_then(|text| serde_json::from_str(text).ok()).ok_or("Could not read the page.")?;

@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type RefObject,
 } from "react";
-import { Check, Copy, Crosshair, Layers, Pencil, Send, Trash2, X } from "@/icons";
+import { Check, Copy, Crosshair, Layers, Palette, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { useReducedMotion } from "@/lib/reducedMotion";
@@ -57,9 +57,40 @@ export interface VisualAnnotatorOverlayProps {
   ) => void | Promise<void>;
   /** Called when the user closes the overlay (close button or Escape). */
   onClose?: () => void;
+  /** Optional callback to read computed CSS styles for a clicked selector (BrowserView Inspect mode). */
+  onReadStyles?: (selector: string) => Promise<Record<string, string> | null>;
+  /** Optional callback to preview live CSS style tweaks for a selector (empty value reverts). */
+  onPreviewStyle?: (selector: string, styles: Record<string, string>) => Promise<void> | void;
   /** Compact stacked layout for narrow side panes. */
   compact?: boolean;
   className?: string;
+}
+
+const STYLE_TWEAK_PROPS = [
+  "padding",
+  "margin",
+  "gap",
+  "fontSize",
+  "color",
+  "backgroundColor",
+  "display",
+] as const;
+
+function buildStyleDiffBlock(
+  selector: string,
+  initial: Record<string, string>,
+  edited: Record<string, string>,
+): string {
+  const changes: string[] = [];
+  for (const prop of STYLE_TWEAK_PROPS) {
+    const oldVal = initial[prop];
+    const newVal = edited[prop];
+    if (oldVal !== undefined && newVal !== undefined && oldVal !== newVal) {
+      changes.push(`  ${prop}: ${oldVal} -> ${newVal};`);
+    }
+  }
+  if (changes.length === 0) return "";
+  return `${selector} {\n${changes.join("\n")}\n}`;
 }
 
 interface PendingDraft {
@@ -121,6 +152,8 @@ export function VisualAnnotatorOverlay({
   onAnnotationsChange,
   onEmitToPrompt,
   onClose,
+  onReadStyles,
+  onPreviewStyle,
   compact = false,
   className,
 }: VisualAnnotatorOverlayProps) {
@@ -131,6 +164,9 @@ export function VisualAnnotatorOverlay({
   const [hoveredTarget, setHoveredTarget] = useState<ElementAnnotationTarget | null>(null);
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [draft, setDraft] = useState<PendingDraft | null>(null);
+  const [initialStyles, setInitialStyles] = useState<Record<string, string>>({});
+  const [editedStyles, setEditedStyles] = useState<Record<string, string>>({});
+  const [stylesLoading, setStylesLoading] = useState(false);
   const [emitting, setEmitting] = useState(false);
   const [copiedHeading, setCopiedHeading] = useState(false);
 
@@ -139,6 +175,7 @@ export function VisualAnnotatorOverlay({
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hoverReqIdRef = useRef(0);
   const clickReqIdRef = useRef(0);
+  const styleReqIdRef = useRef(0);
   const hoverTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
@@ -185,6 +222,40 @@ export function VisualAnnotatorOverlay({
       requestAnimationFrame(() => noteInputRef.current?.focus());
     }
   }, [draft?.editingId, draft?.target.selector]);
+
+  useEffect(() => {
+    const selector = draft?.target.selector;
+    const reqId = ++styleReqIdRef.current;
+    if (!selector || !onReadStyles || !onPreviewStyle) {
+      setInitialStyles({});
+      setEditedStyles({});
+      setStylesLoading(false);
+      return;
+    }
+    setStylesLoading(true);
+    void onReadStyles(selector)
+      .then((styles) => {
+        if (!mountedRef.current || styleReqIdRef.current !== reqId) return;
+        const normalized: Record<string, string> = {};
+        if (styles) {
+          for (const prop of STYLE_TWEAK_PROPS) {
+            if (typeof styles[prop] === "string") normalized[prop] = styles[prop];
+          }
+        }
+        setInitialStyles(normalized);
+        setEditedStyles(normalized);
+      })
+      .catch(() => {
+        if (!mountedRef.current || styleReqIdRef.current !== reqId) return;
+        setInitialStyles({});
+        setEditedStyles({});
+      })
+      .finally(() => {
+        if (mountedRef.current && styleReqIdRef.current === reqId) {
+          setStylesLoading(false);
+        }
+      });
+  }, [draft?.target.selector, onPreviewStyle, onReadStyles]);
 
   const handleEmit = useCallback(async () => {
     if (annotations.length === 0 || emitting) return;
@@ -298,12 +369,43 @@ export function VisualAnnotatorOverlay({
     });
   };
 
+  const styleDiffBlock = useMemo(
+    () => (draft ? buildStyleDiffBlock(draft.target.selector, initialStyles, editedStyles) : ""),
+    [draft, initialStyles, editedStyles],
+  );
+
+  const handleStyleChange = (prop: string, value: string) => {
+    if (!draft) return;
+    setEditedStyles((prev) => ({ ...prev, [prop]: value }));
+    void onPreviewStyle?.(draft.target.selector, { [prop]: value });
+  };
+
+  const handleResetStyles = () => {
+    if (!draft) return;
+    const revert: Record<string, string> = {};
+    for (const prop of STYLE_TWEAK_PROPS) {
+      if (editedStyles[prop] !== initialStyles[prop]) {
+        revert[prop] = "";
+      }
+    }
+    if (Object.keys(revert).length > 0) {
+      void onPreviewStyle?.(draft.target.selector, revert);
+    }
+    setEditedStyles(initialStyles);
+  };
+
   const saveDraft = () => {
-    if (!draft || !draft.note.trim()) return;
+    if (!draft) return;
+    const trimmed = draft.note.trim();
+    if (!trimmed && !styleDiffBlock) return;
+    const combinedNote =
+      trimmed && styleDiffBlock
+        ? `${trimmed}\n\n${styleDiffBlock}`
+        : trimmed || styleDiffBlock;
     if (draft.editingId) {
-      updateAnnotations(updateVisualAnnotationNote(annotations, draft.editingId, draft.note));
+      updateAnnotations(updateVisualAnnotationNote(annotations, draft.editingId, combinedNote));
     } else {
-      updateAnnotations(createVisualAnnotation(annotations, draft.target, draft.note));
+      updateAnnotations(createVisualAnnotation(annotations, draft.target, combinedNote));
     }
     setDraft(null);
   };
@@ -592,6 +694,50 @@ export function VisualAnnotatorOverlay({
                 placeholder="Describe the change you want on this component…"
                 className="w-full resize-none rounded-lg border border-hairline-strong bg-composer px-2.5 py-2 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
               />
+              {onReadStyles && onPreviewStyle && (
+                <div
+                  data-testid="visual-annotator-style-tweaks"
+                  className="mt-2 rounded-lg border border-hairline bg-well/60 p-2"
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1 text-2xs font-medium text-foreground">
+                      <Palette className="size-3 text-muted-foreground" aria-hidden />
+                      <span>Style Tweaks</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="visual-annotator-style-reset"
+                      disabled={!styleDiffBlock}
+                      onClick={handleResetStyles}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-40"
+                    >
+                      <RotateCcw className="size-2.5" aria-hidden />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                  {stylesLoading ? (
+                    <div className="text-3xs text-muted-foreground">Reading computed styles…</div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {STYLE_TWEAK_PROPS.map((prop) => (
+                        <label key={prop} className="flex items-center gap-1.5 text-3xs">
+                          <span className="w-20 shrink-0 truncate font-mono text-muted-foreground" title={prop}>
+                            {prop}
+                          </span>
+                          <input
+                            type="text"
+                            aria-label={`Style ${prop}`}
+                            data-testid={`visual-annotator-style-${prop}`}
+                            value={editedStyles[prop] ?? ""}
+                            onChange={(e) => handleStyleChange(prop, e.target.value)}
+                            className="h-6 min-w-0 flex-1 rounded border border-hairline bg-card px-1.5 font-mono text-3xs text-foreground outline-none focus:border-ring"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="mt-2 flex items-center justify-between gap-2">
                 <span className="hidden text-3xs text-faint @[460px]:inline">
                   Enter to save · Shift+Enter for newline
@@ -610,7 +756,7 @@ export function VisualAnnotatorOverlay({
                     variant="default"
                     size="xs"
                     data-testid="visual-annotator-save"
-                    disabled={!draft.note.trim()}
+                    disabled={!draft.note.trim() && !styleDiffBlock}
                     onClick={saveDraft}
                   >
                     {draft.editingId ? "Update note" : "Add annotation"}

@@ -19,6 +19,7 @@ export interface VncActions {
   sendCtrlAltDel(): void;
   releaseModifiers(): void;
   focus(): void;
+  captureScreenshot(): Promise<string | null>;
 }
 
 const MAX_CLIPBOARD_CHARS = 256 * 1024;
@@ -173,6 +174,15 @@ export function VncView({
         const client = rfb.current;
         if (!client || !controlRef.current) return;
         client.focus();
+      },
+      async captureScreenshot() {
+        const canvas = host.current?.querySelector("canvas");
+        if (!canvas || typeof canvas.toDataURL !== "function") return null;
+        try {
+          return canvas.toDataURL("image/png");
+        } catch {
+          return null;
+        }
       },
     };
     return () => {

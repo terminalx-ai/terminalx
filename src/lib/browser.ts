@@ -3,8 +3,13 @@ import type { PageElement } from "@/lib/browserAnnotations";
 import * as tauriCore from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { decodeBinaryBrowserFrame } from "@/lib/browserFrameProtocol";
-import type { ColorSchemeEmulation, NetworkThrottlePreset, PageInputEvent } from "@/lib/browserInput";
-import { browser as browserApi, type BrowserPage } from "@/lib/api";
+import type { ColorSchemeEmulation, CpuThrottleRate, NetworkThrottlePreset, PageInputEvent } from "@/lib/browserInput";
+import { browser as browserApi, type BrowserImportResult as ApiBrowserImportResult, type BrowserPage } from "@/lib/api";
+
+export interface BrowserImportResult extends ApiBrowserImportResult {
+  skippedV20?: number;
+  usedLiveCdp?: boolean;
+}
 import { clearSelectedBrowser, setSelectedBrowser } from "@/lib/terminal";
 import { showPanelTab } from "@/lib/panelTab";
 
@@ -53,9 +58,32 @@ export interface BrowserConsoleEntry {
   status?: number | null;
   method?: string | null;
   durationMs?: number | null;
+  startOffsetMs?: number | null;
+  requestHeaders?: Record<string, string> | null;
+  responseHeaders?: Record<string, string> | null;
   resourceType?: string | null;
   errorText?: string | null;
   timestamp: number;
+}
+
+export interface BrowserStorageItem {
+  store: string;
+  key: string;
+  value: string;
+}
+
+export interface BrowserMetaTag {
+  name: string;
+  content: string;
+}
+
+export interface BrowserInspectSnapshot {
+  url: string;
+  title: string;
+  localStorageCount: number;
+  sessionStorageCount: number;
+  storageItems: BrowserStorageItem[];
+  metaTags: BrowserMetaTag[];
 }
 
 export const MAX_CONSOLE_ENTRIES = 250;
@@ -64,6 +92,7 @@ interface PreviewSettings {
   format: ScreencastFormat;
   colorScheme: ColorSchemeEmulation;
   networkPreset: NetworkThrottlePreset;
+  cpuRate?: CpuThrottleRate;
 }
 
 export interface BrowserState {
@@ -678,6 +707,38 @@ export async function clearBrowserSiteData(pageId: string): Promise<void> {
 /** Resolve the live DevTools inspector URL for the page. */
 export async function getBrowserDevtoolsUrl(pageId: string): Promise<string> {
   return tauriCore.invoke<string>("browser_devtools_url", { pageId });
+}
+
+export interface BrowserComputedStylesResult {
+  selector: string;
+  styles: Record<string, string>;
+}
+
+/** Read computed styles for a selector on a live browser page. */
+export async function readBrowserComputedStyles(
+  pageId: string,
+  selector: string,
+): Promise<BrowserComputedStylesResult | null> {
+  if (!selector.trim()) return null;
+  return tauriCore.invoke<BrowserComputedStylesResult | null>("browser_read_computed_styles", {
+    pageId,
+    selector,
+  });
+}
+
+/** Preview live inline CSS style overrides for a selector on a live browser page. */
+export async function previewBrowserStyleTweak(
+  pageId: string,
+  selector: string,
+  styles: Record<string, string>,
+): Promise<void> {
+  if (!selector.trim()) return;
+  await tauriCore.invoke("browser_preview_style_tweak", { pageId, selector, styles });
+}
+
+/** Read a live page's URL, title, storage key-values, and meta tags. */
+export async function inspectBrowserSnapshot(pageId: string): Promise<BrowserInspectSnapshot> {
+  return tauriCore.invoke<BrowserInspectSnapshot>("browser_inspect_snapshot", { pageId });
 }
 
 /** Read the live page's selected text (and optionally delete it when `cut` is true). */
