@@ -1156,7 +1156,7 @@ pub async fn browser_read_computed_styles(
         return Err("No element matched selector.".into());
     }
     Ok(serde_json::json!({
-        "selector": parsed.get("selector").cloned().unwrap_or_else(|| Value::String(selector)),
+        "selector": parsed.get("selector").cloned().unwrap_or(Value::String(selector)),
         "styles": parsed.get("styles").cloned().unwrap_or_else(|| serde_json::json!({})),
     }))
 }
