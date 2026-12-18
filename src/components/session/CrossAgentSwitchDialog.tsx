@@ -32,9 +32,9 @@ export interface CrossAgentSwitchDialogProps {
 }
 
 /**
- * Single-step switch dialog when picking another agent's model in a chat that already has conversation history (P6).
- * Offers 1-click continuation with inline Focused/Full context selection (eliminating the redundant 2nd handoff modal)
- * or starting an empty chat in the target agent.
+ * Picking another agent's model in a chat with history switches at once (P6). This dialog opens only when that switch
+ * did not start (it says why and offers a retry, with the Focused/Full choice) or cannot be done here, and offers an
+ * empty chat in the target agent instead.
  */
 export function CrossAgentSwitchDialog({
   open,
@@ -88,11 +88,16 @@ export function CrossAgentSwitchDialog({
             )}
           </div>
         )}
+        {/* Picking the model already switches; this opens only when that did not start, or cannot be done here. */}
         <DialogTitle className="text-sm font-semibold text-foreground">
-          Switch to {targetLabel}?
+          {error ? `Couldn't switch to ${targetLabel}` : `Switch to ${targetLabel}?`}
         </DialogTitle>
         <DialogDescription className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-          This chat runs {fromAgent}. Continue here with handoff context to keep everything in one session.
+          {error
+            ? `This chat is still on ${fromAgent}. Try again, or start a new empty ${toAgent} chat.`
+            : canContinue
+              ? `This chat runs ${fromAgent}. Continue here with handoff context to keep everything in one session.`
+              : `This chat's context can't be carried to ${toAgent} here. Start a new empty ${toAgent} chat instead.`}
         </DialogDescription>
 
         {canContinue && onContextModeChange && (

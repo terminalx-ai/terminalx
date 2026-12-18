@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "@/types/session";
 import { mouseClick } from "@/test/press";
@@ -508,14 +508,10 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(getPrefs().lastEffort.claude).toBeUndefined();
   });
 
-  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off in 1 click without opening a 2nd modal (P6)", async () => {
-    closeAgentHandoff();
-    setPrefs({ favourites: [], favouritesMigrated: true });
-    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
-    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
-
+  function historyInvoke(overrides: Record<string, (args?: Record<string, unknown>) => unknown> = {}) {
     const baseInvoke = mocks.invoke.getMockImplementation();
     mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (overrides[cmd]) return overrides[cmd](args);
       if (cmd === "load_tab_events") {
         return [
           {
@@ -549,70 +545,68 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       if (cmd === "send_message") return { events: [], inInput: false };
       return baseInvoke ? baseInvoke(cmd, args) : null;
     });
+  }
+
+  const codexTab = () => ({ sessionId: session.id, tab: { harness: "codex", model: "gpt-5.4", effort: "high", permissionMode: "manual" } });
+
+  it("switches to another agent in this session at once, carrying the chat's context, with no dialog to answer", async () => {
+    closeAgentHandoff();
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+    historyInvoke();
 
     function DialogProbe() {
       const dialogs = useDialogs();
-      return (
-        <output data-testid="handoff-probe">
-          {dialogs.agentHandoff ? `${dialogs.agentHandoff.harness}|${dialogs.agentHandoff.model ?? ""}|${dialogs.agentHandoff.effort ?? ""}` : "none"}
-        </output>
-      );
+      return <output data-testid="handoff-probe">{dialogs.agentHandoff ? dialogs.agentHandoff.harness : "none"}</output>;
     }
-
     render(
       <TooltipProvider>
         <TabView session={session} tab={session.tabs[0]} active />
         <DialogProbe />
       </TooltipProvider>,
     );
-
-    // Wait for history to load so transcript.turns.length > 0.
     await screen.findByText("Hello there");
 
-    // Press Alt+2 (Codex GPT-5.4): must show choice dialog, NOT silently call add_tab.
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
-    const dialog = await screen.findByTestId("cross-agent-switch-dialog");
-    expect(dialog.textContent).toContain("Switch to Codex · GPT-5.4?");
-    expect(screen.getByTestId("cross-agent-context-mode")).toBeTruthy();
-    expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
-
-    // Clicking "Continue this chat..." runs handoff directly in 1 click without opening a 2nd handoff modal.
-    fireEvent.click(screen.getByTestId("cross-agent-continue"));
     await waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", {
-        sessionId: session.id,
-        tabId: session.tabs[0].id,
-      });
-      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
-        sessionId: session.id,
-        tab: {
-          harness: "codex",
-          model: "gpt-5.4",
-          effort: "high",
-          permissionMode: "manual",
-        },
-      });
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", { sessionId: session.id, tabId: session.tabs[0].id });
+      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", codexTab());
       expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id }));
     });
+    expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull();
     expect(screen.getByTestId("handoff-probe").textContent).toBe("none");
-
-    // Pressing Alt+2 again and choosing "New empty Codex chat" calls add_tab without removing the current tab.
-    mocks.invoke.mockClear();
-    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
-    await screen.findByTestId("cross-agent-switch-dialog");
-    fireEvent.click(screen.getByTestId("cross-agent-new-tab"));
-    await waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
-        sessionId: session.id,
-        tab: {
-          harness: "codex",
-          model: "gpt-5.4",
-          effort: "high",
-          permissionMode: "manual",
-        },
-      });
-    });
     expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+  });
+
+  it("asks only when a switch fails, and a retry reuses the tab it already opened", async () => {
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+    let starts = 0;
+    historyInvoke({
+      ensure_tab_started: () => {
+        starts += 1;
+        if (starts === 1) throw new Error("agent did not start");
+        return null;
+      },
+    });
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Hello there");
+
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    const dialog = await screen.findByTestId("cross-agent-switch-dialog");
+    expect(within(dialog).getByRole("alert").textContent).toContain("agent did not start");
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByTestId("cross-agent-continue"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id })));
+    await waitFor(() => expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull());
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(1);
   });
 
   it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {

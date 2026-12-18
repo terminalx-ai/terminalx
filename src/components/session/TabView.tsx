@@ -1122,17 +1122,17 @@ export function TabView({
   const crossAgentRequestIdRef = useRef<string | null>(null);
   const crossAgentLaunchedRef = useRef<Launched | undefined>(undefined);
 
-  const continueCrossAgentDirect = useCallback(async () => {
-    const target = pendingCrossAgentSwitch;
-    if (!target || crossAgentBusy) return;
-    setCrossAgentBusy(true);
-    setCrossAgentError(null);
+  const crossAgentBusyRef = useRef(false);
+
+  type CrossAgentTarget = NonNullable<typeof pendingCrossAgentSwitch>;
+  /** Continue this chat in another agent, in this session. Returns why it did not start, or null once it has. */
+  const runCrossAgentSwitch = useCallback(async (target: CrossAgentTarget, contextMode: ContextMode): Promise<string | null> => {
     const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
     try {
       if (local) {
         rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
         const ctx = await agentApi.prepareContinuation(session.id, tab.id);
-        const effectiveMode: ContextMode = crossAgentContextMode === "full" && !ctx.transcriptPath ? "focused" : crossAgentContextMode;
+        const effectiveMode: ContextMode = contextMode === "full" && !ctx.transcriptPath ? "focused" : contextMode;
         const prompt = continuationPrompt(ctx, effectiveMode);
         const result = await launchContinuation(
           ctx,
@@ -1150,22 +1150,23 @@ export function TabView({
         );
         if (result.stage === "delivered") {
           crossAgentLaunchedRef.current = undefined;
-          setPendingCrossAgentSwitch(null);
-        } else if (result.stage === "input") {
+          return null;
+        }
+        if (result.stage === "input") {
           crossAgentLaunchedRef.current = undefined;
-          setPendingCrossAgentSwitch(null);
           showError("Handoff ready in new chat", result.error, {
             key: `cross-agent-input:${session.id}:${tab.id}`,
             tone: "warning",
             title: "Press Enter to send",
           });
-        } else {
-          if (result.launched) crossAgentLaunchedRef.current = result.launched;
-          setCrossAgentError(result.error);
+          return null;
         }
-      } else if (handoff) {
+        if (result.launched) crossAgentLaunchedRef.current = result.launched;
+        return result.error;
+      }
+      if (handoff) {
         const ctx = await handoff.context(tab.id);
-        const effectiveMode: ContextMode = crossAgentContextMode === "full" && !ctx.transcriptPath ? "focused" : crossAgentContextMode;
+        const effectiveMode: ContextMode = contextMode === "full" && !ctx.transcriptPath ? "focused" : contextMode;
         const prompt = continuationPrompt(ctx, effectiveMode);
         if (!crossAgentRequestIdRef.current) {
           crossAgentRequestIdRef.current = `handoff-${crypto.randomUUID()}`;
@@ -1178,21 +1179,29 @@ export function TabView({
           prompt,
           requestId: crossAgentRequestIdRef.current,
         });
-        if (opened.startError) {
-          setCrossAgentError(opened.startError);
-        } else {
-          crossAgentRequestIdRef.current = null;
-          setPendingCrossAgentSwitch(null);
-        }
-      } else {
-        setCrossAgentError("This workspace is disconnected. Reconnect and try again.");
+        if (opened.startError) return opened.startError;
+        crossAgentRequestIdRef.current = null;
+        return null;
       }
+      return "This workspace is disconnected. Reconnect and try again.";
     } catch (e) {
-      setCrossAgentError(errorMessage(e));
-    } finally {
-      setCrossAgentBusy(false);
+      return errorMessage(e);
     }
-  }, [crossAgentBusy, crossAgentContextMode, handoff, local, pendingCrossAgentSwitch, rememberLocalLaunch, session.id, tab.id, tab.permissionMode]);
+  }, [handoff, local, rememberLocalLaunch, session.id, tab.id, tab.permissionMode]);
+
+  /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
+  const continueCrossAgentDirect = useCallback(async () => {
+    const target = pendingCrossAgentSwitch;
+    if (!target || crossAgentBusyRef.current) return;
+    crossAgentBusyRef.current = true;
+    setCrossAgentBusy(true);
+    setCrossAgentError(null);
+    const failed = await runCrossAgentSwitch(target, crossAgentContextMode);
+    crossAgentBusyRef.current = false;
+    setCrossAgentBusy(false);
+    if (failed) setCrossAgentError(failed);
+    else setPendingCrossAgentSwitch(null);
+  }, [crossAgentContextMode, pendingCrossAgentSwitch, runCrossAgentSwitch]);
 
   const openCrossAgentTab = useCallback(
     async (
@@ -1253,7 +1262,8 @@ export function TabView({
 
   // Unified model switch handler (P6 / P7 / P8):
   // - same agent: switches model/effort/fast live;
-  // - another agent on a tab with history (or a turn running): asks whether to continue the chat or open a new empty tab;
+  // - another agent on a tab with history (or a turn running): continues the chat in it here at once; asks only when that
+  //   cannot be done or did not start (retry, or a new empty tab);
   // - another agent on a tab with no turns yet: replaces the empty tab in place, local or remote.
   const switchModel = useCallback(
     async (req: ModelSwitchRequest) => {
@@ -1346,10 +1356,22 @@ export function TabView({
       };
 
       if (transcript.turns.length > 0 || live) {
+        if (crossAgentBusyRef.current) return;
         setCrossAgentError(null);
         setCrossAgentContextMode("focused");
         crossAgentRequestIdRef.current = null;
         crossAgentLaunchedRef.current = undefined;
+        // Picking the agent is the choice: the chat continues in it here, with its recent context.
+        // Only when that cannot be done, or did not start, is there anything to ask.
+        if (local ? mayHandOff : !!handoff) {
+          crossAgentBusyRef.current = true;
+          setCrossAgentBusy(true);
+          const failed = await runCrossAgentSwitch(target, "focused");
+          crossAgentBusyRef.current = false;
+          setCrossAgentBusy(false);
+          if (!failed) return;
+          setCrossAgentError(failed);
+        }
         setPendingCrossAgentSwitch(target);
         return;
       }
@@ -1359,14 +1381,17 @@ export function TabView({
       allLocalModels,
       backend,
       handLock.model,
+      handoff,
       harnesses,
       live,
       local,
+      mayHandOff,
       models,
       openCrossAgentTab,
       recovery,
       refuseSwitch,
       rememberLocalLaunch,
+      runCrossAgentSwitch,
       runtimeAgents,
       runtimeModels,
       switchBlocker,
