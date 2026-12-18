@@ -145,13 +145,14 @@ export async function contextManifest(sourceRoot: string, paths: string[]): Prom
   const selected = contextPaths(paths.join("\n"));
   if (selected.length !== paths.length || selected.some((path, i) => path !== paths[i])) throw new Error("Select distinct project-relative file paths.");
   const root = await fs.inspectPath(sourceRoot, ".");
+  if (root.outsideWorkspace) throw new Error("Context root must be inside a registered workspace.");
   const manifest: LocalVmInputFile[] = [];
   let total = 0;
   // Bound concurrent reads and total memory instead of reading every selected file at once.
   for (const path of paths) {
     contextPaths(path);
     const file = await fs.inspectPath(sourceRoot, path);
-    if (file.kind !== "file" || !file.path.startsWith(`${root.path.replace(/\/$/, "")}/`)) throw new Error(`Context file leaves the project or is not a file: ${path}`);
+    if (file.kind !== "file" || file.outsideWorkspace || !file.path.startsWith(`${root.path.replace(/\/$/, "")}/`)) throw new Error(`Context file leaves the project or is not a file: ${path}`);
     contextPaths(file.path.slice(root.path.replace(/\/$/, "").length + 1));
     const read = await fs.readText(file.path);
     const bytes = new TextEncoder().encode(read.content);

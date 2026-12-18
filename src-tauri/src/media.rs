@@ -143,12 +143,14 @@ impl MediaServer {
 
 #[tauri::command]
 pub async fn open_media_file(
+    window: tauri::WebviewWindow,
     server: tauri::State<'_, MediaServer>,
     root: String,
     rel: String,
 ) -> Result<MediaFile, String> {
+    let allow_link_grants = crate::commands::require_main_window(&window).is_ok();
     let (confined_root, confined_rel) = tokio::task::spawn_blocking(move || {
-        crate::files::resolve_confined_media_root(Path::new(&root), &rel)
+        crate::files::resolve_confined_media_root(Path::new(&root), &rel, allow_link_grants)
     })
     .await
     .map_err(|e| e.to_string())?

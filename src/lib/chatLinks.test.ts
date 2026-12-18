@@ -10,7 +10,7 @@ import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
 import { openChatLink, openChatLinkExternally, parseChatLink, revealChatLink } from "./chatLinks";
 
-vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), authorizeRead: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(async () => "panel-page"), focusBrowserPage: vi.fn(async () => undefined) }));
 vi.mock("@/lib/shellScroll", () => ({ scrollToInOwnScroller: vi.fn() }));
 vi.mock("@/lib/editors", async (importOriginal) => {
@@ -224,6 +224,37 @@ describe("chat link routing", () => {
 
     // Unrecognized terminalx:// sub-paths remain rejected
     expect(parseChatLink("terminalx://unknown/foo")).toMatchObject({ kind: "rejected" });
+  });
+
+  it("authorizes read-only internal opening for files outside the active workspace", async () => {
+    vi.mocked(fs.inspectPath).mockResolvedValueOnce(info({
+      path: "/Users/developer/Documents/Skydive/TerminalX-Multiplayer.mp4",
+      root: "/Users/developer/Documents/Skydive",
+      rel: "TerminalX-Multiplayer.mp4",
+      text: false,
+      outsideWorkspace: true,
+    }));
+    await openChatLink(parseChatLink("/Users/developer/Documents/Skydive/TerminalX-Multiplayer.mp4"), context);
+    expect(fs.authorizeRead).toHaveBeenCalledExactlyOnceWith("/Users/developer/Documents/Skydive/TerminalX-Multiplayer.mp4");
+    expect(openPanelFile).toHaveBeenCalledWith(
+      "origin-session",
+      "/Users/developer/Documents/Skydive",
+      "TerminalX-Multiplayer.mp4",
+      undefined,
+      "/workspace",
+      undefined,
+      { readOnly: true },
+    );
+
+    vi.mocked(fs.inspectPath).mockResolvedValueOnce(info({
+      path: "/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip",
+      root: "/Users/developer/Documents/Skydive",
+      rel: "TerminalX-Website-Review.zip",
+      text: false,
+      outsideWorkspace: true,
+    }));
+    await openChatLink(parseChatLink("/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip"), context);
+    expect(fs.openPath).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip");
   });
 
   it("opens Cloud VM chat file links directly in the Right Sidebar without touching local fs", async () => {

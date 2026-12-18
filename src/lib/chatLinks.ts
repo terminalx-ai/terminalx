@@ -368,7 +368,7 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
     if (isBlockedExternalPath(info.path)) throw new Error(BLOCKED_EXTERNAL_PATH_MESSAGE);
     await fs.openPath(info.path);
   } else if (canOpenInternally(info)) {
-    openChatFile(context, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined);
+    await openChatLinkInternally(destination, context, info);
   } else if (isRemoteChatContext(context)) {
     // Remote non-text/binary documents cannot be launched with local OS handlers; open the Files sidebar instead.
     showPanelTab("files");
@@ -409,16 +409,38 @@ export async function openChatLinkInBrowser(destination: ChatLinkDestination, co
  * Opens a file from the chat in the Right Sidebar beside the chat across both
  * Local PC and Cloud VM sessions.
  */
-export function openChatFile(context: ChatLinkContext, root: string, rel: string, at?: { line: number; col?: number }) {
+export function openChatFile(context: ChatLinkContext, root: string, rel: string, at?: { line: number; col?: number }, options?: { readOnly?: boolean }) {
   if (context.fileSourceKey || !isLocalKey(context.sessionId)) {
     showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.fileRoot ?? context.cwd, context.fileSourceKey));
     return;
   }
+  const open = (fn: typeof openPanelFile) =>
+    options?.readOnly
+      ? fn(context.sessionId, root, rel, at, context.cwd, undefined, options)
+      : fn(context.sessionId, root, rel, at, context.cwd);
   if (isLocalSessionId(context.sessionId)) {
-    showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.cwd));
+    showPanelFile(open(openPanelFile));
     return;
   }
-  openFile(context.sessionId, root, rel, at, context.cwd);
+  open(openFile);
+}
+
+export async function openChatLinkInternally(
+  destination: Extract<ChatLinkDestination, { kind: "local" }>,
+  context: ChatLinkContext,
+  info?: LocalPathInfo,
+): Promise<void> {
+  const target = info ?? (await inspectChatFile(destination, context));
+  if (!isRemoteChatContext(context) && target.outsideWorkspace) {
+    await fs.authorizeRead?.(target.path);
+  }
+  openChatFile(
+    context,
+    target.root,
+    target.rel,
+    destination.line ? { line: destination.line, col: destination.col } : undefined,
+    target.outsideWorkspace ? { readOnly: true } : undefined,
+  );
 }
 
 export async function openChatLinkExternally(destination: ChatLinkDestination, context: ChatLinkContext, info?: LocalPathInfo): Promise<void> {

@@ -3958,6 +3958,8 @@ export interface LocalPathInfo {
   kind: "file" | "directory";
   /** A conservative content sniff; known media extensions are classified separately. */
   text: boolean;
+  /** True when the resolved destination lies outside registered workspaces and attachments. */
+  outsideWorkspace?: boolean;
 }
 
 export const fs = {
@@ -3975,6 +3977,8 @@ export const fs = {
     invoke<number>("export_file", { to, from: "from" in source ? source.from : null, content: "content" in source ? source.content : null }),
   mtime: (path: string) => invoke<number | null>("file_mtime", { path }),
   inspectPath: (base: string, path: string) => invoke<LocalPathInfo>("inspect_local_path", { base, path }),
+  /** Grant read-only access to one explicitly clicked local file outside registered workspaces. */
+  authorizeRead: (path: string) => invoke<void>("authorize_local_file_read", { path }),
   /** Native default-app opening, restricted to existing local files/folders. */
   openPath: (path: string) => invoke<void>("open_local_path", { path }),
   /** `wholeWord` skips matches inside a longer word, as the editor's find does. */

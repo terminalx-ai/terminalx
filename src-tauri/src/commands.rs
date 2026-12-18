@@ -5603,8 +5603,12 @@ pub async fn list_dir(root: String, rel: String) -> CmdResult<Vec<crate::files::
 }
 
 #[tauri::command]
-pub async fn read_text_file(path: String) -> CmdResult<crate::files::TextFile> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::read_text_confined(Path::new(&path))).await.map_err(err)?.map_err(err)
+pub async fn read_text_file(window: tauri::WebviewWindow, path: String) -> CmdResult<crate::files::TextFile> {
+    let allow_link_grants = require_main_window(&window).is_ok();
+    tauri::async_runtime::spawn_blocking(move || crate::files::read_text_confined(Path::new(&path), allow_link_grants))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -5619,8 +5623,12 @@ pub async fn create_text_file(path: String, content: String) -> CmdResult<u64> {
 }
 
 #[tauri::command]
-pub async fn read_whole_text_file(path: String) -> CmdResult<String> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::read_whole_text_confined(Path::new(&path))).await.map_err(err)?.map_err(err)
+pub async fn read_whole_text_file(window: tauri::WebviewWindow, path: String) -> CmdResult<String> {
+    let allow_link_grants = require_main_window(&window).is_ok();
+    tauri::async_runtime::spawn_blocking(move || crate::files::read_whole_text_confined(Path::new(&path), allow_link_grants))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 /// Local-main-window only: the file tab's Download, to a path the person chose in a save dialog.
@@ -5634,23 +5642,44 @@ pub async fn export_file(window: tauri::WebviewWindow, to: String, from: Option<
 }
 
 #[tauri::command]
-pub async fn file_mtime(path: String) -> CmdResult<Option<u64>> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::stat_mtime_confined(Path::new(&path)))
+pub async fn file_mtime(window: tauri::WebviewWindow, path: String) -> CmdResult<Option<u64>> {
+    let allow_link_grants = require_main_window(&window).is_ok();
+    tauri::async_runtime::spawn_blocking(move || crate::files::stat_mtime_confined(Path::new(&path), allow_link_grants))
         .await
         .map_err(err)
 }
 
 #[tauri::command]
-pub async fn inspect_local_path(base: String, path: String) -> CmdResult<crate::files::LocalPathInfo> {
-    tauri::async_runtime::spawn_blocking(move || crate::files::inspect_local_path_confined(Path::new(&base), Path::new(&path)))
+pub async fn inspect_local_path(window: tauri::WebviewWindow, base: String, path: String) -> CmdResult<crate::files::LocalPathInfo> {
+    let allow_outside = require_main_window(&window).is_ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if allow_outside {
+            crate::files::inspect_local_path_for_main(Path::new(&base), Path::new(&path))
+        } else {
+            crate::files::inspect_local_path_confined(Path::new(&base), Path::new(&path))
+        }
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// Local-main-window only (not ACP/paired RPC): grant read-only access to one
+/// exact canonical regular file explicitly opened from a chat/markdown link so
+/// TerminalX's file/media pane can display it without opening writes or folder listing.
+#[tauri::command]
+pub async fn authorize_local_file_read(window: tauri::WebviewWindow, path: String) -> CmdResult<()> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::files::authorize_local_link_file(Path::new(&path)))
         .await
         .map_err(err)?
-        .map_err(err)
+        .map_err(err)?;
+    Ok(())
 }
 
 /// Local-main-window only (not ACP/paired RPC): open an existing filesystem
-/// object inside a registered workspace/attachment root with the OS default
-/// application, blocking executables, scripts, bundles, HTML, and SVG files.
+/// object with the OS default application, blocking executables, scripts,
+/// bundles, disk images, shortcuts, HTML, and SVG files.
 #[tauri::command]
 pub async fn open_local_path(app: AppHandle, window: tauri::WebviewWindow, path: String) -> CmdResult<()> {
     require_main_window(&window)?;

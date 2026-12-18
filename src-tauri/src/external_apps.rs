@@ -813,15 +813,6 @@ pub async fn external_apps_open(
     tauri::async_runtime::spawn_blocking(move || {
         let canonical = crate::files::existing_local_path(Path::new(&path))
             .map_err(|e| format!("{e:#}"))?;
-        let roots = crate::files::allowed_read_roots();
-        let allowed = crate::files::find_containing_root(&canonical, &roots).is_some()
-            || crate::files::is_explicitly_allowed_file(&canonical);
-        if !allowed {
-            return Err(format!(
-                "Path {} is outside registered workspaces and attachments.",
-                canonical.display()
-            ));
-        }
         open_in_external_app(&app_id, &canonical.to_string_lossy(), line, col)
     })
     .await

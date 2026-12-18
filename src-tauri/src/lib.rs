@@ -1499,6 +1499,7 @@ pub fn run() {
             commands::create_text_file,
             commands::file_mtime,
             commands::inspect_local_path,
+            commands::authorize_local_file_read,
             commands::open_local_path,
             commands::search_text,
             commands::replace_text,
@@ -1984,7 +1985,9 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "local_runtime_hand_over_installed"
             | "set_local_runtime_quit_behavior"
             | "data_privacy_set"
+            | "authorize_local_file_read"
             | "open_local_path"
+            | "external_apps_open"
             | "export_file"
             | "save_attachment_copy"
             | "configuration_write"
@@ -2100,7 +2103,9 @@ mod navigation_guard_tests {
             "local_runtime_restart",
             "local_runtime_replace",
             "export_file",
+            "authorize_local_file_read",
             "open_local_path",
+            "external_apps_open",
             "data_privacy_set",
             "configuration_write",
             "jira_status",

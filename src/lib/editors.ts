@@ -67,6 +67,8 @@ export interface FileEditorEntry extends EditorBase {
    * attachments folder, `rel` is `<folder>/<name>`.
    */
   attachment?: AttachmentInfo;
+  /** Opened read-only (e.g. a file linked outside registered workspaces). */
+  readOnly?: boolean;
 }
 
 export interface AttachmentInfo {
@@ -332,8 +334,8 @@ let nonce = 0;
  * replace or create tabs in the center Chat pane (unified across Local PC & Cloud VM).
  * A jump target implies the reader wants a line, which only source can show, so it forces source mode.
  */
-export function openFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
-  const id = openPanelFile(sessionId, root, rel, at, workspaceRoot, source);
+export function openFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string, options?: { readOnly?: boolean }) {
+  const id = openPanelFile(sessionId, root, rel, at, workspaceRoot, source, options);
   showPanelFile(id);
   return id;
 }
@@ -342,14 +344,14 @@ export function openFile(sessionId: string, root: string, rel: string, at?: { li
  * Open (or focus) a file inside the right side panel's top tab strip without
  * creating a center workspace tab or hijacking the center editor pane.
  */
-export function openPanelFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
+export function openPanelFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string, options?: { readOnly?: boolean }) {
   recordRecentFile(source ?? `local:${root}`, rel);
   const existing = state.editors.find((e) => isPanelEditor(e) && e.sessionId === sessionId && e.root === root && e.rel === rel);
   const kind = fileKind(rel);
   const jump = at && kind === "text" ? { ...at, nonce: ++nonce } : undefined;
   if (existing) {
     set({
-      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode } : e)),
+      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode, ...(options?.readOnly !== undefined ? { readOnly: options.readOnly } : {}) } : e)),
     });
     return existing.id;
   }
@@ -360,6 +362,7 @@ export function openPanelFile(sessionId: string, root: string, rel: string, at?:
     workspaceRoot,
     root,
     ...(source ? { source } : {}),
+    ...(options?.readOnly ? { readOnly: true } : {}),
     rel,
     name: fileName(rel),
     dirty: false,
