@@ -118,18 +118,20 @@ describe("the sidebar provider icon stack", () => {
     expect(uniqueProviderStack([tab("cl", "claude"), tab("cw", "codex", { swarmWorker: "verifier" })], "cl")).toEqual(["claude"]);
   });
 
-  it.each([3, 5])("shows the active agent and +N, with a menu listing every provider, for %i agents", async (count) => {
+  it.each([3, 5])("shows only the current agent's icon for %i agents, and names every agent on hover", (count) => {
     const providers = ["claude", "antigravity", "codex", "cursor", "gemini"].slice(0, count);
     render(<ProviderIconStack providers={providers} selected />);
     const stack = screen.getByTestId("provider-icon-stack");
-    // Only the active (last) agent's icon fits beside the count in the row's fixed slot.
-    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(1);
-    expect(stack.querySelector("[data-agent-id]")?.getAttribute("data-agent-id") ?? providers.at(-1)).toBe(providers.at(-1));
-    const overflow = screen.getByTestId("provider-icon-overflow");
-    expect(overflow.textContent).toBe(`+${count - 1}`);
-    fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
-    const menu = await screen.findByTestId("provider-icon-overflow-menu");
-    expect(menu.textContent).toContain(`${count} providers used`);
-    expect(menu.textContent).toContain("Codex");
+    const icons = stack.querySelectorAll("svg[data-agent-id]");
+    expect(icons).toHaveLength(1);
+    expect(icons[0].getAttribute("data-agent-id")).toBe(providers.at(-1));
+    expect(stack.textContent).toBe("");
+    expect(screen.queryByTestId("provider-icon-overflow")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    const tooltip = stack.getAttribute("title") ?? "";
+    expect(tooltip).toMatch(new RegExp(`^${count} agents: `));
+    expect(tooltip).toContain("Codex");
+    expect(tooltip).toContain(" (active)");
+    expect(stack.getAttribute("aria-label")).toBe(`Agents: ${tooltip}`);
   });
 });

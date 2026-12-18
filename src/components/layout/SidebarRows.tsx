@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode, type Ref 
 import { Archive, ArrowUp, ChevronDown, FileCode2, FileDiff, GitPullRequest, Globe, Lock, Pin, ScrollText, Terminal, TriangleAlert, X } from "@/icons";
 import { fileChipIcon } from "@/components/chat/FileChip";
 import { AgentMark, agentName } from "@/components/AgentMark";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { formatSize } from "@/lib/workspaceSizes";
 import type { WorkspaceState } from "@/types/session";
@@ -136,9 +135,9 @@ export const PROVIDER_SLOT_WIDTH = "w-[30px]";
 /**
  * Compact provider brand icon(s) rendered inline inside a single session row, always in a
  * slot of the same width (PROVIDER_SLOT_WIDTH) so every row's title starts at the same place.
- * - 1 provider: a single crisp brand mark at the start of the slot.
+ * - 1 provider, or 3+: the current (active) provider's brand mark alone; with 3+ the hover
+ *   title names every agent the session has used.
  * - 2 providers: overlapping circular badges with cutout rings, active provider on top.
- * - 3+ providers: the active provider's badge + a clickable `+N` pill popover listing all providers.
  */
 export function ProviderIconStack({
   providers,
@@ -150,98 +149,51 @@ export function ProviderIconStack({
   onSelectRow?: (event: React.MouseEvent<HTMLSpanElement>) => void;
 }) {
   if (providers.length === 0) return null;
-  // Two badges fill the slot: beyond two, the active one and a count.
-  const maxVisible = providers.length > 2 ? 1 : 2;
   const chain = providers
     .map((id, idx) => `${agentName(id)}${providers.length > 1 && idx === providers.length - 1 ? " (active)" : ""}`)
     .join(" → ");
-  const tooltip = providers.length > maxVisible ? `${providers.length} providers: ${chain}` : chain;
 
-  if (providers.length === 1) {
+  if (providers.length !== 2) {
+    const current = providers[providers.length - 1];
+    const tooltip = providers.length > 2 ? `${providers.length} agents: ${chain}` : chain;
     return (
       <span
         data-testid="provider-icon-stack"
-        data-providers={providers[0]}
+        data-providers={providers.join(",")}
         title={tooltip}
+        aria-label={providers.length > 2 ? `Agents: ${tooltip}` : undefined}
         className={cn("inline-flex shrink-0 items-center", PROVIDER_SLOT_WIDTH)}
       >
         <span className="inline-flex size-[18px] shrink-0 items-center justify-center">
-          <AgentMark id={providers[0]} className="size-3.5 shrink-0" decorative brand />
+          <AgentMark id={current} className="size-3.5 shrink-0" decorative brand />
         </span>
       </span>
     );
   }
 
-  const visible = providers.slice(-maxVisible);
-  const extra = providers.length - visible.length;
   const ringClass = selected ? "ring-selected" : "ring-background";
-
   return (
     <span
       data-testid="provider-icon-stack"
       data-providers={providers.join(",")}
-      title={tooltip}
-      aria-label={`Providers: ${tooltip}`}
+      title={chain}
+      aria-label={`Agents: ${chain}`}
       onClick={onSelectRow}
       className={cn("inline-flex shrink-0 items-center -space-x-1.5", PROVIDER_SLOT_WIDTH, onSelectRow && "cursor-pointer")}
     >
-      {visible.map((id, idx) => {
-        const isFront = idx === visible.length - 1;
-        return (
-          <span
-            key={id}
-            style={{ zIndex: idx + 1 }}
-            className={cn(
-              "relative inline-flex size-[18px] shrink-0 items-center justify-center rounded-full bg-popover ring-[1.5px]",
-              ringClass,
-              isFront && "shadow-xs",
-            )}
-          >
-            <AgentMark id={id} className="size-2.5 shrink-0" decorative brand />
-          </span>
-        );
-      })}
-      {extra > 0 && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              data-testid="provider-icon-overflow"
-              aria-label={`Show all ${providers.length} providers`}
-              title={`+${extra} more · ${chain}`}
-              onClick={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              style={{ zIndex: visible.length + 1 }}
-              className={cn(
-                "relative inline-flex h-[18px] min-w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-veil-raised px-1 text-3xs font-semibold text-muted-foreground ring-[1.5px] outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
-                ringClass,
-              )}
-            >
-              +{extra}
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-52 rounded-xl p-1.5"
-            onClick={(event) => event.stopPropagation()}
-            data-testid="provider-icon-overflow-menu"
-          >
-            <DropdownMenuLabel className="text-2xs text-faint">
-              {providers.length} providers used
-            </DropdownMenuLabel>
-            {providers.map((id, idx) => {
-              const isActive = idx === providers.length - 1;
-              return (
-                <DropdownMenuItem key={`${id}-${idx}`} className="gap-2 text-xs">
-                  <AgentMark id={id} className="size-3.5 shrink-0" decorative brand />
-                  <span className="min-w-0 flex-1 truncate">{agentName(id)}</span>
-                  {isActive && <span className="shrink-0 text-2xs font-medium text-add">Active</span>}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+      {providers.map((id, idx) => (
+        <span
+          key={id}
+          style={{ zIndex: idx + 1 }}
+          className={cn(
+            "relative inline-flex size-[18px] shrink-0 items-center justify-center rounded-full bg-popover ring-[1.5px]",
+            ringClass,
+            idx === 1 && "shadow-xs",
+          )}
+        >
+          <AgentMark id={id} className="size-2.5 shrink-0" decorative brand />
+        </span>
+      ))}
     </span>
   );
 }
