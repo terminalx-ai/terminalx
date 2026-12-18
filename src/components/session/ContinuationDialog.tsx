@@ -76,6 +76,9 @@ function withoutPipeline(settings: LaunchSettings): LaunchSettings {
   return pipeline && (pipeline.autoMerge || pipeline.resolveConflicts) ? { ...rest, pipeline } : rest;
 }
 
+/** The runtime listed the session's whole history, this conversation included: it is all read, so there is no mode to pick. */
+const wholeHistory = (context: ContinuationContext) => !!context.history?.some((item) => item.current);
+
 export function ContinuationDialog({ session, source, into, initialHarness, initialModel, initialEffort, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
   session: SessionEntry; source: TabEntry; onClose: () => void;
   /** The new session took the handoff, just before the dialog closes: where it went (#815). */
@@ -289,7 +292,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
     try {
       const portable = await agent.prepareContinuation(session.id, source.id, true);
       // A runtime older than this app still names its transcript: nothing of it could be read there.
-      if (portable.transcriptPath) throw new Error(`${ThisComputer}'s runtime is older than the app. Quit and reopen TerminalX to hand off to another machine.`);
+      if (portable.transcriptPath || portable.history?.length) throw new Error(`${ThisComputer}'s runtime is older than the app. Quit and reopen TerminalX to hand off to another machine.`);
       const prompt = continuationPrompt(portable, "focused").replace(
         "Inspect the current workspace, including git status and relevant files. Workspace files are authoritative when they differ from the history. This is the same shared workspace, branch, and uncommitted changes; subsequent edits affect it as usual.",
         `This is a new session on another computer, ${name}, in a new worktree of its project there. Inspect the current working directory before continuing. Files the history mentions are on the other computer; do not assume they are present here.`,
@@ -314,7 +317,8 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
     setProgress(null);
     setError(null);
     try {
-      let prompt = preparedPrompt.current ?? reviewPrompt ?? continuationPrompt(context, mode, into && !matchingWorkspace ? into.project.path : undefined);
+      // With the session's history the new agent reads all of it; there is no lighter mode to pick.
+      let prompt = preparedPrompt.current ?? reviewPrompt ?? continuationPrompt(context, wholeHistory(context) ? "full" : mode, into && !matchingWorkspace ? into.project.path : undefined);
       // A new quick chat that cannot share this chat's own scratch folder is a new destination too.
       const freshFolder = newSessionHere && hereTarget(session, context) === null && hereQuickCwd(session, context) === undefined;
       if (!preparedPrompt.current && !hasPrompt && !into && ((!sameSession && !matchingWorkspace) || freshFolder)) {
@@ -462,7 +466,14 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
               <SessionAgentControls selection={selection} disabled={locked} fill />
             </div>
           </div>
-          <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
+          {context && wholeHistory(context) ? (
+            <div className="mt-4 flex flex-col gap-2">
+              <span className="text-xs font-medium text-foreground">Context</span>
+              <p data-testid="continuation-history" className="text-xs text-faint">
+                {`The new agent reads this session's complete history first: ${context.history!.length === 1 ? "1 conversation" : `${context.history!.length} conversations, oldest first`}.`}
+              </p>
+            </div>
+          ) : <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
             <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
             <div className="grid h-8 grid-cols-2 gap-0.5 rounded-md bg-veil-raised p-0.5 text-xs">
               <Choice name="continuation-mode" checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
@@ -475,7 +486,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
               {!context?.transcriptPath && <> <span>{context?.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
               {context?.partialCapture && " Older content is left out."}
             </p>
-          </fieldset>
+          </fieldset>}
           {/* The one setting left to fold away, so the fold is named for it rather than "More settings". */}
           {project?.kind !== "folder" && project && (
             <Fold label="Autopilot" className="mt-3" testId="continuation-autopilot">

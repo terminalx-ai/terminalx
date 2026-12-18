@@ -17,6 +17,49 @@ export interface ContinuationContext {
   lastPrompt: string | null;
   lastUpdate: string | null;
   partialCapture: string | null;
+  /**
+   * Every conversation of the session, oldest first, each by its fullest
+   * saved record (desktop only: absent for another computer). A handoff
+   * carries the whole session, not only the conversation it starts from.
+   */
+  history?: ContinuationHistoryItem[];
+}
+
+export interface ContinuationHistoryItem {
+  tabId: string;
+  provider: string;
+  title: string;
+  path: string;
+  /** `transcript`: the agent's own saved transcript; `log`: TerminalX's saved record of the conversation. */
+  kind: "transcript" | "log";
+  /** The file's size, so a long history can be read in parts. */
+  bytes?: number;
+  /** The conversation this one was forked from: its start repeats that one. */
+  forkedFromTabId?: string;
+  /** The conversation being continued. */
+  current: boolean;
+}
+
+function size(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+/** One line of text: a title or path cannot start another entry of the list. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+function historyEntry(item: ContinuationHistoryItem, index: number, history: ContinuationHistoryItem[]): string {
+  const agent = agentName(item.provider);
+  const parent = item.forkedFromTabId ? history.findIndex((other) => other.tabId === item.forkedFromTabId) : -1;
+  return [
+    `${index + 1}. ${agent} · “${oneLine(item.title)}”`,
+    item.kind === "transcript" ? `${agent}'s own transcript` : "TerminalX's saved log of the conversation (JSONL events)",
+    ...(item.bytes !== undefined ? [size(item.bytes)] : []),
+    ...(parent >= 0 && parent !== index ? [`a fork of conversation ${parent + 1}, so its start repeats it`] : []),
+    ...(item.current ? ["the conversation being continued"] : []),
+  ].join(" · ") + `\n   ${oneLine(item.path)}`;
 }
 
 /** First line of every handoff prompt; also how the chat recognises one. */
@@ -35,8 +78,14 @@ function block(text: string): string {
  * so the prompt says so instead of calling it the same workspace.
  */
 export function continuationPrompt(source: ContinuationContext, mode: ContextMode, movedTo?: string): string {
-  if (mode === "full" && !source.transcriptPath) throw new Error(source.fullUnavailableReason ?? "Complete history is unavailable.");
-  if (!source.transcriptPath && !source.partialCapture?.trim()) throw new Error("No usable saved context exists for this conversation.");
+  const history = source.history ?? [];
+  // With the session's history, every record is read in full, whichever mode was chosen.
+  const current = history.find((item) => item.current);
+  if (mode === "full" && !source.transcriptPath && !current) throw new Error(source.fullUnavailableReason ?? "Complete history is unavailable.");
+  if (!source.transcriptPath && !source.partialCapture?.trim() && !current) throw new Error("No usable saved context exists for this conversation.");
+  const readAll = history.length > 0;
+  // The app's own log may sit where the new agent cannot read, so its recent part stays in the prompt as well.
+  const capture = !source.transcriptPath && source.partialCapture?.trim() && (!current || current.kind === "log") ? source.partialCapture : null;
   return [
     CONTINUATION_HEADER,
     "The original provider session and saved transcript are read-only historical reference. Do not resume, fork, modify, or delete them, or send a summarization request to the source agent.",
@@ -48,12 +97,21 @@ export function continuationPrompt(source: ContinuationContext, mode: ContextMod
     METADATA_LABEL,
     block(JSON.stringify({ conversation: source.title, workspaceId: source.sessionId, tabId: source.tabId, originalProvider: source.provider, providerSessionId: source.providerSessionId, workingDirectory: source.cwd }, null, 2)),
     source.sourceActive ? "The source agent was still active or waiting when context was prepared and may still be progressing. Inspect current files before making changes; do not interrupt it or answer its pending permissions." : "",
-    source.transcriptPath
-      ? [mode === "full"
+    readAll
+      ? [
+        "Read this session's complete history before continuing: every conversation below, oldest first, including early turns. Read large files incrementally. These are read-only historical records; keep every file unchanged.",
+        block(history.map((item, index) => historyEntry(item, index, history)).join("\n")),
+      ].join("\n")
+      : "",
+    source.transcriptPath && !current
+      ? [mode === "full" || readAll
         ? "Read the complete saved source transcript at this path before continuing. Read it incrementally if necessary, including early turns."
         : "Start from the latest status hints and current workspace. Read older transcript sections only when needed to fill missing details. The complete saved source transcript is available at:",
       block(source.transcriptPath), "Keep this transcript unchanged."].join("\n")
-      : `A complete transcript is unavailable. This is a bounded, partial recent conversation capture, with omissions explicitly marked:\n${block(source.partialCapture!)}`,
+      : "",
+    capture
+      ? `${current ? "The recent part of the conversation being continued, also in its log above" : "A complete transcript is unavailable. This is a bounded, partial recent conversation capture, with omissions explicitly marked"}:\n${block(capture)}`
+      : "",
     `Latest user prompt (bounded historical hint):\n${block(source.lastPrompt ?? "Not available in the recent saved history.")}`,
     `Latest assistant update (bounded historical hint):\n${block(source.lastUpdate ?? "Not available in the recent saved history.")}`,
   ].filter(Boolean).join("\n\n");

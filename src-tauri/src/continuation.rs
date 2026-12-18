@@ -31,6 +31,39 @@ pub struct Context {
     pub last_prompt: Option<String>,
     pub last_update: Option<String>,
     pub partial_capture: Option<String>,
+    /// Every conversation of the session, oldest first, for the new agent to
+    /// read in full: a handoff carries the whole session, not only the tab it
+    /// starts from. Empty when the context goes to another computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryItem>,
+}
+
+/// One conversation of the session a handoff comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub tab_id: String,
+    pub provider: String,
+    pub title: String,
+    pub path: String,
+    pub kind: HistoryKind,
+    /// The file's size, so a long history can be read in parts.
+    pub bytes: u64,
+    /// The conversation this one was forked from: its start repeats that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from_tab_id: Option<String>,
+    /// The conversation being continued.
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryKind {
+    /// The agent's own complete saved transcript.
+    Transcript,
+    /// The app's saved record of the conversation, for an agent whose own
+    /// transcript cannot be read (or that keeps none).
+    Log,
 }
 
 /// `portable` (PRO-348): the context goes to another computer, where no path
@@ -41,7 +74,59 @@ pub fn prepare(session_id: &str, tab_id: &str, tracked: Option<PathBuf>, portabl
     let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("Source conversation no longer exists."))?;
     let native = if portable { None } else { tracked.filter(|p| !p.as_os_str().is_empty()).or_else(|| resolve(&entry.cwd, tab)) };
     let log = store::log_path(session_id, tab_id)?;
-    prepare_from_paths(&entry, tab, native.as_deref(), &log)
+    let mut context = prepare_from_paths(&entry, tab, native.as_deref(), &log)?;
+    if !portable {
+        context.history = session_history(
+            &entry,
+            tab,
+            |other| if other.id == tab.id { native.clone() } else { resolve(&entry.cwd, other) },
+            |other| store::log_path(&entry.id, &other.id).ok(),
+        );
+    }
+    Ok(context)
+}
+
+/// The session's conversations, oldest first, each by its most complete
+/// readable record: the agent's own transcript, else the app's saved log.
+/// Plain terminals and swarm workers are not conversations the chat held, and
+/// a conversation with nothing saved is left out.
+fn session_history(
+    entry: &index::SessionEntry,
+    source: &index::TabEntry,
+    native_of: impl Fn(&index::TabEntry) -> Option<PathBuf>,
+    log_of: impl Fn(&index::TabEntry) -> Option<PathBuf>,
+) -> Vec<HistoryItem> {
+    let mut tabs: Vec<&index::TabEntry> = entry
+        .tabs
+        .iter()
+        .filter(|tab| !tab.is_terminal() && !tab.unknown.contains_key(crate::session_ops::TAB_SWARM_WORKER))
+        .collect();
+    // Oldest first by when each began: a fork is placed beside its parent in the list.
+    tabs.sort_by(|a, b| a.created.cmp(&b.created));
+    tabs.into_iter()
+        .filter_map(|tab| {
+            let (path, kind) = native_of(tab)
+                .and_then(|path| readable_transcript(&path).ok())
+                .map(|path| (path, HistoryKind::Transcript))
+                .or_else(|| {
+                    let log = log_of(tab)?;
+                    let saved = std::fs::metadata(&log).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+                    saved.then(|| log.canonical().ok()).flatten().map(|path| (path, HistoryKind::Log))
+                })?;
+            let title = tab.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(&entry.title);
+            Some(HistoryItem {
+                tab_id: tab.id.clone(),
+                provider: tab.harness.clone(),
+                // One line: a title cannot start another entry of the list it is shown in.
+                title: title.split_whitespace().collect::<Vec<_>>().join(" "),
+                bytes: std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
+                path: path.to_string_lossy().into_owned(),
+                kind,
+                forked_from_tab_id: tab.unknown.get("forkedFromTabId").and_then(|id| id.as_str()).map(str::to_string),
+                current: tab.id == source.id,
+            })
+        })
+        .collect()
 }
 
 fn resolve(cwd: &str, tab: &index::TabEntry) -> Option<PathBuf> {
@@ -134,6 +219,7 @@ fn prepare_from_paths(entry: &index::SessionEntry, tab: &index::TabEntry, native
         cwd: entry.cwd.clone(), source_active: matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting),
         transcript_path, full_unavailable_reason: reason,
         last_prompt: recent.last_prompt, last_update: recent.last_update, partial_capture,
+        history: Vec::new(),
     })
 }
 
@@ -254,6 +340,76 @@ mod tests {
         std::fs::write(&native, "{\"type\":\"user\",\"uuid\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"Persisted request\"}}\n").unwrap();
         let context = prepare_from_paths(&entry, &entry.tabs[0], Some(&native), &log).unwrap();
         assert_eq!(context.last_prompt.as_deref(), Some("Persisted request"));
+    }
+
+    #[test]
+    fn the_handoff_lists_every_conversation_of_the_session_oldest_first_by_its_fullest_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id":"workspace", "projectPath":"/workspace", "cwd":"/workspace/checkout",
+            "title":"Session title", "created":"now", "modified":"now",
+            "tabs":[
+                {"id":"first", "harness":"claude", "title":"First chat", "created":"1", "modified":"1"},
+                {"id":"fork", "harness":"claude", "title":"First\n chat  (fork)", "created":"8", "modified":"8", "forkedFromTabId":"first"},
+                {"id":"worker", "harness":"codex", "created":"2", "modified":"2", "swarmWorker":"worker-1"},
+                {"id":"shell", "harness":"claude", "created":"3", "modified":"3", "front":"terminal"},
+                {"id":"middle", "harness":"antigravity", "created":"4", "modified":"4"},
+                {"id":"unreadable", "harness":"codex", "created":"5", "modified":"5"},
+                {"id":"empty", "harness":"codex", "created":"6", "modified":"6"},
+                {"id":"source", "harness":"codex", "title":"  ", "created":"7", "modified":"7"}
+            ]
+        })).unwrap();
+        let write = |name: &str, data: &str| { let path = dir.path().join(name); std::fs::write(&path, data).unwrap(); path };
+        let first_native = write("first-native.jsonl", "{\"first\":true}\n");
+        let broken_native = write("broken-native.jsonl", "not json\n");
+        let source_native = write("source-native.jsonl", "{\"source\":true}\n");
+        let logs: std::collections::HashMap<&str, PathBuf> = [
+            ("first", write("first.log.jsonl", "{}\n")),
+            ("fork", write("fork.log.jsonl", "{\"copied\":1}\n")),
+            ("worker", write("worker.log.jsonl", "{}\n")),
+            ("shell", write("shell.log.jsonl", "{}\n")),
+            ("middle", write("middle.log.jsonl", "{}\n")),
+            ("unreadable", write("unreadable.log.jsonl", "{}\n")),
+            ("empty", write("empty.log.jsonl", "")),
+        ].into_iter().collect();
+        let history = session_history(
+            &entry,
+            entry.tab("source").unwrap(),
+            |tab| match tab.id.as_str() { "first" => Some(first_native.clone()), "unreadable" => Some(broken_native.clone()), "source" => Some(source_native.clone()), _ => None },
+            |tab| logs.get(tab.id.as_str()).cloned().or_else(|| Some(dir.path().join("missing.jsonl"))),
+        );
+        let listed: Vec<(&str, &str, HistoryKind, bool)> = history.iter().map(|item| (item.tab_id.as_str(), item.title.as_str(), item.kind, item.current)).collect();
+        // Oldest first by when each began: a fork sits beside its parent in the tab list but began last.
+        assert_eq!(listed, [
+            ("first", "First chat", HistoryKind::Transcript, false),
+            ("middle", "Session title", HistoryKind::Log, false),
+            ("unreadable", "Session title", HistoryKind::Log, false),
+            ("source", "Session title", HistoryKind::Transcript, true),
+            ("fork", "First chat (fork)", HistoryKind::Log, false),
+        ]);
+        assert_eq!(history[4].forked_from_tab_id.as_deref(), Some("first"));
+        assert_eq!(history[0].forked_from_tab_id, None);
+        assert_eq!(history[0].bytes, "{\"first\":true}\n".len() as u64);
+        assert_eq!(history[4].bytes, "{\"copied\":1}\n".len() as u64);
+        assert_eq!(std::fs::read_to_string(&history[0].path).unwrap(), "{\"first\":true}\n");
+        assert_eq!(std::fs::read_to_string(&history[1].path).unwrap(), "{}\n");
+        assert_eq!(history[1].provider, "antigravity");
+        let json = serde_json::to_value(&history[1]).unwrap();
+        assert_eq!(json["kind"], "log");
+        assert_eq!(json["tabId"], "middle");
+        assert!(json.get("forkedFromTabId").is_none());
+        assert_eq!(serde_json::to_value(&history[4]).unwrap()["forkedFromTabId"], "first");
+    }
+
+    #[test]
+    fn a_context_without_history_serializes_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = dir.path().join("native.jsonl");
+        std::fs::write(&native, "{\"a\":1}\n").unwrap();
+        let entry = source("claude");
+        let context = prepare_from_paths(&entry, &entry.tabs[0], Some(&native), &dir.path().join("missing")).unwrap();
+        assert!(context.history.is_empty());
+        assert!(serde_json::to_value(&context).unwrap().get("history").is_none());
     }
 
     #[test]

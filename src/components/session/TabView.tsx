@@ -1116,7 +1116,6 @@ export function TabView({
     effort: string | null;
     fast: boolean;
   } | null>(null);
-  const [crossAgentContextMode, setCrossAgentContextMode] = useState<ContextMode>("focused");
   const [crossAgentBusy, setCrossAgentBusy] = useState(false);
   const [crossAgentError, setCrossAgentError] = useState<string | null>(null);
   const crossAgentRequestIdRef = useRef<string | null>(null);
@@ -1125,14 +1124,19 @@ export function TabView({
   const crossAgentBusyRef = useRef(false);
 
   type CrossAgentTarget = NonNullable<typeof pendingCrossAgentSwitch>;
-  /** Continue this chat in another agent, in this session. Returns why it did not start, or null once it has. */
-  const runCrossAgentSwitch = useCallback(async (target: CrossAgentTarget, contextMode: ContextMode): Promise<string | null> => {
+  /**
+   * Continue this chat in another agent, in this session, with all of its context: the session's whole history where
+   * the runtime lists it, else the complete transcript, else the recent capture. Returns why it did not start, or
+   * null once it has.
+   */
+  const runCrossAgentSwitch = useCallback(async (target: CrossAgentTarget): Promise<string | null> => {
     const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
     try {
       if (local) {
         rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
         const ctx = await agentApi.prepareContinuation(session.id, tab.id);
-        const effectiveMode: ContextMode = contextMode === "full" && !ctx.transcriptPath ? "focused" : contextMode;
+        // Full wherever the history can be read in full; a session's history is read in full either way.
+        const effectiveMode: ContextMode = ctx.transcriptPath ? "full" : "focused";
         const prompt = continuationPrompt(ctx, effectiveMode);
         const result = await launchContinuation(
           ctx,
@@ -1166,7 +1170,8 @@ export function TabView({
       }
       if (handoff) {
         const ctx = await handoff.context(tab.id);
-        const effectiveMode: ContextMode = contextMode === "full" && !ctx.transcriptPath ? "focused" : contextMode;
+        // Full wherever the history can be read in full; a session's history is read in full either way.
+        const effectiveMode: ContextMode = ctx.transcriptPath ? "full" : "focused";
         const prompt = continuationPrompt(ctx, effectiveMode);
         if (!crossAgentRequestIdRef.current) {
           crossAgentRequestIdRef.current = `handoff-${crypto.randomUUID()}`;
@@ -1196,12 +1201,12 @@ export function TabView({
     crossAgentBusyRef.current = true;
     setCrossAgentBusy(true);
     setCrossAgentError(null);
-    const failed = await runCrossAgentSwitch(target, crossAgentContextMode);
+    const failed = await runCrossAgentSwitch(target);
     crossAgentBusyRef.current = false;
     setCrossAgentBusy(false);
     if (failed) setCrossAgentError(failed);
     else setPendingCrossAgentSwitch(null);
-  }, [crossAgentContextMode, pendingCrossAgentSwitch, runCrossAgentSwitch]);
+  }, [pendingCrossAgentSwitch, runCrossAgentSwitch]);
 
   const openCrossAgentTab = useCallback(
     async (
@@ -1358,7 +1363,6 @@ export function TabView({
       if (transcript.turns.length > 0 || live) {
         if (crossAgentBusyRef.current) return;
         setCrossAgentError(null);
-        setCrossAgentContextMode("focused");
         crossAgentRequestIdRef.current = null;
         crossAgentLaunchedRef.current = undefined;
         // Picking the agent is the choice: the chat continues in it here, with its recent context.
@@ -1366,7 +1370,7 @@ export function TabView({
         if (local ? mayHandOff : !!handoff) {
           crossAgentBusyRef.current = true;
           setCrossAgentBusy(true);
-          const failed = await runCrossAgentSwitch(target, "focused");
+          const failed = await runCrossAgentSwitch(target);
           crossAgentBusyRef.current = false;
           setCrossAgentBusy(false);
           if (!failed) return;
@@ -2555,8 +2559,6 @@ export function TabView({
         toProvider={pendingCrossAgentSwitch.provider}
         toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
         canContinue={local ? mayHandOff : !!handoff}
-        contextMode={crossAgentContextMode}
-        onContextModeChange={setCrossAgentContextMode}
         busy={crossAgentBusy}
         error={crossAgentError}
         onContinue={() => void continueCrossAgentDirect()}

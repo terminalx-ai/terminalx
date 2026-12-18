@@ -137,6 +137,22 @@ it("keeps the dialog's choices to this launch, leaving the saved preferences as 
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "plan" }, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(getPrefs()).toMatchObject(saved);
 });
+it("carries the session's whole history, with no recent-or-full choice to make", async () => {
+  const history = [
+    { tabId: "earlier", provider: "antigravity", title: "Fix issue", path: "/logs/earlier.jsonl", kind: "log" as const, current: false },
+    { tabId: source.id, provider: "claude", title: "Fix issue", path: "/history.jsonl", kind: "transcript" as const, current: true },
+  ];
+  const whole = { ...context, history };
+  mocks.prepare.mockResolvedValue(whole);
+  mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
+  open(); await loaded();
+  expect(inMore().queryByRole("radio", { name: /Recent context/ })).toBeNull();
+  expect(inMore().queryByRole("radio", { name: /Full transcript/ })).toBeNull();
+  expect(screen.getByTestId("continuation-history").textContent).toBe("The new agent reads this session's complete history first: 2 conversations, oldest first.");
+  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(whole, null, hereSettings, continuationPrompt(whole, "full"), expect.any(Function), undefined, expect.any(Function), context.cwd));
+  expect(mocks.launchDestination.mock.calls[0][3]).toContain("/logs/earlier.jsonl");
+});
 it("falls back to the configured provider and disables full mode with an explanation", async () => {
   mocks.providers.mockResolvedValue([{ ...providers[0], available: false }, providers[1]]);
   mocks.prepare.mockResolvedValue({ ...context, transcriptPath: null, fullUnavailableReason: "Saved history is unreadable.", partialCapture: "Partial recent history" });
