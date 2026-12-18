@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { continuationLabel, continuationPrompt, parseContinuationPrompt, withUserMessage, type ContinuationContext } from "@terminalx/portable/continuation";
+import { ATTACHMENT_ONLY_MESSAGE, continuationLabel, continuationPrompt, parseContinuationPrompt, replaceUserMessage, withUserMessage, type ContinuationContext } from "@terminalx/portable/continuation";
 
 const source: ContinuationContext = {
   sessionId: "workspace",
@@ -180,5 +180,44 @@ describe("a handoff with the conversation written in", () => {
 
   it("needs no transcript or capture of its own when the conversation is written in", () => {
     expect(() => continuationPrompt({ ...withConversation, transcriptPath: null, history: [] }, "full")).not.toThrow();
+  });
+});
+
+describe("an edited first message after a switch", () => {
+  const handoff = continuationPrompt({ ...source, partialCapture: "User: earlier" }, "focused");
+
+  it("keeps the history it carried and changes only the reader's words", () => {
+    const sent = withUserMessage(handoff, "First wording");
+    const edited = replaceUserMessage(sent, "Second wording");
+    expect(parseContinuationPrompt(edited)?.message).toBe("Second wording");
+    expect(edited.startsWith(sent.slice(0, sent.indexOf("First wording")))).toBe(true);
+    expect(edited).not.toContain("First wording");
+    // A label quoted in the history is not the reader's message.
+    const nested = continuationPrompt({ ...source, partialCapture: withUserMessage(handoff, "Quoted") }, "focused");
+    expect(replaceUserMessage(nested, "x")).toBe(nested);
+  });
+
+  it("stands for a message of only an image, and reads back as that", () => {
+    expect(parseContinuationPrompt(withUserMessage(handoff, ATTACHMENT_ONLY_MESSAGE))?.message).toBe(ATTACHMENT_ONLY_MESSAGE);
+  });
+});
+
+describe("recent context or the full transcript, as the reader chooses", () => {
+  const turns = Array.from({ length: 400 }, (_, i) => `User: question ${i}\n\nClaude: answer ${i} ${"x".repeat(200)}`).join("\n\n");
+  const long: ContinuationContext = { ...source, transcriptPath: "/home/.claude/projects/first.jsonl", partialCapture: null, conversation: turns };
+
+  it("recent context hands over the latest part, and says the rest is in the records", () => {
+    const prompt = continuationPrompt(long, "focused");
+    expect(prompt).toContain("answer 399");
+    expect(prompt).not.toContain("answer 0 ");
+    expect(prompt).toContain("Earlier turns are in the complete records listed below; read them when the request needs them.");
+    expect(prompt.length).toBeLessThan(turns.length);
+  });
+
+  it("the full transcript hands over every message", () => {
+    const prompt = continuationPrompt(long, "full");
+    expect(prompt).toContain("answer 0 ");
+    expect(prompt).toContain("answer 399");
+    expect(prompt).not.toContain("Earlier turns are in the complete records");
   });
 });

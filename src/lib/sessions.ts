@@ -27,6 +27,7 @@ import {
 } from "@/lib/optimisticSession";
 import type { NewQuickChat, OpenTarget } from "@/lib/api";
 import { isLocalKey } from "@/types/target";
+import { hasHeldHandoffs, pruneHandoffs } from "@/lib/pendingHandoffs";
 import type {
   ProjectPatch,
   Workspace, WorkspaceRestorePreview, HarnessInfo, IssueRef, Project, SessionEntry, TabEntry } from "@/types/session";
@@ -1265,6 +1266,12 @@ export function sortSessions(sessions: SessionEntry[]): SessionEntry[] {
     return b.modified.localeCompare(a.modified);
   });
 }
+
+// A switch's history held for a tab is let go once the tab is gone (closed, or its session deleted).
+listeners.add(() => {
+  if (!state.loaded || !hasHeldHandoffs()) return;
+  pruneHandoffs(new Set(state.sessions.flatMap((session) => session.tabs.map((tab) => tab.id))));
+});
 
 // Module state lives here; a hot update would lose it, so edits reload the page.
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

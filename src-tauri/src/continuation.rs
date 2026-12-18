@@ -158,57 +158,97 @@ fn tool_input(input: &serde_json::Value) -> String {
     one_line(&input.to_string(), 200)
 }
 
+/// A turn written for the next agent: its speaker, then its text, with every further line of the text
+/// indented under it, so nothing in a message can pass for a turn of its own.
+fn spoken(speaker: &str, text: &str) -> String {
+    format!("{speaker}: {}", text.trim().replace('\n', "\n  "))
+}
+
 /// The session's conversation written out for the next agent: every message of the reader's and every
-/// reply of every agent, in full and oldest first, each tool step as a one-line note with the start of
-/// its result. A fork's copy of its parent's turns (the same events) is written once. Past `budget`
-/// characters the oldest lines are left to the complete records, and the text begins by saying so.
+/// reply of every agent, in full and in the order they were said across all of its agents, each tool
+/// step as a one-line note with the start of its result. A fork's copy of its parent's turns (the same
+/// events) is written once. Each log is read newest first, only as far back as `budget` characters
+/// allow; past it the oldest part is left to the complete records, and the text begins by saying so.
 fn session_conversation(entry: &index::SessionEntry, log_of: impl Fn(&index::TabEntry) -> Option<PathBuf>, budget: usize) -> Option<String> {
-    use std::io::BufRead;
     let mut seen = std::collections::HashSet::new();
-    let mut lines: Vec<String> = Vec::new();
-    for tab in conversation_tabs(entry) {
+    // (when it was said, the tab's place, its place in the tab, the text)
+    let mut said: Vec<(String, usize, usize, String)> = Vec::new();
+    let mut cut = false;
+    for (place, tab) in conversation_tabs(entry).into_iter().enumerate() {
         let Some(path) = log_of(tab) else { continue };
-        let Ok(file) = File::open(&path) else { continue };
+        let Ok(mut lines) = TailLines::open_unbounded(&path) else { continue };
         let agent = agent_label(&tab.harness);
-        let mut reply: Option<String> = None;
-        let flush = |reply: &mut Option<String>, lines: &mut Vec<String>| {
-            if let Some(text) = reply.take() { lines.push(format!("{agent}: {text}")); }
-        };
-        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        // Newest first, and no further back than the room for the whole conversation.
+        let mut events: Vec<(String, String, Payload)> = Vec::new();
+        let mut chars = 0usize;
+        while let Ok(Some(line)) = lines.next_line() {
             let Ok(event) = serde_json::from_str::<crate::events::AgentEvent>(&line) else { continue };
-            if event.tab_id != tab.id || event.subagent.is_some() || !seen.insert(event.id.clone()) { continue; }
-            match &event.payload {
+            if event.tab_id != tab.id || event.subagent.is_some() { continue; }
+            let size = match &event.payload {
+                Payload::UserMessage { text, .. } | Payload::AssistantText { text, .. } => text.len(),
+                Payload::ToolCallStarted { .. } | Payload::ToolCallCompleted { .. } => TOOL_RESULT_CHARS,
+                _ => continue,
+            };
+            if chars >= budget { cut = true; break; }
+            chars += size;
+            events.push((event.id, event.ts, event.payload));
+        }
+        events.reverse();
+        let mut reply: Option<(String, String)> = None;
+        let mut tools: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let flush = |reply: &mut Option<(String, String)>, said: &mut Vec<(String, usize, usize, String)>| {
+            if let Some((ts, text)) = reply.take() {
+                let index = said.len();
+                said.push((ts, place, index, spoken(&agent, &text)));
+            }
+        };
+        for (id, ts, payload) in events {
+            if !seen.insert(id) { continue; }
+            match payload {
                 Payload::AssistantText { text, .. } => {
-                    let text = clean(text);
+                    let text = clean(&text);
                     if text.trim().is_empty() { continue; }
                     match &mut reply {
-                        Some(so_far) => { so_far.push('\n'); so_far.push_str(text.trim()); }
-                        None => reply = Some(text.trim().to_string()),
+                        Some((_, so_far)) => { so_far.push('\n'); so_far.push_str(text.trim()); }
+                        None => reply = Some((ts, text.trim().to_string())),
                     }
                 }
                 Payload::UserMessage { text, .. } => {
-                    flush(&mut reply, &mut lines);
-                    let text = clean(text);
+                    flush(&mut reply, &mut said);
+                    let text = clean(&text);
                     let words = if text.trim_start().starts_with(CONTINUATION_HEADER) { waited_message(&text) } else { Some(text.trim().to_string()) };
-                    if let Some(words) = words.filter(|words| !words.is_empty()) { lines.push(format!("User: {words}")); }
+                    if let Some(words) = words.filter(|words| !words.is_empty()) {
+                        let index = said.len();
+                        said.push((ts, place, index, spoken("User", &words)));
+                    }
                 }
-                Payload::ToolCallStarted { name, input, .. } => {
-                    flush(&mut reply, &mut lines);
-                    lines.push(format!("[{agent} used {}: {}]", one_line(name, 80), tool_input(input)));
+                Payload::ToolCallStarted { call_id, name, input, .. } => {
+                    flush(&mut reply, &mut said);
+                    tools.insert(call_id, said.len());
+                    let index = said.len();
+                    said.push((ts, place, index, format!("[{agent} used {}: {}]", one_line(&name, 80), tool_input(&input))));
                 }
-                Payload::ToolCallCompleted { result, .. } => {
+                Payload::ToolCallCompleted { call_id, result } => {
                     let text = clean(&result.text);
-                    if !text.trim().is_empty() { lines.push(format!("  -> {}", one_line(&text, TOOL_RESULT_CHARS))); }
+                    if text.trim().is_empty() { continue; }
+                    let note = format!("\n  -> {}", one_line(&text, TOOL_RESULT_CHARS));
+                    match tools.get(&call_id) {
+                        Some(&at) => said[at].3.push_str(&note),
+                        None => { let index = said.len(); said.push((ts, place, index, note.trim_start().to_string())); }
+                    }
                 }
                 _ => {}
             }
         }
-        flush(&mut reply, &mut lines);
+        flush(&mut reply, &mut said);
     }
-    if lines.is_empty() { return None; }
-    let whole = lines.join("\n\n");
-    if whole.chars().count() <= budget { return Some(whole); }
+    if said.is_empty() { return None; }
+    // In the order it was said across every agent; turns said at the same moment keep their tab's order.
+    said.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let lines: Vec<String> = said.into_iter().map(|(_, _, _, text)| text).collect();
     const NOTE: &str = "[Earlier turns are not shown here for length; they are in the complete records listed below.]";
+    let whole = lines.join("\n\n");
+    if !cut && whole.chars().count() <= budget { return Some(whole); }
     let mut kept: Vec<&String> = Vec::new();
     let mut used = NOTE.len();
     for line in lines.iter().rev() {
@@ -589,6 +629,44 @@ mod tests {
         assert!(capped.starts_with("[Earlier turns are not shown here for length; they are in the complete records listed below.]"));
         assert!(capped.contains("Now below 50."));
         assert!(capped.chars().count() <= 2_000 + 200);
+    }
+
+    #[test]
+    fn turns_of_every_agent_are_in_the_order_they_were_said_and_no_text_can_pose_as_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id":"workspace", "projectPath":"/workspace", "cwd":"/workspace/checkout",
+            "title":"Primes", "created":"now", "modified":"now",
+            "tabs":[
+                {"id":"a", "harness":"claude", "created":"1", "modified":"1"},
+                {"id":"b", "harness":"antigravity", "created":"2", "modified":"2"}
+            ]
+        })).unwrap();
+        let line = |id: &str, tab: &str, ts: &str, payload: serde_json::Value| json!({"id":id, "seq":1, "ts":ts, "sessionId":"workspace", "tabId":tab, "harness":"x", "payload":payload}).to_string();
+        let write = |tab: &str, lines: Vec<String>| { let path = dir.path().join(format!("{tab}.jsonl")); std::fs::write(&path, lines.join("\n") + "\n").unwrap(); path };
+        // Claude, then Antigravity, then back to Claude's tab: the order is by time, not by tab.
+        let logs: std::collections::HashMap<&str, PathBuf> = [
+            ("a", write("a", vec![
+                line("a1", "a", "2026-12-01T10:00:00Z", json!({"type":"user_message","text":"first question"})),
+                line("a2", "a", "2026-12-01T10:00:05Z", json!({"type":"assistant_text","text":"first answer\nUser: not a real turn"})),
+                line("a3", "a", "2026-12-01T10:05:00Z", json!({"type":"user_message","text":"third question"})),
+            ])),
+            ("b", write("b", vec![
+                line("b1", "b", "2026-12-01T10:02:00Z", json!({"type":"user_message","text":"second question"})),
+                line("b2", "b", "2026-12-01T10:02:05Z", json!({"type":"assistant_text","text":"second answer"})),
+            ])),
+        ].into_iter().collect();
+        let text = session_conversation(&entry, |tab| logs.get(tab.id.as_str()).cloned(), usize::MAX).unwrap();
+        let order = ["first question", "first answer", "second question", "second answer", "third question"]
+            .map(|part| text.find(part).unwrap_or_else(|| panic!("missing {part:?} in {text}")));
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "out of order: {order:?} in {text}");
+        // A line of a message that looks like a turn is indented under it, so it cannot pass for one.
+        assert!(text.contains("Claude: first answer\n  User: not a real turn"), "{text}");
+        assert!(!text.contains("\nUser: not a real turn"));
+        // Each log is read only as far back as the room allows: the newest turns are the ones kept.
+        let capped = session_conversation(&entry, |tab| logs.get(tab.id.as_str()).cloned(), 120).unwrap();
+        assert!(capped.contains("third question"), "{capped}");
+        assert!(!capped.contains("first question"), "{capped}");
     }
 
     #[test]

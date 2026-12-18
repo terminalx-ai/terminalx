@@ -76,8 +76,9 @@ function withoutPipeline(settings: LaunchSettings): LaunchSettings {
   return pipeline && (pipeline.autoMerge || pipeline.resolveConflicts) ? { ...rest, pipeline } : rest;
 }
 
-/** The runtime listed the session's whole history, this conversation included: it is all read, so there is no mode to pick. */
-const wholeHistory = (context: ContinuationContext) => !!context.history?.some((item) => item.current);
+/** Every message can be handed over: the source's transcript, the conversation written out, or its record in the history. */
+const fullAvailable = (context: ContinuationContext | null | undefined) =>
+  !!context && (!!context.transcriptPath || !!context.conversation?.trim() || !!context.history?.some((item) => item.current));
 
 export function ContinuationDialog({ session, source, into, initialHarness, initialModel, initialEffort, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
   session: SessionEntry; source: TabEntry; onClose: () => void;
@@ -317,8 +318,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
     setProgress(null);
     setError(null);
     try {
-      // With the session's history the new agent reads all of it; there is no lighter mode to pick.
-      let prompt = preparedPrompt.current ?? reviewPrompt ?? continuationPrompt(context, wholeHistory(context) ? "full" : mode, into && !matchingWorkspace ? into.project.path : undefined);
+      let prompt = preparedPrompt.current ?? reviewPrompt ?? continuationPrompt(context, mode, into && !matchingWorkspace ? into.project.path : undefined);
       // A new quick chat that cannot share this chat's own scratch folder is a new destination too.
       const freshFolder = newSessionHere && hereTarget(session, context) === null && hereQuickCwd(session, context) === undefined;
       if (!preparedPrompt.current && !hasPrompt && !into && ((!sameSession && !matchingWorkspace) || freshFolder)) {
@@ -467,27 +467,20 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
               <SessionAgentControls selection={selection} disabled={locked} fill />
             </div>
           </div>
-          {context && wholeHistory(context) ? (
-            <div className="mt-4 flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">Context</span>
-              <p data-testid="continuation-history" className="text-xs text-faint">
-                {`The new agent gets this session's whole conversation (${context.history!.length === 1 ? "1 conversation" : `${context.history!.length} conversations`}), with the full records for any detail it needs.`}
-              </p>
-            </div>
-          ) : <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
+          <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
             <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
             <div className="grid h-8 grid-cols-2 gap-0.5 rounded-md bg-veil-raised p-0.5 text-xs">
               <Choice name="continuation-mode" checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
-              <Choice name="continuation-mode" checked={mode === "full"} disabled={!context?.transcriptPath} onChange={() => setMode("full")} label="Full transcript" />
+              <Choice name="continuation-mode" checked={mode === "full"} disabled={!fullAvailable(context)} onChange={() => setMode("full")} label="Full transcript" />
             </div>
             <p id="full-context-help" className="text-xs text-faint">
               {mode === "focused"
                 ? "Recent status and the workspace; older history is read only when needed."
-                : "Reads the whole saved history first: slower, and uses more context."}
-              {!context?.transcriptPath && <> <span>{context?.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
-              {context?.partialCapture && " Older content is left out."}
+                : "Hands over the whole conversation, every message: uses more context."}
+              {!fullAvailable(context) && <> <span>{context?.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
+              {context?.partialCapture && !context?.conversation?.trim() && " Older content is left out."}
             </p>
-          </fieldset>}
+          </fieldset>
           {/* The one setting left to fold away, so the fold is named for it rather than "More settings". */}
           {project?.kind !== "folder" && project && (
             <Fold label="Autopilot" className="mt-3" testId="continuation-autopilot">

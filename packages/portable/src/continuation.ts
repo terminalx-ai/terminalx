@@ -85,7 +85,9 @@ function block(text: string): string {
 export function continuationPrompt(source: ContinuationContext, mode: ContextMode, movedTo?: string): string {
   const history = source.history ?? [];
   // The conversation written in is what the agent works from; the records are there for detail beyond it.
-  const written = source.conversation?.trim() || null;
+  // Recent context hands over its latest part; the full transcript, every message.
+  const conversation = source.conversation?.trim() || null;
+  const written = conversation && mode === "focused" ? recentPart(conversation) : conversation;
   const current = history.find((item) => item.current);
   if (mode === "full" && !source.transcriptPath && !current && !written) throw new Error(source.fullUnavailableReason ?? "Complete history is unavailable.");
   if (!source.transcriptPath && !source.partialCapture?.trim() && !current && !written) throw new Error("No usable saved context exists for this conversation.");
@@ -159,6 +161,32 @@ const ANSWER_INSTRUCTION = "Read the history below for context only. Do not summ
  * A switch of agent waits for the reader: the handoff goes with their next message, in one turn, so
  * nothing runs before they ask. The message comes last, after the history it is to be read with.
  */
+/** How much of the conversation "Recent context" hands over; the rest stays in the records. */
+const RECENT_CHARS = 40_000;
+
+/** The latest turns of a written conversation, whole turns only, saying where the earlier ones are. */
+function recentPart(conversation: string): string {
+  if (conversation.length <= RECENT_CHARS) return conversation;
+  const turns = conversation.split("\n\n");
+  const kept: string[] = [];
+  let size = 0;
+  for (let i = turns.length - 1; i >= 0 && size + turns[i].length + 2 <= RECENT_CHARS; i--) {
+    kept.unshift(turns[i]);
+    size += turns[i].length + 2;
+  }
+  return ["[Earlier turns are in the complete records listed below; read them when the request needs them.]", ...kept].join("\n\n");
+}
+
+/** Stands for the reader's message when it is only an image or a file. */
+export const ATTACHMENT_ONLY_MESSAGE = "(The user's message is the attached image or file.)";
+
+/** The same handoff with another message of the reader's: an edited first message keeps its history. */
+export function replaceUserMessage(sent: string, message: string): string {
+  const lines = sent.replace(/\r\n/g, "\n").split("\n");
+  const at = labelLine(lines);
+  return at < 0 ? sent : `${lines.slice(0, at).join("\n").trimEnd()}\n\n${USER_MESSAGE_LABEL}\n${message}`;
+}
+
 export function withUserMessage(handoff: string, message: string): string {
   // Only the handoff's own instruction is replaced: history quoted further down is left as it was.
   return `${handoff.replace(RESUME_INSTRUCTION, ANSWER_INSTRUCTION).replace(WORKSPACE_INSTRUCTION, WORKSPACE_WHEN_NEEDED)}\n\n${USER_MESSAGE_LABEL}\n${message}`;
@@ -170,6 +198,12 @@ export function withUserMessage(handoff: string, message: string): string {
  */
 function userMessageOf(text: string): string | null {
   const lines = text.split("\n");
+  const at = labelLine(lines);
+  return at < 0 ? null : lines.slice(at + 1).join("\n").trim() || null;
+}
+
+/** The line that heads the reader's message, outside every quoted block, or -1. */
+function labelLine(lines: string[]): number {
   let fence: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -178,10 +212,10 @@ function userMessageOf(text: string): string | null {
     } else if (/^`{3,}text$/.test(line)) {
       fence = line.slice(0, -"text".length);
     } else if (line === USER_MESSAGE_LABEL) {
-      return lines.slice(i + 1).join("\n").trim() || null;
+      return i;
     }
   }
-  return null;
+  return -1;
 }
 
 /**

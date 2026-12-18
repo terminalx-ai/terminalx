@@ -137,18 +137,20 @@ it("keeps the dialog's choices to this launch, leaving the saved preferences as 
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "plan" }, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(getPrefs()).toMatchObject(saved);
 });
-it("carries the session's whole history, with no recent-or-full choice to make", async () => {
+it("keeps the recent-or-full choice for the reader, recent first, with the session's history either way", async () => {
   const history = [
     { tabId: "earlier", provider: "antigravity", title: "Fix issue", path: "/logs/earlier.jsonl", kind: "log" as const, current: false },
     { tabId: source.id, provider: "claude", title: "Fix issue", path: "/history.jsonl", kind: "transcript" as const, current: true },
   ];
-  const whole = { ...context, history };
+  const whole = { ...context, history, transcriptPath: null, conversation: "User: Fix issue\n\nClaude: Done." };
   mocks.prepare.mockResolvedValue(whole);
-  mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
+  mocks.launchDestination.mockResolvedValue({ stage: "ready", launched: { sessionId: session.id, tab: { id: "new" } } });
   open(); await loaded();
-  expect(inMore().queryByRole("radio", { name: /Recent context/ })).toBeNull();
-  expect(inMore().queryByRole("radio", { name: /Full transcript/ })).toBeNull();
-  expect(screen.getByTestId("continuation-history").textContent).toBe("The new agent gets this session's whole conversation (2 conversations), with the full records for any detail it needs.");
+  expect((inMore().getByRole("radio", { name: /Recent context/ }) as HTMLInputElement).checked).toBe(true);
+  // The whole conversation can be chosen even where the source keeps no transcript of its own.
+  const full = inMore().getByRole("radio", { name: /Full transcript/ }) as HTMLInputElement;
+  expect(full.disabled).toBe(false);
+  fireEvent.click(full);
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(whole, null, hereSettings, continuationPrompt(whole, "full"), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(mocks.launchDestination.mock.calls[0][3]).toContain("/logs/earlier.jsonl");

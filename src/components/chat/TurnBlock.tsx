@@ -27,7 +27,7 @@ import { Markdown } from "./Markdown";
 import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
-import { parseContinuationPrompt } from "@terminalx/portable/continuation";
+import { ATTACHMENT_ONLY_MESSAGE, parseContinuationPrompt } from "@terminalx/portable/continuation";
 import { ChatLink } from "./ChatLink";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
@@ -1623,7 +1623,7 @@ function ReaderMessage(props: Parameters<typeof ReaderMessageBody>[0]) {
         onUndo={undefined}
         onUndoHoverChange={undefined}
       />
-      <ReaderMessageBody {...props} message={{ ...props.message, text: waited }} switchTo={undefined} />
+      <ReaderMessageBody {...props} message={{ ...props.message, text: waited === ATTACHMENT_ONLY_MESSAGE ? "" : waited }} switchTo={undefined} />
     </>
   );
 }

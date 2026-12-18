@@ -43,6 +43,23 @@ export function releaseHandoff(tabId: string) {
   write(rest);
 }
 
+/** Let go of what is held for tabs that no longer exist (closed, or their session deleted). */
+export function pruneHandoffs(liveTabIds: ReadonlySet<string>) {
+  const kept = Object.fromEntries(Object.entries(held).filter(([tabId]) => liveTabIds.has(tabId)));
+  if (Object.keys(kept).length !== Object.keys(held).length) write(kept);
+}
+
+export function hasHeldHandoffs(): boolean {
+  return Object.keys(held).length > 0;
+}
+
+// Another window that switched or sent changes what is held: read it again, so neither overwrites the other.
+globalThis.addEventListener?.("storage", (event: StorageEvent) => {
+  if (event.key !== STORAGE_KEY) return;
+  held = read();
+  for (const listener of listeners) listener();
+});
+
 export function usePendingHandoff(tabId: string): string | undefined {
   return useSyncExternalStore(
     (listener) => {

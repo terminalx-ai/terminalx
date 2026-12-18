@@ -39,7 +39,7 @@ import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
 import { EarlierConversation } from "@/components/chat/EarlierConversation";
 import { ForkedFromLine, useParentChat } from "@/components/chat/ForkedFromLine";
-import { continuationPrompt, withUserMessage, type ContextMode, type Launched } from "@/lib/continuation";
+import { ATTACHMENT_ONLY_MESSAGE, continuationPrompt, parseContinuationPrompt, replaceUserMessage, withUserMessage, type ContextMode, type Launched } from "@/lib/continuation";
 import { holdHandoff, pendingHandoff, releaseHandoff, usePendingHandoff } from "@/lib/pendingHandoffs";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
@@ -607,6 +607,15 @@ export function TabView({
   const openPlanAskRef = useRef(openPlanAsk);
   openPlanAskRef.current = openPlanAsk;
   const answerPermissionRef = useRef<(requestId: string, optionId: string, message?: string) => Promise<void>>(async () => {});
+  /**
+   * After a switch of agent, the first message carries the history the switch held for it. A command goes
+   * on its own and the history waits for the next message; a message of only an image or a file carries it.
+   */
+  const carryHandoff = useCallback((text: string, attached: boolean): { text: string; carried: boolean } => {
+    const waiting = local ? pendingHandoff(tab.id) : undefined;
+    if (!waiting || /^\s*[/!]/.test(text) || (!text.trim() && !attached)) return { text, carried: false };
+    return { text: withUserMessage(waiting, text.trim() ? text : ATTACHMENT_ONLY_MESSAGE), carried: true };
+  }, [local, tab.id]);
   const send = useCallback(
     async (text: string, images: ImageInput[], alternate = false, files?: FileInput[]) => {
       // A viewer, or someone else holds this tab's lease (PRO-30): nothing is queued.
@@ -623,11 +632,9 @@ export function TabView({
       setError(null);
       setBusyRefused(null);
       setStopped(false);
-      // After a switch of agent, the first message carries the history the switch held for it (a command
-      // goes on its own, and the history waits for the next message).
-      const waitingHandoff = local ? pendingHandoff(tab.id) : undefined;
-      const carriesHandoff = !!waitingHandoff && !/^\s*[/!]/.test(text);
-      if (carriesHandoff) text = withUserMessage(waitingHandoff!, text);
+      const carried = carryHandoff(text, images.length > 0 || !!files?.length);
+      const carriesHandoff = carried.carried;
+      text = carried.text;
       // Each local send is timed, by this window's clock: Send pressed, the
       // message first on screen as sending, the runtime's answer here, and the
       // message on screen as sent. The runtime notes when it received the
@@ -674,13 +681,19 @@ export function TabView({
         throw e;
       }
     },
-    [backend, local, ptyFirst, session, tab, followUps, setError],
+    [backend, local, ptyFirst, session, tab, followUps, setError, carryHandoff],
   );
 
   // Explicit mid-turn dispatch from `TurnTrackPill` (`Queue` | `Steer` | `Interrupt`, PRO-611).
   const sendWithTrack = useCallback(
     async (track: TurnTrackMode, text: string, images: ImageInput[], files?: FileInput[]) => {
       if (blockedRef.current) throw new Error(blockedRef.current);
+      // The history a switch held goes with the first message, whichever way it is sent.
+      const carried = carryHandoff(text, images.length > 0 || !!files?.length);
+      if (carried.carried) {
+        await send(text, images, false, files);
+        return;
+      }
       const planAsk = openPlanAskRef.current;
       if (planAsk && text.trim() && !images.length && !files?.length) {
         setError(null);
@@ -742,7 +755,7 @@ export function TabView({
 
       await send(text, images, track === "interrupt", files);
     },
-    [backend, local, tab.id, tab.harness, tab.transport, send, setError],
+    [backend, local, tab.id, tab.harness, tab.transport, send, setError, carryHandoff],
   );
 
   const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string; carryDraft?: string }): Promise<boolean> => {
@@ -1145,7 +1158,7 @@ export function TabView({
         rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
         const ctx = await agentApi.prepareContinuation(session.id, tab.id);
         // Full wherever the history can be read in full; a session's history is read in full either way.
-        const effectiveMode: ContextMode = ctx.transcriptPath ? "full" : "focused";
+        const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
         const prompt = continuationPrompt(ctx, effectiveMode);
         // The switch opens the new agent's tab and waits: the history goes with the reader's next message,
         // in one turn, so nothing runs (or is spent) before they ask.
@@ -1161,7 +1174,7 @@ export function TabView({
       if (handoff) {
         const ctx = await handoff.context(tab.id);
         // Full wherever the history can be read in full; a session's history is read in full either way.
-        const effectiveMode: ContextMode = ctx.transcriptPath ? "full" : "focused";
+        const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
         const prompt = continuationPrompt(ctx, effectiveMode);
         if (!crossAgentRequestIdRef.current) {
           crossAgentRequestIdRef.current = `handoff-${crypto.randomUUID()}`;
@@ -1563,6 +1576,11 @@ export function TabView({
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
   // A switch waiting for the reader's next message holds the history that message will carry.
   const waitingHandoff = usePendingHandoff(tab.id);
+  // The turn a handoff came with: not always the first, as a command may go before it.
+  const handoffTurnPrompt = useMemo(
+    () => transcript.turns.find((turn) => turn.prompt && parseContinuationPrompt(turn.prompt.text))?.prompt?.text,
+    [transcript.turns],
+  );
   // A fork names the chat it came from, as a link that opens it.
   const openForkParent = useParentChat({ tabId: tab.forkedFromTabId ?? null });
   const steer = useCallback(async () => {
@@ -1922,13 +1940,18 @@ export function TabView({
           .filter((file) => Boolean(file.path))
           .map((file) => ({ name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) }))
       : undefined;
+    // Editing the first message after a switch rewinds to before it: the history it carried goes again.
+    const original = transcript.turns.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
+    const text = original && parseContinuationPrompt(original)?.message != null
+      ? replaceUserMessage(original, request.text.trim() ? request.text : ATTACHMENT_ONLY_MESSAGE)
+      : request.text;
     const pressedAt = Date.now();
     const out = fileInputs?.length
-      ? await backend.send(tab.id, request.text, images, { pressedAt, files: fileInputs })
-      : await backend.send(tab.id, request.text, images, { pressedAt });
+      ? await backend.send(tab.id, text, images, { pressedAt, files: fileInputs })
+      : await backend.send(tab.id, text, images, { pressedAt });
     for (const ev of out.events) applyEvent(ev);
     if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
-  }, [backend, local, tab.id, setError]);
+  }, [backend, local, tab.id, setError, transcript.turns]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
     let preview: ResetChatPreview | null = null;
@@ -2185,9 +2208,9 @@ export function TabView({
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
-          firstPrompt={transcript.turns[0]?.prompt?.text ?? waitingHandoff}
+          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
           cwd={session.cwd}
-          waitingFor={waitingHandoff && !transcript.turns.length ? { agent: tab.harness, model: tab.model } : undefined}
+          waitingFor={waitingHandoff && !handoffTurnPrompt ? { agent: tab.harness, model: tab.model } : undefined}
         />
       ) : undefined}
       hideEmptyState={!!waitingHandoff && !transcript.turns.length}
