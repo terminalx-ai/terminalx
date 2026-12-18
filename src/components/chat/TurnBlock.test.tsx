@@ -509,6 +509,37 @@ describe("a settled turn's header and footer", () => {
     ).toBeNull();
   });
 
+  it("times a failed or stopped turn without a duration to its last activity, not to when its end was noticed", () => {
+    const failed = (work: unknown[], status = "error") =>
+      ({
+        key: "t-failed",
+        seq: 1,
+        ts: "2026-10-06T17:24:00Z",
+        prompt: { text: "Summarize the project", images: [], ts: "2026-10-06T17:24:00Z", seq: 1 },
+        // Noticed the next day, when the runtime restarted.
+        completed: { status, ts: "2026-10-07T13:25:00Z" },
+        toolCount: 0,
+        editedFiles: 0,
+        work,
+        live: false,
+      }) as unknown as Turn;
+
+    // Nothing was ever done: no duration at all, so no "Failed after 20h 0m".
+    expect(effectiveTurnDurationMs(failed([]))).toBeNull();
+    render(<TurnBlock turn={failed([])} sessionId="s" stream={[]} working={false} />);
+    expect(document.body.textContent).not.toContain("20h");
+
+    // Work stamped 3 minutes in: the turn ran 3 minutes.
+    const worked = [
+      { kind: "tool", key: "w1", call: { id: "c1", name: "Read", input: {}, startedTs: "2026-10-06T17:25:00Z", endedTs: "2026-10-06T17:26:00Z" } },
+      { kind: "text", key: "w2", seq: 3, text: "Reading the files.", messageTs: "2026-10-06T17:27:00Z" },
+    ];
+    expect(effectiveTurnDurationMs(failed(worked))).toBe(3 * 60_000);
+    expect(effectiveTurnDurationMs(failed(worked, "aborted"))).toBe(3 * 60_000);
+    // A turn that ended well still runs to its end stamp.
+    expect(effectiveTurnDurationMs(failed(worked, "ok"))).toBe(20 * 3_600_000 + 60_000);
+  });
+
   it("puts the reader's time inside their bubble, at its bottom right (PRO-378)", () => {
     const value = turn([]);
     value.prompt!.messageTs = "2026-10-03T00:00:00Z";

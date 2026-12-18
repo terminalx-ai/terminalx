@@ -15,7 +15,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react-native";
-import type { ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
+import { lastActivityTs, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
 import { Spinner } from "./Spinner";
 import { useTheme } from "./theme";
 import { callCommand, callDescription, commandFirstLine } from "./transcript-rows";
@@ -75,13 +75,16 @@ export function formatElapsedSeconds(totalSeconds: number): string {
 }
 
 export function turnDurationSeconds(turn: Turn, nowMs: number): number | null {
+  const explicit = turn.completed?.durationMs;
+  if (explicit != null && Number.isFinite(explicit) && explicit >= 0) return Math.max(1, Math.round(explicit / 1000));
   const startMs = Date.parse(turn.ts);
   if (!Number.isFinite(startMs) || startMs <= 0) return null;
-  if (turn.completed?.ts) {
-    const endMs = Date.parse(turn.completed.ts);
-    if (Number.isFinite(endMs) && endMs >= startMs) {
-      return Math.max(1, Math.round((endMs - startMs) / 1000));
-    }
+  // A failed or stopped turn ends where the agent last worked, not when its end was noticed.
+  const endIso = turn.completed && turn.completed.status !== "ok" ? lastActivityTs(turn.work) : turn.completed?.ts;
+  if (turn.completed) {
+    const endMs = endIso ? Date.parse(endIso) : NaN;
+    // An ended turn never falls back to the live counter.
+    return Number.isFinite(endMs) && endMs >= startMs ? Math.max(1, Math.round((endMs - startMs) / 1000)) : null;
   }
   if (turn.live) {
     return Math.max(1, Math.floor(Math.max(0, nowMs - startMs) / 1000));

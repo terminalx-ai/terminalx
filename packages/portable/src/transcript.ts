@@ -24,6 +24,30 @@ export interface ToolCall {
   endedTs?: string;
 }
 
+/**
+ * The latest time the agent was seen working in a turn, from its own items'
+ * timestamps. A failed or stopped turn's end stamp is when its end was noticed,
+ * which can be hours after the agent last did anything (a runtime restart after
+ * the machine slept); this is when it actually stopped working.
+ */
+export function lastActivityTs(work: readonly WorkItem[]): string | undefined {
+  let latest: string | undefined;
+  let latestMs = -Infinity;
+  const consider = (iso: string | undefined) => {
+    const ms = iso ? Date.parse(iso) : NaN;
+    if (Number.isFinite(ms) && ms > latestMs) {
+      latestMs = ms;
+      latest = iso;
+    }
+  };
+  for (const item of work) {
+    if (item.kind === "text") consider(item.messageTs);
+    else if (item.kind === "tool") consider(item.call.endedTs ?? item.call.startedTs);
+    else if (item.kind === "tool_group") for (const call of item.calls) consider(call.endedTs ?? call.startedTs);
+  }
+  return latest;
+}
+
 /** How the cloud runtime's "this turn ended with the restart" notice begins (src-tauri `cloud_agents`). */
 const RUNTIME_RESTARTED_NOTICE = "The workspace runtime restarted";
 

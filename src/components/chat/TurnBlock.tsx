@@ -15,7 +15,7 @@ import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
 import { basename } from "@/lib/paths";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
@@ -1133,6 +1133,10 @@ const MAX_DERIVED_TURN_DURATION_MS = 24 * 60 * 60 * 1000;
 /**
  * Effective turn duration in ms: prefers explicit `completed.durationMs`, and falls back
  * to `end - start` timestamps when valid (`>= 1000ms` and `< 24h`) for persisted turns.
+ *
+ * A turn that failed or stopped without a duration ends at the agent's last activity,
+ * not at its end stamp: that stamp is when the end was noticed, which can be hours later
+ * (a runtime restart after the machine slept). With no activity there is no duration.
  */
 export function effectiveTurnDurationMs(turn: Turn): number | null {
   const explicit = turn.completed?.durationMs;
@@ -1140,11 +1144,13 @@ export function effectiveTurnDurationMs(turn: Turn): number | null {
     return explicit;
   }
   const startIso = turn.prompt?.messageTs ?? turn.prompt?.ts ?? turn.ts;
-  const endIso =
-    turn.completed?.ts ||
-    (!turn.live
-      ? [...turn.work].reverse().find((w): w is Extract<WorkItem, { kind: "text" }> => w.kind === "text" && !!w.messageTs)?.messageTs
-      : undefined);
+  const endedBadly = !!turn.completed && turn.completed.status !== "ok";
+  const endIso = endedBadly
+    ? lastActivityTs(turn.work)
+    : turn.completed?.ts ||
+      (!turn.live
+        ? [...turn.work].reverse().find((w): w is Extract<WorkItem, { kind: "text" }> => w.kind === "text" && !!w.messageTs)?.messageTs
+        : undefined);
   if (!startIso || !endIso) return null;
   const startMs = Date.parse(startIso);
   const endMs = Date.parse(endIso);
