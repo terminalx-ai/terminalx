@@ -85,7 +85,7 @@ describe("a cloud session's single-row overlapping provider icons and urgent sta
     expect(getSessionStore().selectedSessionId).toBe(key);
   });
 
-  it("draws no provider stack or nested tab rows for a session with one provider", () => {
+  it("shows the one provider of a single-agent session as one icon, with no nested tab rows", () => {
     const item = threeAgentWorkspace();
     const one = threeAgentSession();
     one.tabs = one.tabs.slice(0, 1);
@@ -93,7 +93,7 @@ describe("a cloud session's single-row overlapping provider icons and urgent sta
     prepared.rows = buildCloudSessions({ item, live: [one] });
     renderNamed(item);
     expect(sessionRow()).toBeTruthy();
-    expect(screen.queryByTestId("provider-icon-stack")).toBeNull();
+    expect(within(sessionRow()).getByTestId("provider-icon-stack").getAttribute("data-providers")).toBe(one.tabs[0].harness);
     expect(screen.queryByTestId("cloud-session-tabs")).toBeNull();
     expect(screen.queryByTestId("cloud-session-tab-row")).toBeNull();
   });

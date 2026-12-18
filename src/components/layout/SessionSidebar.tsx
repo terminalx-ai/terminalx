@@ -2645,7 +2645,8 @@ export function ConversationRow({
               <ChevronDown aria-hidden className={cn("size-3 transition-transform", !leadExpanded && "-rotate-90")} />
             </button>
           )}
-          {!runLead && !worker && prefs.sidebarProviderIcons && providerStack.length > 1 && (
+          {/* A project session always says which agent runs it; a chat row (the Chats list) only once it used more than one. */}
+          {!runLead && !worker && prefs.sidebarProviderIcons && providerStack.length > (linkTo ? 1 : 0) && (
             <ProviderIconStack
               providers={providerStack}
               selected={highlightRow}

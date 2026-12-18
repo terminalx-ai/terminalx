@@ -534,6 +534,17 @@ describe("the conversation list", () => {
     expect(screen.getByRole("region", { name: "Chats" }).querySelectorAll("[data-agent-id]")).toHaveLength(0);
   });
 
+  it("shows which agent a project session runs, with one icon when it uses one agent", async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
+    const both = (entry: SessionEntry) => ({ ...entry, tabs: [...entry.tabs, { ...entry.tabs[0], id: `${entry.id}-codex`, harness: "codex" }] });
+    await boot([session("solo", "/repos/web", at(2), { worktreeName: "b1", branch: "b1" }), both(session("pair", "/repos/web", at(1), { worktreeName: "b2", branch: "b2" }))]);
+    mount();
+    const stacks = screen.getAllByTestId("provider-icon-stack").map((stack) => stack.getAttribute("data-providers"));
+    // The active agent sits on top of a stack (last): this session is open on its Claude tab.
+    expect(stacks).toEqual(expect.arrayContaining(["claude", "codex,claude"]));
+    expect(stacks).toHaveLength(2);
+  });
+
   it("gathers the conversations on one branch under it, and lists all of a project's branches (no View all)", async () => {
     const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
     await boot([

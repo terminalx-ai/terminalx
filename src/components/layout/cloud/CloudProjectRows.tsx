@@ -840,7 +840,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
         />
       ) : (
         <>
-        {prefs.sidebarProviderIcons && providerStack.length > 1 && (
+        {prefs.sidebarProviderIcons && providerStack.length > 0 && (
           <ProviderIconStack
             providers={providerStack}
             selected={highlightRow}
