@@ -65,6 +65,19 @@ fn record_fork_provenance(src: &SessionEntry, tab: &TabEntry, new_tab: &mut TabE
     }
 }
 
+/// A session fork is named after the conversation as the list showed it (a one-tab
+/// session by its tab, any other by its own title), marked as a fork, so the two
+/// rows can be told apart.
+fn fork_title(src: &SessionEntry, tab: &TabEntry) -> String {
+    let own = src.title.trim();
+    let shown = if src.tabs.len() > 1 && !own.is_empty() {
+        own
+    } else {
+        tab.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(own)
+    };
+    format!("{shown} (fork)")
+}
+
 /// A tab's new copy for a fork: idle, not yet run, on the account the source ran on.
 pub(crate) fn forked_tab(tab: &TabEntry, now: &str) -> TabEntry {
     let mut new_tab = tab.clone();
@@ -372,7 +385,7 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
                 issue: src.issue.clone(),
                 issue_work: src.issue_work.clone(),
                 automation: src.automation.clone(),
-                title: format!("{} (fork)", src.title),
+                title: fork_title(&src, &tab),
                 created: now.clone(),
                 modified: now,
                 archived: false,
@@ -385,6 +398,8 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
                 parent: None,
                 unknown: BTreeMap::new(),
             };
+            // The fork's one tab carries its name, as the list shows a one-tab session by its tab.
+            entry.tabs[0].title = Some(entry.title.clone());
             // A fork of a bot's chat, or of what a bot started, still works for the bot (PRO-468).
             crate::bots::chat::keep_on_fork(&src, &mut entry);
             let mut note = fork_workspace(&src, &tab, &mut entry, at, &mut allocation)?;
@@ -520,6 +535,35 @@ mod fork_notice_tests {
                 assert_eq!(fork.cwd, cwd);
                 assert!(note.contains("shares this checkout") && note.contains("files are as they are now"), "{note}");
             }
+        }
+    }
+
+    #[test]
+    fn a_session_fork_and_its_one_tab_are_named_as_a_fork_of_the_row_it_came_from() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("named");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let cases = [
+            // A one-tab session shows its tab's title in the list, even one the reader chose.
+            ("one-tab", "List the files", json!([{"id":"a", "harness":"claude", "title":"List the files", "created":"now"}]), "a", "List the files (fork)"),
+            ("renamed-tab", "Session", json!([{"id":"a", "harness":"claude", "title":"My own name", "created":"now"}]), "a", "My own name (fork)"),
+            ("untitled-tab", "Session", json!([{"id":"a", "harness":"claude", "created":"now"}]), "a", "Session (fork)"),
+            // A session of several tabs shows its own title.
+            ("two-tabs", "Big session", json!([{"id":"a", "harness":"claude", "title":"First", "created":"now"}, {"id":"b", "harness":"codex", "title":"Second", "created":"now"}]), "b", "Big session (fork)"),
+        ];
+        for (id, title, tabs, tab, expected) in cases {
+            let entry: SessionEntry = serde_json::from_value(json!({
+                "id": id, "kind": "project", "projectPath": cwd, "cwd": cwd, "title": title,
+                "created": "now", "modified": "now", "tabs": tabs
+            })).unwrap();
+            index::update(|sessions| { sessions.push(entry.clone()); Ok(()) }).unwrap();
+            let (fork, _) = fork_session_contents(id, tab, None).unwrap();
+            assert_eq!(fork.title, expected, "{id}");
+            assert_eq!(fork.tabs.len(), 1, "{id}");
+            assert_eq!(fork.tabs[0].title.as_deref(), Some(expected), "{id}");
+            let source = index::get(id).unwrap();
+            assert_eq!(source.title, title, "{id}: the source keeps its name");
         }
     }
 

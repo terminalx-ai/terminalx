@@ -839,6 +839,14 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-sm outline-none focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         />
       ) : (
+        <>
+        {prefs.sidebarProviderIcons && providerStack.length > 0 && (
+          <ProviderIconStack
+            providers={providerStack}
+            selected={highlightRow}
+            onSelectRow={() => selectCloudSession(row.key)}
+          />
+        )}
         <button
           type="button"
           data-row-trigger
@@ -857,7 +865,6 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
         >
           {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; multi-provider sessions show overlapping brand icons inline. */}
           {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-          {prefs.sidebarProviderIcons && providerStack.length > 1 && <ProviderIconStack providers={providerStack} selected={highlightRow} />}
           <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
           {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "font-semibold text-foreground")}>{row.title}</span>
@@ -896,6 +903,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}><RowTime at={row.modified} className="text-xs" yields={false} /></span>
           )}
         </button>
+        </>
       )}
       <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />
       <CloudSessionOwner node={node} />

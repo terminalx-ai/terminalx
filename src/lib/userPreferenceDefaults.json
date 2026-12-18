@@ -29,7 +29,6 @@
   "foldToolCalls": true,
   "turnChanges": true,
   "sidebarProviderIcons": true,
-  "chatProviderIcons": true,
   "secondOpinionButton": false,
   "writeCommitMessagesWithAgent": false,
   "createPrInstructions": "",

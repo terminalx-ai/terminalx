@@ -203,9 +203,9 @@ for (const ready of [false, true]) {
     })()`,
   });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  await page.getByTestId("cloud-agent-lease").waitFor();
-  const details = page.getByRole("button", { name: "Workspace details", exact: true });
   const menu = page.getByTestId("session-location");
+  await menu.waitFor();
+  const details = page.getByRole("button", { name: "Workspace details", exact: true });
   await menu.click();
   const copyMachine = page.getByRole("menuitem", { name: "Copy machine ID" });
   const copyInfo = page.getByRole("menuitem", { name: "Copy workspace info" });

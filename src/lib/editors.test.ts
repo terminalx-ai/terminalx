@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { getTerminalState, selectSessionTab } from "@/lib/terminal";
-import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor } from "./editors";
+import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, openPanelImage, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor } from "./editors";
 // Unsaved changes are asked about in the app's own dialog (PRO-400), not a system alert.
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn() }));
 
@@ -339,5 +339,20 @@ describe("right-panel file editors (placement: panel)", () => {
     pruneReviewTabs([{ id: "kept" }, { id: "removed", worktreeRemoved: true }]);
     expect(getEditors().editors.map((e) => e.id)).toEqual([kept]);
     expect(getEditors().editors.some((e) => e.id === gone || e.id === removed)).toBe(false);
+  });
+
+  it("hashes long data-URI preview srcs and disambiguates duplicate panel image names", () => {
+    const srcA = `data:image/png;base64,${"A".repeat(4000)}`;
+    const srcB = `data:image/png;base64,${"B".repeat(4000)}`;
+    const idA = openPanelImage("s-img", { src: srcA, name: "Image" });
+    const idB = openPanelImage("s-img", { src: srcB, name: "Image" });
+    expect(idA).not.toBe(idB);
+    expect(idA.length).toBeLessThan(120);
+    expect(idB.length).toBeLessThan(120);
+    // Reopening same data URI focuses existing entry without duplicating.
+    expect(openPanelImage("s-img", { src: srcA, name: "Image" })).toBe(idA);
+    const entries = getEditors().editors.filter((e) => e.sessionId === "s-img");
+    expect(entries.map((e) => e.rel)).toEqual(["Image", "Image (2)"]);
+    expect(entries.map((e) => e.name)).toEqual(["Image", "Image (2)"]);
   });
 });

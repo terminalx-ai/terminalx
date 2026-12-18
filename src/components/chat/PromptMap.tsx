@@ -15,6 +15,7 @@ import { cn } from "@/lib/cn";
 import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { messageTime, type Turn } from "@/lib/transcript";
+import { continuationLabel } from "@terminalx/portable/continuation";
 
 /** Below this many prompts there is nothing to find again: no map. */
 const MIN_PROMPTS = 2;
@@ -114,7 +115,8 @@ export const PromptMap = memo(function PromptMap({
     return withPrompt.map((turn, idx) => ({
       turn,
       key: turn.key,
-      text: turn.prompt!.text.trim(),
+      // A provider-switch handoff is named by where it came from, not by its historical context.
+      text: continuationLabel(turn.prompt!.text) ?? turn.prompt!.text.trim(),
       status: derivePromptStatus(turn, idx === lastIdx, live, progressing, hasPendingAsk),
     }));
   }, [turns, live, progressing, hasPendingAsk]);

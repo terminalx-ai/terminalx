@@ -598,3 +598,55 @@ it("toggles Auto-resize and sends a VNC screenshot to chat", async () => {
     }),
   );
 });
+
+it("captures Shift+Escape even when an inner VNC element stops bubbling, and dismisses the compact Display popover on outside click, Escape, or leaving compact mode", () => {
+  const client = {
+    connection: { state: "connected" },
+    hasCapability: () => true,
+  } as unknown as CloudSessionModel["client"];
+  const { rerender } = render(
+    <div>
+      <button type="button" data-testid="outside-target">Outside</button>
+      <CloudDesktopPane client={client} asleep={false} control compact onReconnect={vi.fn()} />
+    </div>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("true");
+
+  // Simulate noVNC's canvas swallowing Escape during bubble phase: capture phase on CloudDesktopPane still pauses input.
+  const vncEl = screen.getByTestId("fixture-vnc");
+  const stopBubble = (event: KeyboardEvent) => event.stopPropagation();
+  vncEl.addEventListener("keydown", stopBubble);
+  fireEvent.keyDown(vncEl, { key: "Escape", shiftKey: true });
+  vncEl.removeEventListener("keydown", stopBubble);
+  expect(screen.getByTestId("fixture-vnc").getAttribute("data-control")).toBe("false");
+
+  // Open compact Display popover -> Escape dismisses it.
+  fireEvent.click(screen.getByTestId("cloud-desktop-display-toggle"));
+  expect(screen.getByTestId("cloud-desktop-display-popover")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByTestId("cloud-desktop-display-popover")).toBeNull();
+
+  // Reopen -> clicking outside dismisses it.
+  fireEvent.click(screen.getByTestId("cloud-desktop-display-toggle"));
+  expect(screen.getByTestId("cloud-desktop-display-popover")).toBeTruthy();
+  fireEvent.pointerDown(screen.getByTestId("outside-target"));
+  expect(screen.queryByTestId("cloud-desktop-display-popover")).toBeNull();
+
+  // Reopen -> switching compact off then back on keeps it closed.
+  fireEvent.click(screen.getByTestId("cloud-desktop-display-toggle"));
+  expect(screen.getByTestId("cloud-desktop-display-popover")).toBeTruthy();
+  rerender(
+    <div>
+      <button type="button" data-testid="outside-target">Outside</button>
+      <CloudDesktopPane client={client} asleep={false} control compact={false} onReconnect={vi.fn()} />
+    </div>,
+  );
+  rerender(
+    <div>
+      <button type="button" data-testid="outside-target">Outside</button>
+      <CloudDesktopPane client={client} asleep={false} control compact onReconnect={vi.fn()} />
+    </div>,
+  );
+  expect(screen.queryByTestId("cloud-desktop-display-popover")).toBeNull();
+});

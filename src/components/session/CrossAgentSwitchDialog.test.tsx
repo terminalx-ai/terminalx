@@ -66,5 +66,28 @@ describe("CrossAgentSwitchDialog (P6)", () => {
     expect(screen.queryByTestId("cross-agent-continue")).toBeNull();
     const newChatBtn = screen.getByRole("button", { name: "New empty Codex chat" });
     expect(document.activeElement).toBe(newChatBtn);
+    expect(screen.getByRole("dialog").textContent).toContain("This chat's context can't be carried to Codex here.");
+    expect(screen.getByRole("dialog").textContent).not.toContain("Continue here with handoff context");
+  });
+
+  it("says a switch did not start, why, and that this chat is unchanged, with a retry first", () => {
+    render(
+      <CrossAgentSwitchDialog
+        open
+        fromAgent="Claude Code"
+        toAgent="Codex"
+        toModel="GPT-5.4"
+        error="The chat's history could not be read."
+        onContinue={vi.fn()}
+        onNewTab={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Couldn't switch to Codex · GPT-5.4");
+    expect(dialog.textContent).not.toContain("Switch to Codex · GPT-5.4?");
+    expect(dialog.textContent).toContain("This chat is still on Claude Code.");
+    expect(screen.getByRole("alert").textContent).toBe("The chat's history could not be read.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Continue this chat in Codex · GPT-5.4" }));
   });
 });

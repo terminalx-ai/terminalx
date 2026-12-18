@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "@/types/session";
 import { mouseClick } from "@/test/press";
@@ -41,6 +41,7 @@ import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoado
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { addFavourite } from "@/lib/favourites";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { holdHandoff, pendingHandoff, resetPendingHandoffs } from "@/lib/pendingHandoffs";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -508,14 +509,10 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(getPrefs().lastEffort.claude).toBeUndefined();
   });
 
-  it("prompts with CrossAgentSwitchDialog on Alt+2 when tab has history and hands off in 1 click without opening a 2nd modal (P6)", async () => {
-    closeAgentHandoff();
-    setPrefs({ favourites: [], favouritesMigrated: true });
-    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
-    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
-
+  function historyInvoke(overrides: Record<string, (args?: Record<string, unknown>) => unknown> = {}) {
     const baseInvoke = mocks.invoke.getMockImplementation();
     mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (overrides[cmd]) return overrides[cmd](args);
       if (cmd === "load_tab_events") {
         return [
           {
@@ -549,70 +546,103 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       if (cmd === "send_message") return { events: [], inInput: false };
       return baseInvoke ? baseInvoke(cmd, args) : null;
     });
+  }
+
+  const codexTab = () => ({ sessionId: session.id, tab: { harness: "codex", model: "gpt-5.4", effort: "high", permissionMode: "manual" } });
+
+  const newCodexTab = () => ({ ...session.tabs[0], id: "tab-codex", harness: "codex", model: "gpt-5.4", effort: "high" });
+
+  it("switches to another agent at once and waits: nothing runs until the next message, which carries the history", async () => {
+    closeAgentHandoff();
+    resetPendingHandoffs();
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+    historyInvoke({ add_tab: newCodexTab });
 
     function DialogProbe() {
       const dialogs = useDialogs();
-      return (
-        <output data-testid="handoff-probe">
-          {dialogs.agentHandoff ? `${dialogs.agentHandoff.harness}|${dialogs.agentHandoff.model ?? ""}|${dialogs.agentHandoff.effort ?? ""}` : "none"}
-        </output>
-      );
+      return <output data-testid="handoff-probe">{dialogs.agentHandoff ? dialogs.agentHandoff.harness : "none"}</output>;
     }
-
     render(
       <TooltipProvider>
         <TabView session={session} tab={session.tabs[0]} active />
         <DialogProbe />
       </TooltipProvider>,
     );
-
-    // Wait for history to load so transcript.turns.length > 0.
     await screen.findByText("Hello there");
 
-    // Press Alt+2 (Codex GPT-5.4): must show choice dialog, NOT silently call add_tab.
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", { sessionId: session.id, tabId: session.tabs[0].id });
+      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", codexTab());
+      expect(pendingHandoff("tab-codex")).toContain("Continue work from the prior TerminalX conversation");
+    });
+    // Switching starts nothing: no message, no agent turn.
+    expect(mocks.invoke).not.toHaveBeenCalledWith("send_message", expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("ensure_tab_started", expect.anything());
+    expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull();
+    expect(screen.getByTestId("handoff-probe").textContent).toBe("none");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+  });
+
+  it("asks only when a switch could not open the new agent, and a retry opens it once", async () => {
+    resetPendingHandoffs();
+    setPrefs({ favourites: [], favouritesMigrated: true });
+    addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+    addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+    let reads = 0;
+    historyInvoke({
+      add_tab: newCodexTab,
+      prepare_continuation: (args) => {
+        reads += 1;
+        if (reads === 1) throw new Error("The chat's history could not be read.");
+        return { sessionId: args?.sessionId, tabId: args?.tabId, title: session.title, cwd: session.cwd, provider: "claude", providerSessionId: null, sourceActive: false, transcriptPath: "/workspace/.raccoon/transcript.jsonl", fullUnavailableReason: null, lastPrompt: "Hello there", lastUpdate: null, partialCapture: null };
+      },
+    });
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Hello there");
+
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     const dialog = await screen.findByTestId("cross-agent-switch-dialog");
-    expect(dialog.textContent).toContain("Switch to Codex · GPT-5.4?");
-    expect(screen.getByTestId("cross-agent-context-mode")).toBeTruthy();
-    expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
+    expect(within(dialog).getByRole("alert").textContent).toContain("could not be read");
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(0);
 
-    // Clicking "Continue this chat..." runs handoff directly in 1 click without opening a 2nd handoff modal.
-    fireEvent.click(screen.getByTestId("cross-agent-continue"));
-    await waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", {
-        sessionId: session.id,
-        tabId: session.tabs[0].id,
-      });
-      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
-        sessionId: session.id,
-        tab: {
-          harness: "codex",
-          model: "gpt-5.4",
-          effort: "high",
-          permissionMode: "manual",
-        },
-      });
-      expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id }));
-    });
-    expect(screen.getByTestId("handoff-probe").textContent).toBe("none");
+    fireEvent.click(within(dialog).getByTestId("cross-agent-continue"));
+    await waitFor(() => expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull());
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(1);
+    expect(pendingHandoff("tab-codex")).toBeTruthy();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("send_message", expect.anything());
+  });
 
-    // Pressing Alt+2 again and choosing "New empty Codex chat" calls add_tab without removing the current tab.
-    mocks.invoke.mockClear();
-    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
-    await screen.findByTestId("cross-agent-switch-dialog");
-    fireEvent.click(screen.getByTestId("cross-agent-new-tab"));
+  it("sends the history the switch held with the reader's first message, once, and a command on its own", async () => {
+    resetPendingHandoffs();
+    holdHandoff(session.tabs[0].id, "Continue work from the prior TerminalX conversation using the context below.\n\nHISTORY");
+    historyInvoke({ load_tab_events: () => [] });
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(document.querySelector("textarea")).toBeTruthy());
+    const sendText = async (text: string) => {
+      fireEvent.change(document.querySelector("textarea")!, { target: { value: text } });
+      fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+    };
+    await sendText("/compact");
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ text: "/compact" })));
+    expect(pendingHandoff(session.tabs[0].id)).toBeTruthy();
+    await sendText("Now add tests.");
     await waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
-        sessionId: session.id,
-        tab: {
-          harness: "codex",
-          model: "gpt-5.4",
-          effort: "high",
-          permissionMode: "manual",
-        },
-      });
+      const sent = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "send_message").map(([, args]) => (args as { text: string }).text);
+      expect(sent.at(-1)).toContain("HISTORY");
+      expect(sent.at(-1)?.endsWith("Now add tests.")).toBe(true);
     });
-    expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+    expect(pendingHandoff(session.tabs[0].id)).toBeUndefined();
   });
 
   it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {

@@ -1,6 +1,8 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { ThisComputer } from "@/lib/platform";
 import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
+import { issuePipelines } from "@/lib/api";
+import type { IssuePipeline } from "@/types/issuePipeline";
 import { continuationWorkspaces, containingWorkspace, continuationDefaultProject, type ContainingWorkspace } from "@/lib/continuation-destination";
 import { useSessionStore } from "@/lib/sessions";
 import { useEffect, useRef, useState } from "react";
@@ -43,6 +45,41 @@ import type { HarnessInfo, Project, SessionEntry, TabEntry } from "@/types/sessi
  * does take it, even after the dialog said it could not confirm it, the
  * dialog closes as it would have on success (#662).
  */
+/** An automation pipeline still bound to this session (as its author or reviewer): one that has not merged. */
+function pipelineBound(pipelines: readonly IssuePipeline[], sessionId: string): boolean {
+  const found = pipelineForSession([...pipelines], sessionId);
+  return !!found && found.pipeline.state !== "merged";
+}
+
+/** Where "Continue in New Session" starts in the chat's own place: its project and checkout, or (for a quick chat) none. */
+function hereTarget(session: SessionEntry, context: ContinuationContext): ProjectDestination | null {
+  return session.kind === "quick" || !session.projectPath ? null : { projectPath: session.projectPath, worktree: false, cwd: context.cwd };
+}
+
+/**
+ * The folder a quick chat continued as a new one opens in. A quick chat's own scratch
+ * folder belongs to it and is deleted with it, so the new chat only shares a folder the
+ * chat was pointed at; otherwise it gets a scratch folder of its own.
+ */
+function hereQuickCwd(session: SessionEntry, context: ContinuationContext): string | undefined {
+  if (session.kind === "quick") return session.projectPath && session.cwd !== session.projectPath ? context.cwd : undefined;
+  return session.projectPath ? undefined : context.cwd;
+}
+
+/**
+ * A new session takes no automation over from this one: it starts the automation
+ * switched on in the dialog, and nothing when every switch is off (an off only
+ * revokes a pipeline that is still running, which continues in place instead).
+ */
+function withoutPipeline(settings: LaunchSettings): LaunchSettings {
+  const { pipeline, ...rest } = settings;
+  return pipeline && (pipeline.autoMerge || pipeline.resolveConflicts) ? { ...rest, pipeline } : rest;
+}
+
+/** Every message can be handed over: the source's transcript, the conversation written out, or its record in the history. */
+const fullAvailable = (context: ContinuationContext | null | undefined) =>
+  !!context && (!!context.transcriptPath || !!context.conversation?.trim() || !!context.history?.some((item) => item.current));
+
 export function ContinuationDialog({ session, source, into, initialHarness, initialModel, initialEffort, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
   session: SessionEntry; source: TabEntry; onClose: () => void;
   /** The new session took the handoff, just before the dialog closes: where it went (#815). */
@@ -136,7 +173,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const destinationReady = !!destination || (discoveryReady && (sameSession || selectedProject === null || !!project));
   const matchingWorkspace = project && context ? containingWorkspace(workspaces, context.cwd, project.path) : undefined;
   const target = project ? { projectPath: project.path, worktree: !matchingWorkspace && project.kind !== "folder" && worktree, ...(matchingWorkspace ? { cwd: context!.cwd } : {}) } : null;
-  const launchedPlan = useRef<{ sameSession: boolean; target: ProjectDestination | null; settings: LaunchSettings } | undefined>(undefined);
+  const launchedPlan = useRef<{ sameSession: boolean; newSessionHere: boolean; target: ProjectDestination | null; settings: LaunchSettings } | undefined>(undefined);
   const pipelines = useIssuePipelines();
   // Continuing here hands this session's pipeline to the new conversation, and
   // an off sent with it is a revocation: the switches start as the pipeline
@@ -145,6 +182,30 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   // defaults for a session, as automation is not what is being started here.
   const held = sameSession ? pipelineForSession(pipelines, session.id) : null;
   const carried = held?.role === "author" && held.pipeline.state !== "merged" ? { autoMerge: held.pipeline.autoMerge, resolveConflicts: held.pipeline.resolveConflicts ?? false } : "session";
+  // Continuing in this chat's own project starts a real new session beside it, in the same
+  // workspace, so this chat stays its own row. Only the runtime knows for sure whether an
+  // automation pipeline is bound to this session; when one is (or that cannot be told), the
+  // conversation continues in place and the pipeline is handed on as before (#700), so the
+  // automation never runs for a session nobody is in.
+  const checkBound = sameSession && !hasPrompt;
+  const boundKey = checkBound ? session.id : "";
+  const [boundAnswer, setBoundAnswer] = useState<{ key: string; bound: boolean } | null>(null);
+  useEffect(() => {
+    if (!boundKey) return;
+    let canceled = false;
+    // Every check starts unanswered: an earlier answer never stands in for this one.
+    setBoundAnswer(null);
+    void issuePipelines.list().then(
+      // An answer that is not a list says nothing: treat the pipeline as bound and continue in place.
+      (listed) => { if (!canceled) setBoundAnswer({ key: boundKey, bound: Array.isArray(listed) ? pipelineBound(listed, session.id) : true }); },
+      () => { if (!canceled) setBoundAnswer({ key: boundKey, bound: true }); },
+    );
+    return () => { canceled = true; };
+  }, [boundKey, session.id]);
+  const bound = boundAnswer?.key === boundKey ? boundAnswer.bound : null;
+  const newSessionHere = checkBound && bound === false && !pipelineBound(pipelines, session.id);
+  // Start waits until the runtime has said whether a pipeline is bound here.
+  const startReady = destinationReady && (!checkBound || bound !== null);
   const pipelineLaunch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !project || (!sameSession && (matchingWorkspace ? matchingWorkspace.isMain : !worktree)) ? "Choose a worktree branch to automate this session." : undefined, undefined, carried);
   // The destination's own default account applies (#980) unless the source conversation ran on one, which carries over.
   const accountProject = sameSession ? (session.kind === "quick" ? null : session.projectPath ?? null) : project?.path ?? null;
@@ -232,7 +293,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
     try {
       const portable = await agent.prepareContinuation(session.id, source.id, true);
       // A runtime older than this app still names its transcript: nothing of it could be read there.
-      if (portable.transcriptPath) throw new Error(`${ThisComputer}'s runtime is older than the app. Quit and reopen TerminalX to hand off to another machine.`);
+      if (portable.transcriptPath || portable.history?.length) throw new Error(`${ThisComputer}'s runtime is older than the app. Quit and reopen TerminalX to hand off to another machine.`);
       const prompt = continuationPrompt(portable, "focused").replace(
         "Inspect the current workspace, including git status and relevant files. Workspace files are authoritative when they differ from the history. This is the same shared workspace, branch, and uncommitted changes; subsequent edits affect it as usual.",
         `This is a new session on another computer, ${name}, in a new worktree of its project there. Inspect the current working directory before continuing. Files the history mentions are on the other computer; do not assume they are present here.`,
@@ -249,16 +310,18 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
 
   const start = async () => {
     if (onMachine) return continueOnMachine();
-    if (loading || startingRef.current || !context || !settings || sent || !destinationReady) return;
+    if (loading || startingRef.current || !context || !settings || sent || !startReady) return;
     startingRef.current = true;
-    const plan = launchedPlan.current ?? { sameSession: !!sameSession, target, settings };
+    const plan = launchedPlan.current ?? { sameSession: !!sameSession, newSessionHere, target, settings };
     setStarting(true);
     setDelivering(false);
     setProgress(null);
     setError(null);
     try {
       let prompt = preparedPrompt.current ?? reviewPrompt ?? continuationPrompt(context, mode, into && !matchingWorkspace ? into.project.path : undefined);
-      if (!preparedPrompt.current && !hasPrompt && !into && !sameSession && !matchingWorkspace) {
+      // A new quick chat that cannot share this chat's own scratch folder is a new destination too.
+      const freshFolder = newSessionHere && hereTarget(session, context) === null && hereQuickCwd(session, context) === undefined;
+      if (!preparedPrompt.current && !hasPrompt && !into && ((!sameSession && !matchingWorkspace) || freshFolder)) {
         prompt = prompt.replace("Inspect the current workspace, including git status and relevant files. Workspace files are authoritative when they differ from the history. This is the same shared workspace, branch, and uncommitted changes; subsequent edits affect it as usual.",
           `This is a new destination ${project ? `in the project at ${project.path}` : "in a quick chat"}. Inspect the current working directory before continuing. Files mentioned in the historical source may be in a different workspace; do not assume they are present here.`);
       }
@@ -273,14 +336,17 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         ? await moveChatToProject({ id: session.id, title: source.title?.trim() || session.title }, plan.target!, plan.settings, prompt, created, destination, confirming)
         : !plan.sameSession
           ? await launchContinuationInDestination(context, plan.target, plan.settings, prompt, created, destination, confirming)
+        : plan.newSessionHere
+          ? await launchContinuationInDestination(context, hereTarget(session, context), withoutPipeline(plan.settings), prompt, created, destination, confirming, hereQuickCwd(session, context))
         : hasPrompt
           ? await launchContinuation(context, plan.settings, prompt, created, destination, confirming, "review", ...(attachments ? [attachments] : []))
           : await launchContinuation(context, plan.settings, prompt, created, destination, confirming);
       if (!active.current) {
-        if (result.stage !== "delivered") onLateError?.(result.error);
+        if (result.stage !== "delivered" && result.stage !== "ready") onLateError?.(result.error);
         return;
       }
-      if (result.stage === "delivered") delivered();
+      // Opened and waiting for the reader's first message counts as done: there is nothing more to send.
+      if (result.stage === "delivered" || result.stage === "ready") delivered();
       else if (result.stage === "input") {
         setSent(true);
         setInInput({ seq: result.seq, pressed: false });
@@ -405,14 +471,14 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
             <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
             <div className="grid h-8 grid-cols-2 gap-0.5 rounded-md bg-veil-raised p-0.5 text-xs">
               <Choice name="continuation-mode" checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
-              <Choice name="continuation-mode" checked={mode === "full"} disabled={!context?.transcriptPath} onChange={() => setMode("full")} label="Full transcript" />
+              <Choice name="continuation-mode" checked={mode === "full"} disabled={!fullAvailable(context)} onChange={() => setMode("full")} label="Full transcript" />
             </div>
             <p id="full-context-help" className="text-xs text-faint">
               {mode === "focused"
                 ? "Recent status and the workspace; older history is read only when needed."
-                : "Reads the whole saved history first: slower, and uses more context."}
-              {!context?.transcriptPath && <> <span>{context?.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
-              {context?.partialCapture && " Older content is left out."}
+                : "Hands over the whole conversation, every message: uses more context."}
+              {!fullAvailable(context) && <> <span>{context?.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
+              {context?.partialCapture && !context?.conversation?.trim() && " Older content is left out."}
             </p>
           </fieldset>
           {/* The one setting left to fold away, so the fold is named for it rather than "More settings". */}
@@ -436,7 +502,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
           {!loading && (!context || !settings) && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
           {inInput && <Button disabled={pressing} onClick={() => void pressEnter()}>{pressing ? <><ProcessingMark tone="current" decorative className="size-4" />Pressing Enter…</> : inInput.pressed ? "Press Enter Again" : "Press Enter"}</Button>}
           {!sent && onMachine && <Button disabled={starting || !onMachine.machine} onClick={() => void continueOnMachine()} data-testid="handoff-continue-on-machine">{starting ? <><ProcessingMark tone="current" decorative className="size-4" />Preparing…</> : `Continue on ${onMachine.machine?.name ?? "the machine"}`}</Button>}
-          {!sent && !onMachine && <Button disabled={loading || starting || !context || !settings || !destinationReady} onClick={() => void start()}>{starting ? <><ProcessingMark tone="current" decorative className="size-4" />{delivering ? "Confirming delivery…" : "Starting…"}</> : destination ? "Retry Start" : into ? "Link and Start" : "Start New Session"}</Button>}
+          {!sent && !onMachine && <Button disabled={loading || starting || !context || !settings || !startReady} onClick={() => void start()}>{starting ? <><ProcessingMark tone="current" decorative className="size-4" />{delivering ? "Confirming delivery…" : "Starting…"}</> : destination ? "Retry Start" : into ? "Link and Start" : "Start New Session"}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

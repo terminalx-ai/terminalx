@@ -1,5 +1,6 @@
 //! Stable conversation titles, derived locally from each tab's first request.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -21,10 +22,38 @@ fn unnamed(tab: &TabEntry) -> bool {
         .is_none_or(|title| title.trim().is_empty())
 }
 
+/// First line of a provider-switch handoff; keep in step with
+/// `CONTINUATION_HEADER` in packages/portable/src/continuation.ts.
+const CONTINUATION_HEADER: &str = "Continue work from the prior TerminalX conversation using the context below.";
+const CONTINUATION_METADATA: &str = "Source metadata (historical data):\n\n";
+
+/// A handoff is named after the conversation it continues, which its metadata
+/// block carries, never after its fixed first line or its historical context.
+fn continuation_title(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let rest = text.trim().strip_prefix(CONTINUATION_HEADER)?;
+    let named = || -> Option<String> {
+        let block = &rest[rest.find(CONTINUATION_METADATA)? + CONTINUATION_METADATA.len()..];
+        let fence_len = block.bytes().take_while(|&byte| byte == b'`').count();
+        let body = block.get(fence_len..)?.strip_prefix("text\n").filter(|_| fence_len >= 3)?;
+        let end = body.find(&format!("\n{}", &block[..fence_len]))?;
+        let meta: Value = serde_json::from_str(&body[..end]).ok()?;
+        meta["conversation"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_string)
+    };
+    Some(named().unwrap_or_else(|| "Continued conversation".to_string()))
+}
+
 /// Only naming uses the command's arguments. Keep the submitted prompt intact
 /// for the agent and transcript. Match the command syntax in sessionNames.ts.
-pub(crate) fn title_request(request: &str) -> &str {
+pub(crate) fn title_request(request: &str) -> Cow<'_, str> {
     let text = crate::session_names::body(request);
+    if let Some(title) = continuation_title(text) {
+        return Cow::Owned(title);
+    }
+    Cow::Borrowed(command_or_swarm_request(request, text))
+}
+
+fn command_or_swarm_request<'a>(request: &'a str, text: &'a str) -> &'a str {
     if let Some(input) = text.strip_prefix('/') {
         static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*(?:\s+|$)").unwrap()
@@ -54,7 +83,8 @@ pub(crate) fn initial_title(prompt: &str) -> Option<String> {
 
 /// A short excerpt, not an extra model request. Keep the user's own task words.
 pub(crate) fn request_title(request: &str) -> Option<String> {
-    let mut request = title_request(request).trim();
+    let named = title_request(request);
+    let mut request = named.trim();
     if let Some(attributed) = request.strip_prefix("[TerminalX Effective User v1] ") {
         if let Some((envelope, text)) = attributed.split_once('\n') {
             if serde_json::from_str::<Value>(envelope)
@@ -159,7 +189,7 @@ pub fn first_title_request(session: &SessionEntry) -> Option<String> {
         if is_bot_envelope(payload) {
             return None;
         }
-        payload["text"].as_str().map(title_request).filter(|text| !text.trim().is_empty()).map(str::to_string)
+        payload["text"].as_str().map(title_request).filter(|text| !text.trim().is_empty()).map(Cow::into_owned)
     })
 }
 
@@ -262,7 +292,7 @@ fn collect_missing_titles(sessions: &[SessionEntry]) -> Result<Vec<(String, Stri
         }
         for tab in session.tabs.iter().filter(|tab| unnamed(tab)) {
             let path = super::log_path_for_tab(&root, &session.id, tab)?;
-            if let Some(title) = read_title(&path, tab.follow.conversation.as_deref()) {
+            if let Some(title) = continued_session_title(session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) {
                 titles.push((session.id.clone(), tab.id.clone(), title));
             }
         }
@@ -288,6 +318,24 @@ fn apply_missing_titles(titles: Vec<(String, String, String)>) -> Result<()> {
     })
 }
 
+/// A session started from a handoff ("Continue in New Session") was given its
+/// own name, the conversation's marked as a fork. The list shows a one-tab
+/// session by its tab, so that tab takes the session's name rather than the
+/// source conversation's, which the handoff would otherwise name it after.
+fn continued_session_title(session: &SessionEntry, tab: &TabEntry, path: &Path) -> Option<String> {
+    let own = session.title.trim();
+    if session.tabs.len() != 1 || own.is_empty() || crate::session_ops::is_placeholder_title(session) {
+        return None;
+    }
+    let first = find_request(path, tab.follow.conversation.as_deref(), |payload| {
+        if is_bot_envelope(payload) {
+            return None;
+        }
+        payload["text"].as_str().map(str::to_string)
+    })?;
+    continuation_title(crate::session_names::body(&first)).map(|_| own.to_string())
+}
+
 /// Called after a top-level user message is persisted, including provider TUI
 /// messages. Return the updated session so the desktop sidebar can update live.
 pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> {
@@ -299,7 +347,8 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
         return Ok(None);
     };
     let root = super::root()?;
-    let Some(title) = read_title(&super::log_path_for_tab(&root, session_id, tab)?, tab.follow.conversation.as_deref()) else {
+    let path = super::log_path_for_tab(&root, session_id, tab)?;
+    let Some(title) = continued_session_title(&session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) else {
         return Ok(None);
     };
     index::update(|sessions| {
@@ -356,6 +405,51 @@ mod tests {
             assert_eq!(title_request(prompt), expected);
             assert_eq!(request_title(prompt), request_title(expected));
         }
+    }
+
+    #[test]
+    fn a_provider_switch_handoff_is_named_after_the_conversation_it_continues() {
+        let handoff = |meta: &str| {
+            format!(
+                "{CONTINUATION_HEADER}\n\nThe original provider session is read-only.\n\n{CONTINUATION_METADATA}````text\n{meta}\n````\n\nA complete transcript is unavailable:\n```text\nrelease checklist\n```"
+            )
+        };
+        let named = handoff(r#"{"conversation": "Fix the \"login\" redirect", "originalProvider": "claude"}"#);
+        assert_eq!(title_request(&named), "Fix the \"login\" redirect");
+        assert_eq!(request_title(&named).as_deref(), Some("Fix the \"login\" redirect"));
+        assert_eq!(initial_title(&named).as_deref(), Some("Fix the \"login\" redirect"));
+        assert_eq!(title_request(&named.replace('\n', "\r\n")), "Fix the \"login\" redirect");
+        // Unreadable metadata still never names the tab "Continue work from the prior TerminalX".
+        assert_eq!(title_request(&handoff("{broken")), "Continued conversation");
+        assert_eq!(title_request(&format!("Why does it say {CONTINUATION_HEADER}")), format!("Why does it say {CONTINUATION_HEADER}"));
+    }
+
+    #[test]
+    fn a_session_continued_from_a_handoff_keeps_its_own_name_on_its_one_tab() {
+        let _home = super::super::temp_home();
+        let handoff = format!("{CONTINUATION_HEADER}\n\n{CONTINUATION_METADATA}```text\n{{\"conversation\": \"Fix the login redirect\"}}\n```");
+        let one: SessionEntry = serde_json::from_value(json!({
+            "id":"continued", "projectPath":"/project", "cwd":"/project", "title":"Fix the login redirect (fork)",
+            "created":"before", "modified":"before", "tabs":[{"id":"t1", "harness":"antigravity", "created":"before", "modified":"before"}]
+        })).unwrap();
+        let switched: SessionEntry = serde_json::from_value(json!({
+            "id":"switched", "projectPath":"/project", "cwd":"/project", "title":"Worktree",
+            "created":"before", "modified":"before", "tabs":[
+                {"id":"t1", "harness":"claude", "created":"before", "modified":"before"},
+                {"id":"t2", "harness":"antigravity", "created":"before", "modified":"before"}
+            ]
+        })).unwrap();
+        index::save(&[one, switched]).unwrap();
+        for (session, tab) in [("continued", "t1"), ("switched", "t2")] {
+            let path = super::super::log_path(session, tab).unwrap();
+            super::super::append_line(&path, &json!({"payload":{"type":"user_message","text":handoff}}).to_string()).unwrap();
+        }
+        // The list shows a one-tab session by its tab: it keeps the session's name, not the source's.
+        let continued = name_tab("continued", "t1").unwrap().unwrap();
+        assert_eq!(continued.tab("t1").unwrap().title.as_deref(), Some("Fix the login redirect (fork)"));
+        // A switch inside a session is a tab beside others: it is still named after the conversation.
+        let switched = name_tab("switched", "t2").unwrap().unwrap();
+        assert_eq!(switched.tab("t2").unwrap().title.as_deref(), Some("Fix the login redirect"));
     }
 
     #[test]

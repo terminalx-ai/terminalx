@@ -920,87 +920,85 @@ try {
     });
   });
 
-  // 07 (P6): another agent's model in a chat with history asks first: continue this chat there, a new empty tab of
-  // that agent, or Cancel, which changes nothing.
-  await scene("07", "other-agent-choice", async (theme) => {
+  // 07 (P6): another agent's model in a chat with history switches at once: this chat continues in that agent, in
+  // this session, with its recent context, and nothing asks first. Only a switch that does not start asks, saying why:
+  // try again, a new empty tab of that agent, or Cancel, which changes nothing.
+  await scene("07", "other-agent-switch", async (theme) => {
     const extra = setupScript(sessionSetup, { running: false, models: MODELS, harnesses: HARNESSES, favourites: FAVOURITES });
+    const record = () => {
+      const bridge = window.__TAURI_INTERNALS__;
+      const original = bridge.invoke;
+      window.__proofCalls = [];
+      bridge.invoke = (cmd, args) => { window.__proofCalls.push({ cmd, args }); return original(cmd, args); };
+      const answers = window.__PW_STUB__.answers;
+      answers.add_tab = (args) => ({ id: `tab-${window.__proofCalls.length}`, harness: args.tab.harness, model: args.tab.model, effort: args.tab.effort, permissionMode: args.tab.permissionMode, title: null, status: "idle", created: new Date().toISOString(), modified: new Date().toISOString() });
+      answers.ensure_tab_started = null;
+      answers.send_message = () => ({ events: [], inInput: false });
+    };
+    const context = (args) => ({
+      sessionId: args.sessionId, tabId: args.tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample",
+      sourceActive: false, transcriptPath: "/repos/sample/.raccoon/transcript.jsonl", fullUnavailableReason: null, lastPrompt: "Tidy the build scripts", lastUpdate: null, partialCapture: null,
+    });
+    const pickCodex = async (page) => {
+      await page.getByTestId("model-picker").click();
+      const codexRow = page.getByTestId("model-picker-favorite-codex-gpt-5.4");
+      if (await need(codexRow, "Codex favourite", 6_000)) await codexRow.click();
+    };
+    const calls = (page) => page.evaluate(() => window.__proofCalls.map((call) => call.cmd));
+
+    // Picking it is the switch.
     const page = await openApp(browser, theme, { width: 1440, height: 900 }, SESSION_FIXTURE, extra);
     try {
       await openConversation(page, CHAT_TITLE);
-      const trigger = page.getByTestId("model-picker");
-      if (!(await need(trigger, "model picker"))) { await shot(page, "07", "other-agent-choice", theme); return; }
-      const before = (await trigger.innerText()).trim();
-      await trigger.click();
-      const codexRow = page.getByTestId("model-picker-favorite-codex-gpt-5.4");
-      if (await need(codexRow, "Codex favourite", 6_000)) await codexRow.click();
-      const dialog = page.getByTestId("cross-agent-switch-dialog");
-      await need(dialog, "the choice dialog", 8_000);
-      await page.waitForTimeout(300);
-      await shot(page, "07", "other-agent-choice", theme);
-      if (await dialog.count()) {
-        check(await page.getByRole("dialog").count() === 1, "the choice is a dialog");
-        const names = (await dialog.getByRole("button").allInnerTexts()).map((t) => t.trim());
-        check(names.some((n) => /^Continue this chat in Codex · GPT-5\.4$/.test(n)), `Continue offered: ${JSON.stringify(names)}`);
-        check(names.some((n) => /^New empty Codex (chat|tab)$/.test(n)), `New empty chat/tab offered: ${JSON.stringify(names)}`);
-        check(names.includes("Cancel"), `Cancel offered: ${JSON.stringify(names)}`);
-        const text = await dialog.innerText();
-        check(/Switch to Codex · GPT-5\.4\?/.test(text), `the title names the agent and model: ${text.replace(/\s+/g, " ")}`);
-        check(/This (chat|tab) runs Claude Code\./.test(text), `it says what this chat/tab runs: ${text.replace(/\s+/g, " ")}`);
-        check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-continue", "focus starts on Continue");
-        const cont = dialog.getByTestId("cross-agent-continue");
-        await cont.hover();
-        await shot(page, "07", "other-agent-choice-hover", theme, { clip: await around(page, dialog, 24) });
-        await page.mouse.move(5, 5);
-        await page.keyboard.press("Tab");
-        check(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")) === "cross-agent-new-tab", "Tab moves to New empty tab");
-        await shot(page, "07", "other-agent-choice-focus", theme, { clip: await around(page, dialog, 24) });
-        await dialog.getByTestId("cross-agent-cancel").click();
-        await page.waitForTimeout(300);
-        check(await dialog.count() === 0, "Cancel closes the choice");
-        check((await trigger.innerText()).trim() === before, `Cancel changes nothing: ${before} -> ${(await trigger.innerText()).trim()}`);
-        await shot(page, "07", "other-agent-choice-cancelled", theme);
-
-        // New empty tab: the app asks for a new Codex tab on GPT-5.4, and this tab's chat stays as it was.
-        await page.evaluate(() => {
-          const bridge = window.__TAURI_INTERNALS__;
-          const original = bridge.invoke;
-          window.__proofCalls = [];
-          bridge.invoke = (cmd, args) => { window.__proofCalls.push({ cmd, args }); return original(cmd, args); };
-        });
-        await trigger.click();
-        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
-        if (await need(dialog, "the choice dialog again", 8_000)) {
-          await dialog.getByTestId("cross-agent-new-tab").click();
-          await page.waitForTimeout(600);
-          const added = await page.evaluate(() => window.__proofCalls.filter((call) => call.cmd === "add_tab"));
-          check(added.length === 1 && added[0].args?.tab?.harness === "codex" && added[0].args?.tab?.model === "gpt-5.4",
-            `New empty tab asks for one Codex tab on GPT-5.4: ${JSON.stringify(added)}`);
-          check(await dialog.count() === 0, "the choice closes after New empty tab");
-          check((await trigger.innerText()).trim() === before, `this tab keeps its own model: ${before} -> ${(await trigger.innerText()).trim()}`);
-        }
-
-        // Continue: 1-click handoff runs prepare_continuation + add_tab directly without opening a 2nd handoff modal.
-        await page.evaluate(() => {
-          window.__proofCalls = [];
-          window.__PW_STUB__.answers.prepare_continuation = (args) => ({
-            sessionId: args.sessionId, tabId: args.tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample",
-            sourceActive: false, transcriptPath: "/repos/sample/.raccoon/transcript.jsonl", fullUnavailableReason: null, lastPrompt: "Tidy the build scripts", lastUpdate: null, partialCapture: null,
-          });
-          window.__PW_STUB__.answers.send_message = () => ({ events: [], inInput: false });
-        });
-        await trigger.click();
-        await page.getByTestId("model-picker-favorite-codex-gpt-5.4").click();
-        if (await need(dialog, "the choice dialog a third time", 8_000)) {
-          await shot(page, "07", "other-agent-continue", theme);
-          await dialog.getByTestId("cross-agent-continue").click();
-          await page.waitForTimeout(600);
-          const calls = await page.evaluate(() => window.__proofCalls.map((call) => call.cmd));
-          check(calls.includes("prepare_continuation") && calls.includes("add_tab"), `1-click Continue prepares handoff & creates Codex tab: ${JSON.stringify(calls)}`);
-          check(await page.getByRole("dialog").filter({ hasText: "Continue in New Session" }).count() === 0, "1-click Continue avoids opening a 2nd handoff modal");
-        }
-      }
+      if (!(await need(page.getByTestId("model-picker"), "model picker"))) { await shot(page, "07", "other-agent-switch", theme); return; }
+      await page.evaluate(`(${record})(); window.__PW_STUB__.answers.prepare_continuation = (${context});`);
+      await pickCodex(page);
+      await page.waitForTimeout(800);
+      const made = await calls(page);
+      check(made.includes("prepare_continuation") && made.includes("add_tab") && made.includes("send_message"), `the switch carries the chat into a Codex tab at once: ${JSON.stringify(made)}`);
+      const added = await page.evaluate(() => window.__proofCalls.filter((call) => call.cmd === "add_tab").map((call) => call.args));
+      check(added.length === 1 && added[0]?.sessionId === "open-session" && added[0]?.tab?.harness === "codex" && added[0]?.tab?.model === "gpt-5.4", `one Codex · GPT-5.4 tab, in this session: ${JSON.stringify(added)}`);
+      check(await page.getByRole("dialog").count() === 0, "nothing asks before switching");
+      await shot(page, "07", "other-agent-switch", theme);
       noErrors(page);
     } finally { await page.close(); }
+
+    // A switch that does not start says why, and offers a retry, a new empty tab, or Cancel.
+    const failing = await openApp(browser, theme, { width: 1440, height: 900 }, SESSION_FIXTURE, extra);
+    try {
+      await openConversation(failing, CHAT_TITLE);
+      const trigger = failing.getByTestId("model-picker");
+      if (!(await need(trigger, "model picker"))) return;
+      const before = (await trigger.innerText()).trim();
+      await failing.evaluate(`(${record})(); window.__PW_STUB__.answers.prepare_continuation = () => { throw new Error("The chat's history could not be read."); };`);
+      await pickCodex(failing);
+      const dialog = failing.getByTestId("cross-agent-switch-dialog");
+      if (await need(dialog, "the dialog for a switch that did not start", 8_000)) {
+        await failing.waitForTimeout(300);
+        const text = await dialog.innerText();
+        check(/history could not be read/.test(text), `it says why: ${text.replace(/\s+/g, " ")}`);
+        const names = (await dialog.getByRole("button").allInnerTexts()).map((t) => t.trim());
+        check(names.some((n) => /^Continue this chat in Codex · GPT-5\.4$/.test(n)), `a retry is offered: ${JSON.stringify(names)}`);
+        check(names.some((n) => /^New empty Codex (chat|tab)$/.test(n)), `a new empty tab is offered: ${JSON.stringify(names)}`);
+        check(names.includes("Cancel"), `Cancel is offered: ${JSON.stringify(names)}`);
+        check((await calls(failing)).filter((cmd) => cmd === "add_tab").length === 0, "no tab is left behind by a switch that did not start");
+        await shot(failing, "07", "other-agent-switch-failed", theme, { clip: await around(failing, dialog, 24) });
+        await dialog.getByTestId("cross-agent-cancel").click();
+        await failing.waitForTimeout(300);
+        check(await dialog.count() === 0, "Cancel closes it");
+        check((await trigger.innerText()).trim() === before, `Cancel changes nothing: ${before} -> ${(await trigger.innerText()).trim()}`);
+
+        await pickCodex(failing);
+        if (await need(dialog, "the dialog again", 8_000)) {
+          await dialog.getByTestId("cross-agent-new-tab").click();
+          await failing.waitForTimeout(600);
+          const added = await failing.evaluate(() => window.__proofCalls.filter((call) => call.cmd === "add_tab"));
+          check(added.length === 1 && added[0].args?.tab?.harness === "codex" && added[0].args?.tab?.model === "gpt-5.4", `New empty tab asks for one Codex tab on GPT-5.4: ${JSON.stringify(added)}`);
+          check(await dialog.count() === 0, "it closes after New empty tab");
+        }
+      }
+      noErrors(failing);
+    } finally { await failing.close(); }
   });
 
   // 08 (P9): the Writing group in Settings (spell check, AI Editor, its model and English variant); the AI Editor checks

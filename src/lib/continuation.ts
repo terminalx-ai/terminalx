@@ -1,3 +1,4 @@
+import { holdHandoff } from "@/lib/pendingHandoffs";
 import { preparePipelineLaunch, preparePipelineContinuation } from "@/lib/pipelineLaunch";
 import { agent, api, files, errorMessage, type ImageInput, onPromptDelivery } from "@/lib/api";
 import { applyEvent } from "@/lib/agentEvents";
@@ -33,6 +34,8 @@ export interface Launched {
  */
 export type ContinuationResult =
   | { stage: "delivered"; launched: Launched }
+  /** Opened, and waiting for the reader: the history goes with their first message there. */
+  | { stage: "ready"; launched: Launched }
   | { stage: "input"; launched: Launched; seq: number; error: string }
   | { stage: "launch" | "delivery" | "archive"; launched?: Launched; error: string };
 
@@ -168,12 +171,13 @@ export interface ProjectDestination {
 
 /**
  * Carry a chat into a project: a new session there, with exactly the chosen
- * settings, is handed the chat's context and takes the chat's place in the
- * list. The session is created once; a failed start retries it. The chat is
- * archived only once the new session has started, so a move that cannot
- * start leaves the chat where it was. A chat that cannot be archived does not
- * hold the handoff back: the context is still sent, and the result says the
- * chat is still listed.
+ * settings, holds the chat's context for the reader's first message and takes
+ * the chat's place in the list. The session is created once; the chat is
+ * archived once it exists, so a move that cannot open the session leaves the
+ * chat where it was. With automation chosen the session starts at once, as
+ * before: the chat is archived only once it has started, and a failed start
+ * retries it. A chat that cannot be archived does not hold the handoff back:
+ * the result says the chat is still listed.
  */
 export async function moveChatToProject(
   chat: { id: string; title: string },
@@ -194,8 +198,18 @@ export async function moveChatToProject(
       const tab = session.tabs[0];
       if (!tab) throw new Error("The new session has no agent conversation.");
       launched = { sessionId: session.id, tab };
-      seedDraft(launched, prompt);
+      if (automated(settings)) seedDraft(launched, prompt);
       onCreated(launched);
+    }
+    if (!automated(settings)) {
+      holdHandoff(launched.tab.id, prompt);
+      let unarchived: string | null = null;
+      try {
+        await archiveSession(chat.id, true);
+      } catch (e) {
+        unarchived = `The chat could not be archived, so it is still in the list: ${errorMessage(e)}`;
+      }
+      return unarchived ? { stage: "archive", launched, error: `The new session is open. ${unarchived}` } : { stage: "ready", launched };
     }
     prompt = await preparePipelineLaunch(launched.sessionId, launched.tab.id, prompt, settings.pipeline);
     await agent.ensureStarted(launched.sessionId, launched.tab.id);
@@ -211,30 +225,56 @@ export async function moveChatToProject(
   }
   const result = await deliver(launched, prompt, onDelivering);
   if (!unarchived) return result;
-  return result.stage === "delivered"
+  return result.stage === "delivered" || result.stage === "ready"
     ? { stage: "archive", launched, error: `The new session started and has the chat's context. ${unarchived}` }
     : { ...result, error: `${result.error} ${unarchived}` };
+}
+
+/**
+ * A conversation continued as a new session is named as a fork of it, as a
+ * session fork is, so the two rows in the list can be told apart. A chat with
+ * no title yet keeps none, and the new session is named as any other.
+ */
+export function forkTitle(title: string): string {
+  const own = title.trim();
+  return own ? `${own} (fork)` : title;
+}
+
+/**
+ * A new session opens and waits for the reader, the history held for their first message, unless
+ * automation was chosen for it: that needs the agent working, so it starts at once, as before.
+ */
+function automated(settings: LaunchSettings): boolean {
+  return !!settings.pipeline && (settings.pipeline.autoMerge || settings.pipeline.resolveConflicts);
 }
 
 /** Continue in a different destination without changing or archiving the source. */
 export async function launchContinuationInDestination(
   context: ContinuationContext, to: ProjectDestination | null, settings: LaunchSettings, prompt: string,
   onCreated: (launched: Launched) => void, existing?: Launched, onDelivering?: () => void,
+  /** For a quick chat (`to` null): the folder it opens in, so a chat continued as a new one keeps its files. */
+  quickCwd?: string,
 ): Promise<ContinuationResult> {
   let launched = existing;
   try {
     await ensureAvailable(settings.harness);
     if (!launched) {
+      const title = forkTitle(context.title);
       const session = to
-        ? await api.createSession({ projectPath: to.projectPath, title: context.title, useWorktree: to.worktree, onMain: !to.worktree, ...(to.cwd ? { cwd: to.cwd } : {}), ...onAccount(settings) })
-        : await api.createQuickChat({ title: context.title, ...onAccount(settings) });
+        ? await api.createSession({ projectPath: to.projectPath, title, useWorktree: to.worktree, onMain: !to.worktree, ...(to.cwd ? { cwd: to.cwd } : {}), ...onAccount(settings) })
+        : await api.createQuickChat({ title, ...(quickCwd ? { cwd: quickCwd } : {}), ...onAccount(settings) });
       upsertSession(session);
       selectSession(session.id);
       const tab = session.tabs[0];
       if (!tab) throw new Error("The new session has no agent conversation.");
       launched = { sessionId: session.id, tab };
-      seedDraft(launched, prompt);
+      if (automated(settings)) seedDraft(launched, prompt);
       onCreated(launched);
+    }
+    // Nothing runs before the reader asks: the history waits for their first message there.
+    if (!automated(settings)) {
+      holdHandoff(launched.tab.id, prompt);
+      return { stage: "ready", launched };
     }
     // This destination owns its own automation; never transfer the source's authority.
     prompt = await preparePipelineLaunch(launched.sessionId, launched.tab.id, prompt, settings.pipeline);

@@ -4,13 +4,13 @@ import type { CloudWorkspaceListItem } from "@/lib/api";
 import type { CloudDashboardSession, CloudDashboardTab } from "@/lib/cloudDashboard";
 import { buildCloudSessions, type CloudSessionRow } from "@/lib/cloudSessions";
 import { getSessionStore, openWelcome } from "@/lib/sessions";
-import { getTerminalState } from "@/lib/terminal";
-import { TAB_STATUS_LABEL, type TabStatus } from "@/types/session";
+import type { TabStatus } from "@/types/session";
 import { cloudSessionKey, type CloudProject } from "@/types/target";
 import { threeAgentSession, threeAgentTab, threeAgentWorkspace } from "./cloudSessionFixtures.test-utils";
 import { CloudProjectGroup, WorkspaceRows } from "./CloudProjectRows";
 
-// #1172: every agent tab of a cloud session is listed under the session's row.
+// Multi-provider cloud sessions keep a single compact sidebar row with overlapping
+// ProviderIconStack badges (matching Local PC ConversationRow) and zero nested child rows.
 
 const prepared = vi.hoisted(() => ({ rows: [] as CloudSessionRow[], dashboard: [] as CloudDashboardSession[] }));
 vi.mock("@/lib/featureFlags", () => ({ featureFlags: { teamRoster: "team.roster.v1" }, useFeatureFlag: () => false }));
@@ -50,15 +50,6 @@ function sessionStatusText() {
   return sessionRow().querySelector("span[hidden]")?.textContent ?? "";
 }
 
-/** Each tab row as [tab id, label, status label]. */
-function tabRows() {
-  return screen.getAllByTestId("cloud-session-tab-row").map((row) => [
-    row.getAttribute("data-tab"),
-    row.getAttribute("aria-label"),
-    within(row).getByRole("img", { hidden: true }).getAttribute("aria-label"),
-  ]);
-}
-
 function dashboardSession(tabs: [string, TabStatus][]): CloudDashboardSession {
   return {
     key, id: key, kind: "cloud", orgId: "workspace-org", orgName: "Org", workspaceId: "one", workspaceName: "One", sessionId: "agents",
@@ -73,36 +64,28 @@ afterEach(() => {
   cleanup();
 });
 
-describe("a cloud session's agent tabs under its sidebar row", () => {
-  it("lists the live session's three tabs in tab order, each with its label and status, under a row saying the most urgent", () => {
+describe("a cloud session's single-row overlapping provider icons and urgent status", () => {
+  it("renders overlapping provider icons inline on the single session row with no nested tab rows and reports the most urgent status", () => {
     const item = threeAgentWorkspace();
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()] });
     renderNamed(item);
-    const tabs = screen.getByTestId("cloud-session-tabs");
-    expect(sessionRow().closest("li")?.contains(tabs)).toBe(true);
-    expect(tabs.getAttribute("role")).toBe("tree");
-    expect(tabRows()).toEqual([
-      ["tab-codex", "Fix the flaky build", TAB_STATUS_LABEL.in_progress],
-      ["tab-claude", "Review the fix", TAB_STATUS_LABEL.completed],
-      ["tab-codex-2", "Codex", TAB_STATUS_LABEL.idle],
-    ]);
+    expect(screen.queryByTestId("cloud-session-tabs")).toBeNull();
+    expect(screen.queryByTestId("cloud-session-tab-row")).toBeNull();
+    const stack = within(sessionRow()).getByTestId("provider-icon-stack");
+    expect(stack.getAttribute("data-providers")).toBe("claude,codex");
     // Working outranks an unread reply and idle.
     expect(sessionStatusText()).toBe("Working");
   });
 
-  it("opens the chosen tab: the session is selected and that tab is asked for", () => {
+  it("selects the cloud session when clicking the row trigger or its overlapping provider icon stack", () => {
     const item = threeAgentWorkspace();
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()] });
     renderNamed(item);
-    // Nothing is selected yet, so no tab row is drawn as selected.
-    expect(screen.getAllByTestId("cloud-session-tab-row").map((row) => row.getAttribute("aria-selected"))).toEqual(["false", "false", "false"]);
-    fireEvent.click(screen.getAllByTestId("cloud-session-tab-row")[1]);
+    fireEvent.click(within(sessionRow()).getByTestId("provider-icon-stack"));
     expect(getSessionStore().selectedSessionId).toBe(key);
-    expect(getTerminalState().selected[key]).toEqual({ kind: "agent", id: "tab-claude" });
-    expect(screen.getAllByTestId("cloud-session-tab-row").map((row) => row.getAttribute("aria-selected"))).toEqual(["false", "true", "false"]);
   });
 
-  it("draws no tab rows for a session with one tab", () => {
+  it("shows the one provider of a single-agent session as one icon, with no nested tab rows", () => {
     const item = threeAgentWorkspace();
     const one = threeAgentSession();
     one.tabs = one.tabs.slice(0, 1);
@@ -110,51 +93,51 @@ describe("a cloud session's agent tabs under its sidebar row", () => {
     prepared.rows = buildCloudSessions({ item, live: [one] });
     renderNamed(item);
     expect(sessionRow()).toBeTruthy();
+    expect(within(sessionRow()).getByTestId("provider-icon-stack").getAttribute("data-providers")).toBe(one.tabs[0].harness);
     expect(screen.queryByTestId("cloud-session-tabs")).toBeNull();
     expect(screen.queryByTestId("cloud-session-tab-row")).toBeNull();
   });
 
-  it("lists the cached tabs of a stopped workspace, none of them working", () => {
+  it("keeps cached multi-provider icons on a stopped workspace while reporting no working state", () => {
     const item = threeAgentWorkspace({ state: "suspended" });
     prepared.rows = buildCloudSessions({ item, cached: { sessions: [threeAgentSession()], capabilities: [], at: 1 } });
     renderNamed(item);
-    const rows = tabRows();
-    expect(rows.map(([tab]) => tab)).toEqual(["tab-codex", "tab-claude", "tab-codex-2"]);
-    expect(rows[0][2]).toBe(TAB_STATUS_LABEL.idle);
-    expect(rows.map(([, , status]) => status)).not.toContain(TAB_STATUS_LABEL.in_progress);
+    expect(within(sessionRow()).getByTestId("provider-icon-stack").getAttribute("data-providers")).toBe("claude,codex");
     expect(sessionStatusText()).toBe("No changes");
   });
 
-  it("reads waiting on the tab with a pending permission and on the session row", () => {
+  it("reads Needs you on the session row when any tab has a pending permission", () => {
     const item = threeAgentWorkspace();
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()], agentTabs: [threeAgentTab("tab-claude", "claude", "idle", 1)] });
     renderNamed(item);
-    expect(tabRows()[1]).toEqual(["tab-claude", "Review the fix", TAB_STATUS_LABEL.waiting]);
     expect(sessionStatusText()).toBe("Needs you");
   });
 
-  it("lists no tabs for a workspace not shared with this person", () => {
+  it("lists no provider stack or nested tabs for a workspace not shared with this person", () => {
     const item = threeAgentWorkspace({ you: { role: "none" }, launch: { sessionId: "agents" } });
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()] });
     renderNamed(item);
     expect(screen.getAllByTestId("cloud-session-row")).toHaveLength(1);
+    expect(screen.queryByTestId("provider-icon-stack")).toBeNull();
     expect(screen.queryByTestId("cloud-session-tab-row")).toBeNull();
   });
 
-  it("lists the tabs both flat under a project and under a named workspace row", () => {
+  it("renders single-row overlapping provider icons both flat under a project and under a named workspace row", () => {
     const item = threeAgentWorkspace();
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()] });
     const flat = render(<CloudProjectGroup project={project(item)} onLifecycle={() => undefined} />);
     const row = sessionRow();
     expect(row.closest('[data-testid="cloud-workspace-group"]')).toBeNull();
     expect(row.closest('[data-testid="cloud-project-sessions"]')).toBeTruthy();
-    expect(within(row.closest("li")!).getAllByTestId("cloud-session-tab-row")).toHaveLength(3);
+    expect(within(row).getByTestId("provider-icon-stack").getAttribute("data-providers")).toBe("claude,codex");
+    expect(screen.queryByTestId("cloud-session-tab-row")).toBeNull();
     flat.unmount();
 
     renderNamed(item);
     const group = screen.getByTestId("cloud-workspace-group");
     expect(within(group).getByTestId("cloud-session-row").getAttribute("data-session")).toBe(key);
-    expect(within(group).getAllByTestId("cloud-session-tab-row")).toHaveLength(3);
+    expect(within(group).getByTestId("provider-icon-stack").getAttribute("data-providers")).toBe("claude,codex");
+    expect(screen.queryByTestId("cloud-session-tab-row")).toBeNull();
   });
 
   it("takes the Dashboard's tab statuses when the Dashboard lists the session", () => {
@@ -162,6 +145,7 @@ describe("a cloud session's agent tabs under its sidebar row", () => {
     prepared.rows = buildCloudSessions({ item, live: [threeAgentSession()] });
     prepared.dashboard = [dashboardSession([["tab-codex", "idle"], ["tab-claude", "waiting"], ["tab-codex-2", "in_progress"]])];
     renderNamed(item);
-    expect(tabRows().map(([, , status]) => status)).toEqual([TAB_STATUS_LABEL.idle, TAB_STATUS_LABEL.waiting, TAB_STATUS_LABEL.in_progress]);
+    // Waiting (Needs you) outranks working and idle.
+    expect(sessionStatusText()).toBe("Needs you");
   });
 });

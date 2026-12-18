@@ -188,9 +188,9 @@ export const Chat = memo(function Chat({
   onEditPrompt,
   onEditMessage,
   webLinksOnly = false,
-  beforeTurns,
-  showProviderBadge = false,
   emptyState,
+  beforeTurns,
+  hideEmptyState = false,
 }: {
   sessionId: string;
   /** Composite session key (`cloud:...` / `machine:...`) used for Right Sidebar file links and turn review scope. */
@@ -293,12 +293,12 @@ export const Chat = memo(function Chat({
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
-  /** Optional prior-provider segments rendered above this tab's turns inside the same scroller. */
-  beforeTurns?: ReactNode;
-  /** Stamp each turn with its provider brand logo + model chip (used on multi-provider sessions). */
-  showProviderBadge?: boolean;
   /** Custom empty-state content shown when the conversation has no turns yet. */
   emptyState?: ReactNode;
+  /** What was said before this conversation, drawn above its turns in the same scroller (a switch of agent). */
+  beforeTurns?: ReactNode;
+  /** No "nothing here yet": the conversation so far is drawn above (a switch waiting for the next message). */
+  hideEmptyState?: boolean;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -951,7 +951,7 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
-          {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
+          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
@@ -1008,7 +1008,6 @@ export const Chat = memo(function Chat({
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 signIn={isLast && !sending ? signIn : undefined}
                 agent={agent}
-                showProviderBadge={showProviderBadge}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}
                 compactBottom={isLast && activeBackgroundTasks.length > 0}

@@ -1,0 +1,86 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentEvent, Payload } from "@/types/events";
+import type { TabEntry } from "@/types/session";
+import { continuationPrompt } from "@terminalx/portable/continuation";
+
+const mocks = vi.hoisted(() => ({ events: {} as Record<string, AgentEvent[]>, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke.mockImplementation(async (cmd: string, args?: { tabId?: string }) => (cmd === "load_tab_events" ? mocks.events[args?.tabId ?? ""] ?? [] : null)),
+  convertFileSrc: (path: string) => path,
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+import { EarlierConversation, handoffSource } from "./EarlierConversation";
+
+afterEach(cleanup);
+
+const SESSION = "session-1";
+const tab = (id: string, harness: string): TabEntry => ({ id, harness, model: "", permissionMode: "default", status: "idle", created: "2026-12-01T10:00:00.000Z", modified: "2026-12-01T10:00:00.000Z" }) as TabEntry;
+let seq = 0;
+const event = (tabId: string, harness: string, payload: Payload): AgentEvent => ({ id: `e${++seq}`, seq, ts: "2026-12-01T10:00:00.000Z", sessionId: SESSION, tabId, harness, payload }) as AgentEvent;
+const handoffFrom = (tabId: string, provider: string) => continuationPrompt({
+  sessionId: SESSION, tabId, title: "Primes", provider, providerSessionId: null, cwd: "/work", sourceActive: false,
+  transcriptPath: "/history.jsonl", fullUnavailableReason: null, lastPrompt: null, lastUpdate: null, partialCapture: null,
+}, "full");
+const turn = (tabId: string, harness: string, prompt: string, answer: string) => [
+  event(tabId, harness, { type: "user_message", text: prompt, queued: false } as Payload),
+  event(tabId, harness, { type: "turn_started" } as Payload),
+  event(tabId, harness, { type: "assistant_text", text: answer } as Payload),
+  event(tabId, harness, { type: "turn_completed", status: "ok" } as Payload),
+];
+
+describe("the conversation before a switch", () => {
+  const claude = tab("claude-tab", "claude");
+  const antigravity = tab("antigravity-tab", "antigravity");
+  const unrelated = tab("other-tab", "codex");
+  const current = tab("current-tab", "claude");
+  const tabs = [claude, unrelated, antigravity, current];
+
+  it("follows a handoff back to the tab it came from in this session only", () => {
+    expect(handoffSource(handoffFrom("claude-tab", "claude"), SESSION, tabs, new Set(["antigravity-tab"]))?.id).toBe("claude-tab");
+    expect(handoffSource("List three primes", SESSION, tabs, new Set())).toBeNull();
+    expect(handoffSource(handoffFrom("missing-tab", "claude"), SESSION, tabs, new Set())).toBeNull();
+    // Another session's conversation, or one already shown, is not drawn again here.
+    expect(handoffSource(handoffFrom("claude-tab", "claude").replace(`"workspaceId": "${SESSION}"`, '"workspaceId": "elsewhere"'), SESSION, tabs, new Set())).toBeNull();
+    expect(handoffSource(handoffFrom("claude-tab", "claude"), SESSION, tabs, new Set(["claude-tab"]))).toBeNull();
+  });
+
+  it("shows every earlier agent's turns, oldest first, read-only, with each switch as one line", async () => {
+    mocks.events = {
+      "claude-tab": [...turn("claude-tab", "claude", "List three primes below 20.", "2, 3, 5"), ...turn("claude-tab", "claude", "Add them up.", "Their sum is ten")],
+      "antigravity-tab": turn("antigravity-tab", "antigravity", handoffFrom("claude-tab", "claude"), "Picked up: the sum is 10."),
+      "other-tab": turn("other-tab", "codex", "Unrelated question", "Unrelated answer"),
+    };
+    render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={tabs} currentTabId="current-tab" firstPrompt={handoffFrom("antigravity-tab", "antigravity")} cwd="/work" />);
+    const earlier = await screen.findByTestId("earlier-conversation");
+    await waitFor(() => expect(earlier.textContent).toContain("Picked up: the sum is 10."));
+    const text = earlier.textContent ?? "";
+    const order = ["List three primes below 20.", "2, 3, 5", "Add them up.", "Their sum is ten", "Switched from Claude to Antigravity", "Picked up: the sum is 10."].map((part) => text.indexOf(part));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // The handoff text itself is never shown, nor an unrelated tab of the session.
+    expect(text).not.toContain("Continue work from the prior TerminalX conversation");
+    expect(text).not.toContain("Unrelated");
+    // Read-only: a conversation that is over can be copied from, not edited, retried or reset.
+    expect(screen.queryAllByRole("button", { name: /Edit message|Retry|Undo|Reset|Send again/ })).toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: "Copy answer" }).length).toBeGreaterThan(0);
+  });
+
+  it("draws nothing when the conversation did not come from a switch in this session", () => {
+    const { container } = render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={tabs} currentTabId="current-tab" firstPrompt="List three primes" cwd="/work" />);
+    expect(container.textContent).toBe("");
+  });
+});
+
+describe("a new session waiting for its first message", () => {
+  it("says what it was forked from, with nothing running, even though that chat is another session", () => {
+    const forkedFromElsewhere = continuationPrompt({
+      sessionId: "parent-session", tabId: "parent-tab", title: "Primes", provider: "claude", providerSessionId: null, cwd: "/work", sourceActive: false,
+      transcriptPath: "/history.jsonl", fullUnavailableReason: null, lastPrompt: null, lastUpdate: null, partialCapture: null,
+    }, "full");
+    render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={[tab("only", "claude")]} currentTabId="only" firstPrompt={forkedFromElsewhere} cwd="/work" waitingFor={{ agent: "claude" }} />);
+    expect(screen.getByTestId("switch-waiting").textContent).toContain("Forked from Primes");
+    expect(screen.queryByText("Continue work from the prior TerminalX conversation")).toBeNull();
+  });
+});

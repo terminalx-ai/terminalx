@@ -9,6 +9,7 @@ vi.mock("@/lib/agentEvents", () => ({ applyEvent: mocks.apply }));
 vi.mock("@/lib/prefs", () => ({ getPrefs: () => ({ lastModel: { codex: "codex-default" }, lastEffort: { codex: "high" }, lastMode: "default" }) }));
 import { continuationPrompt, IN_INPUT, launchContinuation, launchContinuationInDestination, moveChatToProject, type ContinuationContext } from "./continuation";
 import { clearDrafts, getDraft, setDraft } from "@/lib/drafts";
+import { pendingHandoff, resetPendingHandoffs } from "@/lib/pendingHandoffs";
 import type { LaunchSettings } from "@/lib/useSessionAgent";
 import { containingWorkspace, continuationDefaultProject, continuationWorkspaces } from "./continuation-destination";
 import type { SessionEntry, Project } from "@/types/session";
@@ -16,6 +17,7 @@ import { secondOpinionPrompt } from "./agentHandoff";
 import type { Turn } from "./transcript";
 const settings = (harness: string): LaunchSettings => ({ harness, model: `${harness}-model`, effort: "medium", permissionMode: "acceptEdits" });
 const codex = settings("codex");
+const automated: LaunchSettings = { ...codex, pipeline: { autoMerge: true, resolveConflicts: false } };
 const providers = [{ id: "claude", available: true }, { id: "codex", available: true }] as HarnessInfo[];
 const context: ContinuationContext = { sessionId: "workspace", tabId: "source", title: "Issue 109", cwd: "/same/cwd", provider: "claude", providerSessionId: "original", sourceActive: true, transcriptPath: "/saved/history```file.jsonl", fullUnavailableReason: null, lastPrompt: "Finish ```this```", lastUpdate: "Halfway", partialCapture: null };
 const tab = { id: "fresh", harness: "codex", providerSessionId: null } as TabEntry;
@@ -333,27 +335,58 @@ describe("destination routing", () => {
     mocks.quick.mockResolvedValue({ id: "quick", tabs: [tab] });
     mocks.pipelineLaunch.mockImplementation(async (_session, _tab, prompt) => prompt);
   });
-  it("preserves matching cwd, source context and history without archiving or transferring authority", async () => {
+  it("opens the new session and waits for the reader: nothing is sent or started, the history is held for their first message", async () => {
+    resetPendingHandoffs();
     const before = structuredClone(context);
-    const result = await launchContinuationInDestination(context, { projectPath: "/repo", worktree: false, cwd: "/external/tree/subdir" }, codex, "prompt", vi.fn());
-    expect(result.stage).toBe("delivered");
-    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ projectPath: "/repo", cwd: "/external/tree/subdir", useWorktree: false, onMain: true, title: context.title, tab: codex });
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith("destination", tab.id, "prompt", undefined, true);
+    const created = vi.fn();
+    const result = await launchContinuationInDestination(context, { projectPath: "/repo", worktree: false, cwd: "/external/tree/subdir" }, codex, "prompt", created);
+    expect(result).toEqual({ stage: "ready", launched: { sessionId: "destination", tab } });
+    expect(created).toHaveBeenCalledWith({ sessionId: "destination", tab });
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ projectPath: "/repo", cwd: "/external/tree/subdir", useWorktree: false, onMain: true, title: "Issue 109 (fork)", tab: codex });
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(pendingHandoff(tab.id)).toBe("prompt");
+    // Nothing is put in the composer: the reader writes their own first message.
+    expect(getDraft(tab.id)).toBe("");
     expect(mocks.pipeline).not.toHaveBeenCalled();
-    expect(mocks.pipelineLaunch).toHaveBeenCalledExactlyOnceWith("destination", tab.id, "prompt", undefined);
     expect(mocks.archive).not.toHaveBeenCalled();
     expect(context).toEqual(before);
   });
+  it("moves a chat into a project the same way, archiving the chat once its new session exists", async () => {
+    resetPendingHandoffs();
+    const result = await moveChatToProject({ id: "chat", title: "Chat" }, { projectPath: "/repo", worktree: false }, codex, "prompt", vi.fn());
+    expect(result.stage).toBe("ready");
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(pendingHandoff(tab.id)).toBe("prompt");
+    expect(mocks.archive).toHaveBeenCalledExactlyOnceWith("chat", true);
+  });
+  it("starts at once, as before, when automation is chosen: it needs the agent working", async () => {
+    resetPendingHandoffs();
+    const result = await launchContinuationInDestination(context, { projectPath: "/repo", worktree: false }, automated, "prompt", vi.fn());
+    expect(result.stage).toBe("delivered");
+    expect(mocks.pipelineLaunch).toHaveBeenCalledExactlyOnceWith("destination", tab.id, "prompt", automated.pipeline);
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith("destination", tab.id, "prompt", undefined, true);
+    expect(pendingHandoff(tab.id)).toBeUndefined();
+  });
   it("creates a quick chat for an explicit No project destination", async () => {
-    expect((await launchContinuationInDestination(context, null, codex, "prompt", vi.fn())).stage).toBe("delivered");
-    expect(mocks.quick).toHaveBeenCalledExactlyOnceWith({ title: context.title, tab: codex });
+    expect((await launchContinuationInDestination(context, null, codex, "prompt", vi.fn())).stage).toBe("ready");
+    expect(mocks.quick).toHaveBeenCalledExactlyOnceWith({ title: "Issue 109 (fork)", tab: codex });
     expect(mocks.archive).not.toHaveBeenCalled();
+  });
+  it("names the new session as a fork of its conversation, as a session fork is named, and keeps a moved chat's title", async () => {
+    await launchContinuationInDestination({ ...context, title: "  Fix the login redirect " }, { projectPath: "/repo", worktree: false }, codex, "prompt", vi.fn());
+    expect(mocks.create.mock.calls[0][0].title).toBe("Fix the login redirect (fork)");
+    await launchContinuationInDestination({ ...context, title: "  " }, null, codex, "prompt", vi.fn());
+    expect(mocks.quick.mock.calls[0][0].title).toBe("  ");
+    await moveChatToProject({ id: "chat", title: "Chat" }, { projectPath: "/repo", worktree: false }, codex, "prompt", vi.fn());
+    expect(mocks.create.mock.calls[1][0].title).toBe("Chat");
   });
   it.each([null, { projectPath: "/repo", worktree: true }])("retries a failed destination start without another session: %j", async (to) => {
     mocks.start.mockRejectedValueOnce(new Error("spawn failed"));
-    const failed = await launchContinuationInDestination(context, to, codex, "prompt", vi.fn());
+    const failed = await launchContinuationInDestination(context, to, automated, "prompt", vi.fn());
     expect(failed.stage).toBe("launch");
-    expect((await launchContinuationInDestination(context, to, codex, "prompt", vi.fn(), failed.launched)).stage).toBe("delivered");
+    expect((await launchContinuationInDestination(context, to, automated, "prompt", vi.fn(), failed.launched)).stage).toBe("delivered");
     expect(mocks.create.mock.calls.length + mocks.quick.mock.calls.length).toBe(1);
     expect(mocks.send).toHaveBeenCalledTimes(1);
     expect(mocks.archive).not.toHaveBeenCalled();
@@ -366,7 +399,7 @@ describe("destination routing", () => {
   it.each([null, { projectPath: "/repo", worktree: false }])("preserves delivery recovery and the source for destination %j", async (to) => {
     setDraft(context.tabId, "source composer");
     mocks.send.mockRejectedValueOnce(new Error("uncertain delivery"));
-    const failed = await launchContinuationInDestination(context, to, codex, "prepared prompt", vi.fn());
+    const failed = await launchContinuationInDestination(context, to, automated, "prepared prompt", vi.fn());
     expect(failed.stage).toBe("delivery");
     expect(getDraft(tab.id)).toBe("prepared prompt");
     expect(getDraft(context.tabId)).toBe("source composer");
@@ -434,6 +467,6 @@ describe("the account a handoff starts on", () => {
     await launchContinuationInDestination(context, { projectPath: "/other", worktree: false }, { ...codex, account: WORK }, "Continue", vi.fn());
     expect(mocks.create.mock.calls[1][0]).toMatchObject({ projectPath: "/other", account: WORK, tab: codex });
     await launchContinuationInDestination(context, null, { ...codex, account: WORK }, "Continue", vi.fn());
-    expect(mocks.quick).toHaveBeenCalledExactlyOnceWith({ title: context.title, tab: codex, account: WORK });
+    expect(mocks.quick).toHaveBeenCalledExactlyOnceWith({ title: "Issue 109 (fork)", tab: codex, account: WORK });
   });
 });

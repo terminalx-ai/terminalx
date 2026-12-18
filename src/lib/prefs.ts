@@ -155,8 +155,6 @@ export interface Prefs {
   turnChanges: boolean;
   /** Show overlapping provider brand icons inside multi-provider session rows in the left sidebar. */
   sidebarProviderIcons: boolean;
-  /** Show provider brand icons, handoff dividers, and the provider breadcrumb bar inside multi-provider chats. */
-  chatProviderIcons: boolean;
   secondOpinionButton: boolean;
   /** Explicit consent to send staged diffs to the selected agent for a commit subject. */
   writeCommitMessagesWithAgent: boolean;
@@ -388,7 +386,6 @@ const DEFAULTS: Prefs = {
   foldToolCalls: true,
   turnChanges: true,
   sidebarProviderIcons: true,
-  chatProviderIcons: true,
   secondOpinionButton: false,
   writeCommitMessagesWithAgent: false,
   promptMap: true,
@@ -587,7 +584,6 @@ function load(legacyOnly = false): Prefs {
     prefs.introStep = Number.isInteger(prefs.introStep) && prefs.introStep >= 0 && prefs.introStep <= 3 ? prefs.introStep : 0;
     prefs.turnChanges = prefs.turnChanges !== false;
     prefs.sidebarProviderIcons = prefs.sidebarProviderIcons !== false;
-    prefs.chatProviderIcons = prefs.chatProviderIcons !== false;
     prefs.autocorrect = prefs.autocorrect === true;
     prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
     prefs.richComposer = prefs.richComposer === true;

@@ -2645,6 +2645,17 @@ export function ConversationRow({
               <ChevronDown aria-hidden className={cn("size-3 transition-transform", !leadExpanded && "-rotate-90")} />
             </button>
           )}
+          {/* A project session always says which agent runs it; a chat row (the Chats list) only once it used more than one. */}
+          {!runLead && !worker && prefs.sidebarProviderIcons && providerStack.length > (linkTo ? 1 : 0) && (
+            <ProviderIconStack
+              providers={providerStack}
+              selected={highlightRow}
+              onSelectRow={(event) => {
+                if (ids.length && pickOnClick(event, ids)) return;
+                selectSession(session.id);
+              }}
+            />
+          )}
           {withLeadHover(
           <button
             type="button"
@@ -2668,7 +2679,6 @@ export function ConversationRow({
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-              {!runLead && !worker && prefs.sidebarProviderIcons && providerStack.length > 1 && <ProviderIconStack providers={providerStack} selected={highlightRow} />}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               {/* Unread is the title in bold: same line height, so the row keeps its size. */}
