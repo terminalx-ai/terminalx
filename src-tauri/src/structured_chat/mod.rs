@@ -444,12 +444,11 @@ impl StructuredChatEngine {
             // other structured events are sequenced into ProviderRelaySpool.
             if !matches!(ev, StructuredEvent::CommandOutputDelta { .. }) {
                 let spooled = spool.push(ev, now_ms);
-                if let Some(cb) = entry_ref
-                    .callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                // Cloned out first: the callback must not run holding this lock (a callback
+                // that ends the session takes `sessions`, which `start_session` holds
+                // while it takes this one).
+                let cb = entry_ref.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
                     cb(&spooled);
                 }
             }
@@ -469,12 +468,7 @@ impl StructuredChatEngine {
                 .provider_session_id
                 .clone()
                 .unwrap_or_else(|| sk_exit.clone());
-            let reason = match code {
-                Some(0) => "provider process exited".to_string(),
-                Some(c) if !stderr.is_empty() => format!("provider exited ({c}): {stderr}"),
-                Some(c) => format!("provider exited ({c})"),
-                None => "provider process terminated".to_string(),
-            };
+            let reason = exit_reason(code, &stderr);
             let recovery = reqs_exit.on_process_died(&psid, &reason, now_ms);
             // Also sweep any request stored under raw session_key fallback id.
             if psid != sk_exit {
@@ -490,30 +484,23 @@ impl StructuredChatEngine {
                     },
                     now_ms,
                 );
-                if let Some(cb) = entry_exit
-                    .callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                // Cloned out first: the callback must not run holding this lock (a callback
+                // that ends the session takes `sessions`, which `start_session` holds
+                // while it takes this one).
+                let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
                     cb(&spooled);
                 }
             }
+            // No code: this app ended the process itself (Stop, retire,
+            // shutdown), which reports none; its own path says what happened.
             if code.is_some_and(|c| c != 0) {
-                let spooled = spool_exit.push(
-                    StructuredEvent::TurnFailed {
-                        turn_id: None,
-                        message: reason,
-                        recoverable: true,
-                    },
-                    now_ms,
-                );
-                if let Some(cb) = entry_exit
-                    .callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                let spooled = spool_exit.push(StructuredEvent::ProviderExited { code, stderr }, now_ms);
+                // Cloned out first: the callback must not run holding this lock (a callback
+                // that ends the session takes `sessions`, which `start_session` holds
+                // while it takes this one).
+                let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
                     cb(&spooled);
                 }
             }
@@ -884,6 +871,29 @@ impl StructuredChatEngine {
 /// Convert a [`StructuredEvent`] into Raccoon's native [`crate::events::Payload`]
 /// list so structured chat tabs flow directly into the existing transcript,
 /// sidebar status, and approval/question UI cards.
+/// Said once when the agent process was stopped before its turn ended: the
+/// runtime restarting, the machine shutting down, or a `kill`. The provider
+/// saved the conversation, so the next message resumes it.
+pub const STOPPED_TURN_NOTICE: &str = "The agent process was stopped before this turn finished. \
+     Its saved conversation resumes when you send the next message.";
+
+/// Whether an exit says a stop signal ended the process: the `128 + signal` a
+/// CLI exits with after SIGHUP, SIGINT or SIGTERM. SIGKILL (137) stays a
+/// failure: it is most often the system out of memory.
+pub fn stopped_by_signal(code: Option<i32>) -> bool {
+    matches!(code, Some(129 | 130 | 143))
+}
+
+/// How a provider exit reads in the chat's error detail.
+fn exit_reason(code: Option<i32>, stderr: &str) -> String {
+    match code {
+        Some(0) => "provider process exited".to_string(),
+        Some(c) if !stderr.is_empty() => format!("provider exited ({c}): {stderr}"),
+        Some(c) => format!("provider exited ({c})"),
+        None => "provider process terminated".to_string(),
+    }
+}
+
 pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::events::Payload> {
     use crate::events::{
         BlockRef, Delta, Payload, PermissionOption, PermissionOptionKind, Question, QuestionOption,
@@ -1076,6 +1086,47 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 detail: Some(message.clone()),
             },
         ],
+        // A stop signal is not the agent failing: the runtime restarting, the
+        // machine shutting down or a `kill` ended it. The turn stops, and the
+        // reader is told once, after it (not folded away inside it), that the
+        // saved conversation resumes.
+        StructuredEvent::ProviderExited { code, .. } if stopped_by_signal(*code) => vec![
+            Payload::TurnCompleted {
+                status: TurnStatus::Aborted,
+                final_text: None,
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+                // For a swarm or an automation that ran the turn: why it ended.
+                // The code only; stderr stays out of the chat.
+                detail: Some(exit_reason(*code, "")),
+            },
+            Payload::Status {
+                text: STOPPED_TURN_NOTICE.to_string(),
+                handoff: None,
+            },
+        ],
+        StructuredEvent::ProviderExited { code: Some(0), .. } => Vec::new(),
+        StructuredEvent::ProviderExited { code, stderr } => {
+            let message = exit_reason(*code, stderr);
+            vec![
+                Payload::Error {
+                    message: message.clone(),
+                    fatal: false,
+                    detail: None,
+                },
+                Payload::TurnCompleted {
+                    status: TurnStatus::Error,
+                    final_text: None,
+                    usage: None,
+                    duration_ms: None,
+                    head: None,
+                    auth_failed: false,
+                    detail: Some(message),
+                },
+            ]
+        }
         StructuredEvent::AuthRequired { message, .. } => vec![
             Payload::Recovery {
                 kind: Some(crate::recovery::RecoveryKind::SignedOut),
@@ -1126,7 +1177,7 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1525,7 +1576,7 @@ done
 
     /// A stand-in for an agent's CLI: it ignores the Claude flags appended
     /// after `extra_args` and either waits, or exits with `exit_code` at once.
-    fn stand_in_agent(session_id: &str, exit_code: Option<i32>) -> StructuredSessionConfig {
+    pub(crate) fn stand_in_agent(session_id: &str, exit_code: Option<i32>) -> StructuredSessionConfig {
         #[cfg(windows)]
         let (binary, extra_args) = {
             let script = match exit_code {
@@ -1594,6 +1645,7 @@ done
                 .iter()
                 .filter_map(|e| match e {
                     StructuredEvent::TurnFailed { message, .. } => Some(message.clone()),
+                    StructuredEvent::ProviderExited { code, stderr } if !stopped_by_signal(*code) => Some(exit_reason(*code, stderr)),
                     _ => None,
                 })
                 .collect();
@@ -1620,6 +1672,33 @@ done
         let seen = start_recording(&engine, stand_in_agent("s-stop", None));
         engine.stop_session("s-stop", "t").unwrap();
         assert_eq!(failures_within(&seen, Duration::from_secs(3)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stop_signal_ends_the_turn_as_stopped_and_a_crash_as_failed() {
+        use crate::events::{Payload, TurnStatus};
+        let kinds = |code: Option<i32>| -> Vec<String> {
+            structured_event_to_payloads(&StructuredEvent::ProviderExited { code, stderr: String::new() })
+                .into_iter()
+                .map(|payload| match payload {
+                    Payload::Status { text, .. } if text == STOPPED_TURN_NOTICE => "notice".to_string(),
+                    Payload::Error { message, .. } => format!("error: {message}"),
+                    Payload::TurnCompleted { status: TurnStatus::Aborted, .. } => "stopped".to_string(),
+                    Payload::TurnCompleted { status: TurnStatus::Error, .. } => "failed".to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        for code in [Some(129), Some(130), Some(143)] {
+            assert_eq!(kinds(code), ["stopped", "notice"], "{code:?}");
+        }
+        // A swarm or automation that ran the turn is told why it ended: the code, not stderr.
+        let stopped = structured_event_to_payloads(&StructuredEvent::ProviderExited { code: Some(143), stderr: "secret output".into() });
+        assert!(matches!(&stopped[0], Payload::TurnCompleted { detail: Some(detail), .. } if detail == "provider exited (143)"));
+        assert!(kinds(Some(0)).is_empty());
+        assert_eq!(kinds(Some(1)), ["error: provider exited (1)", "failed"]);
+        // Killed outright, most often out of memory: a real failure.
+        assert_eq!(kinds(Some(137)), ["error: provider exited (137)", "failed"]);
     }
 
     #[test]

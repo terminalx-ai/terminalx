@@ -29,7 +29,7 @@ import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
 import { applyLiveTab, closeCloudAgentTab, syncLiveTabs } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
-import { CloudOutbox, SignInNotice, commandError as cloudCommandError } from "@/components/cloud/CloudAgents";
+import { CloudOutbox, SignInNotice, commandError as cloudCommandError, useCloudSignInAction } from "@/components/cloud/CloudAgents";
 import { CloudPendingMessages, usePendingCloudMessages } from "@/components/cloud/CloudPendingMessages";
 import { cloudAgentLabel } from "@/lib/cloudRowState";
 import { CloudAgentTerminal } from "@/components/cloud/CloudAgentTerminal";
@@ -1547,6 +1547,8 @@ export function TabView({
   const settingsNotice = backend.settingsNotice?.(tab.id) ?? null;
   // A cloud tab's agent with no way to sign in in its workspace (PRO-78).
   const signIn = backend.signIn?.(tab.id) ?? null;
+  // The same way out on a signed-out turn's card, where the reader is looking.
+  const cloudSignIn = useCloudSignInAction(signIn && !signIn.machine ? { harness: tab.harness, signIn: signIn.signIn } : null, signIn && !signIn.machine ? signIn.organizationId : null);
   // What Up and Down recall in the composer: this tab's own messages, plus a cloud tab's commands still on their way.
   const outboxEntries = outbox?.entries(tab.id) ?? NO_ENTRIES;
   const outboxFollowUps = remoteFollowUps;
@@ -2123,6 +2125,7 @@ export function TabView({
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
       onReset={canReset ? handleReset : undefined}
       onRetryInNewChat={onRetryInNewChat}
+      signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn() } : cloudSignIn}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
       heldReplacedSeqs={heldReplacedSeqs}

@@ -24,6 +24,36 @@ export interface ToolCall {
   endedTs?: string;
 }
 
+/**
+ * The latest time the agent was seen working in a turn, from its own items'
+ * timestamps. A failed or stopped turn's end stamp is when its end was noticed,
+ * which can be hours after the agent last did anything (a runtime restart after
+ * the machine slept); this is when it actually stopped working.
+ */
+export function lastActivityTs(work: readonly WorkItem[]): string | undefined {
+  let latest: string | undefined;
+  let latestMs = -Infinity;
+  const consider = (iso: string | undefined) => {
+    const ms = iso ? Date.parse(iso) : NaN;
+    if (Number.isFinite(ms) && ms > latestMs) {
+      latestMs = ms;
+      latest = iso;
+    }
+  };
+  for (const item of work) {
+    if (item.kind === "text") consider(item.messageTs);
+    else if (item.kind === "tool") consider(item.call.endedTs ?? item.call.startedTs);
+    else if (item.kind === "tool_group") for (const call of item.calls) consider(call.endedTs ?? call.startedTs);
+  }
+  return latest;
+}
+
+/**
+ * What a turn saved as failed says when a stop signal (SIGHUP, SIGINT, SIGTERM: 129, 130, 143) ended its agent,
+ * which is a stop, not a failure. The runtime records such a turn as stopped now (src-tauri `structured_chat`).
+ */
+const STOP_SIGNAL_EXIT = /^provider exited \((?:129|130|143)\)(?::|$)/;
+
 /** How the cloud runtime's "this turn ended with the restart" notice begins (src-tauri `cloud_agents`). */
 const RUNTIME_RESTARTED_NOTICE = "The workspace runtime restarted";
 
@@ -885,23 +915,29 @@ export class TranscriptReducer {
       case "turn_completed": {
         const turn = this.ensureTurn(event);
         this.abandonUnresolved();
-        turn.completed = { seq: event.seq, status: payload.status, durationMs: payload.durationMs, ts: event.ts, head: payload.head };
+        // Saved before the runtime told a stop from a failure: a stop signal ended the agent. Read it as it is
+        // recorded now, a stopped turn, and take back the error it was given.
+        const stopped = payload.status === "error" && STOP_SIGNAL_EXIT.test(payload.detail ?? "");
+        const done = stopped ? { ...payload, status: "aborted" as const, finalText: undefined, detail: undefined } : payload;
+        // The exit wrote its error just before the turn's end; earlier errors in the turn are its own.
+        if (stopped && turn.work.at(-1)?.kind === "error") turn.work = turn.work.slice(0, -1);
+        turn.completed = { seq: event.seq, status: done.status, durationMs: done.durationMs, ts: event.ts, head: done.head };
         const lastText = [...turn.work].reverse().find((item) => item.kind === "text");
-        if (payload.finalText && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== payload.finalText.trim()))) {
+        if (done.finalText && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== done.finalText.trim()))) {
           // A stopped turn's last words are its answer so far, shown like any reply; only an error keeps them apart.
-          if (payload.status !== "ok" && payload.status !== "aborted") turn.finalText = payload.finalText;
-          else if (payload.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: payload.finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+          if (done.status !== "ok" && done.status !== "aborted") turn.finalText = done.finalText;
+          else if (done.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: done.finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         }
-        if (payload.status !== "ok" && payload.detail) turn.detail = payload.detail;
-        if (payload.usage) {
-          if (payload.usage.contextUsed != null) this.contextUsed = payload.usage.contextUsed;
-          this.contextMax = contextMaxForUsage(event.harness, payload.usage, this.contextMax);
-          if (payload.usage.model) this.model = payload.usage.model;
-          turn.usage = payload.usage;
-          turn.model = payload.usage.model ?? turn.model;
+        if (done.status !== "ok" && done.detail) turn.detail = done.detail;
+        if (done.usage) {
+          if (done.usage.contextUsed != null) this.contextUsed = done.usage.contextUsed;
+          this.contextMax = contextMaxForUsage(event.harness, done.usage, this.contextMax);
+          if (done.usage.model) this.model = done.usage.model;
+          turn.usage = done.usage;
+          turn.model = done.usage.model ?? turn.model;
         }
         if (this.settings.effort || this.settings.permissionMode) turn.settings = { ...this.settings };
-        if (payload.authFailed) this.authFailed = true;
+        if (done.authFailed) this.authFailed = true;
         this.modelRequestOpen = false;
         this.compacting = false;
         this.retry = undefined;

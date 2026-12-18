@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
 import { ComposerStepsPanel, extractTurnSteps, latestTurnSteps } from "./RunningStepsBox";
-import { MOBILE_ACTIVITY_MAX_HEIGHT, TurnActivityFold } from "./TurnActivityFold";
+import { MOBILE_ACTIVITY_MAX_HEIGHT, TurnActivityFold, activityFoldLabel } from "./TurnActivityFold";
 import { richTurnRows } from "./transcript-rows";
 import { hasLocalTtsSupport } from "@mobile/voice/read-aloud";
 
@@ -401,5 +401,32 @@ describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read
     expect(text).toContain("ui/TurnActivityFold.tsx");
     expect(text).toContain("Checked task");
     expect(text).toContain("Workspace diff");
+  });
+});
+
+describe("turn duration on a failed or stopped turn", () => {
+  const turn = (completed: Record<string, unknown>, work: unknown[] = []) =>
+    ({
+      key: "t",
+      seq: 1,
+      ts: "2026-10-06T17:24:00Z",
+      prompt: { text: "Summarize the project", images: [], ts: "2026-10-06T17:24:00Z", seq: 1 },
+      completed,
+      toolCount: 0,
+      editedFiles: 0,
+      work,
+      live: false,
+    }) as unknown as Turn;
+  // Noticed the next day, when the runtime restarted.
+  const nextDay = "2026-10-07T13:25:00Z";
+
+  it("says no time when the agent never did anything, rather than the hours until the end was noticed", () => {
+    expect(activityFoldLabel(turn({ status: "error", ts: nextDay }), 0, Date.now())).toBe("Failed");
+  });
+
+  it("ends at the agent's last activity, and prefers the duration the runtime saved", () => {
+    const work = [{ kind: "text", key: "a", seq: 2, text: "Reading.", messageTs: "2026-10-06T17:27:00Z" }];
+    expect(activityFoldLabel(turn({ status: "aborted", ts: nextDay }, work), 1, Date.now())).toBe("Stopped after 3m");
+    expect(activityFoldLabel(turn({ status: "error", ts: nextDay, durationMs: 90_000 }, work), 1, Date.now())).toBe("Failed after 1m 30s");
   });
 });

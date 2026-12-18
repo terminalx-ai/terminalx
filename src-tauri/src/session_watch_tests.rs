@@ -5085,6 +5085,107 @@ fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
     assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-3"].label.as_deref(), Some("pnpm dev"));
 }
 
+#[test]
+fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_signed_in() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rt.open_turn();
+        rt.turn_started_at = Some(std::time::Instant::now());
+    }
+    let streamed = Mutex::new(String::new());
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &refused, &streamed);
+    let rt = rig.rt.lock().unwrap();
+    // Its process keeps the refused credential: it is ended, and the next send starts one.
+    assert!(matches!(rt.engine, Engine::None));
+    assert!(!rt.turn_open);
+    drop(rt);
+    let ends = rig.events().iter().filter(|e| matches!(e.payload, Payload::TurnCompleted { auth_failed: true, .. })).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
+fn a_prompt_queued_behind_a_refused_sign_in_is_not_sent_to_the_refused_agent() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+    let rig = Rig::new();
+    let engine = rig.manager.structured_chat();
+    let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+    agent.tab_id = TAB.into();
+    engine.start_session(agent, None).unwrap();
+    assert!(engine.is_alive(SESSION, TAB));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.queued.push(PendingMessage { message: QueuedMessage { id: "q1".into(), text: "next".into(), images: vec![] }, privacy: None, seq: 7 });
+    }
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &refused, &Mutex::new(String::new()));
+    // The refused agent was ended before the queued prompt went out. (Here the prompt then finds
+    // no session to start an agent for; in the app it starts one with the sign-in there is now.)
+    assert!(!engine.is_alive(SESSION, TAB));
+    assert!(rig.rt.lock().unwrap().queued.is_empty());
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let ends = |rig: &Rig| -> Vec<(TurnStatus, Option<u64>)> {
+        rig.events().iter().filter_map(|e| match &e.payload {
+            Payload::TurnCompleted { status, duration_ms, .. } => Some((*status, *duration_ms)),
+            _ => None,
+        }).collect()
+    };
+    let errors = |rig: &Rig| rig.events().iter().filter(|e| matches!(e.payload, Payload::Error { .. })).count();
+    let notices = |rig: &Rig| rig.events().iter().filter(|e| matches!(&e.payload, Payload::Status { text, .. } if text == crate::structured_chat::STOPPED_TURN_NOTICE)).count();
+    let exit = |rig: &Rig, code: Option<i32>| {
+        let streamed = Mutex::new(String::new());
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &StructuredEvent::ProviderExited { code, stderr: String::new() }, &streamed);
+    };
+    let open = |rig: &Rig, ago: Duration| {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.turn_started_at = Some(std::time::Instant::now().checked_sub(ago).unwrap());
+    };
+
+    // The runtime stopping the agent mid-turn (SIGTERM or SIGINT): one
+    // "stopped" notice and a stopped turn, timed by the turn's own clock.
+    for code in [Some(143), Some(130)] {
+        let rig = Rig::new();
+        open(&rig, Duration::from_secs(90));
+        exit(&rig, code);
+        let ends = ends(&rig);
+        assert!(matches!(ends.as_slice(), [(TurnStatus::Aborted, Some(ms))] if (90_000..120_000).contains(ms)), "{code:?}: {ends:?}");
+        assert_eq!((errors(&rig), notices(&rig)), (0, 1), "{code:?}");
+        // Said after the turn's end, where the reader sees it, not folded inside it.
+        let kinds: Vec<_> = rig.events().iter().rev().take(2).map(|e| matches!(e.payload, Payload::TurnCompleted { .. })).collect();
+        assert_eq!(kinds, [false, true], "{code:?}");
+    }
+
+    // Each rig holds the test home's lock: one at a time, each dropped before the next.
+    // An idle process stopped the same way had no turn to end: nothing is said.
+    {
+        let rig = Rig::new();
+        exit(&rig, Some(143));
+        assert!(ends(&rig).is_empty());
+        assert_eq!((errors(&rig), notices(&rig)), (0, 0));
+    }
+
+    // A crash is still the error it was.
+    {
+        let rig = Rig::new();
+        open(&rig, Duration::from_secs(5));
+        exit(&rig, Some(1));
+        assert!(matches!(ends(&rig).as_slice(), [(TurnStatus::Error, Some(_))]));
+        assert_eq!((errors(&rig), notices(&rig)), (1, 0));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn handover_waits_for_children_and_background_tasks_after_parent_completion() {

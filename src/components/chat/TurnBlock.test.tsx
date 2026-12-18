@@ -509,6 +509,37 @@ describe("a settled turn's header and footer", () => {
     ).toBeNull();
   });
 
+  it("times a failed or stopped turn without a duration to its last activity, not to when its end was noticed", () => {
+    const failed = (work: unknown[], status = "error") =>
+      ({
+        key: "t-failed",
+        seq: 1,
+        ts: "2026-10-06T17:24:00Z",
+        prompt: { text: "Summarize the project", images: [], ts: "2026-10-06T17:24:00Z", seq: 1 },
+        // Noticed the next day, when the runtime restarted.
+        completed: { status, ts: "2026-10-07T13:25:00Z" },
+        toolCount: 0,
+        editedFiles: 0,
+        work,
+        live: false,
+      }) as unknown as Turn;
+
+    // Nothing was ever done: no duration at all, so no "Failed after 20h 0m".
+    expect(effectiveTurnDurationMs(failed([]))).toBeNull();
+    render(<TurnBlock turn={failed([])} sessionId="s" stream={[]} working={false} />);
+    expect(document.body.textContent).not.toContain("20h");
+
+    // Work stamped 3 minutes in: the turn ran 3 minutes.
+    const worked = [
+      { kind: "tool", key: "w1", call: { id: "c1", name: "Read", input: {}, startedTs: "2026-10-06T17:25:00Z", endedTs: "2026-10-06T17:26:00Z" } },
+      { kind: "text", key: "w2", seq: 3, text: "Reading the files.", messageTs: "2026-10-06T17:27:00Z" },
+    ];
+    expect(effectiveTurnDurationMs(failed(worked))).toBe(3 * 60_000);
+    expect(effectiveTurnDurationMs(failed(worked, "aborted"))).toBe(3 * 60_000);
+    // A turn that ended well still runs to its end stamp.
+    expect(effectiveTurnDurationMs(failed(worked, "ok"))).toBe(20 * 3_600_000 + 60_000);
+  });
+
   it("puts the reader's time inside their bubble, at its bottom right (PRO-378)", () => {
     const value = turn([]);
     value.prompt!.messageTs = "2026-10-03T00:00:00Z";
@@ -551,6 +582,29 @@ describe("a turn's order and its failure", () => {
     const all = container.textContent ?? "";
     expect(inside).toContain("tests");
     expect(all.indexOf("tests")).toBeLessThan(all.indexOf("Done, all pass."));
+  });
+
+  it("puts the way to sign in on a signed-out turn's card, before Retry", () => {
+    const SIGNED_OUT = "The agent is signed out, or its sign-in expired. Sign in again, then retry.";
+    const signedOut = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z", durationMs: 1400 }, finalText: SIGNED_OUT, detail: "Not logged in · Please run /login", work: [] } as unknown as Turn;
+    const onSignIn = vi.fn();
+    const { rerender } = render(<TurnBlock turn={signedOut} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} signIn={{ label: "Sign in again", onSignIn }} />);
+    const card = screen.getByTestId("turn-failure");
+    const buttons = within(card).getAllByRole("button").map((button) => button.textContent?.trim());
+    expect(buttons[0]).toBe("Sign in again");
+    expect(buttons).toContain("Retry");
+    fireEvent.click(within(card).getByRole("button", { name: "Sign in again" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+
+    // Someone who may not sign the organization's login in again is told who can, with no button that cannot work.
+    rerender(<TurnBlock turn={signedOut} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} signIn={{ label: "Sign in again", note: "Ask an owner or admin to sign Claude in again, then retry." }} />);
+    expect(within(screen.getByTestId("turn-failure")).queryByRole("button", { name: "Sign in again" })).toBeNull();
+    expect(screen.getByTestId("turn-failure").textContent).toContain("Ask an owner or admin to sign Claude in again, then retry.");
+
+    // Any other failure is left as it was.
+    const overloaded = { ...signedOut, finalText: "Anthropic error: overloaded (529)", detail: undefined } as unknown as Turn;
+    rerender(<TurnBlock turn={overloaded} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} signIn={{ label: "Sign in again", onSignIn }} />);
+    expect(within(screen.getByTestId("turn-failure")).queryByRole("button", { name: "Sign in again" })).toBeNull();
   });
 
   it("shows one error card with its time, Retry and Retry in a new tab", () => {

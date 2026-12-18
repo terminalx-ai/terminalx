@@ -2784,6 +2784,13 @@ impl SessionManager {
             return;
         }
         let turn_is_open = rt_arc.lock().unwrap().turn_open;
+        // An idle provider stopped by a signal (the runtime restarting, or a
+        // pre-warmed process ended) had no turn to stop: nothing to tell the reader.
+        if let StructuredEvent::ProviderExited { code, .. } = event {
+            if !turn_is_open && crate::structured_chat::stopped_by_signal(*code) {
+                return;
+            }
+        }
         match event {
             StructuredEvent::TurnStarted { .. } | StructuredEvent::AssistantMessage { .. } => {
                 streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -2806,7 +2813,9 @@ impl SessionManager {
         let mut payloads = structured_event_to_payloads(event);
         if matches!(
             event,
-            StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. }
+            StructuredEvent::TurnCompleted { .. }
+                | StructuredEvent::TurnFailed { .. }
+                | StructuredEvent::ProviderExited { .. }
         ) {
             let fallback_text = {
                 let mut buf = streamed_text.lock().unwrap_or_else(|e| e.into_inner());
@@ -2835,7 +2844,9 @@ impl SessionManager {
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<PendingMessage> = None;
-        {
+        let mut signed_out = false;
+        let mut claim_queued = false;
+        let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
             if is_live_activity {
                 rt.last_activity = Instant::now();
@@ -2984,13 +2995,21 @@ impl SessionManager {
                     event,
                     StructuredEvent::TurnCompleted { .. }
                         | StructuredEvent::TurnFailed { .. }
+                        | StructuredEvent::ProviderExited { .. }
                         | StructuredEvent::AuthRequired { .. }
                         | StructuredEvent::RuntimeRequest { .. }
                 )
             {
                 self.stall_disproved(&mut rt);
             }
-            for payload in payloads {
+            for mut payload in payloads {
+                // Providers on this path report no duration. Without one the chat
+                // falls back to wall-clock time from prompt to end, which counts
+                // hours the machine slept. The turn's monotonic clock does not on
+                // Linux, where cloud and local VMs run (on Windows it does).
+                if let Payload::TurnCompleted { duration_ms: duration_ms @ None, .. } = &mut payload {
+                    *duration_ms = rt.turn_started_at.filter(|_| rt.turn_open).map(|t| t.elapsed().as_millis() as u64);
+                }
                 self.agent_progress(&mut rt, &payload, true);
                 let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
                 if closes_turn
@@ -3018,6 +3037,12 @@ impl SessionManager {
                             .unwrap_or_else(|| "turn failed".to_string())
                     };
                     let outcome = match status {
+                        // Stopped by a signal from outside (the runtime restarting, a
+                        // kill): not the person's choice, so the coordinator hears of a
+                        // failure it can recover from, with the exit as its reason.
+                        TurnStatus::Aborted if matches!(event, StructuredEvent::ProviderExited { .. }) => {
+                            crate::swarm_board::SwarmTurnOutcome::Failed(error_text())
+                        }
                         TurnStatus::Aborted => crate::swarm_board::SwarmTurnOutcome::Stopped {
                             as_error: Some(error_text()),
                         },
@@ -3028,7 +3053,18 @@ impl SessionManager {
                     };
                     closed_turn_outcome = Some(outcome);
                 }
+                let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
+                let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
                 self.publish(&mut rt, payload, None);
+                // As on the terminal path: a refused sign-in is reported so a fresh
+                // credential is fetched and the tab is told to sign in; a turn that
+                // worked takes back an earlier refusal of the credential it ran on.
+                if refused {
+                    self.sign_in_refused(&rt);
+                    signed_out = true;
+                } else if worked {
+                    crate::cloud_grants::launch_worked(&rt.launch_key());
+                }
                 if closes_turn {
                     let turn_was_open = rt.turn_open;
                     let turn_generation = rt.turn_generation;
@@ -3041,7 +3077,7 @@ impl SessionManager {
                     }
                     self.clear_asks_cancelling_mcp_questions(&mut rt);
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
-                        next_queued = self.claim_next_structured_queued(&mut rt);
+                        claim_queued = true;
                     } else {
                         self.set_status(&mut rt, TabStatus::Completed);
                         if turn_was_open {
@@ -3058,6 +3094,27 @@ impl SessionManager {
                         }
                     }
                 }
+            }
+            // A refused sign-in: the agent holding it is set aside first, under
+            // this same lock, so nothing sent meanwhile can reach it.
+            let retire = signed_out && self.set_aside_signed_out_structured(&mut rt, claim_queued);
+            // Claimed once everything this event says is out: what follows a
+            // turn's end (a notice about why it ended) belongs to that turn,
+            // not to the queued prompt's.
+            if claim_queued {
+                next_queued = self.claim_next_structured_queued(&mut rt);
+                // Withdrawn meanwhile: the turn's end still settles the tab.
+                if next_queued.is_none() {
+                    self.set_status(&mut rt, TabStatus::Completed);
+                }
+            }
+            retire
+        };
+        // Ended before the queued prompt goes out, which then starts a new agent
+        // with the sign-in there is now. Ending does not wait on the process.
+        if retire_signed_out {
+            if let Err(error) = self.structured_chat.stop_session(session_id, tab_id) {
+                log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
         let queued_send_error = next_queued.and_then(|next| {
@@ -3087,6 +3144,33 @@ impl SessionManager {
         if let Some(outcome) = closed_turn_outcome {
             crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
         }
+    }
+
+    /// Set aside a structured agent whose sign-in its provider refused. Its process
+    /// holds the credential it started with for as long as it lives, so every
+    /// prompt sent to it would be refused the same way. The next prompt starts
+    /// a new one with whatever sign-in there is then, resuming the saved
+    /// conversation.
+    /// Claude only: its sign-in rides in the process's environment. A pooled
+    /// Codex server is released, not ended, so ending it would change nothing.
+    /// `queued_next`: a queued prompt goes out right after, and starts the new
+    /// agent itself, so the tab keeps its engine for that prompt to be claimed.
+    /// True when the caller is to end the process, after letting go of the tab.
+    fn set_aside_signed_out_structured(&self, rt: &mut TabRuntime, queued_next: bool) -> bool {
+        use crate::structured_chat::provider::ProviderKind;
+        if rt.turn_open || !matches!(&rt.engine, Engine::StructuredStdio(state) if state.provider == ProviderKind::Claude) {
+            return false;
+        }
+        if !queued_next {
+            rt.engine = Engine::None;
+        }
+        rt.structured_bg_tasks.clear();
+        rt.structured_task_calls.clear();
+        if !rt.last_background_tasks.is_empty() {
+            rt.last_background_tasks.clear();
+            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+        }
+        true
     }
 
     /// Non-blocking background pre-warm for a newly opened `StructuredStdio`
