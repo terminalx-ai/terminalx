@@ -119,8 +119,8 @@ vi.mock("@/components/session/SessionView", () => ({
 vi.mock("@/components/bots/BotDuties", () => ({ BotDuties: ({ bot }: { bot: Bot }) => <div data-testid="bot-duties">{bot.name}'s duties</div> }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./BotSettings", () => ({ BotSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div> }));
-vi.mock("@/components/settings/OrcaBotDetailSettings", () => ({
-  OrcaBotDetailSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div>,
+vi.mock("@/components/settings/BotDetailSettings", () => ({
+  BotDetailSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div>,
 }));
 vi.mock("./BotMenu", () => ({ BotMenu: ({ bot }: { bot: Bot }) => <button type="button" data-testid="bot-menu">{bot.name}'s menu</button> }));
 vi.mock("./BotItemPage", () => ({
@@ -178,21 +178,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
-  it("renders Orca-style single-row header with Home tab pill + hover card, BotHomeEmptyState, and 4-tab Right Sidebar (Home, Connectors, Chats, Files)", async () => {
+  it("renders single-row header with Home tab pill + hover card, BotHomeEmptyState, and 4-tab Right Sidebar (Home, Connectors, Chats, Files)", async () => {
     view();
     const header = screen.getByTestId("bot-header");
     expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
     expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
     expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home");
 
-    // Hovering the Home tab pill opens the Orca info card.
+    // Hovering the Home tab pill opens the bot info card.
     fireEvent.mouseEnter(within(header).getByTestId("bot-home-tab-pill"));
     const popover = screen.getByTestId("bot-home-tab-popover");
     expect(popover.textContent).toContain("Home: the bot's main chat. Its memory, automations and requests from others land here.");
     fireEvent.mouseLeave(within(header).getByTestId("bot-home-tab-pill"));
     expect(screen.queryByTestId("bot-home-tab-popover")).toBeNull();
 
-    // Inner SessionView header is hidden so there is no stacked double header; empty state shows Orca welcome card.
+    // Inner SessionView header is hidden so there is no stacked double header; empty state shows the welcome card.
     const sessionView = screen.getByTestId("session-view");
     expect(sessionView.dataset.hideHeader).toBe("true");
     const emptyState = screen.getByTestId("bot-home-empty-state");
@@ -202,7 +202,7 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(emptyState.textContent).toContain("Start Claude Code");
     expect(emptyState.textContent).toContain("First message");
 
-    // Orca 4-tab Right Sidebar + Bot identity header with BotMenu.
+    // 4-tab Right Sidebar + Bot identity header with BotMenu.
     const panel = screen.getByTestId("bot-inspector-panel");
     expect(within(panel).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
     const tabs = within(panel).getAllByRole("tab");

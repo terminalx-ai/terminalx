@@ -68,14 +68,14 @@ import type { Bot } from "@/types/bots";
 import type { NeedsYouEntry } from "@/types/botItems";
 import type { SessionEntry } from "@/types/session";
 import { BotAvatar } from "./BotAvatar";
-import { OrcaBotAvatar } from "./OrcaBotAvatar";
+import { BotMascotAvatar } from "./BotMascotAvatar";
 import { botChatTitle } from "./BotChatRow";
 import { HandoffStrip, TeamBriefEditor } from "./BotHandoffs";
 import { BotInspectorPanel, startedRows, type InspectorDrawer } from "./BotInspectorPanel";
 import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
-import { OrcaBotDetailSettings } from "@/components/settings/OrcaBotDetailSettings";
+import { BotDetailSettings } from "@/components/settings/BotDetailSettings";
 import { waited } from "./NeedsYou";
 
 export { startedRows };
@@ -375,7 +375,7 @@ function TitleStrip({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: bool
 }
 
 /**
- * Orca-style single-row top header (`h-10`):
+ * Single-row top header (`h-10`):
  * Left: sidebar toggle (when closed), `←` / `→` nav arrows, `[● avatar Home]` tab pill with hover info card, `+` new chat.
  * Right: right-panel toggle (with amber badge when `asking > 0`) and window controls (when sidebar closed).
  */
@@ -444,7 +444,7 @@ function BotHeader({
           </WithTooltip>
         )}
 
-        {/* Back & forward arrows matching Orca */}
+        {/* Back & forward navigation arrows */}
         <div className="flex shrink-0 items-center gap-0.5">
           <Button
             variant="ghost"
@@ -473,7 +473,7 @@ function BotHeader({
 
         <h1 className="sr-only">{bot.name}</h1>
 
-        {/* Orca-style [● avatar Home] tab pill with hover info card */}
+        {/* [● avatar Home] tab pill with hover info card */}
         <div
           className="relative"
           onMouseEnter={() => setTabHoverOpen(true)}
@@ -527,7 +527,7 @@ function BotHeader({
           )}
         </div>
 
-        {/* Inline '+' new chat button beside tab pill, matching Orca */}
+        {/* Inline '+' new chat button beside tab pill */}
         {places.length > 1 ? (
           <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} />
         ) : (
@@ -578,7 +578,7 @@ function BotHeader({
 }
 
 /**
- * Orca-style centered empty state for a bot's chat before the first message:
+ * Centered empty state for a bot's chat before the first message:
  * illustrated character avatar, bot name, harness caption, and 3-step startup checklist card.
  */
 function BotHomeEmptyState({ bot, harnessName, working }: { bot: Bot; harnessName: string; working: boolean }) {
@@ -587,7 +587,7 @@ function BotHomeEmptyState({ bot, harnessName, working }: { bot: Bot; harnessNam
       className="flex w-full max-w-[360px] flex-col items-center px-4 text-center"
       data-testid="bot-home-empty-state"
     >
-      <OrcaBotAvatar
+      <BotMascotAvatar
         botId={bot.id}
         roleTemplateId={bot.roleTemplateId}
         size="xl"
@@ -867,7 +867,7 @@ function InspectorDrawerDialog({
           ) : (
             <div className="px-6 py-4" data-testid="bot-view-settings">
               <ErrorBoundary key={bot.id} label="the settings">
-                <OrcaBotDetailSettings
+                <BotDetailSettings
                   key={bot.id}
                   bot={bot}
                   onBack={onClose}

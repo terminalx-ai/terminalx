@@ -2,7 +2,7 @@ import type { ComponentType } from "react";
 import { BookOpen, Bot as BotIcon, ClipboardList, Cloud, Compass, Eye, FlaskConical, Laptop, MapPin, PenTool, Rocket, Server, ShieldCheck } from "@/icons";
 import { runsOnPlace, type BotRunsOn } from "@/types/bots";
 import { cn } from "@/lib/cn";
-import { OrcaBotAvatar } from "./OrcaBotAvatar";
+import { BotMascotAvatar } from "./BotMascotAvatar";
 
 /** A role's mark: its icon and colour. Each of the 8 built-in roles has its own subtle tinted palette. */
 const ROLE_MARKS: Record<string, { icon: ComponentType<{ className?: string }>; tone: string }> = {
@@ -30,7 +30,7 @@ const SIZES = {
 } as const;
 
 /**
- * A bot's avatar (PRO-467): illustrated Orca-style character avatar for bots,
+ * A bot's avatar (PRO-467): illustrated mascot character avatar for bots,
  * with a small pause dot in its corner when paused.
  */
 export function BotAvatar({
@@ -53,7 +53,7 @@ export function BotAvatar({
       data-testid="bot-avatar"
       data-role={roleTemplateId}
     >
-      <OrcaBotAvatar botId={botId} roleTemplateId={roleTemplateId} size={size} paused={paused} />
+      <BotMascotAvatar botId={botId} roleTemplateId={roleTemplateId} size={size} paused={paused} />
     </span>
   );
 }

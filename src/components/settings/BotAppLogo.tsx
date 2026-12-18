@@ -24,8 +24,8 @@ import zapierLogo from "@/assets/connector-brands/zapier.svg";
 import { Check, Link2, Loader2, X } from "@/icons";
 import { cn } from "@/lib/cn";
 
-/** Official Orca connector SVG assets mapped by catalog ID. */
-const ORCA_BRAND_ASSETS: Readonly<Record<string, { src: string; bg: string }>> = {
+/** Connector SVG assets mapped by catalog ID. */
+const CONNECTOR_BRAND_ASSETS: Readonly<Record<string, { src: string; bg: string }>> = {
   airtable: { src: airtableLogo, bg: "#FFFFFF" },
   atlassian: { src: atlassianLogo, bg: "#FFFFFF" },
   clickup: { src: clickupLogo, bg: "#FFFFFF" },
@@ -53,7 +53,7 @@ const ORCA_BRAND_ASSETS: Readonly<Record<string, { src: string; bg: string }>> =
 };
 
 /**
- * Official Orca brand SVG tiles for every app/connector in the "Add apps" catalog,
+ * Brand SVG tiles for every app/connector in the "Add apps" catalog,
  * plus optional bottom-right badge (green check when added, spinner while signing in, cross on failure).
  */
 export function BotAppLogo({
@@ -95,7 +95,7 @@ export function BotAppLogo({
           ? "size-6.5"
           : "size-5.5";
 
-  const asset = ORCA_BRAND_ASSETS[key];
+  const asset = CONNECTOR_BRAND_ASSETS[key];
   const tile = asset
     ? {
         bg: asset.bg,

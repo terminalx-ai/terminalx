@@ -28,12 +28,12 @@ import { familyNow, isMac } from "@/lib/platform";
 import { openBot, useSessionStore } from "@/lib/sessions";
 import type { Bot, BotAccess, BotCreateOptions, BotRoleTemplate } from "@/types/bots";
 import {
-  ORCA_AVATARS,
-  OrcaBotAvatar,
+  BOT_AVATARS,
+  BotMascotAvatar,
   defaultAvatarForRole,
   setBotAvatarId,
-  type OrcaAvatarId,
-} from "./OrcaBotAvatar";
+  type BotAvatarId,
+} from "./BotMascotAvatar";
 import { useCloudChoices, useMachineChoices } from "./useBotPlace";
 
 type OpenMenu = null | "avatar" | "host" | "agent" | "project" | "template" | "permissions";
@@ -106,7 +106,7 @@ export function NewBotModal({
 
   const [templates, setTemplates] = useState<BotRoleTemplate[] | null>(botStore.templates);
   const [roleTemplateId, setRoleTemplateId] = useState<string>(initialRoleId ?? "cto");
-  const [avatarId, setAvatarId] = useState<OrcaAvatarId>(() =>
+  const [avatarId, setAvatarId] = useState<BotAvatarId>(() =>
     initialRoleId ? defaultAvatarForRole(initialRoleId) : "mochi",
   );
   const [name, setName] = useState("");
@@ -319,7 +319,7 @@ export function NewBotModal({
           }
         }}
       >
-        {/* Subtle top sheen matching Orca modal header */}
+        {/* Subtle top sheen on modal header */}
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 top-0 h-28 rounded-t-2xl bg-gradient-to-b from-white/[0.06] via-white/[0.015] to-transparent"
@@ -360,7 +360,7 @@ export function NewBotModal({
                 className="group relative rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 data-testid="new-bot-avatar-trigger"
               >
-                <OrcaBotAvatar avatarId={avatarId} size="xl" />
+                <BotMascotAvatar avatarId={avatarId} size="xl" />
                 <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-full border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
                   <Pencil className="size-3.5" />
                 </span>
@@ -376,7 +376,7 @@ export function NewBotModal({
                     Choose avatar
                   </p>
                   <div className="grid grid-cols-4 gap-2">
-                    {ORCA_AVATARS.map((item) => {
+                    {BOT_AVATARS.map((item) => {
                       const picked = item.id === avatarId;
                       return (
                         <button
@@ -395,7 +395,7 @@ export function NewBotModal({
                           )}
                           data-testid={`new-bot-avatar-${item.id}`}
                         >
-                          <OrcaBotAvatar avatarId={item.id} size="md" />
+                          <BotMascotAvatar avatarId={item.id} size="md" />
                         </button>
                       );
                     })}
@@ -801,7 +801,7 @@ export function NewBotModal({
                             active ? "bg-selected" : "hover:bg-surface-hover",
                           )}
                         >
-                          <OrcaBotAvatar avatarId={defaultAvatarForRole(template.id)} size="sm" className="mt-0.5" />
+                          <BotMascotAvatar avatarId={defaultAvatarForRole(template.id)} size="sm" className="mt-0.5" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-xs font-medium text-foreground">{template.title}</span>
                             <span className="block line-clamp-1 text-2xs text-muted-foreground">{template.description}</span>

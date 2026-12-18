@@ -206,8 +206,6 @@ mobile apps, including:
   `mobile/src/storage/offlineCache.ts`, `mobile/src/components/CodeView.tsx`,
   `mobile/src/components/DiffViewer.tsx`, and
   `mobile/src/notifications/dismissal.ts`.
-- Temporary bot mascot illustrations under `src/assets/bot-mascots/` (scheduled
-  to be replaced with original TerminalX artwork).
 
 ```text
 MIT License

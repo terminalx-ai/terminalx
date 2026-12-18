@@ -12,9 +12,9 @@ import {
 } from "@/icons";
 import { setBotsSidebarSkipped } from "@/components/bots/BotsSidebarSection";
 import { NewBotModal } from "@/components/bots/NewBotModal";
-import { OrcaBotAvatar } from "@/components/bots/OrcaBotAvatar";
+import { BotMascotAvatar } from "@/components/bots/BotMascotAvatar";
 import { BotAppLogo } from "./BotAppLogo";
-import { OrcaBotDetailSettings } from "./OrcaBotDetailSettings";
+import { BotDetailSettings } from "./BotDetailSettings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { useAccount } from "@/lib/account";
@@ -105,7 +105,7 @@ function readString(key: string): string {
 }
 
 /**
- * Orca-style Settings → Bots page:
+ * Settings → Bots page:
  * Enable bots switch, automatic workspace cleanup, account Linear/GitHub links,
  * Local machine bot list with "+ New bot" modal trigger, Connectors list,
  * Connect Google setup, and Composio API key entry.
@@ -474,7 +474,7 @@ export function BotsSettingsTab({
 
   if (selectedBot) {
     return (
-      <OrcaBotDetailSettings
+      <BotDetailSettings
         bot={selectedBot}
         onBack={() => setSelectedBotId(null)}
         onOpenChat={openSelectedBot}
@@ -795,7 +795,7 @@ export function BotsSettingsTab({
                         className="group flex w-full items-center gap-3 rounded-xl border border-hairline bg-card/65 px-3.5 py-2.5 text-left transition-colors hover:border-hairline-strong hover:bg-card"
                         data-testid="bots-settings-bot-row"
                       >
-                        <OrcaBotAvatar
+                        <BotMascotAvatar
                           botId={bot.id}
                           roleTemplateId={bot.roleTemplateId}
                           size="sm"
