@@ -4,7 +4,7 @@ import { agentName } from "@/components/AgentMark";
 import { loadTab, useTabLogEvents, type StreamBlock } from "@/lib/agentEvents";
 import { buildTranscript } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
-import { TurnBlock } from "./TurnBlock";
+import { ProviderSwitchMarker, TurnBlock } from "./TurnBlock";
 
 const NO_STREAM: StreamBlock[] = [];
 /** How far back a chain of switches is followed. */
@@ -31,6 +31,11 @@ interface Props {
   firstPrompt: string | undefined;
   cwd?: string;
   webLinksOnly?: boolean;
+  /**
+   * A switch that waits for the reader's next message: nothing is in this tab yet, so the line saying the
+   * agent changed is drawn here, after what was said before.
+   */
+  waitingFor?: { agent: string; model?: string | null };
 }
 
 /**
@@ -39,12 +44,25 @@ interface Props {
  * line, as it did, so the session reads as one conversation across agents. Only the chain of handoffs that
  * led here is followed, never another conversation that happens to share the session.
  */
-export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabId, firstPrompt, cwd, webLinksOnly }: Props) {
+export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabId, firstPrompt, cwd, webLinksOnly, waitingFor }: Props) {
   const source = handoffSource(firstPrompt, sessionId, tabs, new Set([currentTabId]));
-  if (!source) return null;
+  const handoff = waitingFor && firstPrompt ? parseContinuationPrompt(firstPrompt) : null;
+  // A new session forked from another chat has nothing of it here to draw, only the line naming it.
+  if (!source && !handoff) return null;
   return (
     <section data-testid="earlier-conversation" aria-label="Earlier in this conversation" className="flex flex-col">
-      <EarlierTab tab={source} shown={[currentTabId, source.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} cwd={cwd} webLinksOnly={webLinksOnly} />
+      {source && <EarlierTab tab={source} shown={[currentTabId, source.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} cwd={cwd} webLinksOnly={webLinksOnly} />}
+      {waitingFor && handoff && (
+        <div data-testid="switch-waiting" className="my-3">
+          <ProviderSwitchMarker
+            from={handoff.originalProvider}
+            conversation={handoff.conversation}
+            source={{ sessionId: handoff.sessionId, tabId: handoff.tabId }}
+            to={waitingFor.agent}
+            model={waitingFor.model}
+          />
+        </div>
+      )}
     </section>
   );
 }

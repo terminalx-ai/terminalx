@@ -93,7 +93,7 @@ export function continuationPrompt(source: ContinuationContext, mode: ContextMod
     movedTo
       ? `The user moved this conversation out of a scratch chat folder into the project at ${movedTo}, which is now your working directory. Files the history mentions in the old folder are not here. Inspect this project, including git status and relevant files, and carry the conversation on in it.`
       : "Inspect the current workspace, including git status and relevant files. Workspace files are authoritative when they differ from the history. This is the same shared workspace, branch, and uncommitted changes; subsequent edits affect it as usual.",
-    "Briefly identify where the previous conversation stopped. Continue unfinished work. If the task is already complete, say so and wait for the user's next instruction. Ask only if the history and workspace do not provide enough information to proceed.",
+    RESUME_INSTRUCTION,
     METADATA_LABEL,
     block(JSON.stringify({ conversation: source.title, workspaceId: source.sessionId, tabId: source.tabId, originalProvider: source.provider, providerSessionId: source.providerSessionId, workingDirectory: source.cwd }, null, 2)),
     source.sourceActive ? "The source agent was still active or waiting when context was prepared and may still be progressing. Inspect current files before making changes; do not interrupt it or answer its pending permissions." : "",
@@ -125,6 +125,44 @@ export interface ParsedContinuationPrompt {
   /** The session and tab the conversation was handed over from. */
   sessionId: string | null;
   tabId: string | null;
+  /** The reader's own message sent with the handoff (a switch waits for it), or null. */
+  message: string | null;
+}
+
+/** Heads the reader's message when it is sent with the handoff, after everything else. */
+const USER_MESSAGE_LABEL = "The user's message, to answer now:";
+/** What an agent handed the conversation with no message of the reader's is asked to do first. */
+const RESUME_INSTRUCTION = "Briefly identify where the previous conversation stopped. Continue unfinished work. If the task is already complete, say so and wait for the user's next instruction. Ask only if the history and workspace do not provide enough information to proceed.";
+/** With the reader's message, the history is context: the reader sees it already, so it is not retold. */
+const ANSWER_INSTRUCTION = "Read the history below for context only. Do not summarise it or say where it stopped; answer the user's message below directly. Ask only if the history and workspace do not provide enough information to proceed.";
+
+/**
+ * A switch of agent waits for the reader: the handoff goes with their next message, in one turn, so
+ * nothing runs before they ask. The message comes last, after the history it is to be read with.
+ */
+export function withUserMessage(handoff: string, message: string): string {
+  // Only the handoff's own instruction is replaced: history quoted further down is left as it was.
+  return `${handoff.replace(RESUME_INSTRUCTION, ANSWER_INSTRUCTION)}\n\n${USER_MESSAGE_LABEL}\n${message}`;
+}
+
+/**
+ * The reader's message sent with a handoff: what follows its label outside every quoted block. History
+ * quoted in the handoff (an earlier handoff with its own message, say) is fenced, so it is never read as it.
+ */
+function userMessageOf(text: string): string | null {
+  const lines = text.split("\n");
+  let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      if (line === fence) fence = null;
+    } else if (/^`{3,}text$/.test(line)) {
+      fence = line.slice(0, -"text".length);
+    } else if (line === USER_MESSAGE_LABEL) {
+      return lines.slice(i + 1).join("\n").trim() || null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -135,7 +173,8 @@ export interface ParsedContinuationPrompt {
 export function parseContinuationPrompt(text: string): ParsedContinuationPrompt | null {
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (!normalized.startsWith(CONTINUATION_HEADER)) return null;
-  const parsed: ParsedContinuationPrompt = { conversation: null, originalProvider: null, sessionId: null, tabId: null };
+  const message = userMessageOf(normalized);
+  const parsed: ParsedContinuationPrompt = { conversation: null, originalProvider: null, sessionId: null, tabId: null, message };
   const at = normalized.indexOf(`${METADATA_LABEL}\n\n`);
   if (at < 0) return parsed;
   const rest = normalized.slice(at + METADATA_LABEL.length + 2);
@@ -162,5 +201,7 @@ export function parseContinuationPrompt(text: string): ParsedContinuationPrompt 
 export function continuationLabel(text: string): string | null {
   const parsed = parseContinuationPrompt(text);
   if (!parsed) return null;
+  // A message the switch waited for is named by the reader's own words.
+  if (parsed.message) return parsed.message;
   return parsed.originalProvider ? `Forked from ${agentName(parsed.originalProvider)}` : "Forked from an earlier chat";
 }

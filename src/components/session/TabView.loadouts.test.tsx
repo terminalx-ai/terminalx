@@ -41,6 +41,7 @@ import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoado
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { addFavourite } from "@/lib/favourites";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { holdHandoff, pendingHandoff, resetPendingHandoffs } from "@/lib/pendingHandoffs";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -549,12 +550,15 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
 
   const codexTab = () => ({ sessionId: session.id, tab: { harness: "codex", model: "gpt-5.4", effort: "high", permissionMode: "manual" } });
 
-  it("switches to another agent in this session at once, carrying the chat's context, with no dialog to answer", async () => {
+  const newCodexTab = () => ({ ...session.tabs[0], id: "tab-codex", harness: "codex", model: "gpt-5.4", effort: "high" });
+
+  it("switches to another agent at once and waits: nothing runs until the next message, which carries the history", async () => {
     closeAgentHandoff();
+    resetPendingHandoffs();
     setPrefs({ favourites: [], favouritesMigrated: true });
     addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
     addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
-    historyInvoke();
+    historyInvoke({ add_tab: newCodexTab });
 
     function DialogProbe() {
       const dialogs = useDialogs();
@@ -572,23 +576,28 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", { sessionId: session.id, tabId: session.tabs[0].id });
       expect(mocks.invoke).toHaveBeenCalledWith("add_tab", codexTab());
-      expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id }));
+      expect(pendingHandoff("tab-codex")).toContain("Continue work from the prior TerminalX conversation");
     });
+    // Switching starts nothing: no message, no agent turn.
+    expect(mocks.invoke).not.toHaveBeenCalledWith("send_message", expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("ensure_tab_started", expect.anything());
     expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull();
     expect(screen.getByTestId("handoff-probe").textContent).toBe("none");
     expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
   });
 
-  it("asks only when a switch fails, and a retry reuses the tab it already opened", async () => {
+  it("asks only when a switch could not open the new agent, and a retry opens it once", async () => {
+    resetPendingHandoffs();
     setPrefs({ favourites: [], favouritesMigrated: true });
     addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
     addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
-    let starts = 0;
+    let reads = 0;
     historyInvoke({
-      ensure_tab_started: () => {
-        starts += 1;
-        if (starts === 1) throw new Error("agent did not start");
-        return null;
+      add_tab: newCodexTab,
+      prepare_continuation: (args) => {
+        reads += 1;
+        if (reads === 1) throw new Error("The chat's history could not be read.");
+        return { sessionId: args?.sessionId, tabId: args?.tabId, title: session.title, cwd: session.cwd, provider: "claude", providerSessionId: null, sourceActive: false, transcriptPath: "/workspace/.raccoon/transcript.jsonl", fullUnavailableReason: null, lastPrompt: "Hello there", lastUpdate: null, partialCapture: null };
       },
     });
     render(
@@ -600,13 +609,40 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
 
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     const dialog = await screen.findByTestId("cross-agent-switch-dialog");
-    expect(within(dialog).getByRole("alert").textContent).toContain("agent did not start");
-    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(1);
+    expect(within(dialog).getByRole("alert").textContent).toContain("could not be read");
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(0);
 
     fireEvent.click(within(dialog).getByTestId("cross-agent-continue"));
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ sessionId: session.id })));
     await waitFor(() => expect(screen.queryByTestId("cross-agent-switch-dialog")).toBeNull());
     expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "add_tab")).toHaveLength(1);
+    expect(pendingHandoff("tab-codex")).toBeTruthy();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("send_message", expect.anything());
+  });
+
+  it("sends the history the switch held with the reader's first message, once, and a command on its own", async () => {
+    resetPendingHandoffs();
+    holdHandoff(session.tabs[0].id, "Continue work from the prior TerminalX conversation using the context below.\n\nHISTORY");
+    historyInvoke({ load_tab_events: () => [] });
+    render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(document.querySelector("textarea")).toBeTruthy());
+    const sendText = async (text: string) => {
+      fireEvent.change(document.querySelector("textarea")!, { target: { value: text } });
+      fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+    };
+    await sendText("/compact");
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ text: "/compact" })));
+    expect(pendingHandoff(session.tabs[0].id)).toBeTruthy();
+    await sendText("Now add tests.");
+    await waitFor(() => {
+      const sent = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "send_message").map(([, args]) => (args as { text: string }).text);
+      expect(sent.at(-1)).toContain("HISTORY");
+      expect(sent.at(-1)?.endsWith("Now add tests.")).toBe(true);
+    });
+    expect(pendingHandoff(session.tabs[0].id)).toBeUndefined();
   });
 
   it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {

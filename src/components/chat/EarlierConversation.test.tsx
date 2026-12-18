@@ -72,3 +72,15 @@ describe("the conversation before a switch", () => {
     expect(container.textContent).toBe("");
   });
 });
+
+describe("a new session waiting for its first message", () => {
+  it("says what it was forked from, with nothing running, even though that chat is another session", () => {
+    const forkedFromElsewhere = continuationPrompt({
+      sessionId: "parent-session", tabId: "parent-tab", title: "Primes", provider: "claude", providerSessionId: null, cwd: "/work", sourceActive: false,
+      transcriptPath: "/history.jsonl", fullUnavailableReason: null, lastPrompt: null, lastUpdate: null, partialCapture: null,
+    }, "full");
+    render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={[tab("only", "claude")]} currentTabId="only" firstPrompt={forkedFromElsewhere} cwd="/work" waitingFor={{ agent: "claude" }} />);
+    expect(screen.getByTestId("switch-waiting").textContent).toContain("Forked from Primes");
+    expect(screen.queryByText("Continue work from the prior TerminalX conversation")).toBeNull();
+  });
+});

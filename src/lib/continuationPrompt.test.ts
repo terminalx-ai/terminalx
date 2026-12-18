@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { continuationLabel, continuationPrompt, parseContinuationPrompt, type ContinuationContext } from "@terminalx/portable/continuation";
+import { continuationLabel, continuationPrompt, parseContinuationPrompt, withUserMessage, type ContinuationContext } from "@terminalx/portable/continuation";
 
 const source: ContinuationContext = {
   sessionId: "workspace",
@@ -23,6 +23,7 @@ describe("parseContinuationPrompt", () => {
       originalProvider: "antigravity",
       sessionId: "workspace",
       tabId: "source",
+      message: null,
     });
   });
 
@@ -35,7 +36,7 @@ describe("parseContinuationPrompt", () => {
     expect(parseContinuationPrompt(otherComputer)?.conversation).toBe("Fix the ```fence``` parser");
     // A file saved with a byte-order mark and CRLF line endings, then pasted back in.
     const pasted = `\uFEFF${continuationPrompt(source, "focused").replace(/\n/g, "\r\n")}`;
-    expect(parseContinuationPrompt(pasted)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "antigravity", sessionId: "workspace", tabId: "source" });
+    expect(parseContinuationPrompt(pasted)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "antigravity", sessionId: "workspace", tabId: "source", message: null });
   });
 
   it("still recognises a handoff whose metadata block is missing or unreadable", () => {
@@ -44,6 +45,7 @@ describe("parseContinuationPrompt", () => {
       originalProvider: null,
       sessionId: null,
       tabId: null,
+      message: null,
     });
   });
 
@@ -82,7 +84,7 @@ describe("a handoff that carries the whole session", () => {
       expect(prompt).toContain("3. Codex · “Fix the parser” · TerminalX's saved log of the conversation (JSONL events) · 900 B · the conversation being continued");
       expect(prompt).not.toContain("only when needed");
       expect(prompt).toContain("Latest user prompt");
-      expect(parseContinuationPrompt(prompt)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "codex", sessionId: "workspace", tabId: "source" });
+      expect(parseContinuationPrompt(prompt)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "codex", sessionId: "workspace", tabId: "source", message: null });
     }
   });
 
@@ -121,5 +123,29 @@ describe("a handoff that carries the whole session", () => {
     const prompt = continuationPrompt({ ...withHistory, history: history.slice(0, 2) }, "focused");
     expect(prompt).toContain("Read this session's complete history before continuing");
     expect(prompt).toContain("A complete transcript is unavailable");
+  });
+});
+
+describe("a handoff sent with the reader's next message", () => {
+  const handoff = continuationPrompt({ ...source, partialCapture: "User: earlier\nAssistant: done" }, "focused");
+
+  it("asks the new agent to answer the message, and reads the message back out", () => {
+    const sent = withUserMessage(handoff, "Now add tests for it.");
+    expect(sent.startsWith("Continue work from the prior TerminalX conversation")).toBe(true);
+    // The history is context only: no recap of where it stopped, just the answer to the message.
+    expect(sent).not.toContain("Briefly identify where the previous conversation stopped");
+    expect(handoff).toContain("Briefly identify where the previous conversation stopped");
+    expect(sent).toContain("Do not summarise it or say where it stopped");
+    expect(sent).toContain("answer the user's message below directly");
+    expect(sent.endsWith("Now add tests for it.")).toBe(true);
+    expect(parseContinuationPrompt(sent)).toMatchObject({ conversation: "Fix the ```fence``` parser", message: "Now add tests for it." });
+    expect(parseContinuationPrompt(handoff)?.message).toBeNull();
+  });
+
+  it("reads the outermost message when an earlier handoff with its own message is in the history", () => {
+    const earlier = withUserMessage(handoff, "First request");
+    const nested = continuationPrompt({ ...source, partialCapture: earlier }, "focused");
+    expect(parseContinuationPrompt(withUserMessage(nested, "Second request"))?.message).toBe("Second request");
+    expect(parseContinuationPrompt(nested)?.message).toBeNull();
   });
 });

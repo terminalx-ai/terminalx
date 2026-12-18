@@ -342,10 +342,11 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
           ? await launchContinuation(context, plan.settings, prompt, created, destination, confirming, "review", ...(attachments ? [attachments] : []))
           : await launchContinuation(context, plan.settings, prompt, created, destination, confirming);
       if (!active.current) {
-        if (result.stage !== "delivered") onLateError?.(result.error);
+        if (result.stage !== "delivered" && result.stage !== "ready") onLateError?.(result.error);
         return;
       }
-      if (result.stage === "delivered") delivered();
+      // Opened and waiting for the reader's first message counts as done: there is nothing more to send.
+      if (result.stage === "delivered" || result.stage === "ready") delivered();
       else if (result.stage === "input") {
         setSent(true);
         setInInput({ seq: result.seq, pressed: false });

@@ -5,10 +5,13 @@ import type { LaunchSettings } from "@/lib/useSessionAgent";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+// The automation itself is another module's: here only whether the move starts at once or waits.
+vi.mock("./pipelineLaunch", () => ({ preparePipelineLaunch: async (_s: string, _t: string, prompt: string) => prompt, preparePipelineContinuation: async (_s: string, _t: string, prompt: string) => prompt }));
 
 const { moveChatToProject, continuationPrompt } = await import("./continuation");
 const sessions = await import("./sessions");
 const { getDraft, setDraft } = await import("./drafts");
+const { pendingHandoff } = await import("./pendingHandoffs");
 
 const chat: SessionEntry = {
   id: "chat-1", projectPath: "/store/Chats", cwd: "/store/Chats", title: "Plan the login page", created: "", modified: "", pinned: false, archived: false, worktreeRemoved: false, activeTab: "chat-tab",
@@ -18,6 +21,8 @@ const context = { sessionId: "chat-1", tabId: "chat-tab", title: "Plan the login
 const created = { ...chat, id: "work-1", projectPath: "/repos/web", cwd: "/repos/web/.raccoon/worktrees/x", tabs: [{ ...chat.tabs[0], id: "work-tab", harness: "codex" }] };
 // Another provider than the chat's, with its own model, effort and mode.
 const selected: LaunchSettings = { harness: "codex", model: "gpt-6", effort: "high", permissionMode: "plan" };
+// With automation chosen, the new session starts at once and is handed the chat, as before.
+const automatedSelection: LaunchSettings = { ...selected, pipeline: { autoMerge: true, resolveConflicts: false } };
 const prompt = continuationPrompt(context, "full", "/repos/web");
 
 function answer({ startFails = 0, sendFails = false, archiveFails = false } = {}) {
@@ -43,15 +48,27 @@ beforeEach(() => {
 });
 
 describe("moving a chat into a project", () => {
+  it("opens the new session and waits for the reader: nothing runs, the chat's context goes with their first message", async () => {
+    answer();
+    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, vi.fn());
+    expect(moved).toEqual({ stage: "ready", launched: { sessionId: "work-1", tab: created.tabs[0] } });
+    expect(calls("ensure_tab_started")).toHaveLength(0);
+    expect(calls("send_message")).toHaveLength(0);
+    expect(pendingHandoff("work-tab")).toBe(prompt);
+    expect(getDraft("work-tab")).toBe("");
+    expect(mocks.invoke).toHaveBeenCalledWith("set_session_archived", { sessionId: "chat-1", archived: true });
+    expect(sessions.getSessionStore().selectedSessionId).toBe("work-1");
+  });
+
   it("starts exactly the selected settings in the project, hands it the chat, then archives the chat", async () => {
     answer();
     const onCreated = vi.fn();
-    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, onCreated);
+    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, automatedSelection, prompt, onCreated);
 
     expect(moved).toEqual({ stage: "delivered", launched: { sessionId: "work-1", tab: created.tabs[0] } });
     expect(onCreated).toHaveBeenCalledWith({ sessionId: "work-1", tab: created.tabs[0] });
     expect(mocks.invoke).toHaveBeenCalledWith("create_session", {
-      req: { projectPath: "/repos/web", title: "Plan the login page", useWorktree: true, onMain: false, tab: { harness: "codex", model: "gpt-6", effort: "high", permissionMode: "plan" } },
+      req: { projectPath: "/repos/web", title: "Plan the login page", useWorktree: true, onMain: false, tab: { harness: "codex", model: "gpt-6", effort: "high", permissionMode: "plan", pipeline: { autoMerge: true, resolveConflicts: false } } },
     });
     const send = calls("send_message")[0]!;
     expect(send[1]).toMatchObject({ sessionId: "work-1", tabId: "work-tab", text: prompt, confirmDelivery: true });
@@ -63,21 +80,21 @@ describe("moving a chat into a project", () => {
 
   it("runs in the project's main checkout when asked", async () => {
     answer();
-    await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: false }, selected, prompt, vi.fn());
+    await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: false }, automatedSelection, prompt, vi.fn());
     expect(calls("create_session")[0]![1]).toMatchObject({ req: { useWorktree: false, onMain: true } });
   });
 
   it("leaves the chat unarchived when the new session cannot start, and retries that session without creating another", async () => {
     answer({ startFails: 1 });
-    const failed = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, vi.fn());
+    const failed = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, automatedSelection, prompt, vi.fn());
 
     expect(failed.stage).toBe("launch");
-    expect(failed.stage !== "delivered" && failed.error).toMatch(/Could not start the new session: .*spawn failed.* The chat has not been archived\./);
+    expect(failed.stage !== "delivered" && failed.stage !== "ready" && failed.error).toMatch(/Could not start the new session: .*spawn failed.* The chat has not been archived\./);
     expect(calls("set_session_archived")).toHaveLength(0);
     expect(calls("send_message")).toHaveLength(0);
     expect(getDraft("work-tab")).toBe(prompt);
 
-    const retried = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, vi.fn(), failed.launched);
+    const retried = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, automatedSelection, prompt, vi.fn(), failed.launched);
     expect(retried.stage).toBe("delivered");
     expect(calls("create_session")).toHaveLength(1);
     expect(calls("set_session_archived")).toHaveLength(1);
@@ -93,24 +110,24 @@ describe("moving a chat into a project", () => {
 
   it("still hands over the context when the chat cannot be archived, and says the chat is still listed", async () => {
     answer({ archiveFails: true });
-    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, vi.fn());
+    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, automatedSelection, prompt, vi.fn());
     expect(moved.stage).toBe("archive");
-    expect(moved.stage !== "delivered" && moved.error).toBe("The new session started and has the chat's context. The chat could not be archived, so it is still in the list: store is read-only");
+    expect(moved.stage !== "delivered" && moved.stage !== "ready" && moved.error).toBe("The new session started and has the chat's context. The chat could not be archived, so it is still in the list: store is read-only");
     expect(calls("send_message")).toHaveLength(1);
     expect(getDraft("work-tab")).toBe("");
   });
 
   it("names both failures when neither the archive nor the delivery went through", async () => {
     answer({ archiveFails: true, sendFails: true });
-    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, vi.fn());
+    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, automatedSelection, prompt, vi.fn());
     expect(moved.stage).toBe("delivery");
-    expect(moved.stage !== "delivered" && moved.error).toMatch(/prepared prompt is in its composer.*no echo The chat could not be archived, so it is still in the list/);
+    expect(moved.stage !== "delivered" && moved.stage !== "ready" && moved.error).toMatch(/prepared prompt is in its composer.*no echo The chat could not be archived, so it is still in the list/);
     expect(getDraft("work-tab")).toBe(prompt);
   });
 
   it("keeps the move and leaves the handoff in the composer when delivery is not confirmed", async () => {
     answer({ sendFails: true });
-    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: false }, selected, prompt, vi.fn());
+    const moved = await moveChatToProject({ id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: false }, automatedSelection, prompt, vi.fn());
     expect(moved.stage).toBe("delivery");
     expect(calls("set_session_archived")).toHaveLength(1);
     expect(getDraft("work-tab")).toBe(prompt);
@@ -151,7 +168,7 @@ it.each(["archive", "retry"].flatMap((phase) => ["delivered", "delivery"].flatMa
       return undefined;
     });
     const run = (existing?: Parameters<typeof moveChatToProject>[5]) => moveChatToProject(
-      { id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, selected, prompt, vi.fn(), existing,
+      { id: chat.id, title: chat.title }, { projectPath: "/repos/web", worktree: true }, automatedSelection, prompt, vi.fn(), existing,
     );
     let running = run();
     await entered.promise;

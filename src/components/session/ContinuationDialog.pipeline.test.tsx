@@ -1,3 +1,4 @@
+import { pendingHandoff, releaseHandoff } from "@/lib/pendingHandoffs";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
@@ -112,16 +113,19 @@ it.each(["absent", "merged", "cleaned"])("starts a real new session in the same 
     return null;
   });
   await startWithEverySwitchOff(launchSession);
-  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+  // The new session opens and waits for the reader: its history is held for their first message.
+  await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
   const created = mocks.invoke.mock.calls.find(([command]) => command === "create_session");
   expect(created?.[1].req).toMatchObject({ projectPath: "/repo", cwd: launchSession.cwd, useWorktree: false, title: "Work (fork)" });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_start")).toBe(false);
   expect(mocks.add).not.toHaveBeenCalled();
-  expect(mocks.send.mock.calls[0].slice(0, 2)).toEqual(["fresh", "next"]);
-  expect(mocks.send.mock.calls[0][2]).not.toContain("PIPELINE HANDOFF");
-  expect(mocks.send.mock.calls[0][2]).toContain('"workingDirectory": "' + launchSession.cwd + '"');
-  expect(mocks.send.mock.calls[0][2]).toContain("/history");
+  expect(mocks.send).not.toHaveBeenCalled();
+  const held = pendingHandoff("next")!;
+  expect(held).not.toContain("PIPELINE HANDOFF");
+  expect(held).toContain('"workingDirectory": "' + launchSession.cwd + '"');
+  expect(held).toContain("/history");
+  releaseHandoff("next");
 });
 
 it("continues in place when this session reviews a pipeline", async () => {

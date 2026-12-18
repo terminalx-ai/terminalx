@@ -24,7 +24,7 @@ import type { Turn } from "@/lib/transcript";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { setPrefs } from "@/lib/prefs";
-import { continuationPrompt } from "@terminalx/portable/continuation";
+import { continuationPrompt, withUserMessage } from "@terminalx/portable/continuation";
 
 /** A tool row's running mark (the turn header's own pinwheel is not one), or a spinner left anywhere. */
 const RUNNING_MARK = 'svg.animate-spin, [data-testid="tool-running"]';
@@ -1886,8 +1886,23 @@ describe("a provider-switch handoff prompt", () => {
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
     const marker = screen.getByTestId("provider-switch-marker");
     expect(marker.textContent).not.toContain("Switched");
-    expect(marker.textContent).toContain("Forked from");
-    expect(marker.textContent).toContain("Fix the login redirect");
+    const line = within(marker).getByTestId("forked-from");
+    expect(line.textContent).toBe("Forked from Fix the login redirect");
+    expect(line.querySelector('[data-icon="fork"]')).toBeTruthy();
+  });
+
+  it("shows the reader's message the switch waited for as their own bubble, after the switch line", () => {
+    const value = { ...turn([]), agent: "antigravity", completed: { status: "ok", ts: "2026-10-03T00:01:00Z" } } as unknown as Turn;
+    value.prompt!.text = withUserMessage(handoff, "Now add a test for the redirect.");
+    const { container } = render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onEditPrompt={vi.fn()} />);
+    const marker = screen.getByTestId("provider-switch-marker");
+    expect(marker.textContent).toContain("Switched from Claude to Antigravity");
+    const text = container.textContent ?? "";
+    expect(text).toContain("Now add a test for the redirect.");
+    expect(text.indexOf("Switched from Claude")).toBeLessThan(text.indexOf("Now add a test for the redirect."));
+    expect(text).not.toContain("Continue work from the prior");
+    expect(text).not.toContain("answer the user's message");
+    expect(container.querySelectorAll(".prompt-bubble").length + screen.queryAllByText("Now add a test for the redirect.").length).toBeGreaterThan(0);
   });
 
   it("keeps ordinary prompts as plain bubbles", () => {

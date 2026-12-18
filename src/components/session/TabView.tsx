@@ -38,7 +38,9 @@ import { SETTINGS_IGNORED_REASON, SETTINGS_LOCKED_REASON, SETTINGS_WITH_NEXT_MES
 import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
 import { EarlierConversation } from "@/components/chat/EarlierConversation";
-import { continuationPrompt, launchContinuation, type ContextMode, type Launched } from "@/lib/continuation";
+import { ForkedFromLine, useParentChat } from "@/components/chat/ForkedFromLine";
+import { continuationPrompt, withUserMessage, type ContextMode, type Launched } from "@/lib/continuation";
+import { holdHandoff, pendingHandoff, releaseHandoff, usePendingHandoff } from "@/lib/pendingHandoffs";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
@@ -64,7 +66,7 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
 import { TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
-import { GitFork, History, MessageSquare, Play, X } from "@/icons";
+import { History, MessageSquare, Play, X } from "@/icons";
 import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -621,6 +623,11 @@ export function TabView({
       setError(null);
       setBusyRefused(null);
       setStopped(false);
+      // After a switch of agent, the first message carries the history the switch held for it (a command
+      // goes on its own, and the history waits for the next message).
+      const waitingHandoff = local ? pendingHandoff(tab.id) : undefined;
+      const carriesHandoff = !!waitingHandoff && !/^\s*[/!]/.test(text);
+      if (carriesHandoff) text = withUserMessage(waitingHandoff!, text);
       // Each local send is timed, by this window's clock: Send pressed, the
       // message first on screen as sending, the runtime's answer here, and the
       // message on screen as sent. The runtime notes when it received the
@@ -644,6 +651,7 @@ export function TabView({
           ? await backend.changeHeldQueue!(tab.id, { type: "enqueue", text, images, ...(stored?.length ? { files: stored } : {}), sendNow: route === "interrupt" })
           : await (files?.length ? backend.send(tab.id, text, images, { pressedAt, files }) : local ? backend.send(tab.id, text, images, { pressedAt }) : backend.send(tab.id, text, images));
         const answeredAt = Date.now();
+        if (carriesHandoff) releaseHandoff(tab.id);
         for (const ev of out.events) applyEvent(ev);
         if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
         const seq = out.events.find((ev) => ev.payload.type === "user_message")?.seq;
@@ -1139,35 +1147,16 @@ export function TabView({
         // Full wherever the history can be read in full; a session's history is read in full either way.
         const effectiveMode: ContextMode = ctx.transcriptPath ? "full" : "focused";
         const prompt = continuationPrompt(ctx, effectiveMode);
-        const result = await launchContinuation(
-          ctx,
-          {
-            harness: target.provider,
-            model: target.model,
-            effort: target.effort,
-            permissionMode: mode,
-          },
-          prompt,
-          (created) => {
-            crossAgentLaunchedRef.current = created;
-          },
-          crossAgentLaunchedRef.current,
-        );
-        if (result.stage === "delivered") {
-          crossAgentLaunchedRef.current = undefined;
-          return null;
+        // The switch opens the new agent's tab and waits: the history goes with the reader's next message,
+        // in one turn, so nothing runs (or is spent) before they ask.
+        const created = crossAgentLaunchedRef.current?.tab ?? await addTab(session.id, target.provider, target.model, target.effort, mode);
+        if (!created?.id) return "The new agent's tab could not be opened.";
+        crossAgentLaunchedRef.current = undefined;
+        holdHandoff(created.id, prompt);
+        if (target.provider === "claude" && target.fast && backend.setFastMode) {
+          void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
         }
-        if (result.stage === "input") {
-          crossAgentLaunchedRef.current = undefined;
-          showError("Handoff ready in new chat", result.error, {
-            key: `cross-agent-input:${session.id}:${tab.id}`,
-            tone: "warning",
-            title: "Press Enter to send",
-          });
-          return null;
-        }
-        if (result.launched) crossAgentLaunchedRef.current = result.launched;
-        return result.error;
+        return null;
       }
       if (handoff) {
         const ctx = await handoff.context(tab.id);
@@ -1193,7 +1182,7 @@ export function TabView({
     } catch (e) {
       return errorMessage(e);
     }
-  }, [handoff, local, rememberLocalLaunch, session.id, tab.id, tab.permissionMode]);
+  }, [backend, handoff, local, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
 
   /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
   const continueCrossAgentDirect = useCallback(async () => {
@@ -1572,6 +1561,10 @@ export function TabView({
     });
   }, [tab.id, focusDraftEnd]);
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
+  // A switch waiting for the reader's next message holds the history that message will carry.
+  const waitingHandoff = usePendingHandoff(tab.id);
+  // A fork names the chat it came from, as a link that opens it.
+  const openForkParent = useParentChat({ tabId: tab.forkedFromTabId ?? null });
   const steer = useCallback(async () => {
     const text = getDraft(tab.id).trim();
     if (!text || goalCommand(text) !== null) return;
@@ -2192,10 +2185,12 @@ export function TabView({
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
-          firstPrompt={transcript.turns[0]?.prompt?.text}
+          firstPrompt={transcript.turns[0]?.prompt?.text ?? waitingHandoff}
           cwd={session.cwd}
+          waitingFor={waitingHandoff && !transcript.turns.length ? { agent: tab.harness, model: tab.model } : undefined}
         />
       ) : undefined}
+      hideEmptyState={!!waitingHandoff && !transcript.turns.length}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
       onEditPrompt={!canReset && !readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
@@ -2545,9 +2540,8 @@ export function TabView({
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>
     </div>}
-    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
-      <GitFork className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{forkNotice(tab)}</span>
+    {forkNotice(tab) && <div role="status" data-testid="fork-notice" className="flex items-center justify-center border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
+      <ForkedFromLine title={tab.forkedFromTitle!.trim()} detail={typeof tab.forkedFromTurn === "number" ? `· turn ${tab.forkedFromTurn}` : undefined} onOpen={openForkParent} />
     </div>}
     {snippetPrompt !== null && <SaveSnippetDialog prompt={snippetPrompt} onClose={() => setSnippetPrompt(null)} />}
     {local && (

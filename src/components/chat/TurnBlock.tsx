@@ -6,6 +6,7 @@ import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopover
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
+import { ForkedFromLine, useParentChat } from "./ForkedFromLine";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -1336,15 +1337,18 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
  * reader only needs to see that the conversation moved, so none of that text,
  * and no bubble or message actions, are shown.
  */
-function ProviderSwitchMarker({
+export function ProviderSwitchMarker({
   from,
   to,
   model,
   conversation,
+  source,
   ts,
   section,
 }: {
   from: string | null;
+  /** The chat it was handed over from, for the Forked from link. */
+  source?: { sessionId: string | null; tabId: string | null };
   /** Title of the conversation it continues, said when the agent did not change, as a fork is. */
   conversation?: string | null;
   to?: string | null;
@@ -1355,21 +1359,20 @@ function ProviderSwitchMarker({
   const toModel = to && model ? modelLabel(to, model) : null;
   // A new agent is a switch; the same agent (a new session, another computer) reads as a fork of it.
   const switched = !!from && !!to && from !== to;
+  const openParent = useParentChat(source ?? {});
   return (
     <div role="note" data-testid="provider-switch-marker" className="flex w-full items-center gap-3 self-stretch text-xs text-muted-foreground">
       <div className="h-px flex-1 bg-hairline" aria-hidden />
       <span className="inline-flex min-w-0 items-center gap-1.5">
-        {from && <AgentMark id={from} className="size-3.5 shrink-0" decorative brand />}
+        {switched && <AgentMark id={from!} className="size-3.5 shrink-0" decorative brand />}
         <span {...section} className="min-w-0 truncate">
           {switched ? (
             <>
               {`Switched from ${agentDisplayName(from!)} to `}
               <span className="font-medium text-foreground/90">{agentDisplayName(to!)}{toModel ? ` · ${toModel}` : ""}</span>
             </>
-          ) : conversation ? (
-            <>Forked from <span className="font-medium text-foreground/90">“{conversation}”</span></>
           ) : (
-            `Forked from ${from ? agentDisplayName(from) : "an earlier chat"}`
+            <ForkedFromLine title={conversation?.trim() || (from ? agentDisplayName(from) : "an earlier chat")} onOpen={openParent} />
           )}
         </span>
         {switched && <AgentMark id={to!} className="size-3.5 shrink-0" decorative brand />}
@@ -1601,7 +1604,31 @@ export function hasMarkdownTable(text: string): boolean {
   return splitMarkdownTables(text).some((part) => part.table);
 }
 
-function ReaderMessage({
+/**
+ * A reader's message. One the switch of agent waited for carries the history before it: drawn as the
+ * switch line, then the reader's own words as their bubble, never the history itself.
+ */
+function ReaderMessage(props: Parameters<typeof ReaderMessageBody>[0]) {
+  const waited = useMemo(() => parseContinuationPrompt(props.message.text)?.message ?? null, [props.message.text]);
+  if (!waited) return <ReaderMessageBody {...props} />;
+  return (
+    <>
+      <ReaderMessageBody
+        {...props}
+        message={{ ...props.message, seq: undefined, images: undefined, files: undefined }}
+        onSendAgain={undefined}
+        onEditPrompt={undefined}
+        onEditMessage={undefined}
+        onSaveSnippet={undefined}
+        onUndo={undefined}
+        onUndoHoverChange={undefined}
+      />
+      <ReaderMessageBody {...props} message={{ ...props.message, text: waited }} switchTo={undefined} />
+    </>
+  );
+}
+
+function ReaderMessageBody({
   message,
   cwd,
   linkContext,
@@ -1836,6 +1863,7 @@ function ReaderMessage({
         <ProviderSwitchMarker
           from={handoff.originalProvider}
           conversation={handoff.conversation}
+          source={{ sessionId: handoff.sessionId, tabId: handoff.tabId }}
           to={switchTo?.agent}
           model={switchTo?.model}
           ts={message.messageTs}
