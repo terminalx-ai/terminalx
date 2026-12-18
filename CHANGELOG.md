@@ -1,5 +1,10 @@
 # TerminalX changelog
 
+## 0.2.71
+
+- Cloud VM & Claude sign-in recovery: report failed Claude turns once in the agent's own words rather than showing duplicate signed-out cards, keep stale result frames with their turn, add a direct **Sign in again** action on signed-out turn cards (with clear permission guidance when org logins cannot be managed), report refused credentials on the structured path, and recycle the signed-out agent process so queued prompts run against a fresh sign-in (#1976).
+- Runtime-stopped turns & duration accuracy: end turns interrupted by workspace runtime stop signals (`129`/`130`/`143`) as stopped with a single post-turn notice (and render previously saved transcripts the same way across desktop and mobile), keep notifying swarms and automations of signal-stop failures while running provider callbacks unlocked, and time structured turns with a monotonic clock (or the agent's last timestamped activity for older saved turns) so suspended VMs no longer inflate turn durations (#1976).
+
 ## 0.2.70
 
 - Organizations, Browser v3 & chat links: added the Organizations dropdown switcher and Settings sidebar section below Projects (#1975); shipped Browser v3 polish with Network Waterfall, CPU throttling, Live Design Style Tweaker, DevTools/Inspector tooling, Windows `v20` cookie import, and Cloud Desktop/Browser parity (#1972); allowed chat links outside the active workspace to open in TerminalX or native apps with context-menu confirmation before opening internally (#1974); and fixed a `clippy::unnecessary_lazy_evaluations` lint in `src-tauri/src/browser/ui.rs`.
