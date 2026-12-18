@@ -136,6 +136,7 @@ impl AgentOps for FakeOps {
         events.extend(notes.iter().enumerate().map(|(at, text)| match text.as_str() {
             TURN_ENDED => json!({ "seq": 4 + at, "payload": { "type": "turn_completed", "status": "aborted" } }),
             RECOVERY_CLEARED => json!({ "seq": 4 + at, "payload": { "type": "recovery", "kind": null } }),
+            CHECKPOINTED => json!({ "seq": 4 + at, "payload": { "type": "turn_checkpoint" } }),
             _ => json!({ "seq": 4 + at, "payload": { "type": "status", "text": text } }),
         }));
         Ok(events)
@@ -617,13 +618,14 @@ fn a_turn_interrupted_by_a_restart_is_noted_once_until_something_else_is_said() 
 /// Notes that stand for a turn ending, and its warning taken down, in the fake transcript.
 const TURN_ENDED: &str = "(turn ended)";
 const RECOVERY_CLEARED: &str = "(recovery cleared)";
+const CHECKPOINTED: &str = "(turn checkpointed)";
 
 // The agent was told its turn stopped (the stop signal landed before the runtime
 // went down): the restart says nothing more.
 fn a_turn_already_told_it_stopped_gets_no_restart_notice() {
     let tabs = [("s1".to_string(), "tab-1".to_string())];
     let stopped = crate::structured_chat::STOPPED_TURN_NOTICE;
-    for told in [vec![stopped], vec![TURN_ENDED, stopped], vec![stopped, TURN_ENDED, RECOVERY_CLEARED]] {
+    for told in [vec![stopped], vec![TURN_ENDED, stopped], vec![stopped, TURN_ENDED, RECOVERY_CLEARED], vec![stopped, TURN_ENDED, CHECKPOINTED]] {
         let h = harness();
         for text in &told {
             h.ops.note("s1", "tab-1", text);

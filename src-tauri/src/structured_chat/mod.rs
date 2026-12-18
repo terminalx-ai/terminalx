@@ -444,12 +444,11 @@ impl StructuredChatEngine {
             // other structured events are sequenced into ProviderRelaySpool.
             if !matches!(ev, StructuredEvent::CommandOutputDelta { .. }) {
                 let spooled = spool.push(ev, now_ms);
-                if let Some(cb) = entry_ref
-                    .callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                // Cloned out first: the callback must not run holding this lock (a callback
+                // that ends the session takes `sessions`, which `start_session` holds
+                // while it takes this one).
+                let cb = entry_ref.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
                     cb(&spooled);
                 }
             }
@@ -485,12 +484,11 @@ impl StructuredChatEngine {
                     },
                     now_ms,
                 );
-                if let Some(cb) = entry_exit
-                    .callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                // Cloned out first: the callback must not run holding this lock (a callback
+                // that ends the session takes `sessions`, which `start_session` holds
+                // while it takes this one).
+                let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
                     cb(&spooled);
                 }
             }
@@ -498,12 +496,11 @@ impl StructuredChatEngine {
             // shutdown), which reports none; its own path says what happened.
             if code.is_some_and(|c| c != 0) {
                 let spooled = spool_exit.push(StructuredEvent::ProviderExited { code, stderr }, now_ms);
-                if let Some(cb) = entry_exit
-                    .callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                // Cloned out first: the callback must not run holding this lock (a callback
+                // that ends the session takes `sessions`, which `start_session` holds
+                // while it takes this one).
+                let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
                     cb(&spooled);
                 }
             }
@@ -1101,7 +1098,9 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 duration_ms: None,
                 head: None,
                 auth_failed: false,
-                detail: None,
+                // For a swarm or an automation that ran the turn: why it ended.
+                // The code only; stderr stays out of the chat.
+                detail: Some(exit_reason(*code, "")),
             },
             Payload::Status {
                 text: STOPPED_TURN_NOTICE.to_string(),
@@ -1693,6 +1692,9 @@ done
         for code in [Some(129), Some(130), Some(143)] {
             assert_eq!(kinds(code), ["stopped", "notice"], "{code:?}");
         }
+        // A swarm or automation that ran the turn is told why it ended: the code, not stderr.
+        let stopped = structured_event_to_payloads(&StructuredEvent::ProviderExited { code: Some(143), stderr: "secret output".into() });
+        assert!(matches!(&stopped[0], Payload::TurnCompleted { detail: Some(detail), .. } if detail == "provider exited (143)"));
         assert!(kinds(Some(0)).is_empty());
         assert_eq!(kinds(Some(1)), ["error: provider exited (1)", "failed"]);
         // Killed outright, most often out of memory: a real failure.

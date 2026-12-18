@@ -3005,7 +3005,8 @@ impl SessionManager {
             for mut payload in payloads {
                 // Providers on this path report no duration. Without one the chat
                 // falls back to wall-clock time from prompt to end, which counts
-                // hours the machine slept. The turn's monotonic clock does not.
+                // hours the machine slept. The turn's monotonic clock does not on
+                // Linux, where cloud and local VMs run (on Windows it does).
                 if let Payload::TurnCompleted { duration_ms: duration_ms @ None, .. } = &mut payload {
                     *duration_ms = rt.turn_started_at.filter(|_| rt.turn_open).map(|t| t.elapsed().as_millis() as u64);
                 }
@@ -3036,6 +3037,12 @@ impl SessionManager {
                             .unwrap_or_else(|| "turn failed".to_string())
                     };
                     let outcome = match status {
+                        // Stopped by a signal from outside (the runtime restarting, a
+                        // kill): not the person's choice, so the coordinator hears of a
+                        // failure it can recover from, with the exit as its reason.
+                        TurnStatus::Aborted if matches!(event, StructuredEvent::ProviderExited { .. }) => {
+                            crate::swarm_board::SwarmTurnOutcome::Failed(error_text())
+                        }
                         TurnStatus::Aborted => crate::swarm_board::SwarmTurnOutcome::Stopped {
                             as_error: Some(error_text()),
                         },

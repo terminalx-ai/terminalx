@@ -1041,7 +1041,7 @@ impl CloudAgents {
                 };
                 // What a turn's end leaves behind says nothing new to the reader.
                 let quiet = |event: &serde_json::Value| {
-                    matches!(event["payload"]["type"].as_str(), Some("turn_completed" | "recovery" | "background_tasks_changed"))
+                    matches!(event["payload"]["type"].as_str(), Some("turn_completed" | "turn_checkpoint" | "recovery" | "background_tasks_changed"))
                 };
                 events.iter().rev().find(|event| !quiet(event)).is_some_and(said)
             });
