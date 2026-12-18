@@ -129,71 +129,41 @@ export function uniqueProviderStack(
   return ordered;
 }
 
-/** Every row's provider slot is this wide (two 18px badges overlapping by 6px), so the titles after it line up. */
+/** Every row's provider slot is this wide, so the titles after it line up. */
 export const PROVIDER_SLOT_WIDTH = "w-[30px]";
 
 /**
- * Compact provider brand icon(s) rendered inline inside a single session row, always in a
- * slot of the same width (PROVIDER_SLOT_WIDTH) so every row's title starts at the same place.
- * - 1 provider, or 3+: the current (active) provider's brand mark alone; with 3+ the hover
- *   title names every agent the session has used.
- * - 2 providers: overlapping circular badges with cutout rings, active provider on top.
+ * The agent a session row runs, as one brand mark in a slot of the same width on every row
+ * (PROVIDER_SLOT_WIDTH), so every title starts at the same place. A session that switched agents
+ * shows the current one; the hover title names every agent it has used, the current one marked.
  */
 export function ProviderIconStack({
   providers,
-  selected = false,
   onSelectRow,
 }: {
   providers: readonly string[];
+  /** Kept for callers; a single mark needs no ring colour. */
   selected?: boolean;
   onSelectRow?: (event: React.MouseEvent<HTMLSpanElement>) => void;
 }) {
   if (providers.length === 0) return null;
+  const current = providers[providers.length - 1];
   const chain = providers
     .map((id, idx) => `${agentName(id)}${providers.length > 1 && idx === providers.length - 1 ? " (active)" : ""}`)
     .join(" → ");
-
-  if (providers.length !== 2) {
-    const current = providers[providers.length - 1];
-    const tooltip = providers.length > 2 ? `${providers.length} agents: ${chain}` : chain;
-    return (
-      <span
-        data-testid="provider-icon-stack"
-        data-providers={providers.join(",")}
-        title={tooltip}
-        aria-label={providers.length > 2 ? `Agents: ${tooltip}` : undefined}
-        className={cn("inline-flex shrink-0 items-center", PROVIDER_SLOT_WIDTH)}
-      >
-        <span className="inline-flex size-[18px] shrink-0 items-center justify-center">
-          <AgentMark id={current} className="size-3.5 shrink-0" decorative brand />
-        </span>
-      </span>
-    );
-  }
-
-  const ringClass = selected ? "ring-selected" : "ring-background";
+  const tooltip = providers.length > 1 ? `${providers.length} agents: ${chain}` : chain;
   return (
     <span
       data-testid="provider-icon-stack"
       data-providers={providers.join(",")}
-      title={chain}
-      aria-label={`Agents: ${chain}`}
+      title={tooltip}
+      aria-label={providers.length > 1 ? `Agents: ${tooltip}` : undefined}
       onClick={onSelectRow}
-      className={cn("inline-flex shrink-0 items-center -space-x-1.5", PROVIDER_SLOT_WIDTH, onSelectRow && "cursor-pointer")}
+      className={cn("inline-flex shrink-0 items-center", PROVIDER_SLOT_WIDTH, onSelectRow && "cursor-pointer")}
     >
-      {providers.map((id, idx) => (
-        <span
-          key={id}
-          style={{ zIndex: idx + 1 }}
-          className={cn(
-            "relative inline-flex size-[18px] shrink-0 items-center justify-center rounded-full bg-popover ring-[1.5px]",
-            ringClass,
-            idx === 1 && "shadow-xs",
-          )}
-        >
-          <AgentMark id={id} className="size-2.5 shrink-0" decorative brand />
-        </span>
-      ))}
+      <span className="inline-flex size-[18px] shrink-0 items-center justify-center">
+        <AgentMark id={current} className="size-3.5 shrink-0" decorative brand />
+      </span>
     </span>
   );
 }

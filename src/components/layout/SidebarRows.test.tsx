@@ -87,12 +87,18 @@ describe("tab status marks", () => {
 describe("the sidebar provider icon stack", () => {
   const tab = (id: string, harness: string, extra: { swarmWorker?: string; front?: string } = {}) => ({ id, harness, ...extra });
 
-  it("lists each provider once, in order, with the active provider on top", () => {
+  it("lists each provider once, in order, with the active one last, and shows only the active one's icon", () => {
     expect(uniqueProviderStack([tab("t1", "claude"), tab("t2", "antigravity"), tab("t3", "claude")], "t2")).toEqual(["claude", "antigravity"]);
-    render(<ProviderIconStack providers={["claude", "antigravity"]} selected />);
+    const onSelectRow = vi.fn();
+    render(<ProviderIconStack providers={["claude", "antigravity"]} selected onSelectRow={onSelectRow} />);
     const stack = screen.getByTestId("provider-icon-stack");
-    expect(stack.getAttribute("title")).toBe("Claude → Antigravity (active)");
-    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(2);
+    expect(stack.getAttribute("title")).toBe("2 agents: Claude → Antigravity (active)");
+    expect(stack.getAttribute("aria-label")).toBe("Agents: 2 agents: Claude → Antigravity (active)");
+    const icons = stack.querySelectorAll("svg[data-agent-id]");
+    expect(icons).toHaveLength(1);
+    expect(icons[0].getAttribute("data-agent-id")).toBe("antigravity");
+    fireEvent.click(stack);
+    expect(onSelectRow).toHaveBeenCalledTimes(1);
   });
 
   it("takes the same width on every row, so the titles after it line up", () => {
@@ -118,7 +124,7 @@ describe("the sidebar provider icon stack", () => {
     expect(uniqueProviderStack([tab("cl", "claude"), tab("cw", "codex", { swarmWorker: "verifier" })], "cl")).toEqual(["claude"]);
   });
 
-  it.each([3, 5])("shows only the current agent's icon for %i agents, and names every agent on hover", (count) => {
+  it.each([3, 5])("shows only the current agent's icon for %i agents too, and names every agent on hover", (count) => {
     const providers = ["claude", "antigravity", "codex", "cursor", "gemini"].slice(0, count);
     render(<ProviderIconStack providers={providers} selected />);
     const stack = screen.getByTestId("provider-icon-stack");
