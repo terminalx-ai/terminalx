@@ -9,7 +9,7 @@ import { showPanelFile, showPanelTab } from "@/lib/panelTab";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { ChatLink } from "./ChatLink";
 
-vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), authorizeRead: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(), focusBrowserPage: vi.fn() }));
 vi.mock("@/lib/editors", () => ({ fileKind: () => "text", openFile: vi.fn(), openPanelFile: vi.fn(), hasFileTabs: vi.fn() }));
 vi.mock("@/lib/panelTab", () => ({ showPanelFile: vi.fn(), showPanelTab: vi.fn() }));
@@ -378,6 +378,50 @@ describe("chat links open beside the chat", () => {
     expect(openPanelFile).toHaveBeenCalledWith("session", "/tmp", "notes.txt", undefined, "/workspace");
     expect(showPanelFile).toHaveBeenCalledWith("panel-file");
     expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("confirms outside-workspace files before opening in TerminalX or native app", async () => {
+    vi.mocked(fs.inspectPath).mockResolvedValueOnce({
+      path: "/Users/developer/Documents/Skydive/notes.md",
+      root: "/Users/developer/Documents/Skydive",
+      rel: "notes.md",
+      kind: "file",
+      text: true,
+      outsideWorkspace: true,
+    });
+    render(<ChatLink href="/Users/developer/Documents/Skydive/notes.md" context={context}>Outside notes</ChatLink>);
+    fireEvent.click(screen.getByRole("link", { name: "Outside notes" }));
+    const outsideDialog = await screen.findByRole("dialog", { name: "Open file outside workspace" });
+    expect(outsideDialog.textContent).toContain("/Users/developer/Documents/Skydive/notes.md");
+    expect(fs.authorizeRead).not.toHaveBeenCalled();
+    expect(openPanelFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open in TerminalX" }));
+    await waitFor(() => expect(fs.authorizeRead).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/notes.md"));
+    expect(openPanelFile).toHaveBeenCalledWith(
+      "session",
+      "/Users/developer/Documents/Skydive",
+      "notes.md",
+      undefined,
+      "/workspace",
+      undefined,
+      { readOnly: true },
+    );
+
+    cleanup();
+    vi.mocked(fs.inspectPath).mockResolvedValueOnce({
+      path: "/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip",
+      root: "/Users/developer/Documents/Skydive",
+      rel: "TerminalX-Website-Review.zip",
+      kind: "file",
+      text: false,
+      outsideWorkspace: true,
+    });
+    render(<ChatLink href="/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip" context={context}>Review package</ChatLink>);
+    fireEvent.click(screen.getByRole("link", { name: "Review package" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirm external open" });
+    expect(dialog.textContent).toContain("/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip");
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(fs.openPath).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip"));
   });
 
   it("draws a handed-over file as a filled chip with no outline", () => {

@@ -501,6 +501,8 @@ pub struct LocalPathInfo {
     pub rel: String,
     pub kind: LocalPathKind,
     pub text: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_workspace: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -618,14 +620,50 @@ pub fn inspect_local_path(base: &Path, requested: &Path) -> Result<LocalPathInfo
     inspect_local_path_in_roots(base, requested, &[])
 }
 
-/// Resolve `requested` relative to `base`, confining the canonical result to
-/// `base` or one of `extra_roots` (e.g. registered workspaces or attachments).
-/// Never synthesizes an arbitrary `(parent, filename)` root for out-of-workspace files.
-pub fn inspect_local_path_in_roots(base: &Path, requested: &Path, extra_roots: &[PathBuf]) -> Result<LocalPathInfo> {
-    let canonical_base = base
-        .canonical()
-        .map_err(|error| anyhow::anyhow!("Workspace {} is unavailable: {error}", base.display()))?;
-    let candidate = if requested.is_absolute() { requested.to_path_buf() } else { canonical_base.join(requested) };
+fn sniff_text_file(root: &Path, path: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::io::Read;
+    let mut sample = [0_u8; 8192];
+    crate::workspace_file::open(root, path)
+        .and_then(|mut file| file.read(&mut sample))
+        .map(|read| {
+            let bytes = &sample[..read];
+            !bytes.contains(&0)
+                && std::str::from_utf8(bytes)
+                    .map(|_| true)
+                    // A multibyte source character may cross the sample boundary.
+                    .unwrap_or_else(|error| {
+                        error.error_len().is_none() && read == sample.len() && metadata.len() > read as u64
+                    })
+        })
+        .unwrap_or(false)
+}
+
+fn inspect_local_path_impl(
+    base: &Path,
+    requested: &Path,
+    extra_roots: &[PathBuf],
+    allow_outside: bool,
+) -> Result<LocalPathInfo> {
+    let canonical_base = if allow_outside {
+        if base.as_os_str().is_empty() {
+            None
+        } else {
+            base.canonical().ok()
+        }
+    } else {
+        Some(
+            base.canonical()
+                .map_err(|error| anyhow::anyhow!("Workspace {} is unavailable: {error}", base.display()))?,
+        )
+    };
+    let candidate = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        let resolved_base = canonical_base
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Workspace {} is unavailable", base.display()))?;
+        resolved_base.join(requested)
+    };
     let path = existing_local_path(&candidate)?;
     let metadata = path.metadata()?;
     let kind = if metadata.is_dir() {
@@ -636,38 +674,55 @@ pub fn inspect_local_path_in_roots(base: &Path, requested: &Path, extra_roots: &
         anyhow::bail!("Destination {} is not a regular file or folder", path.display());
     };
 
-    let (root, rel) = if let Ok(relative) = path.strip_prefix(&canonical_base) {
-        (canonical_base, relative.to_path_buf())
+    let base_confined = canonical_base.as_ref().filter(|resolved| {
+        !allow_outside || find_containing_root(resolved, extra_roots).is_some()
+    });
+    let (root, rel, outside_workspace) = if let Some((base_root, relative)) =
+        base_confined.and_then(|resolved| path.strip_prefix(resolved).ok().map(|rel| (resolved, rel)))
+    {
+        (base_root.clone(), relative.to_path_buf(), false)
     } else if let Some(allowed) = find_containing_root(&path, extra_roots) {
         let relative = path.strip_prefix(allowed).unwrap_or_else(|_| Path::new(""));
-        (allowed.clone(), relative.to_path_buf())
+        (allowed.clone(), relative.to_path_buf(), false)
+    } else if allow_outside {
+        if let Some(parent) = path.parent() {
+            (parent.to_path_buf(), path.file_name().map(PathBuf::from).unwrap_or_default(), true)
+        } else {
+            (path.clone(), PathBuf::new(), true)
+        }
     } else {
         anyhow::bail!("Destination {} is outside the active workspace", path.display());
     };
-    let text = matches!(&kind, LocalPathKind::File) && {
-        use std::io::Read;
-        let mut sample = [0_u8; 8192];
-        crate::workspace_file::open(&root, &path)
-            .and_then(|mut file| file.read(&mut sample))
-            .map(|read| {
-                let bytes = &sample[..read];
-                !bytes.contains(&0)
-                    && std::str::from_utf8(bytes)
-                        .map(|_| true)
-                        // A multibyte source character may cross the sample boundary.
-                        .unwrap_or_else(|error| {
-                            error.error_len().is_none() && read == sample.len() && metadata.len() > read as u64
-                        })
-            })
-            .unwrap_or(false)
-    };
+
+    let text = matches!(&kind, LocalPathKind::File) && sniff_text_file(&root, &path, &metadata);
     Ok(LocalPathInfo {
         path: path.to_string_lossy().into_owned(),
         root: root.to_string_lossy().into_owned(),
         rel: rel.to_string_lossy().replace('\\', "/"),
         kind,
         text,
+        outside_workspace,
     })
+}
+
+/// Resolve `requested` relative to `base`, confining the canonical result to
+/// `base` or one of `extra_roots` (e.g. registered workspaces or attachments).
+/// Never synthesizes an arbitrary `(parent, filename)` root for out-of-workspace files.
+pub fn inspect_local_path_in_roots(base: &Path, requested: &Path, extra_roots: &[PathBuf]) -> Result<LocalPathInfo> {
+    inspect_local_path_impl(base, requested, extra_roots, false)
+}
+
+/// Resolve a user-clicked link from the main window. Targets inside registered
+/// workspaces or attachments resolve under their workspace root; targets outside
+/// resolve read-only with `outside_workspace: true` so they can open in
+/// TerminalX (after explicit user confirmation and per-file read authorization)
+/// or in a native app.
+pub fn inspect_local_path_for_main_in(base: &Path, requested: &Path, allowed_roots: &[PathBuf]) -> Result<LocalPathInfo> {
+    inspect_local_path_impl(base, requested, allowed_roots, true)
+}
+
+pub fn inspect_local_path_for_main(base: &Path, requested: &Path) -> Result<LocalPathInfo> {
+    inspect_local_path_for_main_in(base, requested, &allowed_read_roots())
 }
 
 /// The native system opener accepts only a canonical target that currently
@@ -817,6 +872,83 @@ pub fn is_explicitly_allowed_file(canonical: &Path) -> bool {
         .any(|allowed| allowed == canonical)
 }
 
+/// Files outside registered workspaces explicitly confirmed by the user in the
+/// main window for read-only viewing in TerminalX. Kept separate from native
+/// OS drag-and-drop `explicit_allowed_files` and never accepted from floating
+/// windows or export commands.
+fn authorized_link_files() -> &'static Mutex<Vec<PathBuf>> {
+    static FILES: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+    FILES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn is_authorized_link_file(canonical: &Path) -> bool {
+    authorized_link_files()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|allowed| allowed == canonical)
+}
+
+/// Credential/secret paths outside registered workspaces that must never be
+/// granted read-only internal access via `authorize_local_file_read`.
+fn is_sensitive_outside_path(canonical: &Path) -> bool {
+    if let Ok(home) = crate::store::root().and_then(|r| Ok(r.canonical()?)) {
+        if canonical.starts_with(&home) {
+            let in_attachments = canonical.starts_with(home.join("attachments"));
+            let in_chats = canonical.starts_with(home.join("Chats"));
+            if !in_attachments && !in_chats {
+                return true;
+            }
+        }
+    }
+    for component in canonical.components() {
+        let std::path::Component::Normal(name) = component else { continue };
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            ".ssh" | ".aws" | ".gnupg" | ".azure" | ".kube" | ".codex"
+        ) {
+            return true;
+        }
+    }
+    if let Some(name) = canonical.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower == ".env"
+            || lower.starts_with(".env.")
+            || lower == "auth.json"
+            || lower == "credentials"
+            || lower.starts_with("credentials.")
+            || lower.starts_with("id_rsa")
+            || lower.starts_with("id_ed25519")
+        {
+            return true;
+        }
+    }
+    if let Some(ext) = canonical.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if matches!(lower.as_str(), "pem" | "key" | "p12" | "pfx") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Grant main-window read-only viewing access to one exact canonical regular
+/// file explicitly confirmed by the user, refusing directories and sensitive
+/// credential/secret paths outside registered workspaces.
+pub fn authorize_local_link_file(candidate: &Path) -> Result<PathBuf> {
+    let canonical = existing_local_path(candidate)?;
+    anyhow::ensure!(canonical.is_file(), "Destination {} is not a regular file", canonical.display());
+    anyhow::ensure!(
+        !is_sensitive_outside_path(&canonical),
+        "Sensitive credential or internal configuration file {} cannot be authorized for in-app reading.",
+        canonical.display()
+    );
+    let mut allowed = authorized_link_files().lock().unwrap_or_else(|e| e.into_inner());
+    push_explicit_allowed(&mut allowed, canonical.clone());
+    Ok(canonical)
+}
+
 /// Canonical roots of registered projects, active session workspaces, and quick-chat folders.
 pub fn registered_workspace_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -959,58 +1091,27 @@ pub fn is_blocked_open_path(path: &Path) -> bool {
     false
 }
 
-/// Cloud mirror workspace file folder (`$TERMINALX_HOME/cloud-mirrors/<org>/<ws>/files`).
-fn is_allowed_cloud_mirror_dir(canonical: &Path) -> bool {
-    if !canonical.is_dir()
-        || canonical.file_name().and_then(|n| n.to_str()) != Some("files")
-    {
-        return false;
-    }
-    let Some(mirrors_root) = crate::store::root()
-        .ok()
-        .and_then(|r| r.join("cloud-mirrors").canonical().ok())
-    else {
-        return false;
-    };
-    canonical.starts_with(&mirrors_root) && canonical != mirrors_root
-}
-
-/// Validate a target for `open_local_path`: must be a canonical existing file
-/// or directory inside `allowed_roots` (or an allowlisted bot markdown file,
-/// authorized `SKILL.md`, or cloud-mirror `files` folder when enabled),
-/// must not be an executable/script/bundle/HTML/SVG, and regular files are
-/// verified against symlink swaps via `workspace_file::open`.
-pub fn validate_open_local_path_in(candidate: &Path, allowed_roots: &[PathBuf], allow_bot_md: bool) -> Result<PathBuf> {
+/// Validate a target for `open_local_path` from the main window: must be a
+/// canonical existing regular file or directory, must NEVER be an executable,
+/// script, bundle, disk image, shortcut, HTML, or SVG file, and regular files
+/// are verified against symlink swaps via `workspace_file::open`.
+pub fn validate_open_local_path(candidate: &Path) -> Result<PathBuf> {
     let path = existing_local_path(candidate)?;
-    let containing_root = find_containing_root(&path, allowed_roots).cloned();
-    let app_owned = allow_bot_md
-        && (is_allowed_bot_markdown(&path)
-            || is_allowed_cloud_mirror_dir(&path)
-            || crate::skills::is_authorized_skill_file(&path));
     anyhow::ensure!(
-        containing_root.is_some() || app_owned,
-        "Destination {} is outside registered workspaces and attachments",
-        path.display()
-    );
-    anyhow::ensure!(
-        !is_blocked_open_path(&path),
+        !is_blocked_open_path(candidate) && !is_blocked_open_path(&path),
         "Executable, script, bundle, HTML, and SVG files cannot be opened directly with a system application. Reveal {} in your file manager instead.",
         path.display()
     );
     if path.is_file() {
-        let root = if let Some(root) = containing_root {
-            root
-        } else {
-            path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.clone())
-        };
+        let roots = allowed_read_roots();
+        let root = find_containing_root(&path, &roots)
+            .cloned()
+            .or_else(|| path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| path.clone());
         let file = crate::workspace_file::open(&root, &path)?;
         anyhow::ensure!(file.metadata()?.is_file(), "Destination {} is not a regular file", path.display());
     }
     Ok(path)
-}
-
-pub fn validate_open_local_path(candidate: &Path) -> Result<PathBuf> {
-    validate_open_local_path_in(candidate, &allowed_read_roots(), true)
 }
 
 /// Ensure `root` is inside one of `allowed_roots` and return its canonical path.
@@ -1027,11 +1128,22 @@ pub fn require_root_in(root: &Path, allowed_roots: &[PathBuf]) -> Result<PathBuf
 }
 
 /// Resolve an existing readable file inside `allowed_roots` (or explicitly OS-dropped
-/// / allowlisted settings / bot markdown files when enabled) and open it with `O_NOFOLLOW`.
+/// / main-window link-authorized / allowlisted settings / bot markdown files when enabled)
+/// and open it with `O_NOFOLLOW`.
 pub fn open_confined_read_in(
     path: &Path,
     allowed_roots: &[PathBuf],
     allow_explicit: bool,
+    allow_settings: bool,
+) -> Result<(PathBuf, std::fs::File)> {
+    open_confined_read_with_links(path, allowed_roots, allow_explicit, false, allow_settings)
+}
+
+pub fn open_confined_read_with_links(
+    path: &Path,
+    allowed_roots: &[PathBuf],
+    allow_explicit: bool,
+    allow_link_grants: bool,
     allow_settings: bool,
 ) -> Result<(PathBuf, std::fs::File)> {
     let staged = if allow_explicit {
@@ -1046,6 +1158,7 @@ pub fn open_confined_read_in(
     let root = if let Some(root) = find_containing_root(&canonical, allowed_roots) {
         root.clone()
     } else if (allow_explicit && is_explicitly_allowed_file(&canonical))
+        || (allow_link_grants && is_authorized_link_file(&canonical))
         || (allow_settings && (is_allowed_settings_file(&canonical) || is_allowed_bot_markdown(&canonical)))
     {
         canonical
@@ -1060,18 +1173,25 @@ pub fn open_confined_read_in(
     Ok((canonical, file))
 }
 
-pub fn open_confined_read(path: &Path) -> Result<(PathBuf, std::fs::File)> {
-    open_confined_read_in(path, &allowed_read_roots(), true, true)
-}
-
 /// Resolve a file read strictly for media streaming (`open_media_file`):
 /// `root` must be inside registered workspaces/attachments, OR `(root, rel)` must
-/// resolve to an explicitly OS-dropped file.
+/// resolve to an explicitly OS-dropped file (or main-window link-authorized file).
+#[cfg(test)]
 pub fn resolve_confined_media_root_in(
     root: &Path,
     rel: &str,
     allowed_roots: &[PathBuf],
     allow_explicit: bool,
+) -> Result<(PathBuf, String)> {
+    resolve_confined_media_root_with_links(root, rel, allowed_roots, allow_explicit, false)
+}
+
+pub fn resolve_confined_media_root_with_links(
+    root: &Path,
+    rel: &str,
+    allowed_roots: &[PathBuf],
+    allow_explicit: bool,
+    allow_link_grants: bool,
 ) -> Result<(PathBuf, String)> {
     let rel_path = Path::new(rel);
     anyhow::ensure!(
@@ -1091,14 +1211,15 @@ pub fn resolve_confined_media_root_in(
     );
     if find_containing_root(&canonical_target, allowed_roots).is_some()
         || (allow_explicit && is_explicitly_allowed_file(&canonical_target))
+        || (allow_link_grants && is_authorized_link_file(&canonical_target))
     {
         return Ok((canonical_root, rel.to_string()));
     }
     anyhow::bail!("Media path {} is outside registered workspaces and attachments", canonical_target.display())
 }
 
-pub fn resolve_confined_media_root(root: &Path, rel: &str) -> Result<(PathBuf, String)> {
-    resolve_confined_media_root_in(root, rel, &allowed_read_roots(), true)
+pub fn resolve_confined_media_root(root: &Path, rel: &str, allow_link_grants: bool) -> Result<(PathBuf, String)> {
+    resolve_confined_media_root_with_links(root, rel, &allowed_read_roots(), true, allow_link_grants)
 }
 
 /// Resolve a writable path inside `allowed_roots` (existing or not-yet-created).
@@ -1363,22 +1484,20 @@ pub fn count_confined(root: &Path, include_ignored: bool) -> Result<FileCount> {
     Ok(count(&canonical, include_ignored))
 }
 
+#[cfg(test)]
 pub fn read_text_confined_in(path: &Path, allowed_roots: &[PathBuf]) -> Result<TextFile> {
     let (_, file) = open_confined_read_in(path, allowed_roots, true, true)?;
     read_text_from_file(file)
 }
 
-pub fn read_text_confined(path: &Path) -> Result<TextFile> {
-    read_text_confined_in(path, &allowed_read_roots())
+pub fn read_text_confined(path: &Path, allow_link_grants: bool) -> Result<TextFile> {
+    let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true)?;
+    read_text_from_file(file)
 }
 
-pub fn read_whole_text_confined_in(path: &Path, allowed_roots: &[PathBuf]) -> Result<String> {
-    let (_, file) = open_confined_read_in(path, allowed_roots, true, true)?;
+pub fn read_whole_text_confined(path: &Path, allow_link_grants: bool) -> Result<String> {
+    let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true)?;
     read_whole_text_from_file(file)
-}
-
-pub fn read_whole_text_confined(path: &Path) -> Result<String> {
-    read_whole_text_confined_in(path, &allowed_read_roots())
 }
 
 pub fn write_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
@@ -1401,8 +1520,8 @@ pub fn create_text_confined(path: &Path, content: &str) -> Result<u64> {
     create_text_confined_in(path, content, &registered_workspace_roots())
 }
 
-pub fn stat_mtime_confined(path: &Path) -> Option<u64> {
-    let (_, file) = open_confined_read(path).ok()?;
+pub fn stat_mtime_confined(path: &Path, allow_link_grants: bool) -> Option<u64> {
+    let (_, file) = open_confined_read_with_links(path, &allowed_read_roots(), true, allow_link_grants, true).ok()?;
     file.metadata().ok().map(|m| mtime_ms(&m))
 }
 
@@ -2076,53 +2195,141 @@ mod tree_tests {
     }
 
     #[test]
-    fn open_local_path_blocks_executables_scripts_bundles_html_svg_and_outside_roots() {
+    fn open_local_path_blocks_executables_scripts_bundles_html_svg_inside_and_outside_workspace() {
         let workspace = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let ws_root = workspace.path().canonical().unwrap();
-        let roots = vec![ws_root.clone()];
 
-        // Safe document & directory inside workspace are allowed.
+        // Safe documents & directories inside and outside workspace are allowed.
         let safe_pdf = workspace.path().join("docs/report.pdf");
         std::fs::create_dir_all(safe_pdf.parent().unwrap()).unwrap();
         std::fs::write(&safe_pdf, b"%PDF-1.7").unwrap();
-        assert_eq!(validate_open_local_path_in(&safe_pdf, &roots, false).unwrap(), safe_pdf.canonical().unwrap());
-        assert_eq!(validate_open_local_path_in(safe_pdf.parent().unwrap(), &roots, false).unwrap(), safe_pdf.parent().unwrap().canonical().unwrap());
+        assert_eq!(validate_open_local_path(&safe_pdf).unwrap(), safe_pdf.canonical().unwrap());
+        assert_eq!(validate_open_local_path(safe_pdf.parent().unwrap()).unwrap(), safe_pdf.parent().unwrap().canonical().unwrap());
 
-        // Outside workspace is refused even for a safe PDF.
-        let outside_pdf = outside.path().join("secret.pdf");
+        let outside_pdf = outside.path().join("report.pdf");
         std::fs::write(&outside_pdf, b"%PDF-1.7").unwrap();
-        assert!(validate_open_local_path_in(&outside_pdf, &roots, false).is_err());
+        assert_eq!(validate_open_local_path(&outside_pdf).unwrap(), outside_pdf.canonical().unwrap());
 
-        // Dangerous executable, script, bundle, shortcut, HTML, and SVG extensions are blocked.
-        for name in [
-            "payload.command", "run.sh", "script.zsh", "evil.bash", "app.exe",
-            "install.bat", "go.cmd", "macro.ps1", "drop.vbs", "setup.msi",
-            "disk.dmg", "pkg.pkg", "link.url", "mac.webloc", "launcher.desktop",
-            "vector.svg", "page.html", "index.htm", "Payload.APP",
-        ] {
-            let file = workspace.path().join(name);
-            std::fs::write(&file, "content").unwrap();
-            let err = validate_open_local_path_in(&file, &roots, false).unwrap_err();
-            assert!(err.to_string().contains("cannot be opened directly"), "{name}: {err}");
+        // Dangerous executable, script, bundle, shortcut, HTML, and SVG extensions are blocked both inside and outside workspace.
+        for dir in [workspace.path(), outside.path()] {
+            for name in [
+                "payload.command", "run.sh", "script.zsh", "evil.bash", "app.exe",
+                "install.bat", "go.cmd", "macro.ps1", "drop.vbs", "setup.msi",
+                "disk.dmg", "pkg.pkg", "link.url", "mac.webloc", "launcher.desktop",
+                "vector.svg", "page.html", "index.htm", "Payload.APP",
+            ] {
+                let file = dir.join(name);
+                std::fs::write(&file, "content").unwrap();
+                let err = validate_open_local_path(&file).unwrap_err();
+                assert!(err.to_string().contains("cannot be opened directly"), "{name}: {err}");
+            }
         }
 
         // Nested files inside a `.app` bundle directory are also blocked.
         let bundle_inner = workspace.path().join("Evil.app/Contents/Info.plist");
         std::fs::create_dir_all(bundle_inner.parent().unwrap()).unwrap();
         std::fs::write(&bundle_inner, "plist").unwrap();
-        assert!(validate_open_local_path_in(&bundle_inner, &roots, false).is_err());
-        assert!(validate_open_local_path_in(&workspace.path().join("Evil.app"), &roots, false).is_err());
+        assert!(validate_open_local_path(&bundle_inner).is_err());
+        assert!(validate_open_local_path(&workspace.path().join("Evil.app")).is_err());
 
         // Extensionless Unix executable binary is blocked.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let bin = workspace.path().join("runme");
+            let bin = outside.path().join("runme");
             std::fs::write(&bin, "#!/bin/sh\nid\n").unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(validate_open_local_path_in(&bin, &roots, false).is_err());
+            assert!(validate_open_local_path(&bin).is_err());
         }
+    }
+
+    #[test]
+    fn main_window_links_resolve_and_open_outside_workspace_while_keeping_writes_secrets_and_executables_blocked() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws_root = workspace.path().canonical().unwrap();
+        let outside_root = outside.path().canonical().unwrap();
+        let roots = vec![ws_root.clone()];
+
+        let inside_note = workspace.path().join("README.md");
+        let outside_video = outside.path().join("TerminalX-Multiplayer.mp4");
+        let outside_zip = outside.path().join("TerminalX-Website-Review.zip");
+        let outside_note = outside.path().join("notes.md");
+        let outside_sibling = outside.path().join("sibling.txt");
+        let outside_secret = outside.path().join(".ssh/id_rsa");
+        let outside_env = outside.path().join(".env");
+        let outside_exec = outside.path().join("payload.command");
+        std::fs::create_dir_all(outside_secret.parent().unwrap()).unwrap();
+        std::fs::write(&inside_note, "# inside\n").unwrap();
+        std::fs::write(&outside_video, [0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p']).unwrap();
+        std::fs::write(&outside_zip, [0x50, 0x4b, 0x03, 0x04, 0x00]).unwrap();
+        std::fs::write(&outside_note, "# outside\n").unwrap();
+        std::fs::write(&outside_sibling, "do not read").unwrap();
+        std::fs::write(&outside_secret, "PRIVATE KEY").unwrap();
+        std::fs::write(&outside_env, "SECRET=1").unwrap();
+        std::fs::write(&outside_exec, "#!/bin/sh\nid\n").unwrap();
+
+        // Inside workspace resolves with outside_workspace = false.
+        let inside = inspect_local_path_for_main_in(&ws_root, Path::new("README.md"), &roots).unwrap();
+        assert!(!inside.outside_workspace);
+        assert_eq!(inside.root, ws_root.to_string_lossy());
+        assert_eq!(inside.rel, "README.md");
+        assert!(inside.text);
+
+        // Outside files resolve with outside_workspace = true and parent/filename root+rel.
+        let video = inspect_local_path_for_main_in(&ws_root, &outside_video, &roots).unwrap();
+        assert!(video.outside_workspace);
+        assert_eq!(video.kind, LocalPathKind::File);
+        assert_eq!(video.root, outside_root.to_string_lossy());
+        assert_eq!(video.rel, "TerminalX-Multiplayer.mp4");
+        assert!(!video.text);
+
+        let zip = inspect_local_path_for_main_in(&ws_root, &outside_zip, &roots).unwrap();
+        assert!(zip.outside_workspace);
+        assert_eq!(zip.kind, LocalPathKind::File);
+        assert!(!zip.text);
+
+        let note = inspect_local_path_for_main_in(&ws_root, &outside_note, &roots).unwrap();
+        assert!(note.outside_workspace);
+        assert!(note.text);
+
+        // Relative links from an outside preview base resolve too.
+        let rel_from_outside = inspect_local_path_for_main_in(&outside_root, Path::new("notes.md"), &roots).unwrap();
+        assert!(rel_from_outside.outside_workspace);
+        assert_eq!(rel_from_outside.path, outside_note.canonical().unwrap().to_string_lossy());
+
+        // Absolute links also resolve even with an empty workspace base.
+        let empty_base = inspect_local_path_for_main_in(Path::new(""), &outside_zip, &roots).unwrap();
+        assert!(empty_base.outside_workspace);
+        assert_eq!(empty_base.path, outside_zip.canonical().unwrap().to_string_lossy());
+
+        // Inspecting alone does NOT grant read or media access outside registered roots.
+        assert!(open_confined_read_with_links(&outside_note, &roots, true, true, false).is_err());
+        assert!(resolve_confined_media_root_with_links(&outside_root, "TerminalX-Multiplayer.mp4", &roots, true, true).is_err());
+
+        // Sensitive credential/secret paths are refused by authorize_local_link_file.
+        assert!(authorize_local_link_file(&outside_secret).is_err());
+        assert!(authorize_local_link_file(&outside_env).is_err());
+        assert!(authorize_local_link_file(&outside_root).is_err());
+
+        // Explicit per-file read authorization grants main-window read/media ONLY for that exact file.
+        authorize_local_link_file(&outside_video).unwrap();
+        authorize_local_link_file(&outside_note).unwrap();
+        assert!(resolve_confined_media_root_with_links(&outside_root, "TerminalX-Multiplayer.mp4", &roots, true, true).is_ok());
+        // Non-main-window callers (`allow_link_grants = false`) and export_file stay refused!
+        assert!(resolve_confined_media_root_with_links(&outside_root, "TerminalX-Multiplayer.mp4", &roots, true, false).is_err());
+        assert!(open_confined_read_with_links(&outside_note, &roots, true, false, false).is_err());
+        assert!(open_confined_read_with_links(&outside_note, &roots, true, true, false).is_ok());
+        // Sibling file in the same folder stays unreadable, and writes outside workspace stay blocked.
+        assert!(open_confined_read_with_links(&outside_sibling, &roots, true, true, false).is_err());
+        assert!(write_text_confined_in(&outside_note, "modified", &roots).is_err());
+
+        // Native opener accepts safe outside files and folders, while still blocking executables/scripts/bundles/HTML/SVG.
+        assert_eq!(validate_open_local_path(&outside_zip).unwrap(), outside_zip.canonical().unwrap());
+        assert_eq!(validate_open_local_path(&outside_video).unwrap(), outside_video.canonical().unwrap());
+        assert_eq!(validate_open_local_path(&outside_root).unwrap(), outside_root);
+        let exec_err = validate_open_local_path(&outside_exec).unwrap_err();
+        assert!(exec_err.to_string().contains("cannot be opened directly"), "{exec_err}");
     }
 
     #[test]

@@ -34,6 +34,7 @@ function normalizeSlashes(value: string): string {
 export function isSafeWorkspaceMediaPath(path: string, base?: string): boolean {
   const trimmed = path.trim();
   if (!trimmed || trimmed.includes("\0")) return false;
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return false;
   if (TRAVERSAL_SEGMENT.test(trimmed)) return false;
   if (!ABSOLUTE_PATH.test(trimmed)) return true;
   if (!base) return false;

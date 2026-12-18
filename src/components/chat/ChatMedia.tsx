@@ -69,7 +69,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
     }
     void (async () => {
       const info = await fs.inspectPath(base, path);
-      if (info.kind !== "file" || cancelled) return;
+      if (info.kind !== "file" || info.outsideWorkspace || cancelled) return;
       if (!isSafeWorkspaceMediaPath(info.path, base)) return;
       if (kind === "svg") {
         // Drawn as an image, so a script in it never runs.

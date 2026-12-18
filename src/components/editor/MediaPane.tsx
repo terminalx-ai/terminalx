@@ -83,7 +83,7 @@ function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
   const [revision, setRevision] = useState(0);
   const [changed, setChanged] = useState(false);
   const abs = `${entry.root}/${entry.rel}`;
-  const change = useFileChange(entry.attachment ? undefined : entry.root, entry.rel, visible, revision);
+  const change = useFileChange(entry.attachment || entry.readOnly ? undefined : entry.root, entry.rel, visible, revision);
 
   // Match the text editor: opening a file moves keyboard close/save handling into the file pane.
   useEffect(() => {

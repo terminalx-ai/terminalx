@@ -180,7 +180,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const cloud = source?.kind === "cloud";
   // A sent message's file (PRO-290) is the copy that was sent: never edited.
   const attachment = entry.attachment;
-  const readOnly = !!source?.readOnly || !!attachment;
+  const readOnly = !!source?.readOnly || !!attachment || !!entry.readOnly;
   const abs = `${entry.root}/${entry.rel}`;
   const markdown = isMarkdown(entry.rel);
   const preview = markdown && entry.viewMode === "preview";
@@ -189,8 +189,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const linkContext = useMemo(() => editorLinkContext(entry), [entry]);
-  // A local checkout's file says how it differs from HEAD; a cloud file and a sent attachment have no badge.
-  const change = useFileChange(!entry.source && !attachment ? entry.root : undefined, entry.rel, visible, revision);
+  // A local checkout's file says how it differs from HEAD; a cloud file, sent attachment, and outside read-only file have no badge.
+  const change = useFileChange(!entry.source && !attachment && !entry.readOnly ? entry.root : undefined, entry.rel, visible, revision);
   const describeError = useCallback((e: unknown) => (cloud ? fileErrorText(e) : String(e)), [cloud]);
 
   const updateMarks = useCallback(() => {
@@ -218,7 +218,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const write = useCallback(
     async (base: string | null | undefined) => {
       const view = viewRef.current;
-      if (!view || !source || source.readOnly || attachment) return;
+      if (!view || !source || readOnly) return;
       const text = view.state.doc.toString();
       try {
         markSaved(text, await source.writeText(entry.rel, text, base));
@@ -227,7 +227,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         else setError(describeError(e));
       }
     },
-    [source, entry.rel, markSaved, describeError, attachment],
+    [source, entry.rel, readOnly, markSaved, describeError],
   );
 
   const save = useCallback(() => write(fileState.current.etag), [write]);
@@ -290,14 +290,14 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         await fs.exportFile(to, { content: new TextDecoder().decode(bytes) });
       } else if (view) {
         const unsaved = !docEqualsString(view.state.doc, savedDoc.current);
-        await fs.exportFile(to, source.kind === "local" && (!unsaved || truncated) ? { from: abs } : { content: view.state.doc.toString() });
+        await fs.exportFile(to, source.kind === "local" && !entry.readOnly && (!unsaved || truncated) ? { from: abs } : { content: view.state.doc.toString() });
       }
       setError(null);
       flash(`Saved a copy to ${to}`);
     } catch (e) {
       setError(`Could not download the file: ${describeError(e)}`);
     }
-  }, [source, entry.rel, abs, truncated, tooLarge, flash, describeError]);
+  }, [source, entry.rel, entry.readOnly, abs, truncated, tooLarge, flash, describeError]);
 
   // ⌥⌘C acts on the file tab that has the focus, in Preview as in Source.
   const copyFocused = useCallback(() => (status === "ready" && paneRef.current?.contains(document.activeElement) ? (void copyContents(), true) : false), [status, copyContents]);
@@ -411,8 +411,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           langSlot.of(initialLang),
           wrapSlot.of(wrapExtension(getPrefs().editorWrap)),
           whitespaceSlot.of(whitespaceExtension(getPrefs().editorShowWhitespace)),
-          EditorState.readOnly.of(source.readOnly || !!attachment),
-          EditorView.editable.of(!source.readOnly && !attachment),
+          EditorState.readOnly.of(readOnly),
+          EditorView.editable.of(!readOnly),
           EditorView.contentAttributes.of({
             "aria-description": "Press Escape then Tab, or Control+M, to move focus out of the editor.",
           }),
@@ -503,7 +503,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           const now = await source.stat(entry.rel).catch(() => fileState.current);
           if (!cancelled && changedSince(fileState.current, now)) setChangedOnDisk(true);
         }
-        if (source.kind !== "local" || attachment) return;
+        if (source.kind !== "local" || attachment || entry.readOnly) return;
         try {
           const tree = await api.headTree(entry.root);
           if (cancelled || !tree) return;
@@ -538,7 +538,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       viewRef.current = null;
       setFind(null);
     };
-  }, [abs, entry.id, entry.rel, entry.root, entry.placement, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, flash]);
+  }, [abs, entry.id, entry.rel, entry.root, entry.placement, entry.readOnly, readOnly, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, flash]);
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: codeThemeSlot.reconfigure(codeMirrorThemeExtension(codeTheme, resolvedMode)) });
