@@ -623,7 +623,7 @@ const RECOVERY_CLEARED: &str = "(recovery cleared)";
 fn a_turn_already_told_it_stopped_gets_no_restart_notice() {
     let tabs = [("s1".to_string(), "tab-1".to_string())];
     let stopped = crate::structured_chat::STOPPED_TURN_NOTICE;
-    for told in [vec![stopped], vec![stopped, TURN_ENDED], vec![stopped, TURN_ENDED, RECOVERY_CLEARED]] {
+    for told in [vec![stopped], vec![TURN_ENDED, stopped], vec![stopped, TURN_ENDED, RECOVERY_CLEARED]] {
         let h = harness();
         for text in &told {
             h.ops.note("s1", "tab-1", text);

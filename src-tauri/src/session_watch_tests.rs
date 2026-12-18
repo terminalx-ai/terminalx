@@ -5137,20 +5137,28 @@ fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
         let ends = ends(&rig);
         assert!(matches!(ends.as_slice(), [(TurnStatus::Aborted, Some(ms))] if (90_000..120_000).contains(ms)), "{code:?}: {ends:?}");
         assert_eq!((errors(&rig), notices(&rig)), (0, 1), "{code:?}");
+        // Said after the turn's end, where the reader sees it, not folded inside it.
+        let kinds: Vec<_> = rig.events().iter().rev().take(2).map(|e| matches!(e.payload, Payload::TurnCompleted { .. })).collect();
+        assert_eq!(kinds, [false, true], "{code:?}");
     }
 
+    // Each rig holds the test home's lock: one at a time, each dropped before the next.
     // An idle process stopped the same way had no turn to end: nothing is said.
-    let rig = Rig::new();
-    exit(&rig, Some(143));
-    assert!(ends(&rig).is_empty());
-    assert_eq!((errors(&rig), notices(&rig)), (0, 0));
+    {
+        let rig = Rig::new();
+        exit(&rig, Some(143));
+        assert!(ends(&rig).is_empty());
+        assert_eq!((errors(&rig), notices(&rig)), (0, 0));
+    }
 
     // A crash is still the error it was.
-    let rig = Rig::new();
-    open(&rig, Duration::from_secs(5));
-    exit(&rig, Some(1));
-    assert!(matches!(ends(&rig).as_slice(), [(TurnStatus::Error, Some(_))]));
-    assert_eq!((errors(&rig), notices(&rig)), (1, 0));
+    {
+        let rig = Rig::new();
+        open(&rig, Duration::from_secs(5));
+        exit(&rig, Some(1));
+        assert!(matches!(ends(&rig).as_slice(), [(TurnStatus::Error, Some(_))]));
+        assert_eq!((errors(&rig), notices(&rig)), (1, 0));
+    }
 }
 
 #[cfg(unix)]

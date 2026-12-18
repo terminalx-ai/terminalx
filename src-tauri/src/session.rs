@@ -2845,6 +2845,7 @@ impl SessionManager {
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<PendingMessage> = None;
         let mut signed_out = false;
+        let mut claim_queued = false;
         {
             let mut rt = rt_arc.lock().unwrap();
             if is_live_activity {
@@ -3069,7 +3070,7 @@ impl SessionManager {
                     }
                     self.clear_asks_cancelling_mcp_questions(&mut rt);
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
-                        next_queued = self.claim_next_structured_queued(&mut rt);
+                        claim_queued = true;
                     } else {
                         self.set_status(&mut rt, TabStatus::Completed);
                         if turn_was_open {
@@ -3086,6 +3087,12 @@ impl SessionManager {
                         }
                     }
                 }
+            }
+            // Claimed once everything this event says is out: what follows a
+            // turn's end (a notice about why it ended) belongs to that turn,
+            // not to the queued prompt's.
+            if claim_queued {
+                next_queued = self.claim_next_structured_queued(&mut rt);
             }
         }
         if signed_out && next_queued.is_none() {

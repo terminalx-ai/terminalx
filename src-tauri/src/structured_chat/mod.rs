@@ -1091,12 +1091,9 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
         ],
         // A stop signal is not the agent failing: the runtime restarting, the
         // machine shutting down or a `kill` ended it. The turn stops, and the
-        // reader is told once that the saved conversation resumes.
+        // reader is told once, after it (not folded away inside it), that the
+        // saved conversation resumes.
         StructuredEvent::ProviderExited { code, .. } if stopped_by_signal(*code) => vec![
-            Payload::Status {
-                text: STOPPED_TURN_NOTICE.to_string(),
-                handoff: None,
-            },
             Payload::TurnCompleted {
                 status: TurnStatus::Aborted,
                 final_text: None,
@@ -1105,6 +1102,10 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 head: None,
                 auth_failed: false,
                 detail: None,
+            },
+            Payload::Status {
+                text: STOPPED_TURN_NOTICE.to_string(),
+                handoff: None,
             },
         ],
         StructuredEvent::ProviderExited { code: Some(0), .. } => Vec::new(),
@@ -1690,7 +1691,7 @@ done
                 .collect()
         };
         for code in [Some(129), Some(130), Some(143)] {
-            assert_eq!(kinds(code), ["notice", "stopped"], "{code:?}");
+            assert_eq!(kinds(code), ["stopped", "notice"], "{code:?}");
         }
         assert!(kinds(Some(0)).is_empty());
         assert_eq!(kinds(Some(1)), ["error: provider exited (1)", "failed"]);
