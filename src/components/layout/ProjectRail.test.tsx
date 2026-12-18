@@ -9,10 +9,20 @@ vi.mock("./ChatListSidebar", () => ({ ChatListSidebar: () => null }));
 vi.mock("./SessionRowExtras", () => ({ SessionRowData: () => null }));
 let sessionView: string = "agents";
 const openCloudVmsMock = vi.fn();
+const openLiveDiveMock = vi.fn();
 let cloudOrgs: Record<string, { workspaces: { workspace: { id: string; orgId: string; state: string }; latestOperation: null }[] }> = {};
+let liveDiveStatusState: { running: boolean; hudVisible: boolean; state: string } = {
+  running: false,
+  hudVisible: false,
+  state: "idle",
+};
 vi.mock("@/lib/sessions", () => ({
   useSessionStore: () => ({ sessions: [], view: sessionView }),
   openCloudVms: () => openCloudVmsMock(),
+  openLiveDive: () => openLiveDiveMock(),
+}));
+vi.mock("@/lib/liveDive", () => ({
+  useLiveDiveStatus: () => liveDiveStatusState,
 }));
 let automations: { lastOutcome?: string }[] = [];
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations }) }));
@@ -24,7 +34,9 @@ beforeEach(() => {
   sessionView = "agents";
   automations = [];
   cloudOrgs = {};
+  liveDiveStatusState = { running: false, hudVisible: false, state: "idle" };
   openCloudVmsMock.mockReset();
+  openLiveDiveMock.mockReset();
   setPrefs({ shortcuts: {} });
   resetExperimentalSettingsForTests();
 });
@@ -57,11 +69,12 @@ it("defaults showBots to true for the sidebar section above Projects without dup
     />,
   );
   const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", "Cloud VMs", "Live Dive", "Automations", "Plugins"]);
 });
 
-it("keeps streamlined default destinations (New session, Cloud VMs, Automations, Plugins) and hides Overview, Issues, and Bots when experimental Bots is off", () => {
+it("keeps streamlined default destinations (New session, Cloud VMs, Live Dive, Automations, Plugins) and hides Overview, Issues, and Bots when experimental Bots is off", () => {
   expect(DEFAULT_SIDEBAR_VISIBILITY.showCloudVms).toBe(true);
+  expect(DEFAULT_SIDEBAR_VISIBILITY.showLiveDive).toBe(true);
   const onOpenSkills = vi.fn();
   render(
     <AppDestinations
@@ -76,7 +89,7 @@ it("keeps streamlined default destinations (New session, Cloud VMs, Automations,
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", "Cloud VMs", "Live Dive", "Automations", "Plugins"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
   expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
@@ -129,7 +142,7 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(4);
+  expect(buttons).toHaveLength(5);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
@@ -142,11 +155,11 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[3]);
-  fireEvent.keyDown(buttons[3], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[4]);
+  fireEvent.keyDown(buttons[4], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[3]);
+  expect(document.activeElement).toBe(buttons[4]);
 });
 
 it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {
@@ -243,4 +256,29 @@ it("opens Cloud VMs on click, highlights active when view === 'cloud', and rende
 
   fireEvent.click(cloudButton);
   expect(openCloudVmsMock).toHaveBeenCalledOnce();
+});
+
+it("opens Live Dive on click, highlights active when view === 'liveDive', and shows live pulsing dot when active", () => {
+  sessionView = "liveDive";
+  liveDiveStatusState = { running: true, hudVisible: true, state: "driving" };
+  render(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={vi.fn()}
+    />,
+  );
+  const liveDiveButton = screen.getByRole("button", { name: "Live Dive, Live · driving" });
+  expect(liveDiveButton.getAttribute("aria-pressed")).toBe("true");
+  expect(liveDiveButton.className).toContain("bg-selected");
+  const dot = screen.getByTestId("live-dive-active-dot");
+  expect(dot.className).toContain("bg-add");
+  expect(dot.className).toContain("animate-pulse");
+
+  fireEvent.click(liveDiveButton);
+  expect(openLiveDiveMock).toHaveBeenCalledOnce();
 });

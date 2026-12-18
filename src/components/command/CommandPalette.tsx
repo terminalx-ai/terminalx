@@ -1,7 +1,8 @@
 import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { thisComputer } from "@/lib/platform";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { archiveSession, conversationTitle, deleteSession, openCloudVms, renameConversation, setActiveTab, setShowArchived } from "@/lib/sessions";
+import { archiveSession, conversationTitle, deleteSession, openCloudVms, openLiveDive, renameConversation, setActiveTab, setShowArchived } from "@/lib/sessions";
+import { emergencyStopComputerUse, openLiveDiveHudOnly } from "@/lib/liveDive";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { branchStep, type BranchSnapshot } from "@/lib/branchStep";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -47,6 +48,7 @@ import {
   BookOpen,
   CornerDownRight,
   ExternalLink,
+  Eye,
   EyeOff,
   FileDiff,
   GitCommitHorizontal,
@@ -85,11 +87,13 @@ import {
   Mic,
   Moon,
   Network,
+  OctagonX,
   PanelLeft,
   Play,
   PanelRight,
   Palette,
   Plug,
+  Radio,
   Search,
   Settings,
   Smartphone,
@@ -1070,6 +1074,33 @@ export function CommandPalette({
         icon: Cloud,
         run: () => openCloudVms(),
       }, ["cloud vm desktop browser novnc multiplayer fleet"]),
+      indexPaletteItem({
+        id: "command:live-dive:open",
+        group: "commands" as const,
+        primary: "Open Live Dive",
+        secondary: "Configure and launch realtime voice + vision computer use",
+        recentAt: 2,
+        icon: Radio,
+        run: () => openLiveDive(),
+      }, ["live dive computer use desktop voice vision hud overlay skydive"]),
+      indexPaletteItem({
+        id: "command:live-dive:hud",
+        group: "commands" as const,
+        primary: "Launch Live Dive HUD",
+        secondary: "Show the capture-excluded Dive Bar HUD and Desktop Overlay",
+        recentAt: 2,
+        icon: Eye,
+        run: () => { void openLiveDiveHudOnly().catch(console.error); },
+      }, ["live dive hud dive bar overlay floating computer use"]),
+      indexPaletteItem({
+        id: "command:live-dive:emergency-stop",
+        group: "commands" as const,
+        primary: "Emergency Stop Computer Use",
+        secondary: "Immediately halt desktop automation via killswitch and stop Live Dive",
+        recentAt: 2,
+        icon: OctagonX,
+        run: () => { void emergencyStopComputerUse("command_palette").catch(console.error); },
+      }, ["emergency stop killswitch abort halt panic live dive computer use"]),
       // Narrows the palette to cloud sessions (by kind, not by the word "cloud"). Choosing one only selects it.
       ...(cloud.live
         ? [indexPaletteItem({ id: "command:cloud-go", group: "commands" as const, primary: "Go to cloud session…", secondary: "List the sessions in your organizations' cloud workspaces", recentAt: 1, icon: Cloud, keepOpen: true, run: () => { setScope("cloud"); setQuery(""); setSelected(0); } }, ["cloud workspace session open"])]

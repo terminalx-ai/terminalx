@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CalendarClock, CircleDot, Cloud, Folder, Home, Plus, Puzzle, Search } from "@/icons";
+import { CalendarClock, CircleDot, Cloud, Folder, Home, Plus, Puzzle, Radio, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -11,7 +11,8 @@ import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { ariaKeyShortcut, useKeymap, type ShortcutId, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { Kbd } from "@/components/ui/tooltip";
-import { openCloudVms, updateProject, useSessionStore } from "@/lib/sessions";
+import { openCloudVms, openLiveDive, updateProject, useSessionStore } from "@/lib/sessions";
+import { useLiveDiveStatus } from "@/lib/liveDive";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bucketSessions, COLUMNS, type ColumnId } from "@/lib/dashboard";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
@@ -44,6 +45,7 @@ export interface SidebarVisibilityConfig {
   showOverview: boolean;
   showIssues: boolean;
   showCloudVms: boolean;
+  showLiveDive: boolean;
   showBots: boolean;
   showCustomizations: boolean;
   showWorkerSessions: boolean;
@@ -61,6 +63,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: false,
   showIssues: false,
   showCloudVms: true,
+  showLiveDive: true,
   showBots: true,
   showCustomizations: true,
   showWorkerSessions: false,
@@ -78,6 +81,7 @@ const LEGACY_DESTINATION_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: true,
   showIssues: true,
   showCloudVms: true,
+  showLiveDive: true,
   showBots: true,
   showCustomizations: false,
   showWorkerSessions: true,
@@ -242,6 +246,8 @@ export function AppDestinations({
     ...visibleDashboardSessions(cloudSessions, cloud.visibleIds),
   ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds]);
   const automationStatus = useAutomationNavStatus();
+  const liveDiveStatus = useLiveDiveStatus();
+  const liveDiveActive = liveDiveStatus.running || liveDiveStatus.hudVisible;
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const active = onNavView ? store.view : null;
@@ -270,6 +276,24 @@ export function AppDestinations({
     count: runningCloudVms > 0 ? runningCloudVms : undefined,
     dot: runningCloudVms > 0 ? { tone: "add", label: runningCloudVms === 1 ? "1 running" : `${runningCloudVms} running` } : null,
   };
+  const liveDive: Destination = {
+    id: "liveDive",
+    label: "Live Dive",
+    icon: <Radio />,
+    onOpen: openLiveDive,
+    dot: liveDiveActive
+      ? {
+          tone:
+            liveDiveStatus.state === "awaiting_confirm" ||
+            liveDiveStatus.state === "paused_takeover" ||
+            liveDiveStatus.state === "error"
+              ? "warning"
+              : "add",
+          label: liveDiveStatus.running ? `Live · ${liveDiveStatus.state.replace(/_/g, " ")}` : "HUD active",
+          pulse: liveDiveStatus.running,
+        }
+      : null,
+  };
   const destinations: Destination[] = legacyCall
     ? [
         newSession,
@@ -277,6 +301,7 @@ export function AppDestinations({
         ...(visibility.showOverview ? [overview] : []),
         search,
         ...(visibility.showCloudVms ? [cloudVms] : []),
+        ...(visibility.showLiveDive ? [liveDive] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
         ...(visibility.showIssues ? [issues] : []),
@@ -285,6 +310,7 @@ export function AppDestinations({
         newSession,
         ...(visibility.showOverview ? [overview] : []),
         ...(visibility.showCloudVms ? [cloudVms] : []),
+        ...(visibility.showLiveDive ? [liveDive] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
         ...(visibility.showIssues ? [issues] : []),
@@ -382,7 +408,15 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                   </span>
                 ) : destination.dot ? (
                   destination.dot.tone === "warning" || destination.dot.tone === "add" ? (
-                    <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : "bg-add")} />
+                    <span
+                      aria-hidden
+                      data-testid={destination.id === "liveDive" ? "live-dive-active-dot" : undefined}
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        destination.dot.tone === "warning" ? "bg-warning" : "bg-add",
+                        destination.dot.pulse && "animate-pulse",
+                      )}
+                    />
                   ) : (
                     <StatusPinwheel decorative state="working" className="size-3" />
                   )
@@ -397,7 +431,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
   );
 }
 
-type Dot = { tone: "warning" | "info" | "add"; label: string } | null;
+type Dot = { tone: "warning" | "info" | "add"; label: string; pulse?: boolean } | null;
 
 /** The dashboard's totals, read out in full, and one dot: needs you before working. */
 function dashboardStatus(buckets: Record<ColumnId, readonly unknown[]>): { status: string; dot: Dot } {

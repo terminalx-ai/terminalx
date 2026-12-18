@@ -61,7 +61,7 @@ const { sessionStore } = vi.hoisted(() => ({
     selectedSessionId: null,
     selectedAutomationId: null as string | null,
     selectedCloudWorkspace: null as string | null,
-    view: "new" as "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "skills" | "cloud",
+    view: "new" as "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "skills" | "cloud" | "liveDive",
     showArchived: false,
     selectedProject: "/repo" as string | null,
     workspaces: {
@@ -135,6 +135,7 @@ vi.mock("@/components/machines/MachineSessionHost", () => ({ MachineSessionHost:
 vi.mock("@/components/session/CloudSessionHost", () => ({ CloudSessionHost: ({ sessionKey }: { sessionKey: string }) => <div data-testid="cloud-session" data-key={sessionKey} /> }));
 vi.mock("@/components/cloud/CloudWorkspaceMain", () => ({ CloudWorkspaceMain: ({ workspaceKey }: { workspaceKey: string }) => <main data-testid="cloud-workspace-main" data-key={workspaceKey} /> }));
 vi.mock("@/components/cloud/CloudVmsView", () => ({ CloudVmsView: () => <div data-testid="cloud-vms-view" /> }));
+vi.mock("@/components/computer/LiveDivePanel", () => ({ LiveDivePanel: () => <div data-testid="live-dive-panel" /> }));
 vi.mock("@/lib/orchestration", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/orchestration")>()),
   showRunView: runShortcut.showRunView,
@@ -1197,6 +1198,16 @@ it("routes view === 'cloud' to CloudVmsView with a quiet titlebar", async () => 
   sessionStore.selectedCloudWorkspace = null;
   const { container } = render(<AppShell />);
   expect(await screen.findByTestId("cloud-vms-view")).toBeTruthy();
+  const header = container.querySelector("main header");
+  expect(header?.textContent).not.toContain("New session");
+});
+
+it("routes view === 'liveDive' to LiveDivePanel with a quiet titlebar", async () => {
+  sessionStore.view = "liveDive";
+  sessionStore.selectedSessionId = null;
+  sessionStore.selectedCloudWorkspace = null;
+  const { container } = render(<AppShell />);
+  expect(await screen.findByTestId("live-dive-panel")).toBeTruthy();
   const header = container.querySelector("main header");
   expect(header?.textContent).not.toContain("New session");
 });

@@ -9,6 +9,7 @@ import {
   openBot,
   openBots,
   openCloudVms,
+  openLiveDive,
   openCloudWorkspace,
   openHome,
   openIssues,
@@ -233,6 +234,9 @@ function applyEntry(entry: NavigationEntry): boolean {
             break;
           case "cloud":
             openCloudVms();
+            break;
+          case "liveDive":
+            openLiveDive();
             break;
           case "plans":
             openPlans();

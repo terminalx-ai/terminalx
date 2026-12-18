@@ -128,6 +128,7 @@ import { StatusBar } from "@/components/layout/StatusBar";
 
 const CloudWorkspaceMain = lazy(() => import("@/components/cloud/CloudWorkspaceMain").then((module) => ({ default: module.CloudWorkspaceMain })));
 const CloudVmsView = lazy(() => import("@/components/cloud/CloudVmsView").then((module) => ({ default: module.CloudVmsView })));
+const LiveDivePanel = lazy(() => import("@/components/computer/LiveDivePanel").then((module) => ({ default: module.LiveDivePanel })));
 const MachineMain = lazy(() => import("@/components/machines/MachineMain").then((module) => ({ default: module.MachineMain })));
 const CloudSetupFlow = lazy(() => import("@/components/cloudSetup/CloudSetupFlow").then((module) => ({ default: module.CloudSetupFlow })));
 const IssuesView = lazy(() => import("@/components/issues/IssuesView").then((module) => ({ default: module.IssuesView })));
@@ -880,7 +881,7 @@ function UnselectedWorkspace({
           <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
-              : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
+              : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations" || view === "cloud" || view === "liveDive"
                 ? ""
                 : startScreen || view === "welcome"
                   ? ""
@@ -922,6 +923,10 @@ function UnselectedWorkspace({
             ) : view === "cloud" ? (
               <Suspense fallback={viewFallback}>
                 <CloudVmsView onOpenSettings={onOpenSettings} />
+              </Suspense>
+            ) : view === "liveDive" ? (
+              <Suspense fallback={viewFallback}>
+                <LiveDivePanel onOpenSettings={onOpenSettings} />
               </Suspense>
             ) : view === "plans" ? (
               <Suspense fallback={viewFallback}>

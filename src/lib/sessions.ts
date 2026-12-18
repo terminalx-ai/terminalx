@@ -51,7 +51,7 @@ export interface SessionStoreState {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud" | "liveDive";
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
   newIssueRequested: boolean;
   /** A cross-workspace navigation request can open one automation directly. */
@@ -641,6 +641,11 @@ export function openBots() {
 /** The Cloud VMs fleet & live desktop hub. */
 export function openCloudVms() {
   set({ selectedSessionId: null, selectedCloudWorkspace: null, view: "cloud", selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
+}
+
+/** The Live Dive control panel for realtime voice+vision desktop automation. */
+export function openLiveDive() {
+  set({ selectedSessionId: null, selectedCloudWorkspace: null, view: "liveDive", selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
 /** Saved agent runs share the full workspace with issues and the dashboard. */

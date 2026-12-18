@@ -629,8 +629,8 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Cloud VMs", "Automations", "Plugins"]);
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Cloud VMs", "Live Dive", "Automations", "Plugins"]);
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false, false]);
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
@@ -655,7 +655,7 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Cloud VMs", "Live Dive", "Automations", "Plugins", "Issues"]);
   });
 
   it("hides swarm and run worker sessions from the top-level sidebar list while keeping them in the session store", async () => {

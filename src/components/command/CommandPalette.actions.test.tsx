@@ -270,4 +270,29 @@ describe("Move to section (design 07.13)", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(document.getElementById(more.id)).toBeNull();
   });
+
+  it("exposes Live Dive navigation, HUD launch, and Emergency Stop commands", async () => {
+    const { input } = palette();
+    fireEvent.change(input, { target: { value: "Open Live Dive" } });
+    fireEvent.click(await screen.findByRole("option", { name: /^Open Live Dive/ }));
+    await waitFor(() => expect(store.getSessionStore().view).toBe("liveDive"));
+
+    cleanup();
+    const hudPalette = palette();
+    fireEvent.change(hudPalette.input, { target: { value: "Launch Live Dive HUD" } });
+    fireEvent.click(await screen.findByRole("option", { name: /^Launch Live Dive HUD/ }));
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("computer_hud_show");
+      expect(mocks.invoke).toHaveBeenCalledWith("computer_overlay_show");
+    });
+
+    cleanup();
+    const stopPalette = palette();
+    fireEvent.change(stopPalette.input, { target: { value: "Emergency Stop Computer Use" } });
+    fireEvent.click(await screen.findByRole("option", { name: /^Emergency Stop Computer Use/ }));
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("computer_killswitch_abort", { reason: "command_palette" });
+      expect(mocks.invoke).toHaveBeenCalledWith("live_dive_stop", { reason: "command_palette" });
+    });
+  });
 });

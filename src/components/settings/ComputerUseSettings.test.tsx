@@ -113,4 +113,57 @@ describe("ComputerUseRows", () => {
     await screen.findByRole("button", { name: "Grant Accessibility" });
     expect(screen.queryByTestId("computer-use-upgrade-note")).toBeNull();
   });
+
+  it("renders the compact Live Dive section and updates auto-show HUD setting", async () => {
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "computer_permission_status") return status("granted", "granted");
+      if (command === "live_dive_settings") {
+        return {
+          provider: "geminiLive",
+          model: "models/gemini-2.5-flash-native-audio-preview",
+          endpointUrl: null,
+          defaultMode: "guide",
+          defaultScope: "activeWindow",
+          autoShowHudOnAgentUse: true,
+          panicShortcut: "mod+shift+escape",
+          hasApiKey: false,
+        };
+      }
+      if (command === "live_dive_status") {
+        return {
+          running: false,
+          state: "idle",
+          provider: "geminiLive",
+          mode: "guide",
+          scope: "activeWindow",
+          micActive: false,
+          frameCount: 0,
+          hudVisible: false,
+        };
+      }
+      if (command === "live_dive_update_settings") {
+        const patch = (args?.patch ?? {}) as Record<string, unknown>;
+        return {
+          provider: (patch.provider as string) ?? "geminiLive",
+          model: (patch.model as string) ?? "models/gemini-2.5-flash-native-audio-preview",
+          endpointUrl: null,
+          defaultMode: (patch.defaultMode as string) ?? "guide",
+          defaultScope: "activeWindow",
+          autoShowHudOnAgentUse: patch.autoShowHudOnAgentUse !== undefined ? Boolean(patch.autoShowHudOnAgentUse) : true,
+          panicShortcut: "mod+shift+escape",
+          hasApiKey: false,
+        };
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    render(<ComputerUseRows />);
+    expect(await screen.findByTestId("computer-use-live-dive-section")).toBeTruthy();
+    expect(screen.getByTestId("settings-open-live-dive-btn")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("settings-live-dive-auto-hud"));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("live_dive_update_settings", {
+        patch: { autoShowHudOnAgentUse: false },
+      }),
+    );
+  });
 });

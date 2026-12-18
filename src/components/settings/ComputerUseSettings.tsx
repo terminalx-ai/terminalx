@@ -1,9 +1,18 @@
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
-import { Check } from "@/icons";
+import { Check, Radio } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { Segmented, Switch } from "@/components/ui/controls";
 import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
+import {
+  DEFAULT_LIVE_DIVE_MODELS,
+  DEFAULT_LOCAL_OLLAMA_URL,
+  useLiveDive,
+  type LiveDiveMode,
+  type LiveDiveProvider,
+} from "@/lib/liveDive";
+import { openLiveDive } from "@/lib/sessions";
 
 const COMPUTER_PERMISSIONS: { id: ComputerPermissionId; label: string; description: string }[] = [
   {
@@ -88,6 +97,7 @@ export function ComputerUseRows() {
         {preconditions.map((item) => <li key={item}>{item}</li>)}
       </ul>
       {error && <div className="px-4 pb-3 text-xs text-destructive">{error}</div>}
+      <LiveDiveCompactSettings />
     </div>
   );
   const unavailable = status?.helperUnavailableReason ?? null;
@@ -163,6 +173,105 @@ export function ComputerUseRows() {
         <div className="px-4 pb-3 text-xs text-muted-foreground">Waiting for the macOS prompt… allow "TerminalX Computer Use Helper" in System Settings.</div>
       )}
       {error && <div className="px-4 pb-3 text-xs text-destructive">{error}</div>}
+      <LiveDiveCompactSettings />
+    </div>
+  );
+}
+
+const LIVE_DIVE_PROVIDERS: { value: LiveDiveProvider; label: string }[] = [
+  { value: "geminiLive", label: "Gemini Live" },
+  { value: "openaiRealtime", label: "OpenAI Realtime" },
+  { value: "localOllama", label: "Local Ollama" },
+];
+
+const LIVE_DIVE_MODES: { value: LiveDiveMode; label: string }[] = [
+  { value: "guide", label: "Guide" },
+  { value: "background", label: "Background" },
+  { value: "drive", label: "Drive" },
+  { value: "dryRun", label: "Dry-run" },
+];
+
+/** Compact Live Dive configuration strip embedded inside Computer Use settings. */
+function LiveDiveCompactSettings() {
+  const { settings, loading, error, updateSettings } = useLiveDive();
+
+  const handleProviderChange = (provider: LiveDiveProvider) => {
+    const model = DEFAULT_LIVE_DIVE_MODELS[provider];
+    void updateSettings(
+      provider === "localOllama"
+        ? { provider, model, endpointUrl: settings.endpointUrl || DEFAULT_LOCAL_OLLAMA_URL }
+        : { provider, model },
+    );
+  };
+
+  return (
+    <div
+      className="mx-4 mb-3.5 rounded-xl border border-hairline bg-well/60 p-3.5"
+      data-testid="computer-use-live-dive-section"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+        <div className="flex items-center gap-2">
+          <Radio className="size-3.5 text-accent" aria-hidden />
+          <div>
+            <div className="text-xs font-semibold text-foreground">Live Dive</div>
+            <div className="text-2xs text-muted-foreground">
+              Voice + vision desktop overlay, annotations, and session HUD defaults.
+            </div>
+          </div>
+        </div>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => openLiveDive()}
+          data-testid="settings-open-live-dive-btn"
+        >
+          Open Live Dive
+        </Button>
+      </div>
+
+      <div className="flex flex-col gap-3 border-t border-hairline pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">Provider</span>
+          <Segmented<LiveDiveProvider>
+            aria-label="Live Dive provider"
+            value={settings.provider}
+            disabled={loading}
+            onChange={handleProviderChange}
+            options={LIVE_DIVE_PROVIDERS}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">Default mode</span>
+          <Segmented<LiveDiveMode>
+            aria-label="Live Dive default mode"
+            value={settings.defaultMode}
+            disabled={loading}
+            onChange={(defaultMode) => void updateSettings({ defaultMode })}
+            options={LIVE_DIVE_MODES}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-foreground">
+              Auto-show Live Dive HUD on agent Computer Use
+            </div>
+            <div className="text-2xs leading-relaxed text-muted-foreground">
+              Surfaces the capture-excluded Dive Bar HUD, overlay highlights, and Confirm Pill when any session drives your desktop.
+            </div>
+          </div>
+          <Switch
+            aria-label="Auto-show Live Dive HUD on agent Computer Use"
+            checked={settings.autoShowHudOnAgentUse}
+            disabled={loading}
+            onCheckedChange={(autoShowHudOnAgentUse) => void updateSettings({ autoShowHudOnAgentUse })}
+            data-testid="settings-live-dive-auto-hud"
+          />
+        </div>
+
+        {error && <div className="text-2xs text-destructive">{error}</div>}
+      </div>
     </div>
   );
 }
