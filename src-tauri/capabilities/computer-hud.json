@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "computer-hud",
+  "description": "Minimal capabilities for the Live Dive desktop annotation overlay and interactive Dive Bar / Confirm Pill windows.",
+  "windows": [
+    "computer-overlay",
+    "computer-hud"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-focus"
+  ]
+}

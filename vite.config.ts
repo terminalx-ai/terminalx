@@ -277,6 +277,11 @@ export default defineConfig(async () => ({
   },
   build: {
     rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        "computer-overlay": fileURLToPath(new URL("./computer-overlay.html", import.meta.url)),
+        "computer-hud": fileURLToPath(new URL("./computer-hud.html", import.meta.url)),
+      },
       output: {
         manualChunks(id) {
           const norm = id.replace(/\\/g, "/");
