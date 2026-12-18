@@ -130,7 +130,7 @@ export function uniqueProviderStack(
 }
 
 /** Every row's provider slot is this wide, so the titles after it line up. */
-export const PROVIDER_SLOT_WIDTH = "w-[30px]";
+export const PROVIDER_SLOT_WIDTH = "w-3.5";
 
 /**
  * The agent a session row runs, as one brand mark in a slot of the same width on every row
@@ -161,9 +161,7 @@ export function ProviderIconStack({
       onClick={onSelectRow}
       className={cn("inline-flex shrink-0 items-center", PROVIDER_SLOT_WIDTH, onSelectRow && "cursor-pointer")}
     >
-      <span className="inline-flex size-[18px] shrink-0 items-center justify-center">
-        <AgentMark id={current} className="size-3.5 shrink-0" decorative brand />
-      </span>
+      <AgentMark id={current} className="size-3.5 shrink-0" decorative brand />
     </span>
   );
 }

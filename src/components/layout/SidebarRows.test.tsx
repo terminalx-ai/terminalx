@@ -109,6 +109,10 @@ describe("the sidebar provider icon stack", () => {
       return className;
     });
     for (const className of slots) expect(className).toContain(PROVIDER_SLOT_WIDTH);
+    // One icon fills the slot: no empty space between it and the title, as on every other row.
+    expect(PROVIDER_SLOT_WIDTH).toBe("w-3.5");
+    render(<ProviderIconStack providers={["claude"]} />);
+    expect(screen.getByTestId("provider-icon-stack").querySelector("svg")?.getAttribute("class")).toContain("size-3.5");
   });
 
   it("never counts Swarm worker tabs or plain terminal tabs as providers", () => {
