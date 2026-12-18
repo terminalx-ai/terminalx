@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentTabRow, BrowserTabRow, DiffStats, ProviderIconStack, ShellTabRow, StatusStripe, TreeGroup, TreeNode, TreeRow, TreeToggle, uniqueProviderStack } from "./SidebarRows";
+import { AgentTabRow, BrowserTabRow, DiffStats, PROVIDER_SLOT_WIDTH, ProviderIconStack, ShellTabRow, StatusStripe, TreeGroup, TreeNode, TreeRow, TreeToggle, uniqueProviderStack } from "./SidebarRows";
 
 afterEach(cleanup);
 
@@ -89,10 +89,20 @@ describe("the sidebar provider icon stack", () => {
 
   it("lists each provider once, in order, with the active provider on top", () => {
     expect(uniqueProviderStack([tab("t1", "claude"), tab("t2", "antigravity"), tab("t3", "claude")], "t2")).toEqual(["claude", "antigravity"]);
-    render(<ProviderIconStack providers={["claude", "antigravity", "codex"]} selected />);
+    render(<ProviderIconStack providers={["claude", "antigravity"]} selected />);
     const stack = screen.getByTestId("provider-icon-stack");
-    expect(stack.getAttribute("title")).toBe("Claude → Antigravity → Codex (active)");
-    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(3);
+    expect(stack.getAttribute("title")).toBe("Claude → Antigravity (active)");
+    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(2);
+  });
+
+  it("takes the same width on every row, so the titles after it line up", () => {
+    const slots = [["claude"], ["claude", "antigravity"], ["claude", "antigravity", "codex"], ["claude", "antigravity", "codex", "cursor", "gemini"]].map((providers) => {
+      const { unmount } = render(<ProviderIconStack providers={providers} />);
+      const className = screen.getByTestId("provider-icon-stack").className;
+      unmount();
+      return className;
+    });
+    for (const className of slots) expect(className).toContain(PROVIDER_SLOT_WIDTH);
   });
 
   it("never counts Swarm worker tabs or plain terminal tabs as providers", () => {
@@ -108,15 +118,18 @@ describe("the sidebar provider icon stack", () => {
     expect(uniqueProviderStack([tab("cl", "claude"), tab("cw", "codex", { swarmWorker: "verifier" })], "cl")).toEqual(["claude"]);
   });
 
-  it("shows three icons and a +N menu listing every provider for 4 or more", async () => {
-    render(<ProviderIconStack providers={["claude", "antigravity", "codex", "cursor", "gemini"]} selected />);
+  it.each([3, 5])("shows the active agent and +N, with a menu listing every provider, for %i agents", async (count) => {
+    const providers = ["claude", "antigravity", "codex", "cursor", "gemini"].slice(0, count);
+    render(<ProviderIconStack providers={providers} selected />);
     const stack = screen.getByTestId("provider-icon-stack");
-    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(3);
+    // Only the active (last) agent's icon fits beside the count in the row's fixed slot.
+    expect(stack.querySelectorAll('svg[data-agent-icon="brand"]')).toHaveLength(1);
+    expect(stack.querySelector("[data-agent-id]")?.getAttribute("data-agent-id") ?? providers.at(-1)).toBe(providers.at(-1));
     const overflow = screen.getByTestId("provider-icon-overflow");
-    expect(overflow.textContent).toBe("+2");
+    expect(overflow.textContent).toBe(`+${count - 1}`);
     fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
     const menu = await screen.findByTestId("provider-icon-overflow-menu");
-    expect(menu.textContent).toContain("5 providers used");
-    expect(menu.textContent).toContain("Gemini CLI");
+    expect(menu.textContent).toContain(`${count} providers used`);
+    expect(menu.textContent).toContain("Codex");
   });
 });

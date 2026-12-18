@@ -130,24 +130,28 @@ export function uniqueProviderStack(
   return ordered;
 }
 
+/** Every row's provider slot is this wide (two 18px badges overlapping by 6px), so the titles after it line up. */
+export const PROVIDER_SLOT_WIDTH = "w-[30px]";
+
 /**
- * Compact provider brand icon(s) rendered inline inside a single session row.
- * - 1 provider: renders a single crisp brand mark.
- * - 2–3 providers: renders overlapping circular badges with cutout rings, active provider on top.
- * - 4+ providers: shows the latest 3 overlapping icons + a clickable `+N` pill popover listing all providers.
+ * Compact provider brand icon(s) rendered inline inside a single session row, always in a
+ * slot of the same width (PROVIDER_SLOT_WIDTH) so every row's title starts at the same place.
+ * - 1 provider: a single crisp brand mark at the start of the slot.
+ * - 2 providers: overlapping circular badges with cutout rings, active provider on top.
+ * - 3+ providers: the active provider's badge + a clickable `+N` pill popover listing all providers.
  */
 export function ProviderIconStack({
   providers,
   selected = false,
-  maxVisible = 3,
   onSelectRow,
 }: {
   providers: readonly string[];
   selected?: boolean;
-  maxVisible?: number;
   onSelectRow?: (event: React.MouseEvent<HTMLSpanElement>) => void;
 }) {
   if (providers.length === 0) return null;
+  // Two badges fill the slot: beyond two, the active one and a count.
+  const maxVisible = providers.length > 2 ? 1 : 2;
   const chain = providers
     .map((id, idx) => `${agentName(id)}${providers.length > 1 && idx === providers.length - 1 ? " (active)" : ""}`)
     .join(" → ");
@@ -159,9 +163,11 @@ export function ProviderIconStack({
         data-testid="provider-icon-stack"
         data-providers={providers[0]}
         title={tooltip}
-        className="inline-flex shrink-0 items-center justify-center"
+        className={cn("inline-flex shrink-0 items-center", PROVIDER_SLOT_WIDTH)}
       >
-        <AgentMark id={providers[0]} className="size-3.5 shrink-0" decorative brand />
+        <span className="inline-flex size-[18px] shrink-0 items-center justify-center">
+          <AgentMark id={providers[0]} className="size-3.5 shrink-0" decorative brand />
+        </span>
       </span>
     );
   }
@@ -177,7 +183,7 @@ export function ProviderIconStack({
       title={tooltip}
       aria-label={`Providers: ${tooltip}`}
       onClick={onSelectRow}
-      className={cn("inline-flex shrink-0 items-center -space-x-1.5", onSelectRow && "cursor-pointer")}
+      className={cn("inline-flex shrink-0 items-center -space-x-1.5", PROVIDER_SLOT_WIDTH, onSelectRow && "cursor-pointer")}
     >
       {visible.map((id, idx) => {
         const isFront = idx === visible.length - 1;
