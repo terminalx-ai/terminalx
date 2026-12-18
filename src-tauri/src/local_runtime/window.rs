@@ -20,6 +20,7 @@ pub(crate) fn supported(command: &str) -> bool {
          | "computer.listApps" | "computer.listWindows" | "computer.getAppState" | "computer.click"
          | "computer.performSecondaryAction" | "computer.scroll" | "computer.drag" | "computer.typeText"
          | "computer.pressKey" | "computer.hotkey" | "computer.pasteText" | "computer.setValue"
+         | "computer.annotate" | "computer.mode" | "computer.verb" | "computer.status"
          | "browser.status" | "browser.tab.list" | "browser.tab.create" | "browser.tab.show"
          | "browser.tab.current" | "browser.tab.switch" | "browser.tab.close" | "browser.tab.profile.list"
          | "browser.tab.profile.create" | "browser.tab.profile.delete" | "browser.tab.profile.show" | "browser.tab.profile.set"
