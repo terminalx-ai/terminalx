@@ -5108,7 +5108,7 @@ fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_sig
 }
 
 #[test]
-fn a_prompt_queued_behind_a_refused_sign_in_goes_to_a_new_agent_not_the_refused_one() {
+fn a_prompt_queued_behind_a_refused_sign_in_is_not_sent_to_the_refused_agent() {
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
     let rig = Rig::new();
     let engine = rig.manager.structured_chat();
@@ -5125,8 +5125,8 @@ fn a_prompt_queued_behind_a_refused_sign_in_goes_to_a_new_agent_not_the_refused_
     }
     let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
     rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &refused, &Mutex::new(String::new()));
-    // The refused agent was ended before the queued prompt was taken, so that prompt starts a
-    // new agent with the sign-in there is now instead of failing on the old one.
+    // The refused agent was ended before the queued prompt went out. (Here the prompt then finds
+    // no session to start an agent for; in the app it starts one with the sign-in there is now.)
     assert!(!engine.is_alive(SESSION, TAB));
     assert!(rig.rt.lock().unwrap().queued.is_empty());
     let _ = engine.stop_session(SESSION, TAB);

@@ -2846,7 +2846,7 @@ impl SessionManager {
         let mut next_queued: Option<PendingMessage> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
-        {
+        let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
             if is_live_activity {
                 rt.last_activity = Instant::now();
@@ -3095,20 +3095,26 @@ impl SessionManager {
                     }
                 }
             }
+            // A refused sign-in: the agent holding it is set aside first, under
+            // this same lock, so nothing sent meanwhile can reach it.
+            let retire = signed_out && self.set_aside_signed_out_structured(&mut rt, claim_queued);
             // Claimed once everything this event says is out: what follows a
             // turn's end (a notice about why it ended) belongs to that turn,
             // not to the queued prompt's.
-            // Not to the agent whose sign-in was just refused: it is ended first, below.
-            if claim_queued && !signed_out {
-                next_queued = self.claim_next_structured_queued(&mut rt);
-            }
-        }
-        if signed_out {
-            // A queued prompt then starts a new agent with the sign-in there is now,
-            // instead of failing on the refused one.
-            self.retire_signed_out_structured(rt_arc, session_id, tab_id, claim_queued);
             if claim_queued {
-                next_queued = self.claim_next_structured_queued(&mut rt_arc.lock().unwrap());
+                next_queued = self.claim_next_structured_queued(&mut rt);
+                // Withdrawn meanwhile: the turn's end still settles the tab.
+                if next_queued.is_none() {
+                    self.set_status(&mut rt, TabStatus::Completed);
+                }
+            }
+            retire
+        };
+        // Ended before the queued prompt goes out, which then starts a new agent
+        // with the sign-in there is now. Ending does not wait on the process.
+        if retire_signed_out {
+            if let Err(error) = self.structured_chat.stop_session(session_id, tab_id) {
+                log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
         let queued_send_error = next_queued.and_then(|next| {
@@ -3140,21 +3146,20 @@ impl SessionManager {
         }
     }
 
-    /// End a structured agent whose sign-in its provider refused. Its process
+    /// Set aside a structured agent whose sign-in its provider refused. Its process
     /// holds the credential it started with for as long as it lives, so every
     /// prompt sent to it would be refused the same way. The next prompt starts
     /// a new one with whatever sign-in there is then, resuming the saved
-    /// conversation. Ended here, before any prompt can reach it; ending does not
-    /// wait on the process.
+    /// conversation.
     /// Claude only: its sign-in rides in the process's environment. A pooled
     /// Codex server is released, not ended, so ending it would change nothing.
     /// `queued_next`: a queued prompt goes out right after, and starts the new
     /// agent itself, so the tab keeps its engine for that prompt to be claimed.
-    fn retire_signed_out_structured(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str, queued_next: bool) {
+    /// True when the caller is to end the process, after letting go of the tab.
+    fn set_aside_signed_out_structured(&self, rt: &mut TabRuntime, queued_next: bool) -> bool {
         use crate::structured_chat::provider::ProviderKind;
-        let mut rt = rt_arc.lock().unwrap();
         if rt.turn_open || !matches!(&rt.engine, Engine::StructuredStdio(state) if state.provider == ProviderKind::Claude) {
-            return;
+            return false;
         }
         if !queued_next {
             rt.engine = Engine::None;
@@ -3163,14 +3168,9 @@ impl SessionManager {
         rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
-            self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
         }
-        drop(rt);
-        // Inline, so no prompt can reach the refused process in between; ending
-        // it does not wait on the process (its reaper does).
-        if let Err(error) = self.structured_chat.stop_session(session_id, tab_id) {
-            log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
-        }
+        true
     }
 
     /// Non-blocking background pre-warm for a newly opened `StructuredStdio`
