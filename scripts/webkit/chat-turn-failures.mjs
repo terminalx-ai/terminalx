@@ -4,7 +4,7 @@
 //   - signed out: the agent says it twice; the turn shows one card, in the agent's own words.
 //   - stopped by the runtime (SIGTERM, exit 143): a stopped turn and one notice, no error card,
 //     timed by the turn's own clock, not by the hours until the stop was noticed.
-//   - a transcript saved before that: its failed turn no longer claims "Failed after 20h 0m".
+//   - a transcript saved before that: its turn reads the same way, stopped, with no error card and no 20h.
 // `TURN_FAILURES_SAVED_ONLY=1` draws only the saved transcripts and checks nothing (for comparing
 // with an older build).
 //   node scripts/webkit/chat-turn-failures.mjs
@@ -120,10 +120,13 @@ try {
     const savedStop = await draw('saved', 'stop');
     await draw('saved', 'signin');
     if (!savedOnly) {
-      // A saved turn that failed when the runtime stopped it, 20 hours on, did nothing in between:
-      // it says no time rather than the hours until the stop was noticed.
+      // A turn saved as failed when the runtime stopped it 20 hours on reads as it is recorded now:
+      // stopped, timed to the agent's last activity, no error card, the restart said once.
       assert.ok(!/20h/.test(savedStop), `saved stopped turn claims 20h: ${savedStop}`);
-      assert.match(savedStop, /Failed after 6s/);
+      assert.match(savedStop, /Stopped after 6s/);
+      assert.ok(!savedStop.includes('provider exited'), 'no raw exit code on a saved stop');
+      assert.ok(!savedStop.includes(FAILED), 'no error card on a saved stop');
+      assert.equal(savedStop.split(RESTARTED).length - 1, 1, 'the restart said once');
 
       const signin = await draw('current', 'signin');
       assert.equal(await chat.getByTestId('turn-failure').count(), 1, 'a signed-out turn shows one card');
