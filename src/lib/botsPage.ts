@@ -9,7 +9,7 @@ import { openBot, openBots, openWelcome, useSessionStore } from "@/lib/sessions"
  */
 export type BotsPage = { page: "team"; focus?: boolean } | { page: "hire"; roleId: string | null } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "handoffs"; number?: number };
 
-/** Contextual Right Inspector tabs on `BotView` (Orca 4-tab layout + legacy aliases). */
+/** Contextual Right Inspector tabs on `BotView` (4-tab layout + legacy aliases). */
 export type BotInspectorTab = "home" | "connectors" | "chats" | "files" | "work" | "duties" | "setup";
 
 export interface BotInspectorRequest {
@@ -104,7 +104,7 @@ export function hasGlobalNewBotModalHost(): boolean {
   return globalModalHostMounted;
 }
 
-/** Open the Orca-style New bot modal over the current screen without switching pages. */
+/** Open the New bot modal over the current screen without switching pages. */
 export function openNewBotModal(roleId: string | null = null) {
   newBotModal = { open: true, roleId };
   notifyModal();

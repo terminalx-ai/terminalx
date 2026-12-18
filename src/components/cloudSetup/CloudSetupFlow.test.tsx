@@ -103,4 +103,18 @@ it("renders a signed-out prompt instead of a disabled OrganizationStep and place
   const finishLater = screen.getByRole("button", { name: "Finish later" });
   expect(finishLater.className).toContain("ml-auto");
   expect(finishLater.className).not.toContain("right-[144px]");
+  const header = finishLater.closest("header");
+  expect(header).toBeTruthy();
+  expect(header?.className).toContain("shrink-0");
+  expect(header?.className).not.toContain("absolute");
+});
+
+it("shows the organization breadcrumb and step progress in the setup shell when resuming", async () => {
+  mocks.status = { ...mocks.status, organizations: [organization], identity: { name: "Owner", email, organization: "Team", organizationId: "org-1" } };
+  saveSetup(email, { ...newSetup("Team", "saved-request"), organizationId: "org-1", flow: { step: "compute", passed: ["organization", "github"], finishedAt: null } });
+  mount({ kind: "resume", organizationId: "org-1" });
+  const header = screen.getByRole("button", { name: "Finish later" }).closest("header");
+  expect(header?.textContent).toContain("Cloud setup");
+  expect(header?.textContent).toContain("Team");
+  expect(screen.getByText("3 / 6")).toBeTruthy();
 });

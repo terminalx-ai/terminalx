@@ -135,7 +135,7 @@ const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD",
 const KNOWN_ITEM_STATES = ["planned", "inProgress", "needsYou", "waiting", "done", "dropped"];
 
 /**
- * Orca-style Right Sidebar (`320px` wide) for Bot Home Chat:
+ * Right Sidebar (`320px` wide) for Bot Home Chat:
  * Top 4 tabs (`Home`, `Connectors`, `Chats`, `Files`), bot identity row with live status + gear/menu,
  * and tab content covering Items, Automations, Connectors, Chats, and Files/Setup.
  */
@@ -219,7 +219,7 @@ export function BotInspectorPanel({
       data-testid="bot-inspector-panel"
       className="absolute inset-y-0 right-0 z-30 flex h-full min-h-0 w-[min(320px,100%)] shrink-0 flex-col overflow-hidden border-l border-hairline bg-card shadow-xl @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-[320px] @[720px]/bot-chat:bg-card/30 @[720px]/bot-chat:shadow-none"
     >
-      {/* Orca-style 4-tab top strip */}
+      {/* 4-tab top strip */}
       <div className="flex h-10 shrink-0 items-center border-b border-hairline px-2">
         <div role="tablist" aria-label={`${bot.name} inspector sections`} className="flex min-w-0 flex-1 items-center gap-0.5">
           {tabs.map((entry) => {
@@ -247,7 +247,7 @@ export function BotInspectorPanel({
         </div>
       </div>
 
-      {/* Orca-style bot identity header row */}
+      {/* Bot identity header row */}
       <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 pb-3" data-testid="inspector-bot-identity">
         <div className="flex min-w-0 items-center gap-3">
           <button
@@ -391,7 +391,7 @@ function HomeTab({
         </section>
       )}
 
-      {/* Items section — matches Orca's "No items yet" empty state when empty */}
+      {/* Items section — "No items yet" empty state when empty */}
       <section aria-label="Active work" className="flex min-w-0 flex-col gap-2.5" data-testid="inspector-backlog">
         {itemsError && !list && <p role="alert" className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">{itemsError}</p>}
 
@@ -441,7 +441,7 @@ function HomeTab({
         <QuickGiveTask bot={bot} />
       </section>
 
-      {/* Automations section — matches Orca's Look around / Tidy memory layout */}
+      {/* Automations section — Look around / Tidy memory layout */}
       <section aria-label="Automations" className="flex min-w-0 flex-col gap-2.5 border-t border-hairline pt-4" data-testid="inspector-duties">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-medium text-muted-foreground">Automations</h2>

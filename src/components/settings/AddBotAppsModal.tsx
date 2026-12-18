@@ -94,7 +94,7 @@ const GOOGLE_BOT_SCOPES = [
 ];
 
 /**
- * Full Orca "Add apps to <bot>" catalog with exact Orca vendor MCP endpoints,
+ * Full "Add apps to <bot>" catalog with vendor MCP endpoints,
  * URL site/region variables, native integrations, and Composio apps.
  */
 export const BOT_APPS_CATALOG: BotAppCatalogItem[] = [
@@ -657,9 +657,9 @@ type ModalView =
   | { kind: "manageCustom"; server: CustomBotApp };
 
 /**
- * Orca-style "Add apps to <bot>" modal:
+ * "Add apps to <bot>" modal:
  * - Wide catalog dialog with crisp brand SVG logos, green added checkmarks, and "N added >" pill
- * - Compact centered Orca step cards when adding an app:
+ * - Compact centered step cards when adding an app:
  *   URL site/region picker (Datadog/Intercom/GitLab) -> Adding… -> Finish in your browser (real PKCE OAuth via `mcp.signIn`) -> Done / Failed
  * - Only marks OAuth apps added once browser sign-in completes!
  * - Native Google OAuth (`googlePluginAuth`), Linear/GitHub integration checks, Composio key step, and Custom "Add by URL".
@@ -841,7 +841,7 @@ export function AddBotAppsModal({
 
   /**
    * Launch real PKCE OAuth sign-in in the user's browser for a saved MCP server.
-   * Mirrors Orca's `BotAppUrlStep`: shows "Finish in your browser", waits for the loopback callback,
+   * `BotAppUrlStep`: shows "Finish in your browser", waits for the loopback callback,
    * and ONLY marks the app added once sign-in succeeds!
    */
   const startMcpBrowserSignIn = useCallback(
@@ -871,7 +871,7 @@ export function AddBotAppsModal({
 
   /**
    * Save an MCP catalog app to TerminalX's native MCP backend, then immediately kick off
-   * browser OAuth sign-in when `mcpAuth === "oauth"` (matching Orca!).
+   * browser OAuth sign-in when `mcpAuth === "oauth"`.
    */
   const executeAddMcpApp = useCallback(
     async (item: BotAppCatalogItem, url: string) => {
@@ -2149,7 +2149,7 @@ export function AddBotAppsModal({
         {/* ==================== CATALOG & ADDED LIST VIEWS ==================== */}
         {(view.kind === "catalog" || view.kind === "added") && (
           <>
-            {/* Header matching Orca: "Add apps to <bot>" + top-right "[logo] N added >" + X */}
+            {/* Header: "Add apps to <bot>" + top-right "[logo] N added >" + X */}
             <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
               <div className="flex min-w-0 items-center gap-2">
                 {view.kind === "added" && (

@@ -56,8 +56,13 @@ export function StepPage({
     node.focus({ preventScroll: true });
   }, [title]);
   return (
-    <div className={cn("flex min-w-0 flex-col gap-8 xl:flex-row xl:gap-[60px]", wide ? "max-w-[1100px]" : "max-w-[1020px]")}>
-      <section className={cn("min-w-0 flex-1", wide ? "max-w-[640px]" : "max-w-[660px]")} aria-labelledby="cloud-setup-step-title">
+    <div
+      className={cn(
+        "mx-auto flex w-full min-w-0 flex-col gap-8",
+        aside ? (wide ? "max-w-[1120px] xl:flex-row xl:items-start xl:gap-12" : "max-w-[1020px] xl:flex-row xl:items-start xl:gap-12") : "max-w-[740px]",
+      )}
+    >
+      <section className={cn("min-w-0", aside ? (wide ? "flex-1 max-w-[640px]" : "flex-1 max-w-[660px]") : "w-full")} aria-labelledby="cloud-setup-step-title">
         {eyebrow && <div className="text-xs text-muted-foreground">{eyebrow}</div>}
         <h1 id="cloud-setup-step-title" ref={heading} tabIndex={-1} className={cn("text-2xl leading-8 font-semibold tracking-[-0.01em] outline-none", eyebrow && "mt-1")}>
           {title}
@@ -91,7 +96,7 @@ export function PrimaryButton({ busy = false, children, className, ...props }: B
 /** The row under a step: its main button and a line about what it does. */
 export function StepActions({ children, note }: { children: ReactNode; note?: ReactNode }) {
   return (
-    <div className="mt-8 flex flex-wrap items-center gap-3">
+    <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-hairline/60 pt-5">
       {children}
       {note && <span className="text-xs text-muted-foreground">{note}</span>}
     </div>

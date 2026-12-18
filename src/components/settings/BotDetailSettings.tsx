@@ -29,7 +29,7 @@ import {
   Zap,
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
-import { ORCA_AVATARS, OrcaBotAvatar, setBotAvatarId, useBotAvatarId } from "@/components/bots/OrcaBotAvatar";
+import { BOT_AVATARS, BotMascotAvatar, setBotAvatarId, useBotAvatarId } from "@/components/bots/BotMascotAvatar";
 import { accessLabel } from "@/components/bots/botLabels";
 import { usePlaceName } from "@/components/bots/useBotPlace";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
@@ -157,13 +157,17 @@ const ACCESS_CHOICES: { value: BotAccess; label: string; note: string }[] = [
 ];
 
 function prefsKey(botId: string) {
+  return `terminalx.bot.prefs.v1:${botId}`;
+}
+
+function legacyPrefsKey(botId: string) {
   return `terminalx.bot.orcaPrefs.v1:${botId}`;
 }
 
 function readBotPrefs(botId: string): BotLocalPrefs {
   try {
     if (typeof window === "undefined" || !window.localStorage) return DEFAULT_PREFS;
-    const raw = window.localStorage.getItem(prefsKey(botId));
+    const raw = window.localStorage.getItem(prefsKey(botId)) ?? window.localStorage.getItem(legacyPrefsKey(botId));
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? { ...DEFAULT_PREFS, ...parsed } : DEFAULT_PREFS;
@@ -210,11 +214,11 @@ function ComposioLogo() {
 }
 
 /**
- * Orca-style single-bot Settings detail page (`<bot> / Settings`), with full
+ * Single-bot Settings detail page (`<bot> / Settings`), with full
  * in-place sub-pages for Tools, Who can ask, Connectors, Soul, Memory, and Skills,
  * plus the "Add apps to <bot>" modal.
  */
-export function OrcaBotDetailSettings({
+export function BotDetailSettings({
   bot,
   onBack,
   onOpenChat,
@@ -542,7 +546,7 @@ export function OrcaBotDetailSettings({
           onClick={() => setSubPage(null)}
           aria-label={`Back to ${bot.name} settings`}
           className="grid size-8 shrink-0 place-items-center rounded-full border border-hairline bg-card/80 text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-card hover:text-foreground"
-          data-testid="orca-bot-subpage-back"
+          data-testid="bot-subpage-back"
         >
           <ArrowLeft className="size-4" />
         </button>
@@ -641,7 +645,7 @@ export function OrcaBotDetailSettings({
     };
 
     return (
-      <div className="flex flex-col gap-5 pb-12" data-testid="orca-bot-subpage-agent">
+      <div className="flex flex-col gap-5 pb-12" data-testid="bot-subpage-agent">
         {renderSubPageHeader("Agent and model")}
 
         {error && (
@@ -669,7 +673,7 @@ export function OrcaBotDetailSettings({
                 setBrowsingHarness(bot.harness);
                 setAgentPickerOpen((open) => !open);
               }}
-              data-testid="orca-bot-agent-trigger"
+              data-testid="bot-agent-trigger"
               className={cn(
                 "flex h-10 w-full items-center justify-between gap-2 rounded-lg border bg-well/80 px-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                 agentPickerOpen ? "border-hairline-strong bg-well" : "border-hairline-strong hover:border-foreground/25",
@@ -692,10 +696,10 @@ export function OrcaBotDetailSettings({
               />
             </button>
 
-            {/* Orca two-pane Agent & Model dropdown popover */}
+            {/* Two-pane Agent & Model dropdown popover */}
             {agentPickerOpen && (
               <div
-                data-testid="orca-bot-agent-popover"
+                data-testid="bot-agent-popover"
                 className="mt-1.5 w-full max-w-[420px] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
               >
                 {/* Top search input */}
@@ -709,7 +713,7 @@ export function OrcaBotDetailSettings({
                     placeholder="Search all models and agents..."
                     aria-label="Search all models and agents"
                     className="h-6 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
-                    data-testid="orca-bot-agent-search"
+                    data-testid="bot-agent-search"
                   />
                   {agentSearch && (
                     <button
@@ -746,7 +750,7 @@ export function OrcaBotDetailSettings({
                             setAgentSearch("");
                             setBrowsingHarness(h.id);
                           }}
-                          data-testid={`orca-bot-agent-rail-${h.id}`}
+                          data-testid={`bot-agent-rail-${h.id}`}
                           className={cn(
                             "relative grid size-9 shrink-0 place-items-center rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                             activeRail
@@ -761,7 +765,7 @@ export function OrcaBotDetailSettings({
                   </div>
 
                   {/* Right Model List */}
-                  <div className="min-w-0 flex-1 overflow-y-auto p-1.5 scrollbar-thin" data-testid="orca-bot-model-list">
+                  <div className="min-w-0 flex-1 overflow-y-auto p-1.5 scrollbar-thin" data-testid="bot-model-list">
                     {searchNeedle ? (
                       searchMatches.length === 0 ? (
                         <p className="px-3 py-6 text-center text-xs text-muted-foreground">
@@ -861,7 +865,7 @@ export function OrcaBotDetailSettings({
                   </div>
                 </div>
 
-                {/* Bottom Effort slider (Orca NativeChatEffortSlider) + Fast toggle bar */}
+                {/* Bottom Effort slider + Fast toggle bar */}
                 <div className="flex items-center justify-between gap-3 border-t border-hairline px-3 py-2.5">
                   <BotEffortSlider
                     stops={effortSteps.map((step) => ({
@@ -906,7 +910,7 @@ export function OrcaBotDetailSettings({
   // -------------------- SUB-PAGE: TOOLS --------------------
   if (subPage === "tools") {
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-tools">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-tools">
         {renderSubPageHeader("Tools")}
 
         <div>
@@ -1092,7 +1096,7 @@ export function OrcaBotDetailSettings({
             type="button"
             onClick={() => openAppsModal()}
             className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-hover/50"
-            data-testid="orca-bot-add-tool"
+            data-testid="bot-add-tool"
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-hairline-strong text-muted-foreground">
               <Plus className="size-4" />
@@ -1117,7 +1121,7 @@ export function OrcaBotDetailSettings({
   // -------------------- SUB-PAGE: PERMISSIONS --------------------
   if (subPage === "permissions") {
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-permissions">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-permissions">
         {renderSubPageHeader("Permissions")}
         <p className="text-xs leading-relaxed text-muted-foreground">
           Choose how much autonomy {bot.name} has when running commands, editing files, and reaching external services.
@@ -1172,7 +1176,7 @@ export function OrcaBotDetailSettings({
   if (subPage === "computer") {
     const folderLabel = `~/.raccoon/bots/${bot.slug}`;
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-computer">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-computer">
         {renderSubPageHeader("Computer")}
         <p className="text-xs leading-relaxed text-muted-foreground">
           Where {bot.name} runs its conversations, memory files, and scheduled automations.
@@ -1222,7 +1226,7 @@ export function OrcaBotDetailSettings({
   if (subPage === "lookAround") {
     const lookAroundDuty = botDuties.find((d) => d.name.toLowerCase().includes("look around")) ?? null;
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-look-around">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-look-around">
         {renderSubPageHeader("Look around")}
         <p className="text-xs leading-relaxed text-muted-foreground">
           {bot.name} periodically checks its projects, open items, and connected channels so nothing slips through.
@@ -1300,7 +1304,7 @@ export function OrcaBotDetailSettings({
   if (subPage === "memoryUpkeep") {
     const tidyDuty = botDuties.find((d) => d.name.toLowerCase().includes("tidy") || d.name.toLowerCase().includes("memory")) ?? null;
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-memory-upkeep">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-memory-upkeep">
         {renderSubPageHeader("Memory upkeep")}
         <p className="text-xs leading-relaxed text-muted-foreground">
           Merge duplicates, flag changes, organize topics and move old notes to memory/archive.md. Only memory files change.
@@ -1427,7 +1431,7 @@ export function OrcaBotDetailSettings({
       return parts.join(" · ");
     };
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-whoCanAsk">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-whoCanAsk">
         {renderSubPageHeader("Who can ask")}
         <p className="text-xs leading-relaxed text-muted-foreground">
           Control who can reach {bot.name} from Slack, GitHub, Linear, or Telegram. You can always message your own bot.
@@ -1519,7 +1523,7 @@ export function OrcaBotDetailSettings({
     const title = "Connectors";
     const featuredApps = FEATURED_CONNECTOR_IDS.map((id) => BOT_APPS_CATALOG.find((item) => item.id === id)!).filter(Boolean);
     return (
-      <div className="flex flex-col gap-6 pb-10" data-testid="orca-bot-subpage-connectors">
+      <div className="flex flex-col gap-6 pb-10" data-testid="bot-subpage-connectors">
         {renderSubPageHeader(title)}
 
         {connectedCatalogItems.length === 0 && appsState.custom.length === 0 ? (
@@ -1544,7 +1548,7 @@ export function OrcaBotDetailSettings({
               type="button"
               onClick={() => openAppsModal()}
               className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-foreground px-4 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
-              data-testid="orca-bot-add-connector"
+              data-testid="bot-add-connector"
             >
               <Plus className="size-4" /> Add a connector
             </button>
@@ -1614,7 +1618,7 @@ export function OrcaBotDetailSettings({
                 type="button"
                 onClick={() => openAppsModal()}
                 className="inline-flex h-9 items-center gap-2 rounded-xl bg-foreground px-3.5 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
-                data-testid="orca-bot-add-connector"
+                data-testid="bot-add-connector"
               >
                 <Plus className="size-3.5" /> Add a connector
               </button>
@@ -1639,7 +1643,7 @@ export function OrcaBotDetailSettings({
   if (subPage === "soul") {
     const dirty = memoryView !== null && soulText !== memoryView.role.text;
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-soul">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-soul">
         {renderSubPageHeader("Soul")}
         <p className="text-xs text-muted-foreground">
           Standing instructions that shape how {bot.name} thinks, communicates, and handles work.
@@ -1694,7 +1698,7 @@ export function OrcaBotDetailSettings({
     const botLines = botPlace?.lines ?? [];
     const placeKey = botPlace?.key ?? "bot";
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-memory">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-memory">
         {renderSubPageHeader("Memory")}
         <p className="text-xs text-muted-foreground">
           Notes {bot.name} remembers across conversations and scheduled duties.
@@ -1764,7 +1768,7 @@ export function OrcaBotDetailSettings({
       setNewSkillInput("");
     };
     return (
-      <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-subpage-skills">
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-skills">
         {renderSubPageHeader("Skills")}
         <p className="text-xs text-muted-foreground">
           Reusable skill workflows available to {bot.name}.
@@ -1829,7 +1833,7 @@ export function OrcaBotDetailSettings({
 
   // -------------------- MAIN BOT DETAIL SETTINGS --------------------
   return (
-    <div className="flex flex-col gap-5 pb-10" data-testid="orca-bot-detail-settings">
+    <div className="flex flex-col gap-5 pb-10" data-testid="bot-detail-settings">
       {/* Breadcrumb + Back heading */}
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -1837,7 +1841,7 @@ export function OrcaBotDetailSettings({
             type="button"
             onClick={onBack}
             className="hover:text-foreground"
-            data-testid="orca-bot-detail-breadcrumb-back"
+            data-testid="bot-detail-breadcrumb-back"
           >
             {bot.name}
           </button>
@@ -1851,7 +1855,7 @@ export function OrcaBotDetailSettings({
             onClick={onBack}
             aria-label="Back to Bots"
             className="grid size-8 shrink-0 place-items-center rounded-full border border-hairline bg-card/80 text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-card hover:text-foreground"
-            data-testid="orca-bot-detail-back"
+            data-testid="bot-detail-back"
           >
             <ArrowLeft className="size-4" />
           </button>
@@ -1877,7 +1881,7 @@ export function OrcaBotDetailSettings({
             title="Change avatar"
             className="shrink-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <OrcaBotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="md" paused={!!bot.paused} />
+            <BotMascotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="md" paused={!!bot.paused} />
           </button>
           <div className="min-w-0 flex-1">
             {editingName ? (
@@ -1899,7 +1903,7 @@ export function OrcaBotDetailSettings({
                 }}
                 aria-label="Bot name"
                 className="h-7 w-full max-w-[240px] rounded-md border border-hairline-strong bg-well px-2 text-sm font-semibold text-foreground outline-none focus:border-ring/60"
-                data-testid="orca-bot-rename-input"
+                data-testid="bot-rename-input"
               />
             ) : (
               <button
@@ -1910,7 +1914,7 @@ export function OrcaBotDetailSettings({
                 }}
                 title="Click to rename"
                 className="block max-w-full truncate rounded px-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-veil"
-                data-testid="orca-bot-rename-trigger"
+                data-testid="bot-rename-trigger"
               >
                 {bot.name}
               </button>
@@ -1940,7 +1944,7 @@ export function OrcaBotDetailSettings({
           <div className="border-t border-hairline px-4 py-3">
             <p className="mb-2 text-2xs font-medium uppercase tracking-[.06em] text-faint">Choose avatar</p>
             <div className="flex flex-wrap gap-2">
-              {ORCA_AVATARS.map((item) => (
+              {BOT_AVATARS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -1954,7 +1958,7 @@ export function OrcaBotDetailSettings({
                     item.id === avatarId ? "bg-selected ring-2 ring-accent/70" : "hover:bg-surface-hover",
                   )}
                 >
-                  <OrcaBotAvatar avatarId={item.id} size="sm" />
+                  <BotMascotAvatar avatarId={item.id} size="sm" />
                 </button>
               ))}
             </div>
@@ -2183,7 +2187,7 @@ export function OrcaBotDetailSettings({
                 size="xs"
                 disabled={busy === "delete"}
                 onClick={() => void handleDelete()}
-                data-testid="orca-bot-delete-confirm"
+                data-testid="bot-delete-confirm"
               >
                 {busy === "delete" ? <Loader2 className="animate-spin" /> : <Trash2 />} Delete
               </Button>
@@ -2194,7 +2198,7 @@ export function OrcaBotDetailSettings({
             type="button"
             onClick={() => setExpanded("delete")}
             className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium text-destructive transition-colors hover:bg-destructive/10"
-            data-testid="orca-bot-delete-trigger"
+            data-testid="bot-delete-trigger"
           >
             <Trash2 className="size-4" />
             <span>Delete bot...</span>
@@ -2315,7 +2319,7 @@ const EFFORT_KEY_STEPS: Readonly<Record<string, number>> = {
 };
 
 /**
- * Orca-matched draggable reasoning effort slider:
+ * Draggable reasoning effort slider:
  * fixed sizer label column, vertically-centered h-4 pill track with exact fill width,
  * dead-center stop dots, crisp 20px sliding thumb, and optimistic state so the thumb
  * never snaps back while saving.
@@ -2412,7 +2416,7 @@ function BotEffortSlider({
         aria-valuetext={current?.label ?? "Default"}
         tabIndex={off ? undefined : 0}
         data-dragging={isDragging || undefined}
-        data-testid="orca-bot-effort-slider"
+        data-testid="bot-effort-slider"
         className={cn(
           "group/effort relative h-6 min-w-[132px] flex-1 touch-none select-none outline-none",
           off ? "cursor-not-allowed opacity-50" : isDragging ? "cursor-grabbing" : "cursor-pointer",
@@ -2509,7 +2513,7 @@ function BotEffortSlider({
           );
         })}
 
-        {/* 20px circular sliding thumb (dead-center vertically, crisp Orca ring) */}
+        {/* 20px circular sliding thumb (dead-center vertically, crisp ring) */}
         <span
           aria-hidden
           data-effort-thumb=""
