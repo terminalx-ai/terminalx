@@ -38,6 +38,20 @@ describe("the way to sign in from a signed-out cloud turn's card", () => {
     expect(action?.note).toBe("Ask an owner or admin to sign Claude Code in again, then retry.");
   });
 
+  it("treats a role not known yet as not managing the logins, as the tab's notice does", () => {
+    mocks.role = null;
+    const action = renderHook(() => useCloudSignInAction(refused, "org-1")).result.current;
+    expect(action?.onSignIn).toBeUndefined();
+    expect(action?.note).toContain("Ask an owner or admin");
+  });
+
+  it("leaves a route or owners-only login to the tab's notice, which says where it is fixed", () => {
+    for (const reason of ["route-shared-workspace", "shared-use-policy"]) {
+      const info = { harness: "claude", signIn: { provider: "claude", state: "unavailable", reason } };
+      expect(renderHook(() => useCloudSignInAction(info, "org-1")).result.current, reason).toBeUndefined();
+    }
+  });
+
   it("offers nothing when the tab's agent needs no sign-in", () => {
     expect(renderHook(() => useCloudSignInAction(null, "org-1")).result.current).toBeUndefined();
     expect(renderHook(() => useCloudSignInAction({ harness: "claude", signIn: null }, "org-1")).result.current).toBeUndefined();

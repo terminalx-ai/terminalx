@@ -421,8 +421,12 @@ export function signInMessage(info: Pick<AgentTabInfo, "harness" | "signIn">, ma
 export function useCloudSignInAction(info: Pick<AgentTabInfo, "harness" | "signIn"> | null, organizationId: string | null): FailureSignIn | undefined {
   const { status: account } = useAccount();
   if (!info?.signIn || !organizationId) return undefined;
+  // A route of the creator's own, or a login limited to owners: not fixed at the agent logins. The notice over the
+  // tab says where; the card adds nothing that would send the reader to the wrong place.
+  if ((info.signIn.reason && ROUTE_REASONS[info.signIn.reason]) || info.signIn.reason === "shared-use-policy") return undefined;
   const mayManage = managesOrganization(account, organizationId);
-  if (mayManage === false) return { label: "Sign in again", note: `Ask an owner or admin to sign ${cloudAgentLabel(info.harness)} in again, then retry.` };
+  // Not known to manage the logins (a member, or not known yet): told who can, as the notice does.
+  if (!mayManage) return { label: "Sign in again", note: `Ask an owner or admin to sign ${cloudAgentLabel(info.harness)} in again, then retry.` };
   const again = signInAgain(info, mayManage);
   return { label: again ? "Sign in again" : "Open Agent logins", onSignIn: () => openAgentLogins(organizationId, again) };
 }
