@@ -189,6 +189,7 @@ export const Chat = memo(function Chat({
   onEditMessage,
   webLinksOnly = false,
   emptyState,
+  beforeTurns,
 }: {
   sessionId: string;
   /** Composite session key (`cloud:...` / `machine:...`) used for Right Sidebar file links and turn review scope. */
@@ -293,6 +294,8 @@ export const Chat = memo(function Chat({
   webLinksOnly?: boolean;
   /** Custom empty-state content shown when the conversation has no turns yet. */
   emptyState?: ReactNode;
+  /** What was said before this conversation, drawn above its turns in the same scroller (a switch of agent). */
+  beforeTurns?: ReactNode;
 }) {
   // Rebuilt only when a value changes: every turn is memoised on it.
   const [effort, permissionMode] = [turnSettings?.effort, turnSettings?.permissionMode];
@@ -950,6 +953,7 @@ export const Chat = memo(function Chat({
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
+          {beforeTurns}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
           {turns.slice(start, end).map((rawTurn, i) => {
             const t = remote ? sanitizeRemoteTurn(rawTurn) : rawTurn;

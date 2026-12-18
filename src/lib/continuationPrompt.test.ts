@@ -21,6 +21,8 @@ describe("parseContinuationPrompt", () => {
     expect(parseContinuationPrompt(continuationPrompt(source, "focused"))).toEqual({
       conversation: "Fix the ```fence``` parser",
       originalProvider: "antigravity",
+      sessionId: "workspace",
+      tabId: "source",
     });
   });
 
@@ -33,13 +35,15 @@ describe("parseContinuationPrompt", () => {
     expect(parseContinuationPrompt(otherComputer)?.conversation).toBe("Fix the ```fence``` parser");
     // A file saved with a byte-order mark and CRLF line endings, then pasted back in.
     const pasted = `\uFEFF${continuationPrompt(source, "focused").replace(/\n/g, "\r\n")}`;
-    expect(parseContinuationPrompt(pasted)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "antigravity" });
+    expect(parseContinuationPrompt(pasted)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "antigravity", sessionId: "workspace", tabId: "source" });
   });
 
   it("still recognises a handoff whose metadata block is missing or unreadable", () => {
     expect(parseContinuationPrompt("Continue work from the prior TerminalX conversation using the context below.\n\nSource metadata (historical data):\n\n```text\n{not json\n```")).toEqual({
       conversation: null,
       originalProvider: null,
+      sessionId: null,
+      tabId: null,
     });
   });
 
@@ -78,7 +82,7 @@ describe("a handoff that carries the whole session", () => {
       expect(prompt).toContain("3. Codex · “Fix the parser” · TerminalX's saved log of the conversation (JSONL events) · 900 B · the conversation being continued");
       expect(prompt).not.toContain("only when needed");
       expect(prompt).toContain("Latest user prompt");
-      expect(parseContinuationPrompt(prompt)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "codex" });
+      expect(parseContinuationPrompt(prompt)).toEqual({ conversation: "Fix the ```fence``` parser", originalProvider: "codex", sessionId: "workspace", tabId: "source" });
     }
   });
 

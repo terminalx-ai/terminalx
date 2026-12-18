@@ -1,0 +1,80 @@
+import { useEffect, useMemo } from "react";
+import { parseContinuationPrompt } from "@terminalx/portable/continuation";
+import { agentName } from "@/components/AgentMark";
+import { loadTab, useTabLogEvents, type StreamBlock } from "@/lib/agentEvents";
+import { buildTranscript } from "@/lib/transcript";
+import type { TabEntry } from "@/types/session";
+import { TurnBlock } from "./TurnBlock";
+
+const NO_STREAM: StreamBlock[] = [];
+/** How far back a chain of switches is followed. */
+const MAX_SWITCHES = 12;
+
+/**
+ * The tab of this session a conversation was handed over from, when its first message is a handoff.
+ * A handoff from another session, or to a tab already shown, is not followed.
+ */
+export function handoffSource(firstPrompt: string | undefined, sessionId: string, tabs: readonly TabEntry[], shown: ReadonlySet<string>): TabEntry | null {
+  const parsed = firstPrompt ? parseContinuationPrompt(firstPrompt) : null;
+  if (!parsed?.tabId || shown.has(parsed.tabId) || (parsed.sessionId !== null && parsed.sessionId !== sessionId)) return null;
+  return tabs.find((tab) => tab.id === parsed.tabId) ?? null;
+}
+
+interface Props {
+  /** The session the tabs belong to, as the handoff names it. */
+  sessionId: string;
+  /** Where the tabs' saved events are read from. */
+  logSessionId: string;
+  tabs: readonly TabEntry[];
+  currentTabId: string;
+  /** The current conversation's first message: a handoff names the tab it continues. */
+  firstPrompt: string | undefined;
+  cwd?: string;
+  webLinksOnly?: boolean;
+}
+
+/**
+ * After the agent is switched, the conversation goes on in a new tab of the session. What was said before
+ * is drawn above it, oldest first, as the chat drew it then, read-only: each earlier switch reads as one
+ * line, as it did, so the session reads as one conversation across agents. Only the chain of handoffs that
+ * led here is followed, never another conversation that happens to share the session.
+ */
+export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabId, firstPrompt, cwd, webLinksOnly }: Props) {
+  const source = handoffSource(firstPrompt, sessionId, tabs, new Set([currentTabId]));
+  if (!source) return null;
+  return (
+    <section data-testid="earlier-conversation" aria-label="Earlier in this conversation" className="flex flex-col">
+      <EarlierTab tab={source} shown={[currentTabId, source.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} cwd={cwd} webLinksOnly={webLinksOnly} />
+    </section>
+  );
+}
+
+function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, cwd, webLinksOnly }: { tab: TabEntry; shown: string[] } & Omit<Props, "currentTabId" | "firstPrompt">) {
+  const log = useTabLogEvents(logSessionId, tab.id);
+  useEffect(() => {
+    // A tab never opened has not been read yet; one that cannot be read is simply not drawn.
+    void loadTab(logSessionId, tab.id).catch(() => {});
+  }, [logSessionId, tab.id]);
+  const transcript = useMemo(() => buildTranscript(log.events, false), [log.events]);
+  const agent = useMemo(() => ({ id: tab.harness, name: agentName(tab.harness) }), [tab.harness]);
+  const before = shown.length <= MAX_SWITCHES ? handoffSource(transcript.turns[0]?.prompt?.text, sessionId, tabs, new Set(shown)) : null;
+  return (
+    <>
+      {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} cwd={cwd} webLinksOnly={webLinksOnly} />}
+      {transcript.turns.map((turn) => (
+        <TurnBlock
+          key={`${tab.id}:${turn.key}`}
+          turn={turn}
+          sessionId={logSessionId}
+          linkSessionId={sessionId}
+          tabId={tab.id}
+          cwd={cwd}
+          stream={NO_STREAM}
+          working={false}
+          agent={agent}
+          webLinksOnly={webLinksOnly}
+        />
+      ))}
+    </>
+  );
+}

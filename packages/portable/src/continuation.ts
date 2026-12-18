@@ -122,6 +122,9 @@ export interface ParsedContinuationPrompt {
   conversation: string | null;
   /** Agent id (`claude`, `antigravity`, …) of the source conversation. */
   originalProvider: string | null;
+  /** The session and tab the conversation was handed over from. */
+  sessionId: string | null;
+  tabId: string | null;
 }
 
 /**
@@ -132,7 +135,7 @@ export interface ParsedContinuationPrompt {
 export function parseContinuationPrompt(text: string): ParsedContinuationPrompt | null {
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (!normalized.startsWith(CONTINUATION_HEADER)) return null;
-  const parsed: ParsedContinuationPrompt = { conversation: null, originalProvider: null };
+  const parsed: ParsedContinuationPrompt = { conversation: null, originalProvider: null, sessionId: null, tabId: null };
   const at = normalized.indexOf(`${METADATA_LABEL}\n\n`);
   if (at < 0) return parsed;
   const rest = normalized.slice(at + METADATA_LABEL.length + 2);
@@ -143,9 +146,11 @@ export function parseContinuationPrompt(text: string): ParsedContinuationPrompt 
   try {
     const meta: unknown = JSON.parse(rest.slice(fence[0].length, end));
     if (meta && typeof meta === "object") {
-      const { conversation, originalProvider } = meta as Record<string, unknown>;
+      const { conversation, originalProvider, workspaceId, tabId } = meta as Record<string, unknown>;
       if (typeof conversation === "string" && conversation.trim()) parsed.conversation = conversation;
       if (typeof originalProvider === "string" && originalProvider.trim()) parsed.originalProvider = originalProvider;
+      if (typeof workspaceId === "string" && workspaceId.trim()) parsed.sessionId = workspaceId;
+      if (typeof tabId === "string" && tabId.trim()) parsed.tabId = tabId;
     }
   } catch {
     // A hand-edited or truncated block: still a handoff, just without names.

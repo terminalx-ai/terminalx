@@ -37,6 +37,7 @@ import { LeaseBar, NotesPanel, useNowUntil } from "@/components/cloud/CloudColla
 import { SETTINGS_IGNORED_REASON, SETTINGS_LOCKED_REASON, SETTINGS_WITH_NEXT_MESSAGE, TERMINAL_APPROVAL_REASON, presenceTyping, tabGate, useCollab } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
+import { EarlierConversation } from "@/components/chat/EarlierConversation";
 import { continuationPrompt, launchContinuation, type ContextMode, type Launched } from "@/lib/continuation";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
@@ -2185,6 +2186,16 @@ export function TabView({
       turnSettings={turnSettings}
       agent={chatAgent}
       emptyState={emptyState}
+      beforeTurns={local ? (
+        <EarlierConversation
+          sessionId={session.id}
+          logSessionId={backend.logSessionId}
+          tabs={session.tabs}
+          currentTabId={tab.id}
+          firstPrompt={transcript.turns[0]?.prompt?.text}
+          cwd={session.cwd}
+        />
+      ) : undefined}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
       onEditPrompt={!canReset && !readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
