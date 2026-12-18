@@ -22,7 +22,9 @@ pub mod desktop_script;
 pub mod helper_install;
 pub mod macos_native;
 pub mod permissions;
+pub mod realtime;
 pub mod screenshot;
+pub mod stream;
 pub mod validation;
 
 use std::path::{Path, PathBuf};
