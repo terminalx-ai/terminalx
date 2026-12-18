@@ -940,6 +940,20 @@ describe("a turn saved as failed when a stop signal ended its agent", () => {
     }
   });
 
+  it("takes back only the error the exit wrote, whatever it says, and keeps the turn's own errors", () => {
+    const LOST = "The connection was lost. The process outcome is unknown.";
+    const turn = buildTranscript([
+      event(1, { type: "user_message", text: "List the TODO comments in the parser", queued: false }),
+      event(2, { type: "turn_started" }),
+      event(3, { type: "error", message: FAILED, fatal: false }),
+      event(4, { type: "assistant_text", text: "Reading the parser." }),
+      event(5, { type: "error", message: LOST, fatal: false }),
+      event(6, { type: "turn_completed", status: "error", finalText: FAILED, detail: "provider exited (143)", authFailed: false }),
+    ], false).turns[0];
+    expect(turn.completed?.status).toBe("aborted");
+    expect(turn.work.filter((item) => item.kind === "error").map((item) => item.kind === "error" && item.text)).toEqual([FAILED]);
+  });
+
   it("stays a failure for a crash or a kill", () => {
     for (const detail of ["provider exited (1)", "provider exited (137)", "provider exited (1430)"]) {
       const turn = ended(detail);

@@ -65,7 +65,7 @@ const fixtures = {
     stop: [
       ...prompt(0, 'List the TODO comments in the parser'),
       ...read(),
-      ev(LATER, { type: 'turn_completed', status: 'aborted', durationMs: 95_000 }),
+      ev(LATER, { type: 'turn_completed', status: 'aborted', durationMs: 95_000, detail: 'provider exited (143)' }),
       ev(LATER, { type: 'status', text: ${JSON.stringify(STOPPED)} }),
     ],
   },

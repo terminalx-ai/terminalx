@@ -919,7 +919,8 @@ export class TranscriptReducer {
         // recorded now, a stopped turn, and take back the error it was given.
         const stopped = payload.status === "error" && STOP_SIGNAL_EXIT.test(payload.detail ?? "");
         const done = stopped ? { ...payload, status: "aborted" as const, finalText: undefined, detail: undefined } : payload;
-        if (stopped) turn.work = turn.work.filter((item) => !(item.kind === "error" && item.text === payload.finalText));
+        // The exit wrote its error just before the turn's end; earlier errors in the turn are its own.
+        if (stopped && turn.work.at(-1)?.kind === "error") turn.work = turn.work.slice(0, -1);
         turn.completed = { seq: event.seq, status: done.status, durationMs: done.durationMs, ts: event.ts, head: done.head };
         const lastText = [...turn.work].reverse().find((item) => item.kind === "text");
         if (done.finalText && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== done.finalText.trim()))) {
