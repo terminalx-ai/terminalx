@@ -5086,6 +5086,28 @@ fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
 }
 
 #[test]
+fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_signed_in() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rt.open_turn();
+        rt.turn_started_at = Some(std::time::Instant::now());
+    }
+    let streamed = Mutex::new(String::new());
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &refused, &streamed);
+    let rt = rig.rt.lock().unwrap();
+    // Its process keeps the refused credential: it is ended, and the next send starts one.
+    assert!(matches!(rt.engine, Engine::None));
+    assert!(!rt.turn_open);
+    drop(rt);
+    let ends = rig.events().iter().filter(|e| matches!(e.payload, Payload::TurnCompleted { auth_failed: true, .. })).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
 fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
     use crate::structured_chat::provider::StructuredEvent;
     let ends = |rig: &Rig| -> Vec<(TurnStatus, Option<u64>)> {

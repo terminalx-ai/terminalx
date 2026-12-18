@@ -1810,6 +1810,15 @@ impl GrantStore {
         self.state().launches.contains_key(launch)
     }
 
+    /// Whether the provider refused the credential the session under `launch`
+    /// started with ([`Self::reject_launch`]), and no turn since took it back.
+    fn launch_refused(&self, launch: &str) -> bool {
+        let state = self.state();
+        state.launches.get(launch).is_some_and(|launched| {
+            state.refused.get(&launched.provider).is_some_and(|refusal| refusal.identity == launched.identity)
+        })
+    }
+
     /// Which login the session under `launch` started with: `organization`
     /// (the organization's agent login) or `route`: the workspace creator's
     /// own, or an organization route (PRO-310), whose usage limit keeps the
@@ -2834,7 +2843,10 @@ pub fn sign_in_required_for_launch(harness: &str, launch: &str) -> Option<SignIn
     // First: a route found gone marks the sign-in's reason.
     let route_gone = route_switch_for_launch(harness, launch) == Some(RouteSwitch::SignIn);
     let required = sign_in_required(harness)?;
-    (route_gone || !installed()?.launched_with_credential(launch)).then_some(required)
+    let store = installed()?;
+    // The provider refused the very credential this session started with: it
+    // keeps failing until someone signs in again, so its tab says so.
+    (route_gone || !store.launched_with_credential(launch) || store.launch_refused(launch)).then_some(required)
 }
 
 /// Whether the agent under `launch` is at its sign-in screen: it started
@@ -3941,8 +3953,13 @@ mod tests {
         // A session that started without a grant has nothing to report.
         assert!(!store.reject_launch("pane-unknown"));
 
+        assert!(!store.launch_refused("pane-1"));
         assert!(store.reject_launch("pane-1"));
         assert!(!store.reject_launch("pane-1"), "the same grant is refused once");
+        // The session whose own grant was refused is the one told to sign in,
+        // though it started with a credential.
+        assert!(store.launched_with_credential("pane-1") && store.launch_refused("pane-1"));
+        assert!(!store.launch_refused("pane-unknown"));
         let refused = SignInRequired { provider: "claude", state: SIGN_IN_REQUIRED.into(), reason: Some("provider-refused".into()) };
         assert_eq!(store.sign_in_required(Provider::Claude, &[], t0), Some(refused.clone()));
         assert_eq!(store.status(t0)["credentials"][0]["providerRefused"], true);

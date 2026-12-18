@@ -2844,6 +2844,7 @@ impl SessionManager {
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<PendingMessage> = None;
+        let mut signed_out = false;
         {
             let mut rt = rt_arc.lock().unwrap();
             if is_live_activity {
@@ -3044,7 +3045,18 @@ impl SessionManager {
                     };
                     closed_turn_outcome = Some(outcome);
                 }
+                let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
+                let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
                 self.publish(&mut rt, payload, None);
+                // As on the terminal path: a refused sign-in is reported so a fresh
+                // credential is fetched and the tab is told to sign in; a turn that
+                // worked takes back an earlier refusal of the credential it ran on.
+                if refused {
+                    self.sign_in_refused(&rt);
+                    signed_out = true;
+                } else if worked {
+                    crate::cloud_grants::launch_worked(&rt.launch_key());
+                }
                 if closes_turn {
                     let turn_was_open = rt.turn_open;
                     let turn_generation = rt.turn_generation;
@@ -3076,6 +3088,9 @@ impl SessionManager {
                 }
             }
         }
+        if signed_out && next_queued.is_none() {
+            self.retire_signed_out_structured(rt_arc, session_id, tab_id);
+        }
         let queued_send_error = next_queued.and_then(|next| {
             self.dispatch_structured_queued(rt_arc, session_id, tab_id, next).err()
         });
@@ -3102,6 +3117,34 @@ impl SessionManager {
         }
         if let Some(outcome) = closed_turn_outcome {
             crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
+        }
+    }
+
+    /// End a structured agent whose sign-in its provider refused. Its process
+    /// holds the credential it started with for as long as it lives, so every
+    /// prompt sent to it would be refused the same way. The next prompt starts
+    /// a new one with whatever sign-in there is then, resuming the saved
+    /// conversation. Ended off this thread, the way Stop ends one.
+    /// Claude only: its sign-in rides in the process's environment. A pooled
+    /// Codex server is released, not ended, so ending it would change nothing.
+    fn retire_signed_out_structured(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str) {
+        use crate::structured_chat::provider::ProviderKind;
+        let mut rt = rt_arc.lock().unwrap();
+        if rt.turn_open || !matches!(&rt.engine, Engine::StructuredStdio(state) if state.provider == ProviderKind::Claude) {
+            return;
+        }
+        rt.engine = Engine::None;
+        rt.structured_bg_tasks.clear();
+        rt.structured_task_calls.clear();
+        if !rt.last_background_tasks.is_empty() {
+            rt.last_background_tasks.clear();
+            self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+        }
+        drop(rt);
+        // Inline, so no prompt can reach the refused process in between; ending
+        // it does not wait on the process (its reaper does).
+        if let Err(error) = self.structured_chat.stop_session(session_id, tab_id) {
+            log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
         }
     }
 
