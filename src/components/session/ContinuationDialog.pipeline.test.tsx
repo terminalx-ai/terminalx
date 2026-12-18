@@ -22,6 +22,8 @@ vi.mock("@/lib/api", async (original) => {
 vi.mock("@/lib/sessions", () => ({
   useSessionStore: () => ({ projects: [{ path: "/repo", kind: "git", issuePipeline: { enabled: true, autoMerge: true, resolveConflicts: true } }] }),
   addTab: mocks.add,
+  upsertSession: vi.fn(),
+  selectSession: vi.fn(),
 }));
 vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn() }));
 // The app's pipeline list holds none of these pipelines, so the switches start
@@ -52,20 +54,9 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.each(["existing", "absent", "merged", "cleaned", "refused", "stopped"])("carries both off choices through the real continuation flow: %s pipeline", async (state) => {
-  const launchSession = state === "cleaned" ? { ...session, cwd: session.projectPath, worktreeRemoved: true, branch: "main", baseRef: null } : session;
-  mocks.prepare.mockResolvedValue({ sessionId: "author", tabId: "source", title: "Work", cwd: launchSession.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
-  const prior = { id: "p", projectPath: "/repo", author: { sessionId: "author", tabId: "source" }, autoMerge: true, resolveConflicts: true, events: [], stage: "work", state: "working" };
-  mocks.invoke.mockImplementation(async (command, args) => {
-    if (command !== "issue_pipeline_continue") return null;
-    // This is the native boundary, not a stub of launchContinuation or its
-    // preparation helper. Engine tests exercise the command's state transition.
-    expect(args).toEqual({ sessionId: "author", tabId: "next", options: { autoMerge: false, resolveConflicts: false } });
-    if (state === "refused") throw new Error("Author is busy; permissions revoked, handoff refused");
-    if (state === "stopped") throw new Error("Resume this pipeline before handing it to a new author conversation.");
-    if (["absent", "merged", "cleaned"].includes(state)) return null;
-    return { pipeline: { ...prior, author: { sessionId: "author", tabId: "next" }, ...args.options }, authorBrief: "PIPELINE HANDOFF" };
-  });
+const prior = { id: "p", projectPath: "/repo", author: { sessionId: "author", tabId: "source" }, autoMerge: true, resolveConflicts: true, events: [], stage: "work", state: "working" };
+
+async function startWithEverySwitchOff(launchSession: SessionEntry) {
   render(<ContinuationDialog session={launchSession} source={source} onClose={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
   for (const name of ["Merge when green", "Resolve conflicts automatically"]) {
@@ -75,8 +66,26 @@ it.each(["existing", "absent", "merged", "cleaned", "refused", "stopped"])("carr
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   }
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+}
+
+// A pipeline the runtime still binds to this session is handed on in place, so it
+// never keeps running for a session nobody is in. The app's own list may not hold it
+// yet; the dialog asks the runtime (issue_pipelines_list) before it lets Start run.
+it.each(["existing", "refused", "stopped"])("carries both off choices through the real continuation flow: %s pipeline", async (state) => {
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "issue_pipelines_list") return [{ ...prior, state: state === "stopped" ? "stopped" : "working" }];
+    if (command !== "issue_pipeline_continue") return null;
+    // This is the native boundary, not a stub of launchContinuation or its
+    // preparation helper. Engine tests exercise the command's state transition.
+    expect(args).toEqual({ sessionId: "author", tabId: "next", options: { autoMerge: false, resolveConflicts: false } });
+    if (state === "refused") throw new Error("Author is busy; permissions revoked, handoff refused");
+    if (state === "stopped") throw new Error("Resume this pipeline before handing it to a new author conversation.");
+    return { pipeline: { ...prior, author: { sessionId: "author", tabId: "next" }, ...args.options }, authorBrief: "PIPELINE HANDOFF" };
+  });
+  await startWithEverySwitchOff(session);
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("issue_pipeline_continue", expect.anything()));
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_start")).toBe(false);
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
   if (state === "refused" || state === "stopped") {
     await screen.findByText(state === "refused" ? /Author is busy/ : /Resume this pipeline/);
     expect(mocks.start).not.toHaveBeenCalled();
@@ -84,9 +93,62 @@ it.each(["existing", "absent", "merged", "cleaned", "refused", "stopped"])("carr
   } else {
     await waitFor(() => expect(mocks.send).toHaveBeenCalled());
     expect(mocks.invoke.mock.invocationCallOrder[mocks.invoke.mock.calls.findIndex(([command]) => command === "issue_pipeline_continue")]).toBeLessThan(mocks.start.mock.invocationCallOrder[0]);
-    expect(mocks.send.mock.calls[0][2].includes("PIPELINE HANDOFF")).toBe(state === "existing");
+    expect(mocks.send.mock.calls[0][2].includes("PIPELINE HANDOFF")).toBe(true);
     expect(mocks.send.mock.calls[0].slice(0, 2)).toEqual(["author", "next"]);
-    expect(mocks.send.mock.calls[0][2]).toContain('"workingDirectory": "' + launchSession.cwd + '"');
+    expect(mocks.send.mock.calls[0][2]).toContain('"workingDirectory": "' + session.cwd + '"');
     expect(mocks.send.mock.calls[0][2]).toContain("/history");
   }
 });
+
+// With no pipeline bound here (none, merged, or its worktree cleaned up), Continue in
+// New Session starts a real new session in the same checkout: nothing is handed on, and
+// with every switch off no automation starts.
+it.each(["absent", "merged", "cleaned"])("starts a real new session in the same checkout when no pipeline is bound: %s pipeline", async (state) => {
+  const launchSession = state === "cleaned" ? { ...session, cwd: session.projectPath, worktreeRemoved: true, branch: "main", baseRef: null } : session;
+  mocks.prepare.mockResolvedValue({ sessionId: "author", tabId: "source", title: "Work", cwd: launchSession.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "issue_pipelines_list") return state === "merged" ? [{ ...prior, state: "merged" }] : [];
+    if (command === "create_session") return { id: "fresh", projectPath: "/repo", cwd: args.req.cwd, title: args.req.title, tabs: [{ ...source, id: "next" }] };
+    return null;
+  });
+  await startWithEverySwitchOff(launchSession);
+  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+  const created = mocks.invoke.mock.calls.find(([command]) => command === "create_session");
+  expect(created?.[1].req).toMatchObject({ projectPath: "/repo", cwd: launchSession.cwd, useWorktree: false, title: "Work" });
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_start")).toBe(false);
+  expect(mocks.add).not.toHaveBeenCalled();
+  expect(mocks.send.mock.calls[0].slice(0, 2)).toEqual(["fresh", "next"]);
+  expect(mocks.send.mock.calls[0][2]).not.toContain("PIPELINE HANDOFF");
+  expect(mocks.send.mock.calls[0][2]).toContain('"workingDirectory": "' + launchSession.cwd + '"');
+  expect(mocks.send.mock.calls[0][2]).toContain("/history");
+});
+
+it("continues in place when this session reviews a pipeline", async () => {
+  mocks.invoke.mockImplementation(async (command) => {
+    if (command === "issue_pipelines_list") return [{ ...prior, author: { sessionId: "someone-else", tabId: "t" }, reviewer: { sessionId: "author", tabId: "source" } }];
+    return null;
+  });
+  await startWithEverySwitchOff(session);
+  await waitFor(() => expect(mocks.add).toHaveBeenCalled());
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
+});
+
+it("starts the automation switched on for the new session, never the old one", async () => {
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "issue_pipelines_list") return [];
+    if (command === "create_session") return { id: "fresh", projectPath: "/repo", cwd: args.req.cwd, title: args.req.title, tabs: [{ ...source, id: "next" }] };
+    if (command === "issue_pipeline_start") return { pipeline: { ...prior, id: "fresh-pipeline", author: { sessionId: args.sessionId, tabId: args.tabId } }, authorBrief: "NEW PIPELINE" };
+    if (command === "issue_pipeline_set_resolve_conflicts") return { ...prior, id: "fresh-pipeline", author: { sessionId: "fresh", tabId: "next" }, resolveConflicts: true };
+    return null;
+  });
+  render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+  const started = mocks.invoke.mock.calls.find(([command]) => command === "issue_pipeline_start");
+  expect(started?.[1]).toMatchObject({ sessionId: "fresh", tabId: "next" });
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
+  expect(mocks.send.mock.calls[0][2]).toContain("NEW PIPELINE");
+});
+

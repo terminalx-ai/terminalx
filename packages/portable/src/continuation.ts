@@ -95,9 +95,9 @@ export function parseContinuationPrompt(text: string): ParsedContinuationPrompt 
   return parsed;
 }
 
-/** One line naming a handoff prompt (`Switched from Claude`), or null for any other text. */
+/** One line naming a handoff prompt (`Continued from Claude`), or null for any other text. */
 export function continuationLabel(text: string): string | null {
   const parsed = parseContinuationPrompt(text);
   if (!parsed) return null;
-  return parsed.originalProvider ? `Switched from ${agentName(parsed.originalProvider)}` : "Switched from another agent";
+  return parsed.originalProvider ? `Continued from ${agentName(parsed.originalProvider)}` : "Continued from an earlier chat";
 }

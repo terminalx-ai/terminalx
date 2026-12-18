@@ -60,7 +60,8 @@ beforeEach(() => {
   mocks.start.mockResolvedValue(undefined);
   mocks.send.mockResolvedValue({ events: [] });
   // `issue_pipeline_continue` answering null: nothing was handed on (the engine's tests cover the handoff).
-  mocks.invoke.mockResolvedValue(null);
+  // The runtime lists no pipeline; one the app's store holds is still treated as bound.
+  mocks.invoke.mockImplementation(async (command: string) => (command === "issue_pipelines_list" ? [] : null));
 });
 afterEach(cleanup);
 
@@ -87,16 +88,37 @@ it("carries a switch the pipeline turned off as off, and the other as it is", as
   expect(sent).toEqual({ autoMerge: false, resolveConflicts: true });
 });
 
-it("leaves a merged pipeline as history: nothing to hand on, so nothing that could be refused", async () => {
-  const { shown, sent } = await continueIn(issueSession({ state: "merged", stage: "merge" }));
+/** Continue with no pipeline bound here: a real new session in the same checkout. */
+async function continueAsNewSession(session: SessionEntry) {
+  mocks.destination.mockResolvedValue({ stage: "delivered" });
+  mocks.prepare.mockResolvedValue({ sessionId: session.id, tabId: "source", title: session.title, cwd: session.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
+  render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  const shown = ["Resolve conflicts automatically", "Merge when green"].map((name) => inMore().getByRole("switch", { name }).getAttribute("aria-checked"));
+  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(mocks.destination).toHaveBeenCalledTimes(1));
+  const [, target, settings] = mocks.destination.mock.calls[0];
+  return { shown, target, settings };
+}
+
+it("leaves a merged pipeline as history: nothing to hand on, so it continues as a new session", async () => {
+  const session = issueSession({ state: "merged", stage: "merge" });
+  const { shown, target, settings } = await continueAsNewSession(session);
   expect(shown).toEqual(["false", "false"]);
-  expect(sent).toEqual({ autoMerge: false, resolveConflicts: false });
+  expect(target).toEqual({ projectPath: "/repo", worktree: false, cwd: session.cwd });
+  expect(settings).not.toHaveProperty("pipeline");
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
+  expect(mocks.add).not.toHaveBeenCalled();
 });
 
-it("starts no automation for an issue's session that has no pipeline", async () => {
-  const { shown, sent } = await continueIn(issueSession(null));
+it("starts no automation for an issue's session that has no pipeline, in a new session", async () => {
+  const session = issueSession(null);
+  const { shown, target, settings } = await continueAsNewSession(session);
   expect(shown).toEqual(["false", "false"]);
-  expect(sent).toEqual({ autoMerge: false, resolveConflicts: false });
+  expect(target).toEqual({ projectPath: "/repo", worktree: false, cwd: session.cwd });
+  expect(settings).not.toHaveProperty("pipeline");
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue" || command === "issue_pipeline_start")).toBe(false);
+  expect(mocks.add).not.toHaveBeenCalled();
 });
 
 it("a second opinion creates one tab and sends one diff prompt while keeping the source pipeline", async () => {

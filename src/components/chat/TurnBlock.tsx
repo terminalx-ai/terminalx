@@ -1340,27 +1340,39 @@ function ProviderSwitchMarker({
   from,
   to,
   model,
+  conversation,
   ts,
   section,
 }: {
   from: string | null;
+  /** Title of the conversation it continues, said when the agent did not change. */
+  conversation?: string | null;
   to?: string | null;
   model?: string | null;
   ts?: string;
   section?: ReturnType<typeof useSearchSection>;
 }) {
   const toModel = to && model ? modelLabel(to, model) : null;
+  // A new agent is a switch; the same agent (a new session, another computer) only carries the conversation on.
+  const switched = !!from && !!to && from !== to;
   return (
     <div role="note" data-testid="provider-switch-marker" className="flex w-full items-center gap-3 self-stretch text-xs text-muted-foreground">
       <div className="h-px flex-1 bg-hairline" aria-hidden />
       <span className="inline-flex min-w-0 items-center gap-1.5">
         {from && <AgentMark id={from} className="size-3.5 shrink-0" decorative brand />}
         <span {...section} className="min-w-0 truncate">
-          {from ? `Switched from ${agentDisplayName(from)}` : "Switched from another agent"}
-          {to ? " to " : ""}
-          {to && <span className="font-medium text-foreground/90">{agentDisplayName(to)}{toModel ? ` · ${toModel}` : ""}</span>}
+          {switched ? (
+            <>
+              {`Switched from ${agentDisplayName(from!)} to `}
+              <span className="font-medium text-foreground/90">{agentDisplayName(to!)}{toModel ? ` · ${toModel}` : ""}</span>
+            </>
+          ) : conversation ? (
+            <>Continued from <span className="font-medium text-foreground/90">“{conversation}”</span></>
+          ) : (
+            `Continued from ${from ? agentDisplayName(from) : "an earlier chat"}`
+          )}
         </span>
-        {to && <AgentMark id={to} className="size-3.5 shrink-0" decorative brand />}
+        {switched && <AgentMark id={to!} className="size-3.5 shrink-0" decorative brand />}
         <BubbleTime ts={ts} inline />
       </span>
       <div className="h-px flex-1 bg-hairline" aria-hidden />
@@ -1823,6 +1835,7 @@ function ReaderMessage({
       ) : handoff ? (
         <ProviderSwitchMarker
           from={handoff.originalProvider}
+          conversation={handoff.conversation}
           to={switchTo?.agent}
           model={switchTo?.model}
           ts={message.messageTs}

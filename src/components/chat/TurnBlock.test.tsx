@@ -1880,6 +1880,16 @@ describe("a provider-switch handoff prompt", () => {
     expect(screen.queryByRole("button", { name: /^(Copy prompt|Edit & resend|Edit message|Save as snippet)$/ })).toBeNull();
   });
 
+  it("says the conversation continued, not switched, when the new chat uses the same agent", () => {
+    const value = { ...turn([]), agent: "claude", completed: { status: "ok", ts: "2026-10-03T00:01:00Z" } } as unknown as Turn;
+    value.prompt!.text = handoff;
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    const marker = screen.getByTestId("provider-switch-marker");
+    expect(marker.textContent).not.toContain("Switched");
+    expect(marker.textContent).toContain("Continued from");
+    expect(marker.textContent).toContain("Fix the login redirect");
+  });
+
   it("keeps ordinary prompts as plain bubbles", () => {
     render(<TurnBlock turn={turn([])} sessionId="s" stream={[]} working={false} />);
     expect(screen.queryByTestId("provider-switch-marker")).toBeNull();

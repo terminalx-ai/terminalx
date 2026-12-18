@@ -220,6 +220,8 @@ export async function moveChatToProject(
 export async function launchContinuationInDestination(
   context: ContinuationContext, to: ProjectDestination | null, settings: LaunchSettings, prompt: string,
   onCreated: (launched: Launched) => void, existing?: Launched, onDelivering?: () => void,
+  /** For a quick chat (`to` null): the folder it opens in, so a chat continued as a new one keeps its files. */
+  quickCwd?: string,
 ): Promise<ContinuationResult> {
   let launched = existing;
   try {
@@ -227,7 +229,7 @@ export async function launchContinuationInDestination(
     if (!launched) {
       const session = to
         ? await api.createSession({ projectPath: to.projectPath, title: context.title, useWorktree: to.worktree, onMain: !to.worktree, ...(to.cwd ? { cwd: to.cwd } : {}), ...onAccount(settings) })
-        : await api.createQuickChat({ title: context.title, ...onAccount(settings) });
+        : await api.createQuickChat({ title: context.title, ...(quickCwd ? { cwd: quickCwd } : {}), ...onAccount(settings) });
       upsertSession(session);
       selectSession(session.id);
       const tab = session.tabs[0];

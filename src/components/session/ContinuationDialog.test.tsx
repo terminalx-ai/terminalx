@@ -52,13 +52,16 @@ const source = { id: "source", harness: "claude", title: "Fix issue", status: "w
 const session = { id: "workspace", cwd: "/same/cwd", title: "Workspace" } as SessionEntry;
 const context: ContinuationContext = { sessionId: session.id, tabId: source.id, title: "Fix issue", cwd: session.cwd, provider: "claude", providerSessionId: "original", sourceActive: true, transcriptPath: "/history.jsonl", fullUnavailableReason: null, lastPrompt: "Fix issue", lastUpdate: "Halfway", partialCapture: null };
 const providers = [{ id: "claude", name: "Claude Code", available: true }, { id: "codex", name: "Codex", available: true }];
-const sourceSettings = { harness: "claude", model: "sonnet", effort: "low", permissionMode: "plan", pipeline: { autoMerge: false, resolveConflicts: false } };
+/** A new session in the same place starts without an all-off pipeline: there is nothing for it to revoke. */
+const hereSettings = { harness: "claude", model: "sonnet", effort: "low", permissionMode: "plan" };
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.projects = [];
   mocks.prepare.mockResolvedValue(context);
   mocks.workspaces.mockResolvedValue([]);
   mocks.providers.mockResolvedValue(providers);
+  // The runtime knows of no automation pipeline bound to these sessions.
+  vi.mocked(invoke).mockImplementation(async (command: string) => (command === "issue_pipelines_list" ? [] : undefined) as never);
   setPrefs({ lastAgent: "codex", lastModel: { claude: "opus", codex: "gpt-6-mini" }, lastEffort: { claude: "high", codex: "medium" }, lastMode: "auto", bypassConfirmed: false });
 });
 afterEach(cleanup);
@@ -69,12 +72,12 @@ async function pickAgent(name: string) {
   fireEvent.click(within(await openPickerSection("Agent")).getByRole("menuitem", { name }));
 }
 it("preselects the requested counterpart and preserves the source permission mode", async () => {
-  mocks.launch.mockResolvedValue({ stage: "delivered" });
+  mocks.launchDestination.mockResolvedValue({ stage: "delivered" });
   render(<ContinuationDialog session={session} source={source} initialHarness="codex" onClose={vi.fn()} />);
   await loaded();
   expect(shown()).toEqual(["Codex", "GPT-6 Mini", "Medium", "Plan"]);
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-  await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, expect.objectContaining({ harness: "codex", permissionMode: "plan" }), continuationPrompt(context, "focused"), expect.any(Function), undefined, expect.any(Function)));
+  await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, expect.objectContaining({ harness: "codex", permissionMode: "plan" }), continuationPrompt(context, "focused"), expect.any(Function), undefined, expect.any(Function), context.cwd));
 });
 it("automatically asks once for a second opinion, without exporting history or carrying automation", async () => {
   mocks.launch.mockResolvedValue({ stage: "delivered" });
@@ -109,29 +112,29 @@ it("shows accessible source details, the source's launch settings, focused defau
   expect((inMore().getByRole("radio", { name: /Recent context/ }) as HTMLInputElement).checked).toBe(true);
 });
 it("starts the new tab with exactly the source conversation's settings", async () => {
-  mocks.launch.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
+  mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
   open(); await loaded();
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-  await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, sourceSettings, continuationPrompt(context, "focused"), expect.any(Function), undefined, expect.any(Function)));
+  await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, hereSettings, continuationPrompt(context, "focused"), expect.any(Function), undefined, expect.any(Function), context.cwd));
 });
 it("switches provider to that provider's saved settings, keeps the mode, and launches exactly that", async () => {
-  mocks.launch.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
+  mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
   open(); await loaded();
   await pickAgent("Codex");
   expect(shown()).toEqual(["Codex", "GPT-6 Mini", "Medium", "Plan"]);
   fireEvent.click(inMore().getByRole("radio", { name: /Full transcript/ }));
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-  await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, { harness: "codex", model: "gpt-6-mini", effort: "medium", permissionMode: "plan", pipeline: { autoMerge: false, resolveConflicts: false } }, continuationPrompt(context, "full"), expect.any(Function), undefined, expect.any(Function)));
+  await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { harness: "codex", model: "gpt-6-mini", effort: "medium", permissionMode: "plan" }, continuationPrompt(context, "full"), expect.any(Function), undefined, expect.any(Function), context.cwd));
 });
 it("keeps the dialog's choices to this launch, leaving the saved preferences as they were", async () => {
-  mocks.launch.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
+  mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
   const saved = { lastAgent: getPrefs().lastAgent, lastModel: getPrefs().lastModel, lastEffort: getPrefs().lastEffort, lastMode: getPrefs().lastMode };
   open(); await loaded();
   await pickAgent("Codex");
   fireEvent.click(within(await openPickerSection("Model")).getByRole("menuitemradio", { name: "GPT-6" }));
   expect(shown()).toEqual(["Codex", "GPT-6", "Medium", "Plan"]);
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-  await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "plan", pipeline: { autoMerge: false, resolveConflicts: false } }, expect.any(String), expect.any(Function), undefined, expect.any(Function)));
+  await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "plan" }, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(getPrefs()).toMatchObject(saved);
 });
 it("falls back to the configured provider and disables full mode with an explanation", async () => {
@@ -162,11 +165,11 @@ it("allows cancellation while loading and ignores the late result", async () => 
 });
 it("prevents duplicate starts and closes only on delivered success", async () => {
   let resolve!: (value: unknown) => void;
-  mocks.launch.mockReturnValue(new Promise((done) => { resolve = done; }));
+  mocks.launchDestination.mockReturnValue(new Promise((done) => { resolve = done; }));
   const view = open(); await loaded();
   const button = screen.getByRole("button", { name: "Start New Session" });
   fireEvent.click(button); fireEvent.click(button);
-  expect(mocks.launch).toHaveBeenCalledTimes(1);
+  expect(mocks.launchDestination).toHaveBeenCalledTimes(1);
   expect(view.onClose).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByTestId("session-agent-pill").hasAttribute("disabled")).toBe(true);
@@ -174,7 +177,7 @@ it("prevents duplicate starts and closes only on delivered success", async () =>
   await waitFor(() => expect(view.onClose).toHaveBeenCalledTimes(1));
 });
 it("retains the dialog on launch failure and resets errors and selection on reopening", async () => {
-  mocks.launch.mockResolvedValue({ stage: "launch", error: "Could not launch" });
+  mocks.launchDestination.mockResolvedValue({ stage: "launch", error: "Could not launch" });
   const view = open(); await loaded();
   await pickAgent("Codex");
   fireEvent.click(inMore().getByRole("radio", { name: /Full transcript/ }));
@@ -188,7 +191,7 @@ it("retains the dialog on launch failure and resets errors and selection on reop
 });
 it.each(["button", "escape"])("allows opening the destination with %s while delivery is pending", async (dismiss) => {
   let resolve!: (value: unknown) => void;
-  mocks.launch.mockImplementation((_context, _settings, _prompt, onCreated) => {
+  mocks.launchDestination.mockImplementation((_context, _to, _settings, _prompt, onCreated) => {
     onCreated({ sessionId: session.id, tab: { id: "new" } });
     return new Promise((done) => { resolve = done; });
   });
@@ -204,10 +207,10 @@ it.each(["button", "escape"])("allows opening the destination with %s while deli
   await act(async () => { resolve({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } }); });
   expect(view.onClose).toHaveBeenCalledTimes(1);
   expect(reopened.onClose).not.toHaveBeenCalled();
-  expect(mocks.launch).toHaveBeenCalledTimes(1);
+  expect(mocks.launchDestination).toHaveBeenCalledTimes(1);
 });
 it("makes the destination reachable after delivery failure without offering a duplicate launch", async () => {
-  mocks.launch.mockImplementation(async (_context, _settings, _prompt, onCreated) => {
+  mocks.launchDestination.mockImplementation(async (_context, _to, _settings, _prompt, onCreated) => {
     onCreated({ sessionId: session.id, tab: { id: "new" } });
     return { stage: "delivery", launched: { sessionId: session.id, tab: { id: "new" } }, error: "Context delivery failed; prompt retained" };
   });
@@ -327,7 +330,7 @@ it.each(["delivered", "delivery"])("shows confirmation progress and handles dela
   let confirming!: () => void;
   let finish!: (value: unknown) => void;
   const launched = { sessionId: session.id, tab: { id: "new" } };
-  mocks.launch.mockImplementation((_context, _settings, _prompt, onCreated, _existing, onDelivering) => {
+  mocks.launchDestination.mockImplementation((_context, _to, _settings, _prompt, onCreated, _existing, onDelivering) => {
     created = () => onCreated(launched);
     confirming = onDelivering;
     return new Promise((resolve) => { finish = resolve; });
@@ -344,7 +347,7 @@ it.each(["delivered", "delivery"])("shows confirmation progress and handles dela
   expect(screen.queryByRole("button", { name: "Starting…" })).toBeNull();
   expect(screen.getByText(/do not send the handoff again/)).toBeTruthy();
   fireEvent.click(progress);
-  expect(mocks.launch).toHaveBeenCalledTimes(1);
+  expect(mocks.launchDestination).toHaveBeenCalledTimes(1);
   await act(async () => { finish(stage === "delivered" ? { stage, launched } : { stage, launched, error: "Uncertain delivery; inspect before retrying" }); });
   if (stage === "delivered") expect(view.onClose).toHaveBeenCalledTimes(1);
   else {
@@ -369,7 +372,7 @@ function tabTells() {
 const launched = { sessionId: session.id, tab: { id: "new" } };
 /** A launch that creates its tab and answers `result`. */
 function launchAnswers(result: object) {
-  mocks.launch.mockImplementation(async (_context, _settings, _prompt, onCreated) => {
+  mocks.launchDestination.mockImplementation(async (_context, _to, _settings, _prompt, onCreated) => {
     onCreated(launched);
     return result;
   });
@@ -378,7 +381,7 @@ function launchAnswers(result: object) {
 it("says where the handoff has got to as the new tab tells it, and closes when it is taken", async () => {
   const tell = tabTells();
   let confirming!: () => void;
-  mocks.launch.mockImplementation((_context, _settings, _prompt, onCreated, _existing, onDelivering) => {
+  mocks.launchDestination.mockImplementation((_context, _to, _settings, _prompt, onCreated, _existing, onDelivering) => {
     onCreated(launched);
     confirming = onDelivering;
     return new Promise(() => {});
@@ -416,7 +419,7 @@ it("offers the one Enter a handoff left in the agent's input needs, and calls it
   expect(view.onClose).not.toHaveBeenCalled();
   tell("delivered");
   expect(view.onClose).toHaveBeenCalledTimes(1);
-  expect(mocks.launch).toHaveBeenCalledTimes(1);
+  expect(mocks.launchDestination).toHaveBeenCalledTimes(1);
 });
 
 it("says why the Enter was not written, or that nothing is waiting any more", async () => {
@@ -458,14 +461,19 @@ describe("continuation project selection", () => {
     mocks.launchDestination.mockResolvedValue({ stage: "delivered" });
     mocks.launch.mockResolvedValue({ stage: "delivered" });
   });
-  it("defaults to the source project and continues in the same session", async () => {
+  it("defaults to the source project and starts a real new session in the same workspace", async () => {
     mocks.workspaces.mockRejectedValue(new Error("unrelated project unavailable"));
     show({ ...session, projectPath: repo.path }); await loaded();
     expect(mocks.workspaces).not.toHaveBeenCalled();
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe(repo.path);
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
-    expect(mocks.launchDestination).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
+    // A new session beside this one, in the same checkout: this chat stays its own row.
+    expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: context.cwd });
+    expect(mocks.launchDestination.mock.calls[0][3]).toContain("This is the same shared workspace");
+    // The source session's automation is not handed to a new session.
+    expect(mocks.launchDestination.mock.calls[0][2]).not.toHaveProperty("pipeline");
+    expect(mocks.launch).not.toHaveBeenCalled();
   });
   it("infers an external worktree for a quick chat and preserves its cwd", async () => {
     show(quick); await loaded();
@@ -525,16 +533,25 @@ describe("continuation project selection", () => {
     show({ ...session, kind: kind as "quick" | "project", projectPath: repo.path }); await loaded();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(kind === "quick" ? mocks.launch : mocks.launchDestination).toHaveBeenCalled());
-    if (kind === "project") expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalled());
+    expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
+    // A quick chat pointed at a real folder keeps working there.
+    if (kind === "quick") expect(mocks.launchDestination.mock.calls[0][7]).toBe(session.cwd);
+    expect(mocks.launch).not.toHaveBeenCalled();
   });
 
-  it("defaults an unmatched quick chat to No project and keeps its current session", async () => {
+  it("defaults an unmatched quick chat to No project and starts a new quick chat in the same folder", async () => {
     show({ ...quick, cwd: "/scratch" }); await loaded();
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
-    expect(mocks.launchDestination).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
+    expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
+    // This chat runs in its own scratch folder, which is deleted with it: the new chat gets
+    // its own folder and is told the files it remembers may be elsewhere.
+    expect(mocks.launchDestination.mock.calls[0][7]).toBeUndefined();
+    expect(mocks.launchDestination.mock.calls[0][3]).not.toContain("This is the same shared workspace");
+    expect(mocks.launchDestination.mock.calls[0][3]).toContain("new destination in a quick chat");
+    expect(mocks.launch).not.toHaveBeenCalled();
   });
 
   it("queries only the selected destination and ignores unrelated project failures", async () => {
@@ -562,8 +579,9 @@ describe("continuation project selection", () => {
     await act(async () => resolve([{ path: "/external/work", isMain: false }]));
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
-    expect(mocks.launchDestination).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
+    expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
+    expect(mocks.launch).not.toHaveBeenCalled();
   });
 
   it("lets No project bypass failed quick-chat inference", async () => {
@@ -574,7 +592,7 @@ describe("continuation project selection", () => {
     await loaded();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
   });
 
   it("discards stale destination discovery when switching back to the source project", async () => {
@@ -588,8 +606,9 @@ describe("continuation project selection", () => {
     await act(async () => reject(new Error("old destination unavailable")));
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
-    expect(mocks.launchDestination).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
+    expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: context.cwd });
+    expect(mocks.launch).not.toHaveBeenCalled();
   });
 
   it("blocks a newly selected project until its own discovery completes", async () => {
@@ -687,7 +706,7 @@ describe("agent accounts", () => {
     forgetAgentAccounts();
     vi.mocked(invoke).mockImplementation(async (command: string) => command === "agent_accounts_list" ? { agent: "claude", accounts: list, defaultAccount: "local", projectDefaults: {} } : []);
   };
-  const delivered = () => mocks.launch.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
+  const delivered = () => mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
 
   it("shows no account and sends none with one account", async () => {
     accounts([account("local", "This Mac's login")]);
@@ -695,7 +714,7 @@ describe("agent accounts", () => {
     open(); await loaded();
     expect(screen.queryByTitle("Account")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, sourceSettings, expect.any(String), expect.any(Function), undefined, expect.any(Function)));
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, hereSettings, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   });
 
   it("starts on the source conversation's account, and on another when it is picked", async () => {
@@ -707,6 +726,31 @@ describe("agent accounts", () => {
     fireEvent.click(within(await openPickerSection("Account")).getByRole("menuitemradio", { name: /This Mac's login/ }));
     await waitFor(() => expect(screen.getByTitle("Account").textContent).toContain("This Mac's login"));
     fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-    await waitFor(() => expect(mocks.launch).toHaveBeenCalledWith(context, { ...sourceSettings, account: "local" }, expect.any(String), expect.any(Function), undefined, expect.any(Function)));
+    await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { ...hereSettings, account: "local" }, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
+  });
+});
+
+describe("continuing while the runtime is asked about automation", () => {
+  it("keeps Start off until the runtime has answered", async () => {
+    let answer!: (value: unknown) => void;
+    vi.mocked(invoke).mockImplementation(((command: string) => command === "issue_pipelines_list" ? new Promise((done) => { answer = done; }) : Promise.resolve(undefined)) as never);
+    open();
+    await screen.findByRole("group", { name: "New session settings" });
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("issue_pipelines_list"));
+    expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+    await act(async () => answer([]));
+    await loaded();
+  });
+
+  it.each([
+    ["the runtime cannot be asked", () => Promise.reject(new Error("runtime unavailable"))],
+    ["the runtime's answer is not a list", () => Promise.resolve(null)],
+  ])("continues in place when %s, so a pipeline is never left behind", async (_case, reply) => {
+    vi.mocked(invoke).mockImplementation(((command: string) => command === "issue_pipelines_list" ? reply() : Promise.resolve(undefined)) as never);
+    mocks.launch.mockResolvedValue({ stage: "delivered" });
+    open(); await loaded();
+    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
+    expect(mocks.launchDestination).not.toHaveBeenCalled();
   });
 });
