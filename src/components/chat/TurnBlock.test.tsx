@@ -584,6 +584,29 @@ describe("a turn's order and its failure", () => {
     expect(all.indexOf("tests")).toBeLessThan(all.indexOf("Done, all pass."));
   });
 
+  it("puts the way to sign in on a signed-out turn's card, before Retry", () => {
+    const SIGNED_OUT = "The agent is signed out, or its sign-in expired. Sign in again, then retry.";
+    const signedOut = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z", durationMs: 1400 }, finalText: SIGNED_OUT, detail: "Not logged in · Please run /login", work: [] } as unknown as Turn;
+    const onSignIn = vi.fn();
+    const { rerender } = render(<TurnBlock turn={signedOut} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} signIn={{ label: "Sign in again", onSignIn }} />);
+    const card = screen.getByTestId("turn-failure");
+    const buttons = within(card).getAllByRole("button").map((button) => button.textContent?.trim());
+    expect(buttons[0]).toBe("Sign in again");
+    expect(buttons).toContain("Retry");
+    fireEvent.click(within(card).getByRole("button", { name: "Sign in again" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+
+    // Someone who may not sign the organization's login in again is told who can, with no button that cannot work.
+    rerender(<TurnBlock turn={signedOut} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} signIn={{ label: "Sign in again", note: "Ask an owner or admin to sign Claude in again, then retry." }} />);
+    expect(within(screen.getByTestId("turn-failure")).queryByRole("button", { name: "Sign in again" })).toBeNull();
+    expect(screen.getByTestId("turn-failure").textContent).toContain("Ask an owner or admin to sign Claude in again, then retry.");
+
+    // Any other failure is left as it was.
+    const overloaded = { ...signedOut, finalText: "Anthropic error: overloaded (529)", detail: undefined } as unknown as Turn;
+    rerender(<TurnBlock turn={overloaded} sessionId="s" stream={[]} working={false} onRetry={vi.fn()} signIn={{ label: "Sign in again", onSignIn }} />);
+    expect(within(screen.getByTestId("turn-failure")).queryByRole("button", { name: "Sign in again" })).toBeNull();
+  });
+
   it("shows one error card with its time, Retry and Retry in a new tab", () => {
     const onRetry = vi.fn();
     const onRetryInNewChat = vi.fn();

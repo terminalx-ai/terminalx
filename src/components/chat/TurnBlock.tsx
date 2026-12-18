@@ -157,6 +157,8 @@ interface TurnProps {
   resetUnavailable?: string;
   secondOpinionUnavailable?: string;
   retryInNewChatUnavailable?: string;
+  /** How to sign the agent in again, offered on a signed-out turn's card. */
+  signIn?: FailureSignIn;
   webLinksOnly?: boolean;
   /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
   highlighted?: boolean;
@@ -208,6 +210,7 @@ function TurnBody({
   resetUnavailable,
   secondOpinionUnavailable,
   retryInNewChatUnavailable,
+  signIn,
   webLinksOnly = false,
   highlighted = false,
   compactBottom = false,
@@ -802,7 +805,7 @@ function TurnBody({
 
       {liveQueued.map(row)}
 
-      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
+      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} signIn={signIn} />}
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
@@ -876,10 +879,20 @@ function failureOf(turn: Turn): Failure | null {
 }
 
 /**
+ * The way to sign an agent in again, from a signed-out turn's card: a button that does it (the app's own sign-in, or
+ * the organization's agent logins), or, for someone who may not, a note saying who can.
+ */
+export interface FailureSignIn {
+  label: string;
+  onSignIn?: () => void;
+  note?: string;
+}
+
+/**
  * A failed turn's error, once: what went wrong and when, then Retry (the same prompt, sent again) and Retry in a new
  * chat. Its time in view, in the tab in front, is told to the tab's recovery incidents (#815), as the error row was.
  */
-function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, onCompact, retryInNewChatUnavailable }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; onCompact?: () => void; retryInNewChatUnavailable?: string }) {
+function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, onCompact, retryInNewChatUnavailable, signIn }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; onCompact?: () => void; retryInNewChatUnavailable?: string; signIn?: FailureSignIn }) {
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
   const ref = useRef<HTMLDivElement>(null);
@@ -900,7 +913,9 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
-  const hasActions = contextLimit ? !!(onCompact || fresh || freshOff || retry) : !!(retry || fresh || freshOff);
+  // Signed out, retrying only fails again: the way to sign in comes first.
+  const signedOut = !contextLimit && classifyRecovery(failure.text) === "signed_out" ? signIn : undefined;
+  const hasActions = contextLimit ? !!(onCompact || fresh || freshOff || retry) : !!(signedOut?.onSignIn || retry || fresh || freshOff);
   return (
     <div ref={ref} role="alert" className="mb-3.5 rounded-panel border border-pill-error-border bg-pill-error-bg px-4 py-3 text-xs" data-testid="turn-failure" data-context-limit={contextLimit || undefined}>
       <div className="flex items-start gap-2">
@@ -911,6 +926,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
           </div>
           {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
           {!contextLimit && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
+          {signedOut?.note && !signedOut.onSignIn && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.note}</p>}
         </div>
         {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
       </div>
@@ -920,6 +936,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
             <ContextLimitActions onCompact={onCompact} onContinueInNewSession={fresh} continueUnavailable={freshOff} />
           ) : (
             <>
+              {signedOut?.onSignIn && <Button size="xs" onClick={signedOut.onSignIn} data-testid="turn-failure-sign-in">{signedOut.label}</Button>}
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
               {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
               {freshOff && (

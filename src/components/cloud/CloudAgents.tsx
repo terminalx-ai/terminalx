@@ -13,6 +13,7 @@ import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { AGENT_LOGIN_PLACE } from "@/lib/cloudCreate";
 import { AgentLoginsLink } from "./AgentLoginsLink";
 import { managesOrganization } from "@/lib/multiOrg";
+import type { FailureSignIn } from "@/components/chat/TurnBlock";
 import { onAgentLoginChanged, openAgentLogins } from "@/lib/settingsLinks";
 import type { AgentLoginProvider } from "@/lib/api";
 import { PipelineLaunchControls } from "@/components/session/PipelineLaunchControls";
@@ -410,6 +411,20 @@ export function signInMessage(info: Pick<AgentTabInfo, "harness" | "signIn">, ma
         ? `Connect it in ${AGENT_LOGIN_PLACE}, then send again.`
         : "Ask an owner or admin to connect it, then send again.";
   return `Needs sign-in: ${what}, so it can't take prompts here. ${fix}`;
+}
+
+/**
+ * The way to sign a cloud tab's agent in again from its signed-out turn's card (#667), by the same rules as the notice
+ * over the tab: to `organizationId`'s agent logins, at that agent's sign-in when the provider refused its login.
+ * Someone who may not manage the logins is told who can, rather than given a button that cannot work.
+ */
+export function useCloudSignInAction(info: Pick<AgentTabInfo, "harness" | "signIn"> | null, organizationId: string | null): FailureSignIn | undefined {
+  const { status: account } = useAccount();
+  if (!info?.signIn || !organizationId) return undefined;
+  const mayManage = managesOrganization(account, organizationId);
+  if (mayManage === false) return { label: "Sign in again", note: `Ask an owner or admin to sign ${cloudAgentLabel(info.harness)} in again, then retry.` };
+  const again = signInAgain(info, mayManage);
+  return { label: again ? "Sign in again" : "Open Agent logins", onSignIn: () => openAgentLogins(organizationId, again) };
 }
 
 /**

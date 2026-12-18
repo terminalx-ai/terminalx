@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // How a turn that failed or was stopped reads in the chat, in real WebKit through the real Chat
 // renderer, dark and light at 1440 wide. Synthetic events only; no app or agent launch.
-//   - signed out: the agent says it twice; the turn shows one card, in the agent's own words.
+//   - signed out: the agent says it twice; the turn shows one card, in the agent's own words, with Sign in again first.
 //   - stopped by the runtime (SIGTERM, exit 143): a stopped turn and one notice, no error card,
 //     timed by the turn's own clock, not by the hours until the stop was noticed.
 //   - a transcript saved before that: its turn reads the same way, stopped, with no error card and no 20h.
@@ -75,7 +75,7 @@ window.draw = (variant, scenario) => {
   setPrefs({ foldToolCalls: true, transcriptLayout: 'chat', promptMap: false, turnChanges: false });
   const transcript = buildTranscript(fixtures[variant][scenario], false);
   root.render(<TooltipProvider><div style={{ height: '100vh', display: 'flex' }} className="bg-chat">
-    <Chat key={variant + scenario} cwd="/repo" sessionId="s" transcript={transcript} stream={[]} live={false} progressing={false} answering={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={<div className="h-24" />} onSendAgain={() => {}} onRetry={() => {}} onRetryInNewChat={() => {}} />
+    <Chat key={variant + scenario} cwd="/repo" sessionId="s" transcript={transcript} stream={[]} live={false} progressing={false} answering={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={<div className="h-24" />} onSendAgain={() => {}} onRetry={() => {}} onRetryInNewChat={() => {}} signIn={{ label: 'Sign in again', onSignIn: () => {} }} />
   </div></TooltipProvider>);
 };
 `;
@@ -132,6 +132,10 @@ try {
       assert.equal(await chat.getByTestId('turn-failure').count(), 1, 'a signed-out turn shows one card');
       assert.match(signin, /Not logged in · Please run \/login/);
       assert.ok(!signin.includes('authentication_failed'), 'the error code is not shown in place of the agent\'s words');
+      // The way out is on the card, first: retrying alone would only fail again.
+      const actions = await chat.getByTestId('turn-failure').getByRole('button').allInnerTexts();
+      assert.equal(actions[0].trim(), 'Sign in again', `sign-in first: ${actions}`);
+      assert.ok(actions.some((text) => text.includes('Retry')), 'Retry still offered');
 
       const stop = await draw('current', 'stop');
       assert.equal(await chat.getByTestId('turn-failure').count(), 0, 'a stopped turn shows no error card');

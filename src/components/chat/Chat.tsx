@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
-import { SendingMessage, TurnBlock, type EditMessageRequest } from "./TurnBlock";
+import { SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
 export type { EditMessageRequest };
 import { parseTurnAnchorHash, TurnLinkContext } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
@@ -178,6 +178,7 @@ export const Chat = memo(function Chat({
   turnSettings,
   onReset,
   onRetryInNewChat,
+  signIn,
   onRetry,
   onCompact,
   unavailable,
@@ -266,6 +267,8 @@ export const Chat = memo(function Chat({
   onReset?: (endSeq: number, target: ResetTarget) => void;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
+  /** How to sign the agent in again, offered on the last turn's card when it failed signed out. */
+  signIn?: FailureSignIn;
   /**
    * Send a failed turn's prompt again, as a new message. Not tied to `live`: a turn that failed with no recovery
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
@@ -1003,6 +1006,7 @@ export const Chat = memo(function Chat({
                 resetUnavailable={!isLast && !live && !sending ? unavailable?.reset : undefined}
                 secondOpinionUnavailable={unavailable?.secondOpinion}
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
+                signIn={isLast && !sending ? signIn : undefined}
                 agent={agent}
                 showProviderBadge={showProviderBadge}
                 webLinksOnly={webLinksOnly}
