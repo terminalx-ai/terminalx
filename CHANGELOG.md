@@ -1,5 +1,11 @@
 # TerminalX changelog
 
+## 0.2.72
+
+- Cross-agent switching, session handoffs & forks: picking another agent's model switches the chat at once and holds the conversation history for the user's next message across every send path (composer, Queue/Steer, attachments, slash commands, and edit/resend), writing prior turns directly into the handoff in chronological order while preserving the Recent context / Full transcript choice for **Continue in New Session**; keeps earlier conversation turns visible above switched chats with a single inline switch/continue/fork marker (with a link to the parent chat), starts a real new session for **Continue in New Session** with `(fork)` naming, stops counting Swarm workers as provider switches, removes the unused provider bar and `Chat provider icons` setting, and aligns every project session row to a single current-agent icon slot (#1970).
+- Cloud desktop, organizations & bots: fixed Cloud Desktop VNC `Shift+Esc` key capture and compact Display popover dismissal, kept Composer Swarm toggles reactive, deduplicated image pane fullscreen controls and `data:` image IDs, polished the organization creation header, step rail, and wide-screen layout, replaced temporary bot mascot avatars with the new character WebP set and renamed `OrcaBot` symbols, and removed `THIRD-PARTY-NOTICES.md` (#1970, #1977).
+- Structured session handshake reliability: ignore pre-warm handshake `TurnStarted` events when no turn is open so idle sessions do not report a spurious active turn (#1978).
+
 ## 0.2.71
 
 - Cloud VM & Claude sign-in recovery: report failed Claude turns once in the agent's own words rather than showing duplicate signed-out cards, keep stale result frames with their turn, add a direct **Sign in again** action on signed-out turn cards (with clear permission guidance when org logins cannot be managed), report refused credentials on the structured path, and recycle the signed-out agent process so queued prompts run against a fresh sign-in (#1976).
