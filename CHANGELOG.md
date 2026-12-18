@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.70
+
+- Organizations, Browser v3 & chat links: added the Organizations dropdown switcher and Settings sidebar section below Projects (#1975); shipped Browser v3 polish with Network Waterfall, CPU throttling, Live Design Style Tweaker, DevTools/Inspector tooling, Windows `v20` cookie import, and Cloud Desktop/Browser parity (#1972); allowed chat links outside the active workspace to open in TerminalX or native apps with context-menu confirmation before opening internally (#1974); and fixed a `clippy::unnecessary_lazy_evaluations` lint in `src-tauri/src/browser/ui.rs`.
+- Swarms & desktop UI: wired the remote `swarm/1` RPC client across board, panel, and session views, kept the Composer toolbar clean with sticky `+` menu Swarm persistence, bounded nested SVG pinwheel sizing in the Swarm Hive graph (#1969), and moved the update notice to the bottom-right deck (#1965).
+- Session, runtime & quit reliability: kept desktop sessions signed in across updates, handovers, and Keychain retries (#1967); quarantined corrupt boot/session JSON with hardened atomic writes and Unix parent-directory syncs, unblocked quit when runtime startup fails, bounded `stop_all` quit timeouts, and guarded `--project-root` boot (#1966, #1968).
+- Mobile, docs & maintenance: improved mobile reconnect recovery, collapsible projects, issues browser, and Android pairing (#1971); streamlined `README.md`, restored Acknowledgements, completed `THIRD-PARTY-NOTICES.md` license attributions (#1964, #1973), and bumped Vite (#1963).
+
 ## 0.2.69
 
 - Cloud VM & Chat-first parity: unified the 3-pane Chat-first layout across Local PC and Cloud VM views, added single-row overlapping provider icons, unified timeline, 1-click mid-chat switching, inline chat media, turn review, and hardened Cloud VM desktop input, adaptive streaming, long-session durability, reconnects, and telemetry (#1945).
