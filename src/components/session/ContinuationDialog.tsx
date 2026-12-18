@@ -471,7 +471,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
             <div className="mt-4 flex flex-col gap-2">
               <span className="text-xs font-medium text-foreground">Context</span>
               <p data-testid="continuation-history" className="text-xs text-faint">
-                {`The new agent reads this session's complete history first: ${context.history!.length === 1 ? "1 conversation" : `${context.history!.length} conversations, oldest first`}.`}
+                {`The new agent gets this session's whole conversation (${context.history!.length === 1 ? "1 conversation" : `${context.history!.length} conversations`}), with the full records for any detail it needs.`}
               </p>
             </div>
           ) : <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">

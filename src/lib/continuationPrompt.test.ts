@@ -149,3 +149,36 @@ describe("a handoff sent with the reader's next message", () => {
     expect(parseContinuationPrompt(nested)?.message).toBeNull();
   });
 });
+
+describe("a handoff with the conversation written in", () => {
+  const conversation = "User: List three primes below 20.\n\nClaude: 2, 3, 5\n\nUser: Add them up.\n\nClaude: 10";
+  const history: NonNullable<ContinuationContext["history"]> = [
+    { tabId: "source", provider: "claude", title: "Primes", path: "/home/.claude/projects/first.jsonl", kind: "transcript", bytes: 362_000, current: true },
+  ];
+  const withConversation: ContinuationContext = { ...source, provider: "claude", transcriptPath: "/home/.claude/projects/first.jsonl", partialCapture: null, history, conversation };
+
+  it("hands the conversation itself over, and the records only for detail it does not show", () => {
+    const prompt = continuationPrompt(withConversation, "full");
+    expect(prompt).toContain("User: Add them up.\n\nClaude: 10");
+    expect(prompt.indexOf("Claude: 10")).toBeLessThan(prompt.indexOf("/home/.claude/projects/first.jsonl"));
+    expect(prompt).toContain("Read them only if the request needs that detail");
+    // Nothing forces reading files first, and nothing is said twice.
+    expect(prompt).not.toContain("Read this session's complete history before continuing");
+    expect(prompt).not.toContain("Read the complete saved source transcript at this path before continuing");
+    expect(prompt).not.toContain("Latest user prompt");
+    expect(prompt).not.toContain("A complete transcript is unavailable");
+  });
+
+  it("with the reader's message, asks for a direct answer and no inspection of the workspace first", () => {
+    const sent = withUserMessage(continuationPrompt(withConversation, "full"), "Is 10 prime?");
+    expect(sent).not.toContain("Inspect the current workspace, including git status");
+    expect(sent).toContain("Look at files only when the message needs them");
+    expect(sent).toContain("answer the user's message below directly");
+    expect(sent).toContain("Claude: 10");
+    expect(sent.endsWith("Is 10 prime?")).toBe(true);
+  });
+
+  it("needs no transcript or capture of its own when the conversation is written in", () => {
+    expect(() => continuationPrompt({ ...withConversation, transcriptPath: null, history: [] }, "full")).not.toThrow();
+  });
+});

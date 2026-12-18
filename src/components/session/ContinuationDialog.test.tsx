@@ -148,7 +148,7 @@ it("carries the session's whole history, with no recent-or-full choice to make",
   open(); await loaded();
   expect(inMore().queryByRole("radio", { name: /Recent context/ })).toBeNull();
   expect(inMore().queryByRole("radio", { name: /Full transcript/ })).toBeNull();
-  expect(screen.getByTestId("continuation-history").textContent).toBe("The new agent reads this session's complete history first: 2 conversations, oldest first.");
+  expect(screen.getByTestId("continuation-history").textContent).toBe("The new agent gets this session's whole conversation (2 conversations), with the full records for any detail it needs.");
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(whole, null, hereSettings, continuationPrompt(whole, "full"), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(mocks.launchDestination.mock.calls[0][3]).toContain("/logs/earlier.jsonl");

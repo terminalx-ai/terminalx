@@ -14,6 +14,15 @@ use crate::store::{self, index};
 use crate::summaries::TailLines;
 
 const CAPTURE_CHARS: usize = 36_000;
+/// Room for the conversation written into a handoff: far beyond an ordinary chat, so every message goes
+/// in full. Only a longer one leaves its oldest part to the complete records, and the handoff says so.
+const CONVERSATION_CHARS: usize = 400_000;
+/// How much of a tool's result goes with its one-line note; the whole of it stays in the records.
+const TOOL_RESULT_CHARS: usize = 300;
+/// First line of every handoff prompt; keep in step with `CONTINUATION_HEADER` in packages/portable.
+pub(crate) const CONTINUATION_HEADER: &str = "Continue work from the prior TerminalX conversation using the context below.";
+/// Heads the reader's own message sent with a handoff; keep in step with packages/portable.
+const USER_MESSAGE_LABEL: &str = "The user's message, to answer now:";
 const HINT_CHARS: usize = 6_000;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -36,6 +45,10 @@ pub struct Context {
     /// starts from. Empty when the context goes to another computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<HistoryItem>,
+    /// The session's conversation written out, every agent's turns oldest first, so the next agent has
+    /// it in the handoff itself instead of reading files first. Text only: it goes to another computer too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 /// One conversation of the session a handoff comes from.
@@ -75,6 +88,7 @@ pub fn prepare(session_id: &str, tab_id: &str, tracked: Option<PathBuf>, portabl
     let native = if portable { None } else { tracked.filter(|p| !p.as_os_str().is_empty()).or_else(|| resolve(&entry.cwd, tab)) };
     let log = store::log_path(session_id, tab_id)?;
     let mut context = prepare_from_paths(&entry, tab, native.as_deref(), &log)?;
+    context.conversation = session_conversation(&entry, |other| store::log_path(&entry.id, &other.id).ok(), CONVERSATION_CHARS);
     if !portable {
         context.history = session_history(
             &entry,
@@ -84,6 +98,127 @@ pub fn prepare(session_id: &str, tab_id: &str, tracked: Option<PathBuf>, portabl
         );
     }
     Ok(context)
+}
+
+/// The conversations a session held, oldest first by when each began (a fork is placed beside its parent
+/// in the list): plain terminals and swarm workers are not conversations the chat held.
+fn conversation_tabs(entry: &index::SessionEntry) -> Vec<&index::TabEntry> {
+    let mut tabs: Vec<&index::TabEntry> = entry
+        .tabs
+        .iter()
+        .filter(|tab| !tab.is_terminal() && !tab.unknown.contains_key(crate::session_ops::TAB_SWARM_WORKER))
+        .collect();
+    tabs.sort_by(|a, b| a.created.cmp(&b.created));
+    tabs
+}
+
+fn agent_label(harness: &str) -> String {
+    match harness {
+        "claude" => "Claude".into(),
+        "codex" => "Codex".into(),
+        "antigravity" => "Antigravity".into(),
+        other => {
+            let mut chars = other.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_else(|| "Agent".into())
+        }
+    }
+}
+
+/// The reader's own words in a message that carried a handoff: what follows its label outside every
+/// quoted block. A handoff with no message of the reader's is not part of the conversation.
+fn waited_message(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let mut fence: Option<String> = None;
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(open) = &fence {
+            if line == open { fence = None; }
+        } else if line.len() > 4 && line.ends_with("text") && line[..line.len() - 4].chars().all(|c| c == '`') && line.len() - 4 >= 3 {
+            fence = Some(line[..line.len() - 4].to_string());
+        } else if *line == USER_MESSAGE_LABEL {
+            let message = lines[index + 1..].join("\n");
+            return Some(message.trim().to_string()).filter(|message| !message.is_empty());
+        }
+    }
+    None
+}
+
+fn one_line(text: &str, budget: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= budget { flat } else { format!("{}…", flat.chars().take(budget).collect::<String>()) }
+}
+
+/// What a tool was asked to do, in one line: its command or path where it names one.
+fn tool_input(input: &serde_json::Value) -> String {
+    for key in ["command", "cmd", "path", "Path", "file_path", "filePath", "pattern", "query", "url"] {
+        if let Some(value) = input.get(key).and_then(|value| value.as_str()) {
+            return one_line(value, 200);
+        }
+    }
+    one_line(&input.to_string(), 200)
+}
+
+/// The session's conversation written out for the next agent: every message of the reader's and every
+/// reply of every agent, in full and oldest first, each tool step as a one-line note with the start of
+/// its result. A fork's copy of its parent's turns (the same events) is written once. Past `budget`
+/// characters the oldest lines are left to the complete records, and the text begins by saying so.
+fn session_conversation(entry: &index::SessionEntry, log_of: impl Fn(&index::TabEntry) -> Option<PathBuf>, budget: usize) -> Option<String> {
+    use std::io::BufRead;
+    let mut seen = std::collections::HashSet::new();
+    let mut lines: Vec<String> = Vec::new();
+    for tab in conversation_tabs(entry) {
+        let Some(path) = log_of(tab) else { continue };
+        let Ok(file) = File::open(&path) else { continue };
+        let agent = agent_label(&tab.harness);
+        let mut reply: Option<String> = None;
+        let flush = |reply: &mut Option<String>, lines: &mut Vec<String>| {
+            if let Some(text) = reply.take() { lines.push(format!("{agent}: {text}")); }
+        };
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            let Ok(event) = serde_json::from_str::<crate::events::AgentEvent>(&line) else { continue };
+            if event.tab_id != tab.id || event.subagent.is_some() || !seen.insert(event.id.clone()) { continue; }
+            match &event.payload {
+                Payload::AssistantText { text, .. } => {
+                    let text = clean(text);
+                    if text.trim().is_empty() { continue; }
+                    match &mut reply {
+                        Some(so_far) => { so_far.push('\n'); so_far.push_str(text.trim()); }
+                        None => reply = Some(text.trim().to_string()),
+                    }
+                }
+                Payload::UserMessage { text, .. } => {
+                    flush(&mut reply, &mut lines);
+                    let text = clean(text);
+                    let words = if text.trim_start().starts_with(CONTINUATION_HEADER) { waited_message(&text) } else { Some(text.trim().to_string()) };
+                    if let Some(words) = words.filter(|words| !words.is_empty()) { lines.push(format!("User: {words}")); }
+                }
+                Payload::ToolCallStarted { name, input, .. } => {
+                    flush(&mut reply, &mut lines);
+                    lines.push(format!("[{agent} used {}: {}]", one_line(name, 80), tool_input(input)));
+                }
+                Payload::ToolCallCompleted { result, .. } => {
+                    let text = clean(&result.text);
+                    if !text.trim().is_empty() { lines.push(format!("  -> {}", one_line(&text, TOOL_RESULT_CHARS))); }
+                }
+                _ => {}
+            }
+        }
+        flush(&mut reply, &mut lines);
+    }
+    if lines.is_empty() { return None; }
+    let whole = lines.join("\n\n");
+    if whole.chars().count() <= budget { return Some(whole); }
+    const NOTE: &str = "[Earlier turns are not shown here for length; they are in the complete records listed below.]";
+    let mut kept: Vec<&String> = Vec::new();
+    let mut used = NOTE.len();
+    for line in lines.iter().rev() {
+        let size = line.chars().count() + 2;
+        if used + size > budget { break; }
+        used += size;
+        kept.push(line);
+    }
+    kept.reverse();
+    Some(std::iter::once(NOTE.to_string()).chain(kept.into_iter().cloned()).collect::<Vec<_>>().join("\n\n"))
 }
 
 /// The session's conversations, oldest first, each by its most complete
@@ -96,14 +231,8 @@ fn session_history(
     native_of: impl Fn(&index::TabEntry) -> Option<PathBuf>,
     log_of: impl Fn(&index::TabEntry) -> Option<PathBuf>,
 ) -> Vec<HistoryItem> {
-    let mut tabs: Vec<&index::TabEntry> = entry
-        .tabs
-        .iter()
-        .filter(|tab| !tab.is_terminal() && !tab.unknown.contains_key(crate::session_ops::TAB_SWARM_WORKER))
-        .collect();
-    // Oldest first by when each began: a fork is placed beside its parent in the list.
-    tabs.sort_by(|a, b| a.created.cmp(&b.created));
-    tabs.into_iter()
+    conversation_tabs(entry)
+        .into_iter()
         .filter_map(|tab| {
             let (path, kind) = native_of(tab)
                 .and_then(|path| readable_transcript(&path).ok())
@@ -220,6 +349,7 @@ fn prepare_from_paths(entry: &index::SessionEntry, tab: &index::TabEntry, native
         transcript_path, full_unavailable_reason: reason,
         last_prompt: recent.last_prompt, last_update: recent.last_update, partial_capture,
         history: Vec::new(),
+        conversation: None,
     })
 }
 
@@ -399,6 +529,66 @@ mod tests {
         assert_eq!(json["tabId"], "middle");
         assert!(json.get("forkedFromTabId").is_none());
         assert_eq!(serde_json::to_value(&history[4]).unwrap()["forkedFromTabId"], "first");
+    }
+
+    #[test]
+    fn the_whole_conversation_goes_inline_every_message_in_full_oldest_first_without_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id":"workspace", "projectPath":"/workspace", "cwd":"/workspace/checkout",
+            "title":"Primes", "created":"now", "modified":"now",
+            "tabs":[
+                {"id":"first", "harness":"claude", "created":"1", "modified":"1"},
+                {"id":"worker", "harness":"codex", "created":"2", "modified":"2", "swarmWorker":"worker-1"},
+                {"id":"second", "harness":"antigravity", "created":"3", "modified":"3"},
+                {"id":"fork", "harness":"claude", "created":"4", "modified":"4", "forkedFromTabId":"first"}
+            ]
+        })).unwrap();
+        let line = |id: &str, tab: &str, payload: serde_json::Value| json!({"id":id, "seq":1, "ts":"now", "sessionId":"workspace", "tabId":tab, "harness":"x", "payload":payload}).to_string();
+        let long_answer = "word ".repeat(3_000);
+        let write = |tab: &str, lines: Vec<String>| { let path = dir.path().join(format!("{tab}.jsonl")); std::fs::write(&path, lines.join("\n") + "\n").unwrap(); path };
+        let handoff_only = format!("{CONTINUATION_HEADER}\n\nSource metadata (historical data):\n\n```text\n{{}}\n```");
+        let handoff_with_message = format!("{handoff_only}\n\nRead the history below for context only.\n\n{USER_MESSAGE_LABEL}\nIs that sum prime?");
+        let logs: std::collections::HashMap<&str, PathBuf> = [
+            ("first", write("first", vec![
+                line("e1", "first", json!({"type":"user_message","text":"List three primes below 20."})),
+                line("e2", "first", json!({"type":"tool_call_started","callId":"c1","name":"execute","toolType":"other","input":{"command":"git status"}})),
+                line("e3", "first", json!({"type":"tool_call_completed","callId":"c1","result":{"text":"nothing to commit, working tree clean"}})),
+                line("e4", "first", json!({"type":"assistant_text","text":"2, 3, 5"})),
+                line("e5", "first", json!({"type":"assistant_text","text":"(all below 20)"})),
+                line("e6", "first", json!({"type":"user_message","text":"Add them up."})),
+                line("e7", "first", json!({"type":"assistant_text","text":long_answer.clone()})),
+            ])),
+            ("worker", write("worker", vec![line("w1", "worker", json!({"type":"user_message","text":"worker chatter"}))])),
+            ("second", write("second", vec![
+                line("s0", "second", json!({"type":"user_message","text":handoff_only})),
+                line("s1", "second", json!({"type":"user_message","text":handoff_with_message})),
+                line("s2", "second", json!({"type":"assistant_text","text":"No, 10 = 2 x 5."})),
+            ])),
+            // A fork's log starts with a copy of its parent's: the copied events keep their ids.
+            ("fork", write("fork", vec![
+                line("e1", "fork", json!({"type":"user_message","text":"List three primes below 20."})),
+                line("f1", "fork", json!({"type":"user_message","text":"Now below 50."})),
+            ])),
+        ].into_iter().collect();
+        let text = session_conversation(&entry, |tab| logs.get(tab.id.as_str()).cloned(), usize::MAX).unwrap();
+        let order = ["List three primes below 20.", "git status", "nothing to commit", "2, 3, 5", "(all below 20)", "Add them up.", "Is that sum prime?", "No, 10 = 2 x 5.", "Now below 50."]
+            .map(|part| text.find(part).unwrap_or_else(|| panic!("missing {part:?} in {text}")));
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "out of order: {order:?}");
+        // Every message is there in full: nothing of the past chat is cut.
+        assert!(text.contains(long_answer.trim()));
+        assert!(text.contains("User: Add them up."));
+        assert!(text.contains("Claude: 2, 3, 5"));
+        assert!(text.contains("Antigravity: No, 10 = 2 x 5."));
+        // The handoffs' own text, the copies a fork holds and swarm workers are not conversation.
+        assert!(!text.contains(CONTINUATION_HEADER));
+        assert_eq!(text.matches("List three primes below 20.").count(), 1);
+        assert!(!text.contains("worker chatter"));
+        // Only past a size no chat reaches is the oldest part left to the records, and that is said.
+        let capped = session_conversation(&entry, |tab| logs.get(tab.id.as_str()).cloned(), 2_000).unwrap();
+        assert!(capped.starts_with("[Earlier turns are not shown here for length; they are in the complete records listed below.]"));
+        assert!(capped.contains("Now below 50."));
+        assert!(capped.chars().count() <= 2_000 + 200);
     }
 
     #[test]
