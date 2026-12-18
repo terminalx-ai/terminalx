@@ -6302,3 +6302,167 @@ fn an_agent_that_exits_with_an_error_on_its_own_is_still_a_failure() {
     assert_eq!(rig.recovery(), Some(RecoveryKind::Failed));
     assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. })));
 }
+
+/// Pre-warming an idle structured tab across any provider family (Codex
+/// `thread/resume`, Claude `system/init`, ACP `session/load` for Antigravity /
+/// Gemini / OpenCode / etc., or Pi) emits `StructuredEvent::TurnStarted` with
+/// `turn_id: None` to advertise `provider_session_id`. That handshake must
+/// record the provider session id without persisting an unclosed
+/// `Payload::TurnStarted` into the tab log, which would otherwise make
+/// `load_events` / `recovery::from_history` raise a false `Disconnected`
+/// ("The connection was lost. The process outcome is unknown.") warning.
+#[test]
+fn prewarm_handshake_turn_started_does_not_persist_unclosed_turn_or_trigger_disconnected_recovery() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent};
+    use crate::structured_chat::TabStructuredState;
+
+    let providers = [
+        ("codex", ProviderKind::Codex, "gpt-6.3-astra"),
+        ("claude", ProviderKind::Claude, "claude-sonnet-4-6"),
+        ("antigravity", ProviderKind::Antigravity, "gemini-4-neon"),
+        ("gemini", ProviderKind::Gemini, "gemini-2.5-pro"),
+        ("opencode", ProviderKind::OpenCode, "openai/gpt-5"),
+        ("pi", ProviderKind::Pi, "claude-sonnet-4-6"),
+    ];
+
+    for (harness, provider, model) in providers {
+        let rig = Rig::of(CliKind::Codex, "");
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+            "title": format!("prewarm-{harness}"), "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": harness, "transport": "structuredStdio", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        // Seed the tab log with a cleanly completed prior turn, then leave the tab idle.
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key: format!("{SESSION}:{TAB}"),
+                provider: provider.clone(),
+                provider_session_id: None,
+            });
+            rig.manager.publish(
+                &mut rt,
+                Payload::UserMessage {
+                    author: None, bot: None, text: "hello".into(), images: vec![], files: vec![],
+                    baseline: None, queued: false, cwd: None,
+                },
+                None,
+            );
+            rig.manager.publish(
+                &mut rt,
+                Payload::TurnCompleted {
+                    status: TurnStatus::Ok, final_text: Some("done".into()), usage: None,
+                    duration_ms: None, head: None, auth_failed: false, detail: None,
+                },
+                None,
+            );
+            rt.turn_open = false;
+            rt.status = TabStatus::Idle;
+        }
+
+        let streamed = Mutex::new(String::new());
+        let prewarm_id = format!("session-{harness}-prewarm");
+        let handshake = StructuredEvent::TurnStarted {
+            turn_id: None,
+            provider_session_id: Some(prewarm_id.clone()),
+            model: Some(model.into()),
+        };
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &handshake, &streamed);
+
+        // Provider session id is recorded in memory and in the index...
+        assert!(matches!(
+            &rig.rt.lock().unwrap().engine,
+            Engine::StructuredStdio(state) if state.provider_session_id.as_deref() == Some(prewarm_id.as_str())
+        ), "{harness}: provider_session_id should be updated in runtime engine");
+        assert_eq!(
+            index::get(SESSION).unwrap().tab(TAB).unwrap().provider_session_id.as_deref(),
+            Some(prewarm_id.as_str()),
+            "{harness}: provider_session_id should be persisted in index",
+        );
+        // ...but no turn was opened and no dangling TurnStarted was persisted.
+        assert!(!rig.rt.lock().unwrap().turn_open, "{harness}: idle handshake must not open turn");
+        assert_eq!(rig.status(), TabStatus::Idle, "{harness}: idle handshake must keep status Idle");
+        assert!(
+            !rig.events().iter().any(|ev| matches!(ev.payload, Payload::TurnStarted { .. })),
+            "{harness}: idle handshake must not persist Payload::TurnStarted"
+        );
+        assert_eq!(recovery::from_history(&rig.events()), None, "{harness}: history must stay clean");
+
+        // Reloading history must NOT raise a false Disconnected warning.
+        let loaded = rig.manager.load_events(SESSION, TAB).unwrap();
+        assert_eq!(recovery::from_history(&loaded), None, "{harness}: loaded history must stay clean");
+        assert_eq!(rig.recovery(), None, "{harness}: load_events must not raise recovery");
+        assert_eq!(rig.status(), TabStatus::Idle, "{harness}: load_events must keep tab Idle");
+
+        // Even a stale TurnStarted with a turn_id while Idle must not persist an unclosed turn.
+        let stale_idle = StructuredEvent::TurnStarted {
+            turn_id: Some("stale-turn".into()),
+            provider_session_id: Some(prewarm_id.clone()),
+            model: Some(model.into()),
+        };
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &stale_idle, &streamed);
+        assert!(!rig.rt.lock().unwrap().turn_open, "{harness}: idle TurnStarted with turn_id must not open turn");
+        assert!(
+            !rig.events().iter().any(|ev| matches!(ev.payload, Payload::TurnStarted { .. })),
+            "{harness}: idle TurnStarted with turn_id must not persist Payload::TurnStarted"
+        );
+
+        // Cold-start handshake while status is already InProgress (before UserMessage
+        // opens the turn) must also avoid persisting a premature TurnStarted.
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.status = TabStatus::InProgress;
+            rt.turn_open = false;
+        }
+        let cold_id = format!("session-{harness}-cold");
+        let cold_handshake = StructuredEvent::TurnStarted {
+            turn_id: None,
+            provider_session_id: Some(cold_id.clone()),
+            model: Some(model.into()),
+        };
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &cold_handshake, &streamed);
+        assert_eq!(
+            index::get(SESSION).unwrap().tab(TAB).unwrap().provider_session_id.as_deref(),
+            Some(cold_id.as_str()),
+            "{harness}: cold handshake should persist provider_session_id",
+        );
+        assert!(!rig.rt.lock().unwrap().turn_open, "{harness}: cold handshake must not open turn");
+        assert!(
+            !rig.events().iter().any(|ev| matches!(ev.payload, Payload::TurnStarted { .. })),
+            "{harness}: cold-start handshake before turn opens must not persist Payload::TurnStarted"
+        );
+
+        // Once a turn is open (e.g., Pi `agent_start` or Claude `system/init`
+        // after `send_structured_stdio` opens the turn) or a real turn_id
+        // arrives while InProgress (Codex `turn/started`), TurnStarted persists
+        // and genuine unclosed turns still trigger Disconnected recovery.
+        if provider == ProviderKind::Codex {
+            let real_turn = StructuredEvent::TurnStarted {
+                turn_id: Some("turn-1".into()),
+                provider_session_id: Some(cold_id),
+                model: Some(model.into()),
+            };
+            rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &real_turn, &streamed);
+            assert!(rig.rt.lock().unwrap().turn_open, "{harness}: real turn_id must open turn");
+        } else {
+            rig.rt.lock().unwrap().open_turn();
+            let active_turn = StructuredEvent::TurnStarted {
+                turn_id: None,
+                provider_session_id: Some(cold_id),
+                model: Some(model.into()),
+            };
+            rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &active_turn, &streamed);
+        }
+        assert!(
+            rig.events().iter().any(|ev| matches!(ev.payload, Payload::TurnStarted { .. })),
+            "{harness}: active turn start must still persist Payload::TurnStarted"
+        );
+        assert_eq!(
+            recovery::from_history(&rig.events()),
+            Some(RecoveryKind::Disconnected),
+            "{harness}: real unclosed turn must still trigger Disconnected recovery on reload"
+        );
+    }
+}

@@ -2754,6 +2754,13 @@ impl SessionManager {
     /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
     /// activity clock, in-flight tool tracking, and timeout-recovery clearing
     /// in sync with the other engines.
+    /// Whether a `StructuredEvent::TurnStarted` represents a real turn rather
+    /// than a pre-warm or cold-start session handshake (`turn_id: None` before
+    /// any turn is open).
+    fn should_publish_structured_turn_started(rt: &TabRuntime, turn_id: Option<&str>) -> bool {
+        rt.turn_open || (turn_id.is_some() && rt.status == TabStatus::InProgress)
+    }
+
     fn handle_structured_stdio_event(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -2788,6 +2795,46 @@ impl SessionManager {
         // pre-warmed process ended) had no turn to stop: nothing to tell the reader.
         if let StructuredEvent::ProviderExited { code, .. } = event {
             if !turn_is_open && crate::structured_chat::stopped_by_signal(*code) {
+                return;
+            }
+        }
+        // Pre-warming or handshaking a structured session (Codex `thread/start`
+        // or `thread/resume`, Claude `system/init`, ACP `session/new` or
+        // `session/load`) emits `TurnStarted { turn_id: None, .. }` to advertise
+        // `provider_session_id` before any prompt runs. Record the provider
+        // session id, but do not open a turn or publish `Payload::TurnStarted`
+        // when no turn is open — persisting an unclosed `TurnStarted` causes
+        // `recovery::from_history` to raise a false `Disconnected` banner when
+        // the tab reloads.
+        if let StructuredEvent::TurnStarted {
+            turn_id,
+            provider_session_id,
+            ..
+        } = event
+        {
+            let should_publish = {
+                let mut rt = rt_arc.lock().unwrap();
+                if let Some(psid) = provider_session_id {
+                    if let Engine::StructuredStdio(state) = &mut rt.engine {
+                        state.provider_session_id = Some(psid.clone());
+                    }
+                }
+                Self::should_publish_structured_turn_started(&rt, turn_id.as_deref())
+            };
+            if let Some(psid) = provider_session_id {
+                let needs_index_update = index::get(session_id)
+                    .ok()
+                    .and_then(|s| s.tab(tab_id).and_then(|t| t.provider_session_id.clone()))
+                    .as_deref()
+                    != Some(psid.as_str());
+                if needs_index_update {
+                    let _ = index::update_tab(session_id, tab_id, |t| {
+                        t.provider_session_id = Some(psid.clone());
+                        Ok(())
+                    });
+                }
+            }
+            if !should_publish {
                 return;
             }
         }
@@ -2848,31 +2895,17 @@ impl SessionManager {
         let mut claim_queued = false;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
-            if is_live_activity {
-                rt.last_activity = Instant::now();
-            }
-            if let StructuredEvent::TurnStarted {
-                provider_session_id,
-                ..
-            } = event
-            {
-                // Pre-warming an ACP session emits `TurnStarted` during handshake to
-                // advertise `provider_session_id` before any user prompt is sent.
-                // Only open a turn if the tab is actively running a prompt; otherwise
-                // `rt.turn_open` would stay wedged true and queue the user's first message.
-                if !rt.turn_open && rt.status == TabStatus::InProgress {
+            if let StructuredEvent::TurnStarted { turn_id, .. } = event {
+                if !Self::should_publish_structured_turn_started(&rt, turn_id.as_deref()) {
+                    return;
+                }
+                if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(Instant::now());
                 }
-                if let Some(psid) = provider_session_id {
-                    if let Engine::StructuredStdio(state) = &mut rt.engine {
-                        state.provider_session_id = Some(psid.clone());
-                    }
-                    let _ = index::update_tab(session_id, tab_id, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
-                }
+            }
+            if is_live_activity {
+                rt.last_activity = Instant::now();
             }
             if let StructuredEvent::ToolUse { call_id, name, input, .. } = event {
                 let provisional = input["run_in_background"].as_bool() == Some(true) || name == "Monitor";
@@ -3223,8 +3256,10 @@ impl SessionManager {
                     mgr.prepare_structured_stdio_launch(&rt_arc, &entry, &fresh_tab);
                 match mgr.structured_chat.start_session(config, Some(on_event)) {
                     Ok(info) => {
+                        let mut latest_provider_session_id = None;
                         if let Ok(latest_session) = index::get(&entry.id) {
                             if let Some(latest_tab) = latest_session.tab(&tab.id) {
+                                latest_provider_session_id = latest_tab.provider_session_id.clone();
                                 let latest_mode = index::permission_mode_or_default(Some(
                                     &latest_tab.permission_mode,
                                 ));
@@ -3239,10 +3274,17 @@ impl SessionManager {
                         if !rt.stopping
                             && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                         {
+                            let provider_session_id = info.provider_session_id.or_else(|| {
+                                if let Engine::StructuredStdio(state) = &rt.engine {
+                                    state.provider_session_id.clone()
+                                } else {
+                                    None
+                                }
+                            }).or(latest_provider_session_id);
                             rt.engine = Engine::StructuredStdio(TabStructuredState {
                                 session_key,
                                 provider,
-                                provider_session_id: info.provider_session_id,
+                                provider_session_id,
                             });
                         }
                     }
