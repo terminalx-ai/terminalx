@@ -377,6 +377,8 @@ pub struct AppState {
     pub stats_usage: Arc<stats::StatsUsageStore>,
     /// Desktop automation for agents; the helper it spawns dies with the app.
     pub computer: Arc<computer::ComputerService>,
+    /// Supervised Live Dive multimodal session, frame streaming, mic capture & panic shortcut.
+    pub live_dive: Arc<computer::live_controller::LiveDiveController>,
     /// The built-in browser: agent-browser sessions, pages and profiles.
     pub browser: Arc<browser::BrowserRuntime>,
     /// Native iOS Simulator and Android Emulator runtime with adaptive screencasting.
@@ -515,6 +517,7 @@ pub fn run() {
     // The resource directory is only known once Tauri is up; the service
     // resolves the helper lazily, so it can be built before `setup`.
     let computer = Arc::new(computer::ComputerService::new(None));
+    let live_dive = Arc::new(computer::live_controller::LiveDiveController::new(computer.clone()));
     let browser = Arc::new(browser::BrowserRuntime::open().unwrap_or_else(|error| startup_error::exit("open its browser stores", error)));
     let simulator = Arc::new(simulator::SimulatorRuntime::new());
     let state = AppState {
@@ -539,6 +542,7 @@ pub fn run() {
         star_nag: Arc::new(star_nag::StarNag::load(env!("CARGO_PKG_VERSION"))),
         stats_usage: Arc::new(stats::StatsUsageStore::default()),
         computer: computer.clone(),
+        live_dive: live_dive.clone(),
         browser: browser.clone(),
         simulator: simulator.clone(),
         structured_chat: Arc::new(structured_chat::StructuredChatEngine::new()),
@@ -589,9 +593,15 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    // On the press only: the release of the same keys is not a second toggle.
-                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed && floating::is_toggle_shortcut(app, shortcut) {
-                        floating::later(app, "toggle", floating::toggle);
+                    // On the press only: the release of the same keys is not a second trigger.
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        if floating::is_toggle_shortcut(app, shortcut) {
+                            floating::later(app, "toggle", floating::toggle);
+                        } else if app.state::<AppState>().live_dive.is_panic_shortcut(shortcut) {
+                            let state = app.state::<AppState>();
+                            state.computer.abort("Global panic shortcut");
+                            state.live_dive.stop_from_panic(app, "Global panic shortcut");
+                        }
                     }
                 })
                 .build(),
@@ -742,6 +752,9 @@ pub fn run() {
             if let Ok(resources) = app.path().resource_dir() {
                 computer.set_resource_dir(resources, &app.config().identifier);
             }
+            computer.attach_app_handle(app.handle().clone());
+            live_dive.attach_app_handle(app.handle().clone());
+            live_dive.register_panic_shortcut(app.handle());
             local_runtime::ui::observe(app.handle());
             let sink: Arc<dyn sink::EventSink> = Arc::new(app.handle().clone());
             // Saved actions' exit codes, from every runtime pty_exit (PRO-363).
@@ -1774,6 +1787,13 @@ pub fn run() {
             computer::computer_set_execution_mode,
             computer::computer_killswitch_abort,
             computer::computer_killswitch_reset,
+            computer::live_controller::live_dive_settings,
+            computer::live_controller::live_dive_update_settings,
+            computer::live_controller::live_dive_start,
+            computer::live_controller::live_dive_stop,
+            computer::live_controller::live_dive_status,
+            computer::live_controller::live_dive_send_text,
+            computer::live_controller::live_dive_set_mic,
             ssh_fleet::commands::discover_ssh_hosts,
             ssh_fleet::commands::deploy_remote_serve,
             ssh_fleet::commands::start_ssh_tunnel,

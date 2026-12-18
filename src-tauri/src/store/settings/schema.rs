@@ -190,6 +190,10 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         super::MAX_TERMINAL_SCROLLBACK_MB,
         "expected a scrollback size in MB from 1 to 64",
     ),
+    one_of("liveDive.provider", &super::LIVE_DIVE_PROVIDERS),
+    one_of("liveDive.defaultMode", &super::LIVE_DIVE_MODES),
+    one_of("liveDive.defaultScope", &super::LIVE_DIVE_SCOPES),
+    Constraint { key: "liveDive.endpointUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {

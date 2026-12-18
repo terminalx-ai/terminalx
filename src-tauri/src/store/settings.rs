@@ -87,6 +87,9 @@ pub struct Settings {
     /// Terminal scrollback and PTY limits (PRO-192). The runtime reads these
     /// directly so scrollback bounds apply across panes and restart replay.
     pub terminal: TerminalSettings,
+    /// Terminal X Live Dive multimodal computer-use preferences (non-secret
+    /// fields only; API keys are stored in the OS keychain or environment).
+    pub live_dive: LiveDiveSettings,
 }
 
 pub const PORT_FORWARDING_STRATEGIES: [&str; 2] = ["same", "range"];
@@ -1242,6 +1245,112 @@ impl Default for StatusBarSettings {
     }
 }
 
+pub const LIVE_DIVE_PROVIDERS: [&str; 3] = ["geminiLive", "openaiRealtime", "localOllama"];
+pub const LIVE_DIVE_MODES: [&str; 4] = ["dryRun", "guide", "background", "drive"];
+pub const LIVE_DIVE_SCOPES: [&str; 2] = ["activeWindow", "fullDisplay"];
+pub const DEFAULT_LIVE_DIVE_GEMINI_MODEL: &str = "models/gemini-2.5-flash-native-audio-preview";
+pub const DEFAULT_LIVE_DIVE_OPENAI_MODEL: &str = "gpt-4o-realtime-preview";
+pub const DEFAULT_LIVE_DIVE_OLLAMA_MODEL: &str = "qwen2.5vl:7b";
+pub const DEFAULT_LIVE_DIVE_PANIC_SHORTCUT: &str = "mod+shift+escape";
+
+/// Realtime multimodal provider for Terminal X Live Dive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LiveDiveProvider {
+    #[default]
+    #[serde(rename = "geminiLive")]
+    GeminiLive,
+    #[serde(rename = "openaiRealtime", alias = "openAiRealtime")]
+    OpenaiRealtime,
+    #[serde(rename = "localOllama")]
+    LocalOllama,
+}
+
+impl LiveDiveProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GeminiLive => "geminiLive",
+            Self::OpenaiRealtime => "openaiRealtime",
+            Self::LocalOllama => "localOllama",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::GeminiLive => DEFAULT_LIVE_DIVE_GEMINI_MODEL,
+            Self::OpenaiRealtime => DEFAULT_LIVE_DIVE_OPENAI_MODEL,
+            Self::LocalOllama => DEFAULT_LIVE_DIVE_OLLAMA_MODEL,
+        }
+    }
+}
+
+/// Persisted default execution mode for Terminal X Live Dive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveDiveExecutionMode {
+    DryRun,
+    #[default]
+    Guide,
+    Background,
+    Drive,
+}
+
+impl LiveDiveExecutionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DryRun => "dryRun",
+            Self::Guide => "guide",
+            Self::Background => "background",
+            Self::Drive => "drive",
+        }
+    }
+}
+
+/// Persisted default screen-capture privacy scope for Terminal X Live Dive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveDiveCaptureScope {
+    #[default]
+    ActiveWindow,
+    FullDisplay,
+}
+
+impl LiveDiveCaptureScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ActiveWindow => "activeWindow",
+            Self::FullDisplay => "fullDisplay",
+        }
+    }
+}
+
+/// Persisted non-secret Live Dive settings saved in `settings.json`.
+/// API keys are NEVER written here; they live in the OS keychain or environment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiveDiveSettings {
+    pub provider: LiveDiveProvider,
+    pub model: String,
+    pub endpoint_url: Option<String>,
+    pub default_mode: LiveDiveExecutionMode,
+    pub default_scope: LiveDiveCaptureScope,
+    pub auto_show_hud_on_agent_use: bool,
+    pub panic_shortcut: String,
+}
+
+impl Default for LiveDiveSettings {
+    fn default() -> Self {
+        Self {
+            provider: LiveDiveProvider::GeminiLive,
+            model: DEFAULT_LIVE_DIVE_GEMINI_MODEL.into(),
+            endpoint_url: None,
+            default_mode: LiveDiveExecutionMode::Guide,
+            default_scope: LiveDiveCaptureScope::ActiveWindow,
+            auto_show_hud_on_agent_use: true,
+            panic_shortcut: DEFAULT_LIVE_DIVE_PANIC_SHORTCUT.into(),
+        }
+    }
+}
+
 /// Default choice in the workspace removal dialog (PRO-202).
 pub const REMOVE_WORKSPACE_BEHAVIORS: [&str; 3] = ["ask", "keep", "delete"];
 pub const DEFAULT_REMOVE_WORKSPACE_BEHAVIOR: &str = "ask";
@@ -1277,6 +1386,7 @@ impl Default for Settings {
             machines: MachinesSettings::default(),
             port_forwarding: PortForwardingSettings::default(),
             terminal: TerminalSettings::default(),
+            live_dive: LiveDiveSettings::default(),
         }
     }
 }
@@ -1321,6 +1431,7 @@ impl std::fmt::Debug for Settings {
             .field("machines", &self.machines)
             .field("port_forwarding", &self.port_forwarding)
             .field("terminal", &self.terminal)
+            .field("live_dive", &self.live_dive)
             .finish()
     }
 }
@@ -2005,5 +2116,38 @@ mod tests {
         let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk["experimental"]["orchestratorRuns"], serde_json::json!(false));
         assert_eq!(on_disk["experimental"]["nativeCodex"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn live_dive_settings_backward_compatible_deserialization_and_wire_names() {
+        // Legacy settings.json without any `liveDive` field deserializes cleanly with defaults.
+        let legacy: Settings = serde_json::from_str(r#"{"notifications": false}"#).unwrap();
+        assert!(!legacy.notifications);
+        assert_eq!(legacy.live_dive, LiveDiveSettings::default());
+        assert_eq!(legacy.live_dive.provider, LiveDiveProvider::GeminiLive);
+        assert_eq!(legacy.live_dive.default_mode, LiveDiveExecutionMode::Guide);
+        assert_eq!(legacy.live_dive.default_scope, LiveDiveCaptureScope::ActiveWindow);
+        assert!(legacy.live_dive.auto_show_hud_on_agent_use);
+        assert_eq!(legacy.live_dive.panic_shortcut, DEFAULT_LIVE_DIVE_PANIC_SHORTCUT);
+
+        // Partial `liveDive` object fills missing keys from defaults and accepts exact camelCase wire names.
+        let partial: Settings = serde_json::from_str(
+            r#"{"liveDive":{"provider":"openaiRealtime","defaultMode":"dryRun","defaultScope":"fullDisplay","autoShowHudOnAgentUse":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.live_dive.provider, LiveDiveProvider::OpenaiRealtime);
+        assert_eq!(partial.live_dive.default_mode, LiveDiveExecutionMode::DryRun);
+        assert_eq!(partial.live_dive.default_scope, LiveDiveCaptureScope::FullDisplay);
+        assert!(!partial.live_dive.auto_show_hud_on_agent_use);
+        assert_eq!(partial.live_dive.panic_shortcut, DEFAULT_LIVE_DIVE_PANIC_SHORTCUT);
+
+        let serialized = serde_json::to_value(&partial.live_dive).unwrap();
+        assert_eq!(serialized["provider"], "openaiRealtime");
+        assert_eq!(serialized["defaultMode"], "dryRun");
+        assert_eq!(serialized["defaultScope"], "fullDisplay");
+        assert_eq!(serialized["autoShowHudOnAgentUse"], false);
+        assert_eq!(serialized["panicShortcut"], "mod+shift+escape");
+        assert!(serialized.get("apiKey").is_none());
+        assert!(serialized.get("hasApiKey").is_none());
     }
 }

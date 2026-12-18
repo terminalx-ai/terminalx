@@ -21,6 +21,7 @@ pub mod desktop_script;
 #[cfg(unix)]
 pub mod helper_install;
 pub mod killswitch;
+pub mod live_controller;
 pub mod macos_native;
 pub mod permissions;
 pub mod policy;
@@ -31,11 +32,14 @@ pub mod validation;
 pub mod verbs;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tauri::{Emitter, Manager};
 
 /// Wire name of the helper app bundle inside `Contents/Resources`.
 pub const HELPER_APP_NAME: &str = "TerminalX Computer Use Helper.app";
@@ -348,6 +352,54 @@ pub trait ComputerProvider: Send {
     fn snapshot(&mut self, params: Value) -> Result<Value, ComputerError>;
     fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError>;
     fn shutdown(&mut self);
+
+    /// Start native frame streaming (e.g. macOS `SCStream`).
+    fn start_stream(&mut self, _params: Value) -> Result<Value, ComputerError> {
+        Err(ComputerError::new(
+            "unsupported_capability",
+            "active computer provider does not support native frame streaming (startStream)",
+        ))
+    }
+
+    /// Stop native frame streaming.
+    fn stop_stream(&mut self) -> Result<Value, ComputerError> {
+        Err(ComputerError::new(
+            "unsupported_capability",
+            "active computer provider does not support native frame streaming (stopStream)",
+        ))
+    }
+
+    /// Fetch the latest buffered stream keyframe (optionally newer than `afterSeq`).
+    fn latest_frame(&mut self, _params: Value) -> Result<Value, ComputerError> {
+        Err(ComputerError::new(
+            "unsupported_capability",
+            "active computer provider does not support native frame streaming (latestFrame)",
+        ))
+    }
+
+    /// Immediately abort in-flight synthetic input on the provider.
+    fn abort_provider(&mut self, _params: Value) -> Result<Value, ComputerError> {
+        Err(ComputerError::new(
+            "unsupported_capability",
+            "active computer provider does not support out-of-band abort",
+        ))
+    }
+
+    /// Synchronize the provider's native execution mode & physical takeover monitor.
+    fn set_mode(&mut self, _params: Value) -> Result<Value, ComputerError> {
+        Err(ComputerError::new(
+            "unsupported_capability",
+            "active computer provider does not support setMode",
+        ))
+    }
+
+    /// Inspect native stream & physical takeover monitor status.
+    fn stream_status(&mut self) -> Result<Value, ComputerError> {
+        Err(ComputerError::new(
+            "unsupported_capability",
+            "active computer provider does not support streamStatus",
+        ))
+    }
 }
 
 /// Where the helper bundle may live, most specific first.
@@ -486,34 +538,493 @@ pub fn provider_unavailable_message() -> String {
     }
 }
 
+fn hud_mode_from_policy(mode: policy::ComputerExecutionMode) -> crate::computer_hud::HudExecutionMode {
+    match mode {
+        policy::ComputerExecutionMode::DryRun => crate::computer_hud::HudExecutionMode::DryRun,
+        policy::ComputerExecutionMode::Guide => crate::computer_hud::HudExecutionMode::Guide,
+        policy::ComputerExecutionMode::Background => crate::computer_hud::HudExecutionMode::Background,
+        policy::ComputerExecutionMode::Drive => crate::computer_hud::HudExecutionMode::Drive,
+    }
+}
+
+fn auto_show_hud_enabled() -> bool {
+    crate::store::settings::load().live_dive.auto_show_hud_on_agent_use
+}
+
+fn extract_app_param(params: &Value) -> Option<String> {
+    params
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Non-blocking, best-effort bridge pushing agent computer-use activity,
+/// confirmations, overlay highlights/annotations, and killswitch halts to
+/// `computer-hud` and `computer-overlay`. When no `AppHandle` is attached
+/// (e.g. CLI or unit tests), every method is a safe no-op.
+#[derive(Default)]
+struct HudBridge {
+    app: Mutex<Option<tauri::AppHandle>>,
+}
+
+impl HudBridge {
+    fn attach(&self, app: tauri::AppHandle) {
+        *self.app.lock().unwrap_or_else(|p| p.into_inner()) = Some(app);
+    }
+
+    fn app_handle(&self) -> Option<tauri::AppHandle> {
+        self.app.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn ensure_windows_on_main(&self, app: &tauri::AppHandle) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let hud_visible = handle
+                .get_webview_window(crate::computer_hud::LABEL)
+                .is_some_and(|w| w.is_visible().unwrap_or(false));
+            if !hud_visible {
+                if let Err(err) = crate::computer_hud::show(&handle) {
+                    log::debug!("auto-show computer_hud failed: {err}");
+                }
+            }
+            let overlay_visible = handle
+                .get_webview_window(crate::computer_overlay::LABEL)
+                .is_some_and(|w| w.is_visible().unwrap_or(false));
+            if !overlay_visible {
+                if let Err(err) = crate::computer_overlay::show(&handle) {
+                    log::debug!("auto-show computer_overlay failed: {err}");
+                }
+            }
+        });
+    }
+
+    fn push_hud_status(
+        &self,
+        activity: crate::computer_hud::HudActivityState,
+        mode: policy::ComputerExecutionMode,
+        active_app: Option<String>,
+        status_message: Option<String>,
+        pending_confirmation: Option<crate::computer_hud::PendingConfirmationPayload>,
+        auto_show: bool,
+    ) {
+        let Some(app) = self.app_handle() else {
+            return;
+        };
+        if auto_show && !auto_show_hud_enabled() && pending_confirmation.is_none() {
+            return;
+        }
+        let mut next = crate::computer_hud::global_state().snapshot();
+        next.state = activity;
+        next.mode = hud_mode_from_policy(mode);
+        if active_app.is_some() {
+            next.active_app = active_app;
+        }
+        next.status_message = status_message;
+        if pending_confirmation.is_some() {
+            next.pending_confirmation = pending_confirmation;
+        } else if matches!(
+            activity,
+            crate::computer_hud::HudActivityState::PausedTakeover
+                | crate::computer_hud::HudActivityState::Idle
+        ) {
+            next.pending_confirmation = None;
+        }
+        let should_show = auto_show || next.pending_confirmation.is_some();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if should_show {
+                let hud_visible = handle
+                    .get_webview_window(crate::computer_hud::LABEL)
+                    .is_some_and(|w| w.is_visible().unwrap_or(false));
+                if !hud_visible {
+                    let _ = crate::computer_hud::show(&handle);
+                }
+                let overlay_visible = handle
+                    .get_webview_window(crate::computer_overlay::LABEL)
+                    .is_some_and(|w| w.is_visible().unwrap_or(false));
+                if !overlay_visible {
+                    let _ = crate::computer_overlay::show(&handle);
+                }
+            }
+            let _ = crate::computer_hud::update_status(&handle, next);
+        });
+    }
+
+    fn sync_mode(&self, mode: policy::ComputerExecutionMode) {
+        let updated = crate::computer_hud::global_state().set_mode(hud_mode_from_policy(mode));
+        if let Some(app) = self.app_handle() {
+            let _ = app.emit(crate::computer_hud::STATUS_EVENT, &updated);
+        }
+    }
+
+    fn push_action_overlay(&self, method: ActionMethod, params: &Value, is_dry_run: bool) {
+        let Some(app) = self.app_handle() else {
+            return;
+        };
+        if !auto_show_hud_enabled() {
+            return;
+        }
+        let Some(frame) = build_action_overlay_frame(method, params, is_dry_run) else {
+            return;
+        };
+        self.ensure_windows_on_main(&app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = crate::computer_overlay::emit_frame(&handle, frame);
+        });
+    }
+
+    fn push_annotations_overlay(&self, clear: bool, annotations: &[Value]) {
+        let Some(app) = self.app_handle() else {
+            return;
+        };
+        if !auto_show_hud_enabled() {
+            return;
+        }
+        if clear && annotations.is_empty() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                crate::computer_overlay::clear(&handle);
+            });
+            return;
+        }
+        let frame = build_annotations_overlay_frame(annotations);
+        self.ensure_windows_on_main(&app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = crate::computer_overlay::emit_frame(&handle, frame);
+        });
+    }
+
+    fn on_killswitch_triggered(&self, reason: String) {
+        let Some(app) = self.app_handle() else {
+            return;
+        };
+        let mut next = crate::computer_hud::global_state().snapshot();
+        next.state = crate::computer_hud::HudActivityState::PausedTakeover;
+        next.pending_confirmation = None;
+        next.mic_active = false;
+        next.status_message = Some(reason);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::computer_overlay::clear(&handle);
+            let _ = crate::computer_hud::update_status(&handle, next);
+        });
+    }
+}
+
+fn build_action_overlay_frame(
+    method: ActionMethod,
+    params: &Value,
+    is_dry_run: bool,
+) -> Option<crate::computer_overlay::OverlayFrame> {
+    use crate::computer_overlay::{
+        CursorActionKind, CursorTrailPoint, HighlightTone, OverlayFrame, TargetHighlight,
+        DEFAULT_CURSOR_TTL_MS, DEFAULT_TTL_MS, now_epoch_ms,
+    };
+
+    let now = now_epoch_ms();
+    let mut frame = OverlayFrame {
+        timestamp_ms: now,
+        ..Default::default()
+    };
+    let tone = if is_dry_run {
+        HighlightTone::Guide
+    } else {
+        HighlightTone::Action
+    };
+    let label_prefix = if is_dry_run { "Dry run: " } else { "" };
+
+    match method {
+        ActionMethod::Click => {
+            if let (Some(x), Some(y)) = (
+                params.get("x").and_then(Value::as_f64),
+                params.get("y").and_then(Value::as_f64),
+            ) {
+                let kind = if params.get("clickCount").and_then(Value::as_u64).unwrap_or(1) >= 2 {
+                    CursorActionKind::DoubleClick
+                } else if params
+                    .get("mouseButton")
+                    .and_then(Value::as_str)
+                    .is_some_and(|b| b.eq_ignore_ascii_case("right"))
+                {
+                    CursorActionKind::RightClick
+                } else {
+                    CursorActionKind::Click
+                };
+                frame.cursor_trail.push(CursorTrailPoint {
+                    x,
+                    y,
+                    timestamp_ms: now,
+                    action: kind,
+                    ttl_ms: DEFAULT_CURSOR_TTL_MS,
+                });
+                let label = params
+                    .get("elementLabel")
+                    .or_else(|| params.get("targetLabel"))
+                    .and_then(Value::as_str)
+                    .map(|s| format!("{label_prefix}{s}"))
+                    .or_else(|| Some(format!("{label_prefix}Click")));
+                frame.highlights.push(TargetHighlight {
+                    id: format!("act-click-{now}"),
+                    x: (x - 18.0).max(0.0),
+                    y: (y - 18.0).max(0.0),
+                    width: 36.0,
+                    height: 36.0,
+                    label,
+                    tone,
+                    created_at_ms: now,
+                    ttl_ms: 2_200,
+                });
+            }
+        }
+        ActionMethod::Drag => {
+            if let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
+                params.get("fromX").and_then(Value::as_f64),
+                params.get("fromY").and_then(Value::as_f64),
+                params.get("toX").and_then(Value::as_f64),
+                params.get("toY").and_then(Value::as_f64),
+            ) {
+                frame.cursor_trail.push(CursorTrailPoint {
+                    x: fx,
+                    y: fy,
+                    timestamp_ms: now,
+                    action: CursorActionKind::Drag,
+                    ttl_ms: DEFAULT_CURSOR_TTL_MS,
+                });
+                frame.cursor_trail.push(CursorTrailPoint {
+                    x: tx,
+                    y: ty,
+                    timestamp_ms: now,
+                    action: CursorActionKind::Drag,
+                    ttl_ms: DEFAULT_CURSOR_TTL_MS,
+                });
+                let min_x = fx.min(tx);
+                let min_y = fy.min(ty);
+                let w = (fx - tx).abs().max(24.0);
+                let h = (fy - ty).abs().max(24.0);
+                frame.highlights.push(TargetHighlight {
+                    id: format!("act-drag-{now}"),
+                    x: min_x,
+                    y: min_y,
+                    width: w,
+                    height: h,
+                    label: Some(format!("{label_prefix}Drag")),
+                    tone,
+                    created_at_ms: now,
+                    ttl_ms: DEFAULT_TTL_MS,
+                });
+            }
+        }
+        ActionMethod::Scroll => {
+            if let (Some(x), Some(y)) = (
+                params.get("x").and_then(Value::as_f64),
+                params.get("y").and_then(Value::as_f64),
+            ) {
+                frame.cursor_trail.push(CursorTrailPoint {
+                    x,
+                    y,
+                    timestamp_ms: now,
+                    action: CursorActionKind::Scroll,
+                    ttl_ms: DEFAULT_CURSOR_TTL_MS,
+                });
+            }
+        }
+        ActionMethod::TypeText
+        | ActionMethod::SetValue
+        | ActionMethod::PressKey
+        | ActionMethod::Hotkey
+        | ActionMethod::PasteText => {
+            if let (Some(x), Some(y)) = (
+                params.get("x").and_then(Value::as_f64),
+                params.get("y").and_then(Value::as_f64),
+            ) {
+                frame.cursor_trail.push(CursorTrailPoint {
+                    x,
+                    y,
+                    timestamp_ms: now,
+                    action: CursorActionKind::Type,
+                    ttl_ms: DEFAULT_CURSOR_TTL_MS,
+                });
+            }
+        }
+        ActionMethod::PerformSecondaryAction => {}
+    }
+
+    if frame.is_empty() {
+        None
+    } else {
+        Some(frame)
+    }
+}
+
+fn build_annotations_overlay_frame(annotations: &[Value]) -> crate::computer_overlay::OverlayFrame {
+    use crate::computer_overlay::{
+        CalloutAnchor, GuideCallout, HighlightTone, OverlayFrame, SomBadge, TargetHighlight,
+        DEFAULT_TTL_MS, now_epoch_ms,
+    };
+
+    let now = now_epoch_ms();
+    let mut frame = OverlayFrame {
+        timestamp_ms: now,
+        ..Default::default()
+    };
+
+    for (idx, item) in annotations.iter().enumerate() {
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("callout")
+            .to_ascii_lowercase();
+        let x = item.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let y = item.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        let width = item.get("width").and_then(Value::as_f64);
+        let height = item.get("height").and_then(Value::as_f64);
+        let ttl_ms = item
+            .get("ttlMs")
+            .or_else(|| item.get("ttl_ms"))
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_TTL_MS);
+        let label = item
+            .get("label")
+            .or_else(|| item.get("text"))
+            .or_else(|| item.get("instruction"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ann-{now}-{idx}"));
+
+        match kind.as_str() {
+            "badge" | "som" | "label" => {
+                let badge_index = item
+                    .get("index")
+                    .or_else(|| item.get("elementIndex"))
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or((idx + 1) as u32);
+                frame.som_badges.push(SomBadge {
+                    index: badge_index,
+                    x,
+                    y,
+                    width: width.unwrap_or(32.0),
+                    height: height.unwrap_or(24.0),
+                    role: item.get("role").and_then(Value::as_str).map(str::to_owned),
+                    label,
+                    created_at_ms: now,
+                    ttl_ms,
+                });
+            }
+            "highlight" | "box" => {
+                let tone = match item
+                    .get("tone")
+                    .and_then(Value::as_str)
+                    .unwrap_or("guide")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "info" => HighlightTone::Info,
+                    "action" => HighlightTone::Action,
+                    "warning" => HighlightTone::Warning,
+                    "destructive" => HighlightTone::Destructive,
+                    _ => HighlightTone::Guide,
+                };
+                frame.highlights.push(TargetHighlight {
+                    id,
+                    x,
+                    y,
+                    width: width.unwrap_or(80.0),
+                    height: height.unwrap_or(36.0),
+                    label,
+                    tone,
+                    created_at_ms: now,
+                    ttl_ms,
+                });
+            }
+            "clear" => {
+                frame.highlights.clear();
+                frame.som_badges.clear();
+                frame.callouts.clear();
+            }
+            _ => {
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "Guide".to_string());
+                let instruction = label.clone().unwrap_or_else(|| "Target".to_string());
+                frame.callouts.push(GuideCallout {
+                    id: id.clone(),
+                    target_x: x,
+                    target_y: y,
+                    target_width: width,
+                    target_height: height,
+                    title,
+                    instruction,
+                    step_number: item
+                        .get("stepNumber")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
+                    anchor: CalloutAnchor::Auto,
+                    created_at_ms: now,
+                    ttl_ms,
+                });
+                if let (Some(w), Some(h)) = (width, height) {
+                    frame.highlights.push(TargetHighlight {
+                        id: format!("{id}-box"),
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                        label,
+                        tone: HighlightTone::Guide,
+                        created_at_ms: now,
+                        ttl_ms,
+                    });
+                }
+            }
+        }
+    }
+
+    frame
+}
+
 /// The app-wide entry point. Lazily starts a provider on first use and tears
 /// it down on shutdown so no helper outlives the app.
 pub struct ComputerService {
     resource_dir: Mutex<Option<PathBuf>>,
     app_identifier: Mutex<Option<String>>,
-    provider: Mutex<Option<Box<dyn ComputerProvider>>>,
+    provider: Arc<Mutex<Option<Box<dyn ComputerProvider>>>>,
+    provider_active: Arc<AtomicBool>,
     resolved: ResolvedCache,
     killswitch: killswitch::Killswitch,
     policy: policy::PolicyEngine,
     annotations: Mutex<Vec<Value>>,
+    hud_bridge: Arc<HudBridge>,
 }
 
 impl ComputerService {
     pub fn new(resource_dir: Option<PathBuf>) -> Self {
         let killswitch = killswitch::Killswitch::new();
         let policy = policy::PolicyEngine::default();
-        let gate = policy.confirm_gate().clone();
-        killswitch.register_cancel_callback(move |_| {
-            gate.cancel_all_pending();
-        });
+        let provider: Arc<Mutex<Option<Box<dyn ComputerProvider>>>> = Arc::new(Mutex::new(None));
+        let provider_active = Arc::new(AtomicBool::new(false));
+        let hud_bridge = Arc::new(HudBridge::default());
+        Self::register_killswitch_hooks(&killswitch, &policy, &provider, &provider_active, &hud_bridge);
         Self {
             resource_dir: Mutex::new(resource_dir),
             app_identifier: Mutex::new(None),
-            provider: Mutex::new(None),
+            provider,
+            provider_active,
             resolved: Arc::new(Mutex::new(None)),
             killswitch,
             policy,
             annotations: Mutex::new(Vec::new()),
+            hud_bridge,
         }
     }
 
@@ -525,19 +1036,64 @@ impl ComputerService {
             journal_dir,
             "test-session",
         );
-        let gate = policy.confirm_gate().clone();
-        killswitch.register_cancel_callback(move |_| {
-            gate.cancel_all_pending();
-        });
+        let provider = Arc::new(Mutex::new(Some(provider)));
+        let provider_active = Arc::new(AtomicBool::new(true));
+        let hud_bridge = Arc::new(HudBridge::default());
+        Self::register_killswitch_hooks(&killswitch, &policy, &provider, &provider_active, &hud_bridge);
         Self {
             resource_dir: Mutex::new(None),
             app_identifier: Mutex::new(None),
-            provider: Mutex::new(Some(provider)),
+            provider,
+            provider_active,
             resolved: Arc::new(Mutex::new(None)),
             killswitch,
             policy,
             annotations: Mutex::new(Vec::new()),
+            hud_bridge,
         }
+    }
+
+    fn register_killswitch_hooks(
+        killswitch: &killswitch::Killswitch,
+        policy: &policy::PolicyEngine,
+        provider: &Arc<Mutex<Option<Box<dyn ComputerProvider>>>>,
+        provider_active: &Arc<AtomicBool>,
+        hud_bridge: &Arc<HudBridge>,
+    ) {
+        let gate = policy.confirm_gate().clone();
+        let bridge = hud_bridge.clone();
+        let prov = provider.clone();
+        let active = provider_active.clone();
+        killswitch.register_cancel_callback(move |trigger| {
+            gate.cancel_all_pending();
+            bridge.on_killswitch_triggered(trigger.reason.clone());
+            // Forward abort to the active provider off-thread so the lock-free
+            // killswitch NEVER waits on the provider mutex.
+            if active.load(Ordering::Acquire) {
+                let prov_clone = prov.clone();
+                let reason = trigger.reason.clone();
+                let _ = std::thread::Builder::new()
+                    .name("computer-provider-abort".into())
+                    .spawn(move || {
+                        let mut guard = prov_clone.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(p) = guard.as_mut() {
+                            let _ = p.abort_provider(json!({ "reason": reason }));
+                        }
+                    });
+            }
+        });
+    }
+
+    /// Attach the running Tauri `AppHandle` so agent-triggered computer use
+    /// automatically reveals the Dive Bar HUD, pushes overlay highlights, and
+    /// surfaces destructive confirmation prompts.
+    pub fn attach_app_handle(&self, app: tauri::AppHandle) {
+        self.hud_bridge.attach(app);
+    }
+
+    /// Returns the attached `AppHandle`, if any.
+    pub fn attached_app_handle(&self) -> Option<tauri::AppHandle> {
+        self.hud_bridge.app_handle()
     }
 
     /// Lock-free emergency killswitch handle.
@@ -563,6 +1119,7 @@ impl ComputerService {
     /// Switch the active execution mode without touching the provider mutex.
     pub fn set_execution_mode(&self, mode: policy::ComputerExecutionMode) {
         self.policy.set_mode(mode);
+        self.hud_bridge.sync_mode(mode);
     }
 
     /// Lock-free emergency abort: never waits on the provider mutex.
@@ -759,6 +1316,15 @@ impl ComputerService {
                         "dry_run_preview",
                         None,
                     );
+                    self.hud_bridge.push_hud_status(
+                        crate::computer_hud::HudActivityState::Watching,
+                        self.execution_mode(),
+                        extract_app_param(&params),
+                        Some(format!("Dry run preview: {method}")),
+                        None,
+                        true,
+                    );
+                    self.hud_bridge.push_action_overlay(action, &params, true);
                     return Ok(preview);
                 }
                 policy::PolicyDecision::Deny {
@@ -795,6 +1361,22 @@ impl ComputerService {
                         "awaiting_confirmation",
                         Some("confirmation_required".into()),
                     );
+                    let hud_pending = crate::computer_hud::PendingConfirmationPayload {
+                        confirm_id: pending.confirm_id.clone(),
+                        summary: pending.summary.clone(),
+                        risk_reason: pending.risk_reason.clone(),
+                        crop_data_url: None,
+                        action_label: Some(pending.action.clone()),
+                        target_app: pending.app.clone(),
+                    };
+                    self.hud_bridge.push_hud_status(
+                        crate::computer_hud::HudActivityState::AwaitingConfirm,
+                        self.execution_mode(),
+                        pending.app.clone().or_else(|| extract_app_param(&params)),
+                        Some(pending.summary.clone()),
+                        Some(hud_pending),
+                        true,
+                    );
                     return Err(ComputerError::confirmation_required(&pending));
                 }
                 policy::PolicyDecision::Allow {
@@ -818,6 +1400,7 @@ impl ComputerService {
 
         if guard.is_none() {
             *guard = self.start_provider()?;
+            self.provider_active.store(guard.is_some(), Ordering::Release);
         }
         let Some(provider) = guard.as_mut() else {
             return Err(ComputerError::new(
@@ -843,14 +1426,41 @@ impl ComputerService {
             }),
             "listApps" => provider.list_apps(),
             "listWindows" => provider.list_windows(params),
-            "getAppState" => provider
-                .snapshot(params)
-                .map(|mut result| {
-                    screenshot::export_to_file(&mut result, request_id);
-                    result
-                }),
+            "getAppState" => {
+                let target_app = extract_app_param(&params);
+                self.hud_bridge.push_hud_status(
+                    crate::computer_hud::HudActivityState::Watching,
+                    self.execution_mode(),
+                    target_app.clone(),
+                    Some(match &target_app {
+                        Some(app) => format!("Observing {app}"),
+                        None => "Observing desktop".to_string(),
+                    }),
+                    None,
+                    true,
+                );
+                provider
+                    .snapshot(params)
+                    .map(|mut result| {
+                        screenshot::export_to_file(&mut result, request_id);
+                        result
+                    })
+            }
             other => match action_method {
                 Some(action) => {
+                    let target_app = extract_app_param(&params);
+                    self.hud_bridge.push_hud_status(
+                        crate::computer_hud::HudActivityState::Driving,
+                        self.execution_mode(),
+                        target_app.clone(),
+                        Some(match &target_app {
+                            Some(app) => format!("{other} in {app}"),
+                            None => format!("Running {other}"),
+                        }),
+                        None,
+                        true,
+                    );
+                    self.hud_bridge.push_action_overlay(action, &params, false);
                     let provider_params = strip_policy_only_params(&params);
                     let res = provider.action(action, provider_params).map(|mut result| {
                         normalize_action_result(&mut result);
@@ -877,6 +1487,20 @@ impl ComputerService {
                             started.elapsed().as_millis() as u64,
                             verification_status,
                             error_code,
+                        );
+                    }
+                    if !self.killswitch.is_halted() && self.pending_confirmations().is_empty() {
+                        self.hud_bridge.push_hud_status(
+                            crate::computer_hud::HudActivityState::Idle,
+                            self.execution_mode(),
+                            target_app,
+                            Some(if res.is_ok() {
+                                format!("Completed {other}")
+                            } else {
+                                format!("{other} failed")
+                            }),
+                            None,
+                            false,
                         );
                     }
                     res
@@ -1040,6 +1664,20 @@ impl ComputerService {
             None,
         );
 
+        self.hud_bridge.push_hud_status(
+            crate::computer_hud::HudActivityState::Watching,
+            self.execution_mode(),
+            extract_app_param(&params),
+            Some(if clear && snapshot.is_empty() {
+                "Cleared annotations".to_string()
+            } else {
+                format!("Showing {} annotation{}", snapshot.len(), if snapshot.len() == 1 { "" } else { "s" })
+            }),
+            None,
+            true,
+        );
+        self.hud_bridge.push_annotations_overlay(clear, &snapshot);
+
         Ok(json!({
             "ok": true,
             "mode": self.execution_mode(),
@@ -1049,8 +1687,115 @@ impl ComputerService {
         }))
     }
 
+    /// Start native frame streaming (macOS `SCStream`) when supported by the active provider.
+    pub fn start_stream(&self, params: Value) -> Result<Value, ComputerError> {
+        let mut guard = self.provider.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            *guard = self.start_provider()?;
+            self.provider_active.store(guard.is_some(), Ordering::Release);
+        }
+        let Some(provider) = guard.as_mut() else {
+            return Err(ComputerError::new("unsupported_capability", provider_unavailable_message()));
+        };
+        provider.start_stream(params)
+    }
+
+    /// Stop native frame streaming if a provider is active.
+    pub fn stop_stream(&self) -> Result<Value, ComputerError> {
+        let mut guard = self.provider.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(provider) = guard.as_mut() else {
+            return Ok(json!({ "running": false }));
+        };
+        provider.stop_stream()
+    }
+
+    /// Fetch native stream and physical-takeover monitor status.
+    pub fn stream_status(&self) -> Result<Value, ComputerError> {
+        let mut guard = self.provider.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(provider) = guard.as_mut() else {
+            return Ok(json!({ "running": false }));
+        };
+        provider.stream_status()
+    }
+
+    /// Poll the latest stream keyframe from the active provider (`SCStream` on macOS).
+    /// Returns `Ok(None)` if the stream is running but no newer frame is ready yet,
+    /// or `Err(unsupported_capability)` when the platform provider does not support streaming.
+    pub fn latest_stream_frame(
+        &self,
+        after_seq: Option<u64>,
+    ) -> Result<Option<stream::CapturedFrame>, ComputerError> {
+        let mut guard = self.provider.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            *guard = self.start_provider()?;
+            self.provider_active.store(guard.is_some(), Ordering::Release);
+        }
+        let Some(provider) = guard.as_mut() else {
+            return Err(ComputerError::new("unsupported_capability", provider_unavailable_message()));
+        };
+        let mut params = serde_json::Map::new();
+        params.insert("includeData".into(), json!(true));
+        if let Some(seq) = after_seq {
+            params.insert("afterSeq".into(), json!(seq));
+        }
+        let raw = provider.latest_frame(Value::Object(params))?;
+        if raw.get("available").and_then(Value::as_bool) != Some(true) {
+            return Ok(None);
+        }
+        let b64 = raw.get("data").and_then(Value::as_str).unwrap_or("");
+        if b64.is_empty() {
+            return Ok(None);
+        }
+        let jpeg_bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| ComputerError::accessibility(format!("decode stream frame base64: {e}")))?;
+        let seq = raw
+            .get("frameSeq")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| after_seq.unwrap_or(0).saturating_add(1));
+        let timestamp_ms = raw
+            .get("timestampMs")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(crate::computer_overlay::now_epoch_ms);
+        let width = raw.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = raw.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let window_id = raw.get("windowId").and_then(|v| {
+            v.as_u64()
+                .map(|n| n.to_string())
+                .or_else(|| v.as_str().map(str::to_owned))
+        });
+        let app_name = raw.get("appName").and_then(Value::as_str).map(str::to_owned);
+        Ok(Some(stream::CapturedFrame {
+            seq,
+            timestamp_ms,
+            width,
+            height,
+            jpeg_bytes,
+            window_id,
+            app_name,
+            ax_summary: None,
+        }))
+    }
+
+    /// Best-effort sync of execution mode (and optional abort reset) to the native helper.
+    pub fn set_provider_mode(
+        &self,
+        mode: policy::ComputerExecutionMode,
+        reset_abort: bool,
+    ) -> Result<Value, ComputerError> {
+        let mut guard = self.provider.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(provider) = guard.as_mut() else {
+            return Ok(json!({ "mode": mode.as_str(), "sessionActive": false }));
+        };
+        provider.set_mode(json!({
+            "mode": mode.as_str(),
+            "resetAbort": reset_abort,
+        }))
+    }
+
     pub fn shutdown(&self) {
         let mut guard = self.provider.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.provider_active.store(false, Ordering::Release);
         if let Some(mut provider) = guard.take() {
             provider.shutdown();
         }
@@ -1088,9 +1833,14 @@ impl ComputerService {
         // Before every helper start, not only at launch: an old helper that
         // was granted again while the app runs loses the grant here. Provider
         // calls never run on the main thread.
-        let provider = macos_native::MacosNativeProvider::new(resolve).before_each_start(move || {
-            permissions::legacy_cleanup(identifier.as_deref(), Some(&bundled));
-        });
+        let takeover_ks = self.killswitch.clone();
+        let provider = macos_native::MacosNativeProvider::new(resolve)
+            .before_each_start(move || {
+                permissions::legacy_cleanup(identifier.as_deref(), Some(&bundled));
+            })
+            .on_takeover(move |reason| {
+                takeover_ks.trigger_user_takeover(reason);
+            });
         Ok(Some(Box::new(provider)))
     }
 }

@@ -249,6 +249,51 @@
         "null"
       ]
     },
+    "liveDive": {
+      "additionalProperties": false,
+      "properties": {
+        "autoShowHudOnAgentUse": {
+          "type": "boolean"
+        },
+        "defaultMode": {
+          "enum": [
+            "dryRun",
+            "guide",
+            "background",
+            "drive"
+          ],
+          "type": "string"
+        },
+        "defaultScope": {
+          "enum": [
+            "activeWindow",
+            "fullDisplay"
+          ],
+          "type": "string"
+        },
+        "endpointUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "panicShortcut": {
+          "type": "string"
+        },
+        "provider": {
+          "enum": [
+            "geminiLive",
+            "openaiRealtime",
+            "localOllama"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "machineName": {
       "description": "Name this computer for your paired devices.",
       "type": [
@@ -578,7 +623,6 @@
           ]
         },
         "swarmDefaultTarget": {
-          "description": "Optional default machine target for spawned swarm workers (local, ssh:<id>, or cloud-vm:<id>).",
           "type": [
             "string",
             "null"
@@ -1031,6 +1075,9 @@
             "status"
           ],
           "type": "string"
+        },
+        "sidebarProviderIcons": {
+          "type": "boolean"
         },
         "sounds": {
           "description": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",

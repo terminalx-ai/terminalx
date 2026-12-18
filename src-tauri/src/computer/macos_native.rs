@@ -44,6 +44,10 @@ use super::{ActionMethod, ComputerError, ComputerProvider, REQUIRED_PROTOCOL_VER
 /// not. See [`super::code_identity::check`].
 pub type CodeCheck = std::sync::Arc<dyn Fn(Peer) -> Result<(), String> + Send + Sync>;
 
+/// Callback invoked immediately whenever the native helper emits an out-of-band
+/// `{"event": "user_takeover", ...}` notification line over the UDS channel.
+pub type TakeoverCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
 /// What to start: the helper's executable and how to recognise it.
 #[derive(Clone)]
 pub struct HelperLaunch {
@@ -94,6 +98,7 @@ pub struct LineTransport {
     reader: BufReader<std::os::unix::net::UnixStream>,
     token: String,
     next_id: u64,
+    on_takeover: Option<TakeoverCallback>,
 }
 
 #[cfg(unix)]
@@ -115,12 +120,23 @@ impl LineTransport {
             reader,
             token,
             next_id: 1,
+            on_takeover: None,
         })
     }
 
-    /// Send one request and wait for the line that answers it. Lines that are
-    /// blank, unparseable, or answer a different id are skipped: a late reply
-    /// from a timed-out request must not be mistaken for this one.
+    pub fn with_takeover_callback(mut self, callback: TakeoverCallback) -> Self {
+        self.on_takeover = Some(callback);
+        self
+    }
+
+    pub fn set_takeover_callback(&mut self, callback: Option<TakeoverCallback>) {
+        self.on_takeover = callback;
+    }
+
+    /// Send one request and wait for the line that answers it. Out-of-band
+    /// server notification lines (such as `{"event": "user_takeover", ...}`)
+    /// dispatch the registered takeover callback without failing the request;
+    /// lines that are blank, unparseable, or answer a different id are skipped.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, RequestFailure> {
         let id = self.next_id;
         self.next_id += 1;
@@ -152,6 +168,21 @@ impl LineTransport {
             let Ok(response) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            if response.get("id").is_none() {
+                if response.get("event").and_then(Value::as_str) == Some("user_takeover") {
+                    let reason = response
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|r| format!("Physical user takeover ({r})"))
+                        .unwrap_or_else(|| "Physical user takeover detected".to_string());
+                    if let Some(cb) = &self.on_takeover {
+                        cb(reason);
+                    }
+                }
+                continue;
+            }
             if response.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
@@ -478,6 +509,9 @@ pub struct MacosNativeProvider {
     /// Run before every helper start, the first and each restart.
     #[cfg_attr(not(unix), allow(dead_code))]
     before_start: Option<Box<dyn Fn() + Send>>,
+    /// Fired whenever the helper emits an out-of-band `user_takeover` event.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    on_takeover: Option<TakeoverCallback>,
     #[cfg(unix)]
     session: Option<Session>,
 }
@@ -487,6 +521,7 @@ impl MacosNativeProvider {
         Self {
             resolve: Box::new(resolve),
             before_start: None,
+            on_takeover: None,
             #[cfg(unix)]
             session: None,
         }
@@ -496,6 +531,13 @@ impl MacosNativeProvider {
     /// it to take older helpers' permissions away again (PRO-90).
     pub fn before_each_start(mut self, hook: impl Fn() + Send + 'static) -> Self {
         self.before_start = Some(Box::new(hook));
+        self
+    }
+
+    /// Wire an out-of-band takeover callback invoked when the helper detects
+    /// physical mouse/keyboard takeover or double-Escape.
+    pub fn on_takeover(mut self, callback: impl Fn(String) + Send + Sync + 'static) -> Self {
+        self.on_takeover = Some(std::sync::Arc::new(callback));
         self
     }
 
@@ -520,6 +562,7 @@ impl MacosNativeProvider {
         }
         let launch = (self.resolve)()?;
         let mut started = start_session(&launch.executable, &launch.check)?;
+        started.transport.set_takeover_callback(self.on_takeover.clone());
         match evaluate_handshake(started.handshake_with_own_app(allow_own_app)?) {
             Handshake::Compatible(capabilities) => Ok(Session {
                 transport: started.transport,
@@ -595,6 +638,39 @@ impl ComputerProvider for MacosNativeProvider {
     fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError> {
         self.ensure_capability("actions", method.capability_key())?;
         self.call(method.wire(), params)
+    }
+
+    fn start_stream(&mut self, params: Value) -> Result<Value, ComputerError> {
+        self.call("startStream", params)
+    }
+
+    fn stop_stream(&mut self) -> Result<Value, ComputerError> {
+        if self.session.is_none() {
+            return Ok(json!({ "running": false }));
+        }
+        self.call("stopStream", json!({}))
+    }
+
+    fn latest_frame(&mut self, params: Value) -> Result<Value, ComputerError> {
+        self.call("latestFrame", params)
+    }
+
+    fn abort_provider(&mut self, params: Value) -> Result<Value, ComputerError> {
+        if self.session.is_none() {
+            return Ok(json!({ "aborted": true, "sessionActive": false }));
+        }
+        self.call("abort", params)
+    }
+
+    fn set_mode(&mut self, params: Value) -> Result<Value, ComputerError> {
+        self.call("setMode", params)
+    }
+
+    fn stream_status(&mut self) -> Result<Value, ComputerError> {
+        if self.session.is_none() {
+            return Ok(json!({ "running": false }));
+        }
+        self.call("streamStatus", json!({}))
     }
 
     fn shutdown(&mut self) {
@@ -895,6 +971,77 @@ mod tests {
         let result = transport.request("listApps", json!({})).unwrap();
         assert_eq!(result, json!({"apps": []}));
         helper.join().unwrap();
+    }
+
+    #[test]
+    fn out_of_band_user_takeover_notification_invokes_callback_without_failing_request() {
+        let (client, server) = pair();
+        let reasons = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = reasons.clone();
+        let mut transport = LineTransport::new(client, "tok".into(), Duration::from_secs(2))
+            .unwrap()
+            .with_takeover_callback(std::sync::Arc::new(move |reason| {
+                seen.lock().unwrap().push(reason);
+            }));
+
+        let helper = std::thread::spawn(move || {
+            let mut reader = BufReader::new(server.try_clone().unwrap());
+            let mut server = server;
+            let request = line(&mut reader);
+            assert_eq!(request["method"], "click");
+            assert_eq!(request["id"], 1);
+            // Emit out-of-band server notification line with no "id" BEFORE the RPC answer.
+            server
+                .write_all(
+                    b"{\"event\":\"user_takeover\",\"reason\":\"mouse_moved\",\"timestampMs\":1700000000}\n",
+                )
+                .unwrap();
+            server
+                .write_all(b"{\"id\":1,\"ok\":true,\"result\":{\"ok\":true}}\n")
+                .unwrap();
+        });
+
+        let result = transport.request("click", json!({"app": "Finder"})).unwrap();
+        assert_eq!(result, json!({"ok": true}));
+        helper.join().unwrap();
+
+        let captured = reasons.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert!(
+            captured[0].contains("mouse_moved"),
+            "expected mouse_moved reason, got {:?}",
+            captured
+        );
+    }
+
+    #[test]
+    fn provider_v2_stream_mode_and_abort_methods_forward_to_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_helper(dir.path());
+        let mut provider = unchecked(script);
+
+        let started = provider.start_stream(json!({"scope": "activeWindow"})).unwrap();
+        assert_eq!(started["echo"], "startStream");
+        assert_eq!(started["params"]["scope"], "activeWindow");
+
+        let frame = provider.latest_frame(json!({"afterSeq": 3, "includeData": true})).unwrap();
+        assert_eq!(frame["echo"], "latestFrame");
+        assert_eq!(frame["params"]["afterSeq"], 3);
+
+        let status = provider.stream_status().unwrap();
+        assert_eq!(status["echo"], "streamStatus");
+
+        let mode = provider.set_mode(json!({"mode": "drive", "resetAbort": true})).unwrap();
+        assert_eq!(mode["echo"], "setMode");
+        assert_eq!(mode["params"]["mode"], "drive");
+
+        let aborted = provider.abort_provider(json!({"reason": "manual_abort"})).unwrap();
+        assert_eq!(aborted["echo"], "abort");
+
+        let stopped = provider.stop_stream().unwrap();
+        assert_eq!(stopped["echo"], "stopStream");
+
+        provider.shutdown();
     }
 
     #[test]

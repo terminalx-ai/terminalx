@@ -606,12 +606,12 @@ pub fn computer_hud_stop(
 ) -> Result<HudStopPayload, String> {
     require_trusted_hud_caller(window.label())?;
     let (event, status, composer_expanded) = HUD_STATE.stop(reason, window.label(), now_epoch_ms());
-    state.computer.abort(
-        event
-            .reason
-            .clone()
-            .unwrap_or_else(|| "Stopped from Dive Bar HUD".to_string()),
-    );
+    let stop_reason = event
+        .reason
+        .clone()
+        .unwrap_or_else(|| "Stopped from Dive Bar HUD".to_string());
+    state.computer.abort(stop_reason.clone());
+    state.live_dive.stop_from_panic(&app, &stop_reason);
     crate::computer_overlay::clear(&app);
     if let Some(hud_window) = app.get_webview_window(LABEL) {
         position_hud_window(&app, &hud_window, &status, composer_expanded);
@@ -631,6 +631,7 @@ pub fn computer_hud_set_mode(
     require_trusted_hud_caller(window.label())?;
     let status = HUD_STATE.set_mode(mode);
     state.computer.set_execution_mode(mode.into());
+    state.live_dive.note_hud_mode_changed(mode);
     let event = HudModeChangePayload {
         mode,
         source_window: window.label().to_string(),
@@ -645,10 +646,12 @@ pub fn computer_hud_set_mode(
 pub fn computer_hud_set_scope(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
     scope: HudCaptureScope,
 ) -> Result<HudStatusPayload, String> {
     require_trusted_hud_caller(window.label())?;
     let status = HUD_STATE.set_scope(scope);
+    state.live_dive.note_hud_scope_changed(scope);
     let event = HudScopeChangePayload {
         scope,
         source_window: window.label().to_string(),
@@ -663,6 +666,7 @@ pub fn computer_hud_set_scope(
 pub fn computer_hud_toggle_voice(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
     active: bool,
 ) -> Result<HudStatusPayload, String> {
     require_trusted_hud_caller(window.label())?;
@@ -673,6 +677,12 @@ pub fn computer_hud_toggle_voice(
     };
     let _ = app.emit(VOICE_TOGGLE_REQUESTED_EVENT, &event);
     announce_status(&app, &status);
+    let live_dive = std::sync::Arc::clone(&state.live_dive);
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = live_dive.set_mic(active).await {
+            log::warn!("live dive mic toggle from HUD failed: {err}");
+        }
+    });
     Ok(status)
 }
 
@@ -680,6 +690,7 @@ pub fn computer_hud_toggle_voice(
 pub fn computer_hud_submit_command(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
     text: String,
 ) -> Result<HudCommandSubmittedPayload, String> {
     require_trusted_hud_caller(window.label())?;
@@ -695,6 +706,15 @@ pub fn computer_hud_submit_command(
         timestamp_ms: now_epoch_ms(),
     };
     let _ = app.emit(COMMAND_SUBMITTED_EVENT, &payload);
+    let live_dive = std::sync::Arc::clone(&state.live_dive);
+    let command_text = payload.text.clone();
+    let mode = payload.mode;
+    let scope = payload.scope;
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = live_dive.handle_hud_command(command_text, mode, scope).await {
+            log::warn!("live dive command from HUD failed: {err}");
+        }
+    });
     Ok(payload)
 }
 
