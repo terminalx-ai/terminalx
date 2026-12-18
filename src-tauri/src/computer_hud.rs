@@ -79,6 +79,17 @@ pub enum HudExecutionMode {
     Drive,
 }
 
+impl From<HudExecutionMode> for crate::computer::policy::ComputerExecutionMode {
+    fn from(mode: HudExecutionMode) -> Self {
+        match mode {
+            HudExecutionMode::DryRun => Self::DryRun,
+            HudExecutionMode::Guide => Self::Guide,
+            HudExecutionMode::Background => Self::Background,
+            HudExecutionMode::Drive => Self::Drive,
+        }
+    }
+}
+
 /// Screen capture privacy scope toggleable from the Dive Bar.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -563,12 +574,21 @@ pub async fn computer_hud_update_status(
 pub fn computer_hud_resolve_confirm(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
     confirm_id: String,
     approved: bool,
 ) -> Result<ConfirmResolutionPayload, String> {
     require_trusted_hud_caller(window.label())?;
     let (resolution, status, composer_expanded) =
         HUD_STATE.resolve_confirmation(&confirm_id, approved, window.label(), now_epoch_ms())?;
+    if let Err(err) = state
+        .computer
+        .resolve_confirmation_from_privileged_ui(&confirm_id, approved)
+    {
+        if err.code != "confirmation_not_found" {
+            return Err(err.to_string());
+        }
+    }
     if let Some(hud_window) = app.get_webview_window(LABEL) {
         position_hud_window(&app, &hud_window, &status, composer_expanded);
     }
@@ -581,10 +601,18 @@ pub fn computer_hud_resolve_confirm(
 pub fn computer_hud_stop(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
     reason: Option<String>,
 ) -> Result<HudStopPayload, String> {
     require_trusted_hud_caller(window.label())?;
     let (event, status, composer_expanded) = HUD_STATE.stop(reason, window.label(), now_epoch_ms());
+    state.computer.abort(
+        event
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Stopped from Dive Bar HUD".to_string()),
+    );
+    crate::computer_overlay::clear(&app);
     if let Some(hud_window) = app.get_webview_window(LABEL) {
         position_hud_window(&app, &hud_window, &status, composer_expanded);
     }
@@ -597,10 +625,12 @@ pub fn computer_hud_stop(
 pub fn computer_hud_set_mode(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
     mode: HudExecutionMode,
 ) -> Result<HudStatusPayload, String> {
     require_trusted_hud_caller(window.label())?;
     let status = HUD_STATE.set_mode(mode);
+    state.computer.set_execution_mode(mode.into());
     let event = HudModeChangePayload {
         mode,
         source_window: window.label().to_string(),

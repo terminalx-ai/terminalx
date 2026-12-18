@@ -42,7 +42,7 @@ impl ScrollDirection {
 
 /// Supported zero-LLM local verbs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "verb", rename_all = "snake_case")]
+#[serde(tag = "verb", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum LocalVerb {
     FocusApp {
         app: String,
