@@ -2784,6 +2784,13 @@ impl SessionManager {
             return;
         }
         let turn_is_open = rt_arc.lock().unwrap().turn_open;
+        // An idle provider stopped by a signal (the runtime restarting, or a
+        // pre-warmed process ended) had no turn to stop: nothing to tell the reader.
+        if let StructuredEvent::ProviderExited { code, .. } = event {
+            if !turn_is_open && crate::structured_chat::stopped_by_signal(*code) {
+                return;
+            }
+        }
         match event {
             StructuredEvent::TurnStarted { .. } | StructuredEvent::AssistantMessage { .. } => {
                 streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -2806,7 +2813,9 @@ impl SessionManager {
         let mut payloads = structured_event_to_payloads(event);
         if matches!(
             event,
-            StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. }
+            StructuredEvent::TurnCompleted { .. }
+                | StructuredEvent::TurnFailed { .. }
+                | StructuredEvent::ProviderExited { .. }
         ) {
             let fallback_text = {
                 let mut buf = streamed_text.lock().unwrap_or_else(|e| e.into_inner());
@@ -2984,13 +2993,20 @@ impl SessionManager {
                     event,
                     StructuredEvent::TurnCompleted { .. }
                         | StructuredEvent::TurnFailed { .. }
+                        | StructuredEvent::ProviderExited { .. }
                         | StructuredEvent::AuthRequired { .. }
                         | StructuredEvent::RuntimeRequest { .. }
                 )
             {
                 self.stall_disproved(&mut rt);
             }
-            for payload in payloads {
+            for mut payload in payloads {
+                // Providers on this path report no duration. Without one the chat
+                // falls back to wall-clock time from prompt to end, which counts
+                // hours the machine slept. The turn's monotonic clock does not.
+                if let Payload::TurnCompleted { duration_ms: duration_ms @ None, .. } = &mut payload {
+                    *duration_ms = rt.turn_started_at.filter(|_| rt.turn_open).map(|t| t.elapsed().as_millis() as u64);
+                }
                 self.agent_progress(&mut rt, &payload, true);
                 let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
                 if closes_turn

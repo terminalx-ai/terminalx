@@ -133,7 +133,11 @@ impl AgentOps for FakeOps {
         let mut events: Vec<Value> =
             (1..=3).map(|seq| json!({ "seq": seq, "payload": { "type": "assistant_text", "text": format!("line {seq}") } })).collect();
         let notes = self.notes.lock().unwrap();
-        events.extend(notes.iter().enumerate().map(|(at, text)| json!({ "seq": 4 + at, "payload": { "type": "status", "text": text } })));
+        events.extend(notes.iter().enumerate().map(|(at, text)| match text.as_str() {
+            TURN_ENDED => json!({ "seq": 4 + at, "payload": { "type": "turn_completed", "status": "aborted" } }),
+            RECOVERY_CLEARED => json!({ "seq": 4 + at, "payload": { "type": "recovery", "kind": null } }),
+            _ => json!({ "seq": 4 + at, "payload": { "type": "status", "text": text } }),
+        }));
         Ok(events)
     }
 }
@@ -608,6 +612,30 @@ fn a_turn_interrupted_by_a_restart_is_noted_once_until_something_else_is_said() 
     h.ops.note("s1", "tab-1", "something else");
     h.agents.mark_interrupted_turns(&tabs);
     assert_eq!(h.ops.notes.lock().unwrap().len(), 3);
+}
+
+/// Notes that stand for a turn ending, and its warning taken down, in the fake transcript.
+const TURN_ENDED: &str = "(turn ended)";
+const RECOVERY_CLEARED: &str = "(recovery cleared)";
+
+// The agent was told its turn stopped (the stop signal landed before the runtime
+// went down): the restart says nothing more.
+fn a_turn_already_told_it_stopped_gets_no_restart_notice() {
+    let tabs = [("s1".to_string(), "tab-1".to_string())];
+    let stopped = crate::structured_chat::STOPPED_TURN_NOTICE;
+    for told in [vec![stopped], vec![stopped, TURN_ENDED], vec![stopped, TURN_ENDED, RECOVERY_CLEARED]] {
+        let h = harness();
+        for text in &told {
+            h.ops.note("s1", "tab-1", text);
+        }
+        h.agents.mark_interrupted_turns(&tabs);
+        assert_eq!(h.ops.notes.lock().unwrap().len(), told.len(), "{told:?}");
+    }
+    // A turn that ended without that word still gets the notice.
+    let h = harness();
+    h.ops.note("s1", "tab-1", TURN_ENDED);
+    h.agents.mark_interrupted_turns(&tabs);
+    assert_eq!(h.ops.notes.lock().unwrap().len(), 2);
 }
 
 fn permission_decisions_apply_once_and_a_settled_request_is_rejected() {
@@ -1512,6 +1540,7 @@ fn mailbox_batch_2() {
     a_command_interrupted_mid_apply_is_never_applied_again_except_stop();
     stop_drops_queued_follow_ups_and_lists_them_in_its_receipt();
     a_turn_interrupted_by_a_restart_is_noted_once_until_something_else_is_said();
+    a_turn_already_told_it_stopped_gets_no_restart_notice();
     permission_decisions_apply_once_and_a_settled_request_is_rejected();
     unreadable_misrouted_unauthorized_or_unknown_commands_are_rejected_untouched();
     a_rotated_key_still_opens_queued_commands_within_its_grace();

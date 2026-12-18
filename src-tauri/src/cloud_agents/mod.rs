@@ -1028,11 +1028,22 @@ impl CloudAgents {
     /// them look like they are still going.
     ///
     /// A workspace restored from a saved state can come back with the same
-    /// turn marked running more than once; the transcript says it once.
+    /// turn marked running more than once; the transcript says it once. A turn
+    /// whose agent was already told it was stopped (the stop signal landed
+    /// before the runtime went down) is not told again.
     pub fn mark_interrupted_turns(&self, tabs: &[(String, String)]) {
         for (session_id, tab_id) in tabs {
             let already_said = self.ops.events(session_id, tab_id).ok().is_some_and(|events| {
-                events.last().is_some_and(|event| event["payload"]["type"] == "status" && event["payload"]["text"] == INTERRUPTED_TURN_NOTICE)
+                let said = |event: &serde_json::Value| {
+                    event["payload"]["type"] == "status"
+                        && (event["payload"]["text"] == INTERRUPTED_TURN_NOTICE
+                            || event["payload"]["text"] == crate::structured_chat::STOPPED_TURN_NOTICE)
+                };
+                // What a turn's end leaves behind says nothing new to the reader.
+                let quiet = |event: &serde_json::Value| {
+                    matches!(event["payload"]["type"].as_str(), Some("turn_completed" | "recovery" | "background_tasks_changed"))
+                };
+                events.iter().rev().find(|event| !quiet(event)).is_some_and(said)
             });
             if already_said {
                 continue;

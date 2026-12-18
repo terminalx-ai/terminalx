@@ -5085,6 +5085,52 @@ fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
     assert_eq!(rig.rt.lock().unwrap().structured_bg_tasks["conv/task-3"].label.as_deref(), Some("pnpm dev"));
 }
 
+#[test]
+fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let ends = |rig: &Rig| -> Vec<(TurnStatus, Option<u64>)> {
+        rig.events().iter().filter_map(|e| match &e.payload {
+            Payload::TurnCompleted { status, duration_ms, .. } => Some((*status, *duration_ms)),
+            _ => None,
+        }).collect()
+    };
+    let errors = |rig: &Rig| rig.events().iter().filter(|e| matches!(e.payload, Payload::Error { .. })).count();
+    let notices = |rig: &Rig| rig.events().iter().filter(|e| matches!(&e.payload, Payload::Status { text, .. } if text == crate::structured_chat::STOPPED_TURN_NOTICE)).count();
+    let exit = |rig: &Rig, code: Option<i32>| {
+        let streamed = Mutex::new(String::new());
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &StructuredEvent::ProviderExited { code, stderr: String::new() }, &streamed);
+    };
+    let open = |rig: &Rig, ago: Duration| {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.turn_started_at = Some(std::time::Instant::now().checked_sub(ago).unwrap());
+    };
+
+    // The runtime stopping the agent mid-turn (SIGTERM or SIGINT): one
+    // "stopped" notice and a stopped turn, timed by the turn's own clock.
+    for code in [Some(143), Some(130)] {
+        let rig = Rig::new();
+        open(&rig, Duration::from_secs(90));
+        exit(&rig, code);
+        let ends = ends(&rig);
+        assert!(matches!(ends.as_slice(), [(TurnStatus::Aborted, Some(ms))] if (90_000..120_000).contains(ms)), "{code:?}: {ends:?}");
+        assert_eq!((errors(&rig), notices(&rig)), (0, 1), "{code:?}");
+    }
+
+    // An idle process stopped the same way had no turn to end: nothing is said.
+    let rig = Rig::new();
+    exit(&rig, Some(143));
+    assert!(ends(&rig).is_empty());
+    assert_eq!((errors(&rig), notices(&rig)), (0, 0));
+
+    // A crash is still the error it was.
+    let rig = Rig::new();
+    open(&rig, Duration::from_secs(5));
+    exit(&rig, Some(1));
+    assert!(matches!(ends(&rig).as_slice(), [(TurnStatus::Error, Some(_))]));
+    assert_eq!((errors(&rig), notices(&rig)), (1, 0));
+}
+
 #[cfg(unix)]
 #[test]
 fn handover_waits_for_children_and_background_tasks_after_parent_completion() {

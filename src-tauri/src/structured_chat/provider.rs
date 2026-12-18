@@ -582,6 +582,13 @@ pub enum StructuredEvent {
         message: String,
         recoverable: bool,
     },
+    /// The provider process ended. `code` is its exit code, or `None` when a
+    /// signal ended it before it could set one.
+    ProviderExited {
+        code: Option<i32>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        stderr: String,
+    },
     /// Authentication expired, logged out, or repeated 401 retry loop tripped.
     AuthRequired {
         provider: String,
