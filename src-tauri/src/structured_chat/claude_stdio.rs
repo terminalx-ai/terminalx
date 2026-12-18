@@ -294,6 +294,10 @@ pub struct ClaudeStreamParser {
     /// Set when the host sent an interrupt for the current turn. An error
     /// `result` that follows is the interrupt landing, not a real failure.
     interrupt_requested: bool,
+    /// The current turn already ended as failed (signed out, or an error). The CLI
+    /// says so more than once (an assistant error, then an error `result`), and
+    /// each further report would close the same turn again as a second card.
+    failure_reported: bool,
     /// Prompts sent whose `result` frame has not arrived yet. A follow-up can be
     /// sent before a stopped turn's result lands, so this is a count, not a flag.
     prompts_in_flight: u32,
@@ -319,6 +323,7 @@ impl ClaudeStreamParser {
             auth_retry_attempts: 0,
             begun_current_turn: false,
             interrupt_requested: false,
+            failure_reported: false,
             prompts_in_flight: 0,
         }
     }
@@ -343,6 +348,7 @@ impl ClaudeStreamParser {
         self.auth_retry_attempts = 0;
         self.begun_current_turn = false;
         self.interrupt_requested = false;
+        self.failure_reported = false;
         self.streaming_tools.clear();
     }
 
@@ -360,8 +366,12 @@ impl ClaudeStreamParser {
     /// its `result` survives a follow-up sent right after it.
     pub fn begin_prompt(&mut self) {
         let interrupt_pending = self.interrupt_requested;
+        // A turn that already failed, whose error `result` has not landed yet:
+        // that result still belongs to it, not to the prompt sent now.
+        let failure_pending = self.failure_reported && self.prompts_in_flight > 0;
         self.reset_for_new_turn();
         self.interrupt_requested = interrupt_pending;
+        self.failure_reported = failure_pending;
         self.prompts_in_flight = self.prompts_in_flight.saturating_add(1);
     }
 
@@ -434,7 +444,8 @@ impl ClaudeStreamParser {
                         let status = v["status"].as_u64();
                         if status == Some(401) || looks_like_auth_error(err_text) {
                             self.auth_retry_attempts = attempt.max(self.auth_retry_attempts + 1);
-                            if self.auth_retry_attempts >= CLAUDE_AUTH_RETRY_BREAKER_THRESHOLD {
+                            if self.auth_retry_attempts >= CLAUDE_AUTH_RETRY_BREAKER_THRESHOLD && !self.failure_reported {
+                                self.failure_reported = true;
                                 out.events.push(StructuredEvent::AuthRequired {
                                     provider: "claude".to_string(),
                                     message: format!(
@@ -545,10 +556,16 @@ impl ClaudeStreamParser {
             }
             "assistant" => {
                 if let Some(err) = v["error"].as_str() {
+                    if std::mem::replace(&mut self.failure_reported, true) {
+                        return out;
+                    }
                     if looks_like_auth_error(err) {
+                        // The CLI's words ("Not logged in · Please run /login") say
+                        // more than its error code does.
+                        let said = error_message_text(v);
                         out.events.push(StructuredEvent::AuthRequired {
                             provider: "claude".to_string(),
-                            message: err.to_string(),
+                            message: if said.is_empty() { err.to_string() } else { said },
                             retry_attempts: self.auth_retry_attempts.max(1),
                         });
                     } else {
@@ -716,7 +733,11 @@ impl ClaudeStreamParser {
                     return out;
                 }
                 let usage = parse_claude_usage(v);
-                if v["is_error"] == true {
+                if v["is_error"] == true && self.failure_reported {
+                    // The turn already failed with this; saying it again would
+                    // show a second card for the same turn.
+                    log::debug!("claude error result after the turn already failed: {}", error_result_message(v));
+                } else if v["is_error"] == true {
                     let message = error_result_message(v);
                     // The provider records a turn it stopped itself (for example from
                     // another client) as `terminal_reason: "aborted_*"`.
@@ -797,6 +818,20 @@ fn stop_log_level(interrupt_requested: bool, aborted: bool) -> log::Level {
     } else {
         log::Level::Debug
     }
+}
+
+/// The text an assistant error frame carries, trimmed; empty when it has none.
+fn error_message_text(v: &Value) -> String {
+    v["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
 }
 
 /// What an error result says, as text a reader can follow: its `result`, or its
@@ -1365,6 +1400,75 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn failures(events: &[StructuredEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                StructuredEvent::AuthRequired { message, .. } => Some(format!("auth: {message}")),
+                StructuredEvent::TurnFailed { message, .. } => Some(format!("failed: {message}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn claude_parser_reports_a_signed_out_turn_once_in_the_agents_words() {
+        // A signed-out CLI says so twice: an assistant error, then an error result.
+        // The turn fails once, with the readable words rather than the error code.
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        let mut events = parser
+            .parse_line(
+                r#"{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in · Please run /login"}]}}"#,
+                1,
+            )
+            .events;
+        events.extend(
+            parser
+                .parse_line(
+                    r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#,
+                    2,
+                )
+                .events,
+        );
+        assert_eq!(failures(&events), ["auth: Not logged in · Please run /login"]);
+    }
+
+    #[test]
+    fn claude_parser_reports_any_failed_turn_once() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        let mut events = parser.parse_line(r#"{"type":"assistant","error":"server_error","message":{"content":[]}}"#, 1).events;
+        events.extend(parser.parse_line(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"server_error"}"#, 2).events);
+        assert_eq!(failures(&events), ["failed: server_error"]);
+
+        // A tripped sign-in retry breaker is the turn's one failure as well.
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        let mut events = Vec::new();
+        for attempt in 1..=3 {
+            let line = format!(r#"{{"type":"system","subtype":"api_retry","attempt":{attempt},"status":401,"error":"unauthorized"}}"#);
+            events.extend(parser.parse_line(&line, attempt).events);
+        }
+        events.extend(parser.parse_line(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Invalid API key · Please run /login"}"#, 4).events);
+        assert_eq!(failures(&events).len(), 1, "{events:?}");
+
+        // A follow-up sent before the failed turn's result lands: that result is
+        // still the failed turn's, and the follow-up's own failure is reported.
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        let first = parser.parse_line(r#"{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in · Please run /login"}]}}"#, 1).events;
+        parser.begin_prompt();
+        let stale = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#, 2).events;
+        let next = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#, 3).events;
+        assert_eq!((failures(&first).len(), failures(&stale).len(), failures(&next).len()), (1, 0, 1));
+
+        // The next turn's failure is reported again.
+        parser.begin_prompt();
+        let next = parser.parse_line(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Invalid API key · Please run /login"}"#, 5).events;
+        assert_eq!(failures(&next).len(), 1);
     }
 
     #[test]
