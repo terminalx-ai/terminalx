@@ -407,6 +407,24 @@ describe("chat links open beside the chat", () => {
       { readOnly: true },
     );
 
+    // Context-menu "Open internally" also confirms before authorizing an outside file.
+    vi.mocked(fs.authorizeRead).mockClear();
+    vi.mocked(fs.inspectPath).mockResolvedValueOnce({
+      path: "/Users/developer/Documents/Skydive/notes.md",
+      root: "/Users/developer/Documents/Skydive",
+      rel: "notes.md",
+      kind: "file",
+      text: true,
+      outsideWorkspace: true,
+    });
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Outside notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open internally" }));
+    expect(await screen.findByRole("dialog", { name: "Open file outside workspace" })).toBeTruthy();
+    expect(fs.authorizeRead).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fs.authorizeRead).not.toHaveBeenCalled();
+
     cleanup();
     vi.mocked(fs.inspectPath).mockResolvedValueOnce({
       path: "/Users/developer/Documents/Skydive/TerminalX-Website-Review.zip",

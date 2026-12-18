@@ -257,7 +257,18 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
                 <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open in {fileManager}</ContextMenuItem>
               ) : <>
                 {hasWorkspace && chatLinkCanOpenInternally(info) && (
-                  <ContextMenuItem onSelect={() => run(() => openChatLinkInternally(destination, context, info))}>Open internally</ContextMenuItem>
+                  <ContextMenuItem
+                    onSelect={() => {
+                      if (info.outsideWorkspace) {
+                        setError(null);
+                        setConfirmExternal({ identity, info, mode: "outside" });
+                        return;
+                      }
+                      run(() => openChatLinkInternally(destination, context, info));
+                    }}
+                  >
+                    Open internally
+                  </ContextMenuItem>
                 )}
                 {!isBlockedExternalPath(info.path) && (
                   <>
