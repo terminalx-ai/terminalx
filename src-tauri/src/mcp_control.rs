@@ -128,6 +128,13 @@ impl ControlService {
             "mcp.simulator_screenshot" => self.mcp_simulator_forward("simulator.screenshot", params, request_id),
             "mcp.simulator_interact" => self.mcp_simulator_interact(params, request_id),
             "mcp.simulator_app" => self.mcp_simulator_app(params, request_id),
+            "mcp.computer_capabilities" => self.mcp_computer_forward("computer.capabilities", params, request_id),
+            "mcp.computer_list_apps" => self.mcp_computer_forward("computer.listApps", params, request_id),
+            "mcp.computer_list_windows" => self.mcp_computer_forward("computer.listWindows", params, request_id),
+            "mcp.computer_snapshot" => self.mcp_computer_snapshot(params, request_id),
+            "mcp.computer_interact" => self.mcp_computer_interact(params, request_id),
+            "mcp.computer_annotate" => self.mcp_computer_annotate(params, request_id),
+            "mcp.computer_mode" => self.mcp_computer_mode(params, request_id),
             other => Err(ControlError::invalid(format!("Unknown MCP tool command {other}."))),
         }
     }
@@ -643,6 +650,120 @@ impl ControlService {
             other => return Err(ControlError::invalid(format!("Unknown simulator_app action '{other}'."))),
         };
         self.execute_gated(cmd, Value::Object(map), request_id)
+    }
+
+    fn mcp_computer_forward(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        map.remove("verifiedCaller");
+        self.execute_gated(command, Value::Object(map), request_id)
+    }
+
+    fn mcp_computer_snapshot(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        map.remove("verifiedCaller");
+        for (snake, camel) in [
+            ("window_id", "windowId"),
+            ("window_index", "windowIndex"),
+            ("restore_window", "restoreWindow"),
+            ("no_screenshot", "noScreenshot"),
+        ] {
+            if let Some(v) = map.remove(snake) {
+                map.entry(camel.to_string()).or_insert(v);
+            }
+        }
+        self.execute_gated("computer.getAppState", Value::Object(map), request_id)
+    }
+
+    fn mcp_computer_interact(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let action = params
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        map.remove("verifiedCaller");
+        map.remove("action");
+        // Strictly strip any model-injected bypass fields; ConfirmGate can ONLY
+        // be resolved by direct privileged UI calls.
+        for forbidden in ["approved", "bypassConfirm", "confirmVerdict", "resolveConfirmation"] {
+            map.remove(forbidden);
+        }
+        for (snake, camel) in [
+            ("window_id", "windowId"),
+            ("window_index", "windowIndex"),
+            ("element_index", "elementIndex"),
+            ("from_element_index", "fromElementIndex"),
+            ("to_element_index", "toElementIndex"),
+            ("from_x", "fromX"),
+            ("from_y", "fromY"),
+            ("to_x", "toX"),
+            ("to_y", "toY"),
+            ("click_count", "clickCount"),
+            ("mouse_button", "mouseButton"),
+            ("element_label", "elementLabel"),
+            ("element_role", "elementRole"),
+            ("restore_window", "restoreWindow"),
+            ("no_screenshot", "noScreenshot"),
+            ("post_to_pid", "postToPid"),
+            ("confirm_id", "confirmId"),
+        ] {
+            if let Some(v) = map.remove(snake) {
+                map.entry(camel.to_string()).or_insert(v);
+            }
+        }
+        if let Some(secondary) = map.remove("secondary_action") {
+            map.insert("action".into(), secondary);
+        }
+        let cmd = match action.as_str() {
+            "click" => "computer.click",
+            "type" | "typeText" => "computer.typeText",
+            "paste" | "pasteText" => "computer.pasteText",
+            "press" | "pressKey" => "computer.pressKey",
+            "hotkey" => "computer.hotkey",
+            "scroll" => "computer.scroll",
+            "drag" => "computer.drag",
+            "set_value" | "setValue" => "computer.setValue",
+            "secondary_action" | "performSecondaryAction" => "computer.performSecondaryAction",
+            other => {
+                return Err(ControlError::invalid(format!(
+                    "Unknown computer_interact action '{other}'."
+                )))
+            }
+        };
+        self.execute_gated(cmd, Value::Object(map), request_id)
+    }
+
+    fn mcp_computer_annotate(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        map.remove("verifiedCaller");
+        if let Some(ttl) = map.remove("ttl_ms") {
+            map.entry("ttlMs".to_string()).or_insert(ttl);
+        }
+        self.execute_gated("computer.annotate", Value::Object(map), request_id)
+    }
+
+    fn mcp_computer_mode(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut out = serde_json::Map::new();
+        if let Some(mode) = params.get("mode").cloned() {
+            out.insert("mode".into(), mode);
+        }
+        self.execute_gated("computer.mode", Value::Object(out), request_id)
     }
 
     fn mcp_ask_user_question(&self, params: Value) -> Result<Value, ControlError> {
@@ -2437,5 +2558,65 @@ mod swarm_mcp_tests {
             )
             .unwrap();
         assert_eq!(status["rootDir"], coord_dir.to_string_lossy().as_ref());
+    }
+}
+
+#[cfg(test)]
+mod computer_mcp_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::control::ControlService;
+    use crate::harness::host::Host;
+    use crate::pty::Terminals;
+    use crate::session::SessionManager;
+    use crate::sink::{BroadcastSink, NoObserver};
+
+    #[test]
+    fn mcp_computer_tools_route_to_computer_control_and_reject_unknown_actions() {
+        let _home = crate::store::temp_home();
+        let sink = Arc::new(BroadcastSink::new(16));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // Unknown computer_interact action returns invalid_arguments before dispatch.
+        let bad_action = service
+            .execute_for_tests(
+                "mcp.computer_interact",
+                json!({ "action": "resolve_confirmation", "app": "Finder" }),
+            )
+            .unwrap_err();
+        assert_eq!(bad_action.code, "invalid_arguments");
+
+        // All 7 host computer MCP tools route to `computer.*` (returning `unsupported` on headless).
+        for (cmd, params) in [
+            ("mcp.computer_capabilities", json!({})),
+            ("mcp.computer_list_apps", json!({})),
+            ("mcp.computer_list_windows", json!({ "app": "Finder" })),
+            ("mcp.computer_snapshot", json!({ "app": "Finder", "no_screenshot": true })),
+            ("mcp.computer_interact", json!({ "action": "click", "app": "Finder", "element_index": 1 })),
+            ("mcp.computer_annotate", json!({ "annotations": [{ "kind": "callout", "x": 10, "y": 20, "text": "Hi" }] })),
+            ("mcp.computer_mode", json!({ "mode": "guide" })),
+        ] {
+            let err = service.execute_for_tests(cmd, params).unwrap_err();
+            assert_eq!(err.code, "unsupported", "cmd={cmd} err={err:?}");
+            assert!(err.message.contains("computer."), "cmd={cmd} msg={}", err.message);
+        }
+
+        // Confirmation resolution is never exposed as an MCP command.
+        let no_resolve = service
+            .execute_for_tests("mcp.computer_resolve_confirmation", json!({ "confirm_id": "cfm-1", "approved": true }))
+            .unwrap_err();
+        assert_eq!(no_resolve.code, "invalid_arguments");
     }
 }

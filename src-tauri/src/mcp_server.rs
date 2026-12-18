@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 /// Registered MCP server name shown in Claude Code, Codex, and the MCP popover.
 pub const SERVER_NAME: &str = "terminalx";
 
-/// Number of built-in tools exposed by `raccoon mcp` (12 core + 4 swarm + 7 browser + 6 simulator).
+/// Number of built-in tools exposed by `raccoon mcp` (12 core + 4 swarm + 7 browser + 6 simulator + 7 computer).
 pub const TOOL_COUNT: u32 = TOOL_NAMES.len() as u32;
 
 /// Canonical names of the 4 Swarm MCP tools.
@@ -30,8 +30,19 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
     "swarm_wait",
 ];
 
+/// Canonical names of the 7 host Computer Use MCP tools.
+pub const COMPUTER_TOOL_NAMES: [&str; 7] = [
+    "computer_capabilities",
+    "computer_list_apps",
+    "computer_list_windows",
+    "computer_snapshot",
+    "computer_interact",
+    "computer_annotate",
+    "computer_mode",
+];
+
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 29] = [
+pub const TOOL_NAMES: [&str; 36] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -61,6 +72,13 @@ pub const TOOL_NAMES: [&str; 29] = [
     "simulator_interact",
     "simulator_app",
     "update_steps",
+    "computer_capabilities",
+    "computer_list_apps",
+    "computer_list_windows",
+    "computer_snapshot",
+    "computer_interact",
+    "computer_annotate",
+    "computer_mode",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -1020,6 +1038,147 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "computer_capabilities",
+            "description": "Inspect host desktop computer-use capabilities, platform permissions, active execution mode, and safety controls. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "computer_list_apps",
+            "description": "List running desktop applications visible to host computer use on this machine. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "computer_list_windows",
+            "description": "List open windows for a running desktop application (by name, bundle id, or pid:<n>). Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "required": ["app"],
+                "properties": {
+                    "app": { "type": "string", "description": "Target app name, bundle id, or pid:<n> from computer_list_apps." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "computer_snapshot",
+            "description": "Capture the accessibility tree (and optional screenshot) of a desktop app window.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "required": ["app"],
+                "properties": {
+                    "app": { "type": "string", "description": "Target app name, bundle id, or pid:<n>." },
+                    "window_id": { "type": "string", "description": "Optional window id from computer_list_windows." },
+                    "window_index": { "type": "integer", "minimum": 0, "description": "Optional 0-based window index." },
+                    "restore_window": { "type": "boolean", "description": "When true, unminimize/focus the window before snapshotting." },
+                    "no_screenshot": { "type": "boolean", "description": "When true, capture only the accessibility tree without a screenshot." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "computer_interact",
+            "description": "Interact with a desktop application subject to the active execution mode (dryRun, guide, background, drive), killswitch, and non-bypassable human confirmation gate for destructive actions. Destructive actions pause with confirmation_required and a confirm_id that only the human can approve in the HUD Confirm Pill.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action", "app"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["click", "type", "paste", "press", "hotkey", "scroll", "drag", "set_value", "secondary_action"],
+                        "description": "Desktop interaction action to execute."
+                    },
+                    "app": { "type": "string", "description": "Target app name, bundle id, or pid:<n>." },
+                    "window_id": { "type": "string", "description": "Optional target window id." },
+                    "window_index": { "type": "integer", "minimum": 0, "description": "Optional 0-based target window index." },
+                    "element_index": { "type": "integer", "minimum": 0, "description": "Accessibility element index from computer_snapshot (required for background mode AX actions)." },
+                    "x": { "type": "number", "description": "Window-local X coordinate for click or scroll." },
+                    "y": { "type": "number", "description": "Window-local Y coordinate for click or scroll." },
+                    "from_element_index": { "type": "integer", "minimum": 0, "description": "Source element index for drag." },
+                    "to_element_index": { "type": "integer", "minimum": 0, "description": "Destination element index for drag." },
+                    "from_x": { "type": "number", "description": "Drag start X coordinate." },
+                    "from_y": { "type": "number", "description": "Drag start Y coordinate." },
+                    "to_x": { "type": "number", "description": "Drag end X coordinate." },
+                    "to_y": { "type": "number", "description": "Drag end Y coordinate." },
+                    "click_count": { "type": "integer", "minimum": 1, "description": "Click repeat count (default 1)." },
+                    "mouse_button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for click." },
+                    "modifiers": { "type": "string", "description": "Optional modifier chord for click (e.g. CmdOrCtrl+Shift)." },
+                    "text": { "type": "string", "description": "Text payload for type or paste." },
+                    "value": { "type": "string", "description": "Value payload for set_value." },
+                    "key": { "type": "string", "description": "Key name for press (e.g. Return, Escape) or chord for hotkey (e.g. CmdOrCtrl+A)." },
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction." },
+                    "pages": { "type": "number", "description": "Positive scroll page count." },
+                    "secondary_action": { "type": "string", "description": "Accessibility action name for secondary_action (e.g. AXShowMenu)." },
+                    "element_label": { "type": "string", "description": "Optional human label of the target element for policy risk classification." },
+                    "element_role": { "type": "string", "description": "Optional AX role of the target element (e.g. AXButton, AXSecureTextField)." },
+                    "restore_window": { "type": "boolean", "description": "Restore/focus the target window before acting (disallowed in background mode)." },
+                    "no_screenshot": { "type": "boolean", "description": "Omit post-action screenshot when true." },
+                    "post_to_pid": { "type": "boolean", "description": "Use non-focus-stealing PID key delivery when supported in background mode." },
+                    "confirm_id": { "type": "string", "description": "One-time confirm_id returned by confirmation_required, usable only after the human approves it in the HUD Confirm Pill." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "computer_annotate",
+            "description": "Draw visual Guide ('Show Me') callouts, highlights, arrows, or numbered Set-of-Mark badges on the capture-excluded desktop HUD overlay without injecting any OS input.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clear": { "type": "boolean", "description": "When true, clear existing overlay annotations before adding new ones." },
+                    "ttl_ms": { "type": "integer", "minimum": 100, "maximum": 60000, "description": "Default time-to-live in milliseconds for annotations (default 5000)." },
+                    "annotations": {
+                        "type": "array",
+                        "description": "Overlay annotations to render on the desktop HUD.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["callout", "highlight", "arrow", "badge"], "description": "Annotation visual type." },
+                                "x": { "type": "number", "description": "Screen/window X coordinate." },
+                                "y": { "type": "number", "description": "Screen/window Y coordinate." },
+                                "width": { "type": "number", "description": "Optional highlight width." },
+                                "height": { "type": "number", "description": "Optional highlight height." },
+                                "label": { "type": "string", "description": "Short label for the target." },
+                                "text": { "type": "string", "description": "Instruction tooltip text for Guide mode." },
+                                "number": { "type": "integer", "minimum": 0, "description": "Optional Set-of-Mark badge number." },
+                                "color": { "type": "string", "description": "Optional accent CSS color." },
+                                "ttl_ms": { "type": "integer", "minimum": 100, "maximum": 60000, "description": "Optional per-annotation TTL override in milliseconds." }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "computer_mode",
+            "description": "Inspect or switch the active host computer-use execution mode (dryRun, guide, background, drive) and view killswitch / pending confirmation status. Never resolves human confirmations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["dryRun", "guide", "background", "drive"],
+                        "description": "Optional execution mode to switch to. Omit to inspect current mode and safety status."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -1127,7 +1286,18 @@ impl ToolExecutor for ControlExecutor {
             // As `terminalx sessions create --issue` allows: the tracker is read
             // and a worktree made before the session exists.
             "sessions_create" | "manage_swarm" => CREATE_CALL_TIMEOUT,
-            "simulator_open" | "simulator_app" | "browser_navigate" | "browser_interact" | "browser_screenshot" => MEDIA_CONTROL_TIMEOUT,
+            "simulator_open"
+            | "simulator_app"
+            | "browser_navigate"
+            | "browser_interact"
+            | "browser_screenshot"
+            | "computer_capabilities"
+            | "computer_list_apps"
+            | "computer_list_windows"
+            | "computer_snapshot"
+            | "computer_interact"
+            | "computer_annotate"
+            | "computer_mode" => MEDIA_CONTROL_TIMEOUT,
             _ => DEFAULT_CALL_TIMEOUT,
         };
         let caller = json!({
@@ -1402,6 +1572,13 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "computer_capabilities", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "computer_list_apps", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "computer_list_windows", "arguments": {"app": "Finder"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "computer_snapshot", "arguments": {"app": "Finder", "no_screenshot": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "computer_interact", "arguments": {"action": "click", "app": "Finder", "element_index": 1}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 38, "method": "tools/call", "params": {"name": "computer_annotate", "arguments": {"annotations": [{"kind": "callout", "x": 10, "y": 20, "text": "Look here"}]}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 39, "method": "tools/call", "params": {"name": "computer_mode", "arguments": {"mode": "guide"}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -1797,5 +1974,42 @@ mod tests {
         assert_eq!(props["n"]["type"], "integer");
         assert_eq!(props["tasks"]["type"], "array");
         assert_eq!(props["tasks"]["items"]["type"], "string");
+    }
+
+    #[test]
+    fn computer_tools_forward_to_mcp_control_handlers_with_caller() {
+        let caller = json!({"session": "s1", "tab": "t1", "cwd": "/work"});
+        for name in COMPUTER_TOOL_NAMES {
+            assert!(TOOL_NAMES.contains(&name), "{name} missing from TOOL_NAMES");
+            let (command, params) = control_request(name, json!({"app": "Finder"}), caller.clone());
+            assert_eq!(command, format!("mcp.{name}"));
+            assert_eq!(params["caller"], caller);
+        }
+    }
+
+    #[test]
+    fn computer_mcp_tools_never_expose_confirmation_resolution_or_bypass() {
+        let defs = offered_tools(true);
+        for tool in &defs {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                !name.contains("confirm") && !name.contains("approve"),
+                "MCP tool '{name}' must never expose confirmation resolution"
+            );
+            if name.starts_with("computer_") {
+                let props = tool["inputSchema"]["properties"].as_object().unwrap();
+                for forbidden in ["approved", "bypassConfirm", "confirmVerdict", "resolveConfirmation"] {
+                    assert!(
+                        !props.contains_key(forbidden),
+                        "{name} must not accept '{forbidden}'"
+                    );
+                }
+            }
+        }
+        let mode_tool = defs.iter().find(|t| t["name"] == "computer_mode").unwrap();
+        assert_eq!(
+            mode_tool["inputSchema"]["properties"]["mode"]["enum"],
+            json!(["dryRun", "guide", "background", "drive"])
+        );
     }
 }

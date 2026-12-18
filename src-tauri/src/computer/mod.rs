@@ -20,10 +20,13 @@ pub mod code_identity;
 pub mod desktop_script;
 #[cfg(unix)]
 pub mod helper_install;
+pub mod killswitch;
 pub mod macos_native;
 pub mod permissions;
+pub mod policy;
 pub mod screenshot;
 pub mod validation;
+pub mod verbs;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -186,6 +189,8 @@ fn own_app_protected() -> ComputerError {
 pub struct ComputerError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub details: Option<Value>,
 }
 
 impl ComputerError {
@@ -193,6 +198,34 @@ impl ComputerError {
         Self {
             code: code.into(),
             message: message.into(),
+            details: None,
+        }
+    }
+
+    pub fn with_details(code: &str, message: impl Into<String>, details: Option<Value>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details,
+        }
+    }
+
+    pub fn confirmation_required(pending: &policy::PendingConfirmation) -> Self {
+        Self {
+            code: "confirmation_required".into(),
+            message: format!(
+                "Destructive action paused for human confirmation (confirm_id: {}): {}. {}",
+                pending.confirm_id, pending.summary, pending.risk_reason
+            ),
+            details: Some(json!({
+                "confirmId": pending.confirm_id,
+                "action": pending.action,
+                "app": pending.app,
+                "summary": pending.summary,
+                "riskReason": pending.risk_reason,
+                "matchedRule": pending.matched_rule,
+                "expiresAtMs": pending.expires_at_ms,
+            })),
         }
     }
 
@@ -226,6 +259,12 @@ pub fn recovery_for(code: &str) -> &'static str {
         "app_blocked" => "Stop; this app is intentionally blocked from computer use.",
         "own_app_protected" => "Use terminalx computer self-ui authorize for scoped, person-approved session controls, or terminalx pipelines start SESSION-OR-TAB --adopt-pr for an existing PR. Raw clicks, screenshots, confirmations and security overrides remain protected.",
         "confirmation_pending" => "Stop and wait for the person: only they can answer a TerminalX confirmation. Do not retry in a loop.",
+        "confirmation_required" => "Destructive action paused: wait for the person to click Approve Once or Deny in the HUD Confirm Pill. Never attempt to bypass confirmation.",
+        "confirmation_mismatch" => "The supplied confirm_id belongs to a different action or parameters. Request a fresh confirmation if needed.",
+        "killswitch_aborted" => "Computer use was halted by the emergency killswitch or physical user takeover. Stop acting until the person explicitly resets and resumes.",
+        "killswitch_paused" => "Computer use is paused by the person. Stop acting until they resume.",
+        "background_mode_violation" => "Background mode only permits non-focus-stealing accessibility actions (elementIndex AXPress/AXSetValue/AXScroll). Use an AX target or switch mode to drive.",
+        "guide_mode_no_input" => "Guide ('Show Me') mode does not inject OS input. Use computer_annotate to highlight targets visually or ask to switch modes.",
         "window_not_found" | "window_stale" => "Run terminalx computer list-windows --app <app>, choose a current selector, then rerun get-app-state.",
         "window_not_focused" => "Retry once with --restore-window; if restore was already requested, bring the app forward manually.",
         "element_not_found" => "Run get-app-state again and use a fresh element index from the returned tree.",
@@ -452,16 +491,126 @@ pub struct ComputerService {
     app_identifier: Mutex<Option<String>>,
     provider: Mutex<Option<Box<dyn ComputerProvider>>>,
     resolved: ResolvedCache,
+    killswitch: killswitch::Killswitch,
+    policy: policy::PolicyEngine,
+    annotations: Mutex<Vec<Value>>,
 }
 
 impl ComputerService {
     pub fn new(resource_dir: Option<PathBuf>) -> Self {
+        let killswitch = killswitch::Killswitch::new();
+        let policy = policy::PolicyEngine::default();
+        let gate = policy.confirm_gate().clone();
+        killswitch.register_cancel_callback(move |_| {
+            gate.cancel_all_pending();
+        });
         Self {
             resource_dir: Mutex::new(resource_dir),
             app_identifier: Mutex::new(None),
             provider: Mutex::new(None),
             resolved: Arc::new(Mutex::new(None)),
+            killswitch,
+            policy,
+            annotations: Mutex::new(Vec::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_test_provider(provider: Box<dyn ComputerProvider>, journal_dir: PathBuf) -> Self {
+        let killswitch = killswitch::Killswitch::new();
+        let policy = policy::PolicyEngine::with_journal_dir(
+            policy::ComputerExecutionMode::Drive,
+            journal_dir,
+            "test-session",
+        );
+        let gate = policy.confirm_gate().clone();
+        killswitch.register_cancel_callback(move |_| {
+            gate.cancel_all_pending();
+        });
+        Self {
+            resource_dir: Mutex::new(None),
+            app_identifier: Mutex::new(None),
+            provider: Mutex::new(Some(provider)),
+            resolved: Arc::new(Mutex::new(None)),
+            killswitch,
+            policy,
+            annotations: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Lock-free emergency killswitch handle.
+    pub fn killswitch(&self) -> &killswitch::Killswitch {
+        &self.killswitch
+    }
+
+    /// Policy engine governing execution modes, risk classification, confirm gate, and journal.
+    pub fn policy(&self) -> &policy::PolicyEngine {
+        &self.policy
+    }
+
+    /// Non-bypassable confirmation gate for destructive actions.
+    pub fn confirm_gate(&self) -> &Arc<policy::ConfirmGate> {
+        self.policy.confirm_gate()
+    }
+
+    /// Current execution mode (`dryRun`, `guide`, `background`, `drive`).
+    pub fn execution_mode(&self) -> policy::ComputerExecutionMode {
+        self.policy.mode()
+    }
+
+    /// Switch the active execution mode without touching the provider mutex.
+    pub fn set_execution_mode(&self, mode: policy::ComputerExecutionMode) {
+        self.policy.set_mode(mode);
+    }
+
+    /// Lock-free emergency abort: never waits on the provider mutex.
+    pub fn abort(&self, reason: impl Into<String>) {
+        self.killswitch.abort(reason);
+    }
+
+    /// Lock-free physical user-takeover trigger: never waits on the provider mutex.
+    pub fn trigger_user_takeover(&self, reason: impl Into<String>) {
+        self.killswitch.trigger_user_takeover(reason);
+    }
+
+    /// Lock-free pause.
+    pub fn pause(&self, reason: impl Into<String>) {
+        self.killswitch.pause(reason);
+    }
+
+    /// Lock-free resume from pause.
+    pub fn resume(&self) {
+        self.killswitch.resume();
+    }
+
+    /// Lock-free reset after emergency abort or user takeover.
+    pub fn reset_killswitch(&self) {
+        self.killswitch.reset();
+    }
+
+    /// Direct privileged UI resolution for a pending destructive confirmation.
+    /// Never reachable through `call()` or MCP tools.
+    pub fn resolve_confirmation_from_privileged_ui(
+        &self,
+        confirm_id: &str,
+        approved: bool,
+    ) -> Result<policy::ConfirmVerdict, ComputerError> {
+        self.policy
+            .confirm_gate()
+            .resolve_from_privileged_ui(confirm_id, approved)
+    }
+
+    /// Pending destructive confirmations awaiting human resolution on the HUD.
+    pub fn pending_confirmations(&self) -> Vec<policy::PendingConfirmation> {
+        self.policy.confirm_gate().pending_list()
+    }
+
+    /// Latest desktop overlay annotations posted via `annotate` or `show_labels`.
+    pub fn latest_annotations(&self) -> Vec<Value> {
+        self.annotations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Tauri only knows `Contents/Resources` once the app is running. This
@@ -505,21 +654,50 @@ impl ComputerService {
     /// parameters before they reach a provider and normalising the result so
     /// every action carries verification metadata.
     pub fn call(&self, method: &str, params: Value, request_id: &str) -> Result<Value, ComputerError> {
+        let started = Instant::now();
+
+        // Lock-free safety/control methods that must never block on the provider mutex.
+        match method {
+            "mode" => return self.handle_mode(params),
+            "status" => return Ok(self.status_payload()),
+            "annotate" => return self.handle_annotate(params, started),
+            "verb" => {
+                let verb_name = params
+                    .get("verb")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ComputerError::invalid("verb is required"))?;
+                let verb = verbs::LocalVerb::from_params(verb_name, &params)?;
+                let result = verbs::dispatch_verb(self, verb, request_id)?;
+                return serde_json::to_value(result)
+                    .map_err(|e| ComputerError::accessibility(e.to_string()));
+            }
+            _ => {}
+        }
+
         // A question of this app is waiting for the person (PRO-40). No
         // click, key or text goes anywhere until they have answered it: a key
         // sent "to another app" lands on whatever is in front, and that may
         // be the question. Looking (lists, app state) is not an action.
-        if ActionMethod::from_wire(method).is_some() && crate::cloud_control::confirming() {
+        let action_method = ActionMethod::from_wire(method);
+        if action_method.is_some() && crate::cloud_control::confirming() {
             return Err(ComputerError::new(
                 "confirmation_pending",
                 "TerminalX is asking the person to confirm a request. Computer use cannot click, type or press keys until they have answered it themselves.",
             ));
         }
+
+        // Lock-free killswitch check BEFORE touching the provider mutex.
+        if action_method.is_some() {
+            if let Err(err) = self.check_killswitch_for_action(method, &params, started) {
+                return Err(err);
+            }
+        }
+
         // TerminalX's own windows are the person's to operate, always, not
         // only while a question is open (PRO-90). Reject actions as well as
         // observation/listing (`getAppState`, `listWindows`) targeting this
         // process or TerminalX/Raccoon before any provider is invoked.
-        if (ActionMethod::from_wire(method).is_some() || matches!(method, "getAppState" | "listWindows"))
+        if (action_method.is_some() || matches!(method, "getAppState" | "listWindows"))
             && targets_own_app_with_setting(
                 &params,
                 std::process::id(),
@@ -556,7 +734,86 @@ impl ComputerService {
             }
             _ => {}
         }
+
+        // Validate action parameters and run the safety policy engine BEFORE
+        // acquiring the provider lock so DryRun, Guide, Background violations,
+        // and Destructive confirmation pauses never block or launch helpers.
+        let mut policy_meta: Option<(policy::ActionClassification, Option<String>)> = None;
+        if let Some(action) = action_method {
+            validation::validate_action_params(action, &params)?;
+            match self.policy.evaluate(method, &params) {
+                policy::PolicyDecision::DryRunPreview {
+                    classification,
+                    preview,
+                } => {
+                    self.policy.record_journal(
+                        method,
+                        &params,
+                        classification.risk,
+                        policy::PolicyVerdictKind::DryRunPreview,
+                        Some(classification.reason),
+                        None,
+                        started.elapsed().as_millis() as u64,
+                        "dry_run_preview",
+                        None,
+                    );
+                    return Ok(preview);
+                }
+                policy::PolicyDecision::Deny {
+                    code,
+                    message,
+                    classification,
+                    details,
+                } => {
+                    self.policy.record_journal(
+                        method,
+                        &params,
+                        classification.risk,
+                        policy::PolicyVerdictKind::Denied,
+                        Some(message.clone()),
+                        None,
+                        started.elapsed().as_millis() as u64,
+                        "denied",
+                        Some(code.to_string()),
+                    );
+                    return Err(ComputerError::with_details(code, message, details));
+                }
+                policy::PolicyDecision::RequireConfirmation {
+                    pending,
+                    classification,
+                } => {
+                    self.policy.record_journal(
+                        method,
+                        &params,
+                        classification.risk,
+                        policy::PolicyVerdictKind::ConfirmationRequired,
+                        Some(pending.risk_reason.clone()),
+                        Some(pending.confirm_id.clone()),
+                        started.elapsed().as_millis() as u64,
+                        "awaiting_confirmation",
+                        Some("confirmation_required".into()),
+                    );
+                    return Err(ComputerError::confirmation_required(&pending));
+                }
+                policy::PolicyDecision::Allow {
+                    classification,
+                    consumed_confirm_id,
+                } => {
+                    policy_meta = Some((classification, consumed_confirm_id));
+                }
+            }
+        }
+
         let mut guard = self.provider.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // Re-check lock-free killswitch after acquiring the provider lock in case
+        // abort/takeover occurred while waiting in line.
+        if action_method.is_some() {
+            if let Err(err) = self.check_killswitch_for_action(method, &params, started) {
+                return Err(err);
+            }
+        }
+
         if guard.is_none() {
             *guard = self.start_provider()?;
         }
@@ -576,6 +833,10 @@ impl ComputerService {
                     }
                 }
                 capabilities["supports"]["safety"]["selfUi"] = json!({"authorization": "person-approved", "window": "main", "transport": "semantic", "maxSeconds": 900});
+                capabilities["supports"]["safety"]["executionModes"] = json!(["dryRun", "guide", "background", "drive"]);
+                capabilities["supports"]["safety"]["confirmGate"] = json!(true);
+                capabilities["supports"]["safety"]["killswitch"] = json!(true);
+                capabilities["executionMode"] = json!(self.execution_mode());
                 capabilities
             }),
             "listApps" => provider.list_apps(),
@@ -586,14 +847,37 @@ impl ComputerService {
                     screenshot::export_to_file(&mut result, request_id);
                     result
                 }),
-            other => match ActionMethod::from_wire(other) {
+            other => match action_method {
                 Some(action) => {
-                    validation::validate_action_params(action, &params)?;
-                    provider.action(action, params).map(|mut result| {
+                    let provider_params = strip_policy_only_params(&params);
+                    let res = provider.action(action, provider_params).map(|mut result| {
                         normalize_action_result(&mut result);
                         screenshot::export_to_file(&mut result, request_id);
                         result
-                    })
+                    });
+                    if let Some((classification, consumed_confirm_id)) = policy_meta {
+                        let verdict = if consumed_confirm_id.is_some() {
+                            policy::PolicyVerdictKind::AllowedWithConfirmation
+                        } else {
+                            policy::PolicyVerdictKind::Allowed
+                        };
+                        let (verification_status, error_code) = match &res {
+                            Ok(val) => (extract_verification_status(val), None),
+                            Err(err) => ("error".to_string(), Some(err.code.clone())),
+                        };
+                        self.policy.record_journal(
+                            other,
+                            &params,
+                            classification.risk,
+                            verdict,
+                            Some(classification.reason),
+                            consumed_confirm_id,
+                            started.elapsed().as_millis() as u64,
+                            verification_status,
+                            error_code,
+                        );
+                    }
+                    res
                 }
                 None => Err(ComputerError::invalid(format!(
                     "unknown computer method '{other}'"
@@ -601,6 +885,166 @@ impl ComputerService {
             },
         };
         outcome
+    }
+
+    fn check_killswitch_for_action(
+        &self,
+        method: &str,
+        params: &Value,
+        started: Instant,
+    ) -> Result<(), ComputerError> {
+        if self.killswitch.is_aborted() {
+            let status = self.killswitch.status();
+            let reason = status
+                .last_trigger
+                .as_ref()
+                .map(|t| t.reason.clone())
+                .unwrap_or_else(|| "Emergency killswitch engaged".into());
+            let class = policy::classify_action(method, params);
+            self.policy.record_journal(
+                method,
+                params,
+                class.risk,
+                policy::PolicyVerdictKind::Aborted,
+                Some(reason.clone()),
+                None,
+                started.elapsed().as_millis() as u64,
+                "aborted",
+                Some("killswitch_aborted".into()),
+            );
+            return Err(ComputerError::with_details(
+                "killswitch_aborted",
+                format!("Computer use aborted: {reason}"),
+                serde_json::to_value(status).ok(),
+            ));
+        }
+        if self.killswitch.is_paused() {
+            let status = self.killswitch.status();
+            let reason = status
+                .last_trigger
+                .as_ref()
+                .map(|t| t.reason.clone())
+                .unwrap_or_else(|| "Computer use is paused".into());
+            let class = policy::classify_action(method, params);
+            self.policy.record_journal(
+                method,
+                params,
+                class.risk,
+                policy::PolicyVerdictKind::Paused,
+                Some(reason.clone()),
+                None,
+                started.elapsed().as_millis() as u64,
+                "paused",
+                Some("killswitch_paused".into()),
+            );
+            return Err(ComputerError::with_details(
+                "killswitch_paused",
+                format!("Computer use paused: {reason}"),
+                serde_json::to_value(status).ok(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn status_payload(&self) -> Value {
+        let pending = self.pending_confirmations();
+        let annotation_count = self
+            .annotations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
+        json!({
+            "mode": self.execution_mode(),
+            "supportedModes": policy::ComputerExecutionMode::ALL,
+            "killswitch": self.killswitch.status(),
+            "pendingConfirmations": pending,
+            "annotationCount": annotation_count,
+        })
+    }
+
+    fn handle_mode(&self, params: Value) -> Result<Value, ComputerError> {
+        if let Some(raw_mode) = params.get("mode").and_then(Value::as_str) {
+            let parsed = policy::ComputerExecutionMode::parse(raw_mode).ok_or_else(|| {
+                ComputerError::invalid(format!(
+                    "Unsupported execution mode '{raw_mode}'; expected dryRun, guide, background, or drive."
+                ))
+            })?;
+            self.set_execution_mode(parsed);
+        } else if params.get("mode").is_some_and(|v| !v.is_null()) {
+            return Err(ComputerError::invalid(
+                "mode must be a string (dryRun, guide, background, or drive).",
+            ));
+        }
+        Ok(self.status_payload())
+    }
+
+    fn handle_annotate(&self, params: Value, started: Instant) -> Result<Value, ComputerError> {
+        let clear = params
+            .get("clear")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let default_ttl_ms = params
+            .get("ttlMs")
+            .or_else(|| params.get("ttl_ms"))
+            .and_then(Value::as_u64)
+            .unwrap_or(5_000);
+        let incoming = match params.get("annotations") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut normalized = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(obj) = item.as_object() else {
+                        return Err(ComputerError::invalid(
+                            "each annotation entry must be an object",
+                        ));
+                    };
+                    let mut out = obj.clone();
+                    if let Some(ttl) = out.remove("ttl_ms") {
+                        out.entry("ttlMs".to_string()).or_insert(ttl);
+                    }
+                    out.entry("ttlMs".to_string())
+                        .or_insert_with(|| json!(default_ttl_ms));
+                    out.entry("kind".to_string())
+                        .or_insert_with(|| json!("callout"));
+                    normalized.push(Value::Object(out));
+                }
+                normalized
+            }
+            Some(_) => {
+                return Err(ComputerError::invalid(
+                    "annotations must be an array of annotation objects",
+                ))
+            }
+        };
+
+        let snapshot = {
+            let mut store = self.annotations.lock().unwrap_or_else(|p| p.into_inner());
+            if clear {
+                store.clear();
+            }
+            store.extend(incoming);
+            store.clone()
+        };
+
+        self.policy.record_journal(
+            "annotate",
+            &params,
+            policy::ActionRiskClass::ReadOnly,
+            policy::PolicyVerdictKind::Allowed,
+            None,
+            None,
+            started.elapsed().as_millis() as u64,
+            "annotated",
+            None,
+        );
+
+        Ok(json!({
+            "ok": true,
+            "mode": self.execution_mode(),
+            "cleared": clear,
+            "count": snapshot.len(),
+            "annotations": snapshot,
+        }))
     }
 
     pub fn shutdown(&self) {
@@ -694,6 +1138,86 @@ pub async fn computer_reset_permissions(
         computer.shutdown();
         Ok(result)
     }).await
+}
+
+/// Remove policy-only fields before forwarding parameters to a native helper.
+fn strip_policy_only_params(params: &Value) -> Value {
+    let Some(map) = params.as_object() else {
+        return params.clone();
+    };
+    let mut cleaned = map.clone();
+    for key in [
+        "confirmId",
+        "confirm_id",
+        "approved",
+        "bypassConfirm",
+        "confirmVerdict",
+        "elementLabel",
+        "elementTitle",
+        "elementRole",
+        "elementDescription",
+        "targetLabel",
+        "windowTitle",
+    ] {
+        cleaned.remove(key);
+    }
+    Value::Object(cleaned)
+}
+
+fn extract_verification_status(result: &Value) -> String {
+    let Some(verif) = result.get("action").and_then(|a| a.get("verification")) else {
+        return "unreported".to_string();
+    };
+    let state = verif.get("state").and_then(Value::as_str).unwrap_or("unknown");
+    match verif.get("reason").and_then(Value::as_str) {
+        Some(reason) => format!("{state}:{reason}"),
+        None => state.to_string(),
+    }
+}
+
+/// Privileged UI command for the native HUD Confirm Pill to approve once or deny
+/// a pending destructive confirmation. Never exposed via MCP.
+#[tauri::command]
+pub fn computer_resolve_confirmation(
+    state: tauri::State<'_, crate::AppState>,
+    confirm_id: String,
+    approved: bool,
+) -> Result<policy::ConfirmVerdict, String> {
+    state
+        .computer
+        .resolve_confirmation_from_privileged_ui(&confirm_id, approved)
+        .map_err(|e| e.to_string())
+}
+
+/// Privileged UI command to switch Live Dive execution mode from the Dive Bar HUD.
+#[tauri::command]
+pub fn computer_set_execution_mode(
+    state: tauri::State<'_, crate::AppState>,
+    mode: policy::ComputerExecutionMode,
+) -> Result<Value, String> {
+    state.computer.set_execution_mode(mode);
+    Ok(state.computer.status_payload())
+}
+
+/// Privileged UI command to engage the lock-free emergency killswitch immediately.
+#[tauri::command]
+pub fn computer_killswitch_abort(
+    state: tauri::State<'_, crate::AppState>,
+    reason: Option<String>,
+) -> Result<killswitch::KillswitchStatus, String> {
+    state
+        .computer
+        .abort(reason.unwrap_or_else(|| "Stopped from HUD".into()));
+    Ok(state.computer.killswitch().status())
+}
+
+/// Privileged UI command to reset/re-arm the killswitch after abort or user takeover.
+#[tauri::command]
+pub fn computer_killswitch_reset(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<killswitch::KillswitchStatus, String> {
+    state.computer.reset_killswitch();
+    Ok(state.computer.killswitch().status())
 }
 
 /// Every action must say how it was verified. A helper that reports the
@@ -941,5 +1465,166 @@ mod tests {
         // Closed: actions are judged as before (here: refused for their own reasons, or run).
         let after = service.call("click", serde_json::json!({ "app": "Finder" }), "r");
         assert!(after.err().is_none_or(|error| error.code != "confirmation_pending"));
+    }
+
+    struct StubProvider {
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        block_on_click: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
+    }
+
+    impl StubProvider {
+        fn recording() -> (Self, Arc<Mutex<Vec<(String, Value)>>>) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    calls: calls.clone(),
+                    block_on_click: None,
+                },
+                calls,
+            )
+        }
+    }
+
+    impl ComputerProvider for StubProvider {
+        fn capabilities(&mut self) -> Result<Value, ComputerError> {
+            Ok(json!({ "supports": { "safety": {} } }))
+        }
+        fn list_apps(&mut self) -> Result<Value, ComputerError> {
+            Ok(json!({ "apps": [{ "name": "Finder" }] }))
+        }
+        fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+            Ok(json!({ "windows": [] }))
+        }
+        fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+            Ok(json!({ "app": { "name": "Finder" }, "elements": [] }))
+        }
+        fn action(&mut self, method: ActionMethod, params: Value) -> Result<Value, ComputerError> {
+            if let Some((enter, release)) = &self.block_on_click {
+                enter.wait();
+                release.wait();
+            }
+            self.calls.lock().unwrap().push((method.wire().into(), params));
+            Ok(json!({
+                "action": { "path": "accessibility", "verification": { "state": "verified" } }
+            }))
+        }
+        fn shutdown(&mut self) {}
+    }
+
+    #[test]
+    fn service_enforces_modes_destructive_confirm_gate_and_lock_free_killswitch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (provider, calls) = StubProvider::recording();
+        let service = ComputerService::with_test_provider(Box::new(provider), dir.path().to_path_buf());
+
+        // 1. DryRun returns preview without invoking provider.
+        service.call("mode", json!({ "mode": "dryRun" }), "r1").unwrap();
+        let preview = service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "r2")
+            .unwrap();
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(preview["wouldExecute"], false);
+        assert!(calls.lock().unwrap().is_empty());
+
+        // 2. Guide mode blocks input actions, allows annotate.
+        service.call("mode", json!({ "mode": "guide" }), "r3").unwrap();
+        let err = service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "r4")
+            .unwrap_err();
+        assert_eq!(err.code, "guide_mode_no_input");
+        let ann = service
+            .call(
+                "annotate",
+                json!({ "annotations": [{ "kind": "callout", "x": 10, "y": 20, "text": "Click here" }], "clear": true }),
+                "r5",
+            )
+            .unwrap();
+        assert_eq!(ann["count"], 1);
+
+        // 3. Background mode allows AX elementIndex click, rejects coordinate click.
+        service.call("mode", json!({ "mode": "background" }), "r6").unwrap();
+        let bg_err = service
+            .call("click", json!({ "app": "Safari", "x": 40, "y": 50 }), "r7")
+            .unwrap_err();
+        assert_eq!(bg_err.code, "background_mode_violation");
+        service
+            .call("click", json!({ "app": "Safari", "elementIndex": 2 }), "r8")
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // 4. Drive mode pauses destructive action with confirmation_required + confirm_id.
+        service.call("mode", json!({ "mode": "drive" }), "r9").unwrap();
+        let destructive = json!({ "app": "Finder", "elementIndex": 3, "elementLabel": "Empty Trash" });
+        let confirm_err = service.call("click", destructive.clone(), "r10").unwrap_err();
+        assert_eq!(confirm_err.code, "confirmation_required");
+        let confirm_id = confirm_err.details.as_ref().unwrap()["confirmId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(confirm_err.message.contains(&confirm_id));
+
+        // Direct privileged UI approval allows the exact action ONCE.
+        let verdict = service
+            .resolve_confirmation_from_privileged_ui(&confirm_id, true)
+            .unwrap();
+        assert_eq!(verdict, policy::ConfirmVerdict::ApprovedOnce);
+        let mut approved_params = destructive.clone();
+        approved_params["confirmId"] = json!(confirm_id);
+        service.call("click", approved_params.clone(), "r11").unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 2);
+
+        // Replaying the same confirmId fails closed.
+        let replay = service.call("click", approved_params, "r12").unwrap_err();
+        assert_eq!(replay.code, "confirmation_required");
+
+        // 5. Killswitch blocks actions immediately and cancels pending confirmations.
+        service.trigger_user_takeover("Mouse moved 30pt");
+        assert!(service.pending_confirmations().is_empty());
+        let aborted = service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "r13")
+            .unwrap_err();
+        assert_eq!(aborted.code, "killswitch_aborted");
+        service.reset_killswitch();
+        service
+            .call("click", json!({ "app": "Safari", "elementIndex": 1 }), "r14")
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn abort_never_blocks_on_in_flight_provider_mutex() {
+        let dir = tempfile::tempdir().unwrap();
+        let enter = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let provider = StubProvider {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            block_on_click: Some((enter.clone(), release.clone())),
+        };
+        let service = Arc::new(ComputerService::with_test_provider(
+            Box::new(provider),
+            dir.path().to_path_buf(),
+        ));
+
+        let svc_bg = service.clone();
+        let bg = std::thread::spawn(move || {
+            svc_bg.call("click", json!({ "app": "Safari", "elementIndex": 1 }), "in-flight")
+        });
+
+        // Wait until the background thread holds the provider mutex inside provider.action().
+        enter.wait();
+
+        // Aborting AND rejecting a concurrent action must complete in <15ms without waiting!
+        let started = Instant::now();
+        service.abort("Emergency Esc+Esc");
+        let rejected = service
+            .call("click", json!({ "app": "Safari", "elementIndex": 2 }), "concurrent")
+            .unwrap_err();
+        let elapsed = started.elapsed();
+
+        assert_eq!(rejected.code, "killswitch_aborted");
+        assert!(elapsed < Duration::from_millis(15), "abort + lock-free check took {elapsed:?}");
+
+        release.wait();
+        let _ = bg.join().unwrap();
     }
 }
