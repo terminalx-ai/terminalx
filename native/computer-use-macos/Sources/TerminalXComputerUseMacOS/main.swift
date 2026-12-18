@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import ImageIO
 import TerminalXComputerUseMacOSCore
+import os
 import ScreenCaptureKit
 import Security
 
@@ -255,10 +256,149 @@ final class Provider {
     private var owner: ComputerUseOwner?
     private var ownWindowsAllowedForTests = false
     private var ownAppAllowedBySetting = false
+    private var executionMode: ExecutionMode = .drive
+    private let takeoverState = PhysicalTakeoverState()
+    private lazy var takeoverTap: PhysicalTakeoverTapMonitor = {
+        let state = takeoverState
+        let sinkLock = notificationSinkLock
+        return PhysicalTakeoverTapMonitor(
+            takeoverState: state,
+            onTakeover: { event in
+                let held = state.drainHeldModifierKeyCodes()
+                PhysicalTakeoverTapMonitor.releaseSyntheticModifiers(held)
+                if let sink = sinkLock.withLock({ $0 }) {
+                    sink(event.notificationDictionary())
+                }
+            }
+        )
+    }()
+    private let screenStream = ScreenStreamController()
+    private let notificationSinkLock = OSAllocatedUnfairLock<(@Sendable ([String: Any]) -> Void)?>(initialState: nil)
 
     init(trustMode: HelperTrustMode, lock: NSLock? = nil) {
         self.trustMode = trustMode
         self.externalLock = lock
+    }
+
+    func setNotificationSink(_ sink: (@Sendable ([String: Any]) -> Void)?) {
+        notificationSinkLock.withLock { $0 = sink }
+    }
+
+    func shutdown() {
+        takeoverTap.stop()
+        screenStream.stop()
+    }
+
+    func abortImmediately(params: [String: JSONValue]) -> [String: Any] {
+        let nowMs = currentEpochMs()
+        let reason: TakeoverReason = {
+            if let raw = params["reason"]?.string, let parsed = TakeoverReason(rawValue: raw) {
+                return parsed
+            }
+            return .manualAbort
+        }()
+        let event = takeoverState.markAborted(reason: reason, timestampMs: nowMs)
+        let held = takeoverState.drainHeldModifierKeyCodes()
+        PhysicalTakeoverTapMonitor.releaseSyntheticModifiers(held)
+        if params["emitNotification"]?.bool == true,
+           let sink = notificationSinkLock.withLock({ $0 }) {
+            sink(event.notificationDictionary())
+        }
+        return [
+            "aborted": true,
+            "reason": event.reason.rawValue,
+            "timestampMs": event.timestampMs,
+            "releasedModifiers": held.map { Int($0) },
+        ]
+    }
+
+    func latestFrameLockFree(params: [String: JSONValue]) throws -> [String: Any] {
+        let afterSeq: UInt64?
+        if let raw = params["afterSeq"]?.number {
+            guard raw >= 0, let parsed = boundedInteger(raw, as: UInt64.self) else {
+                throw ProviderError.coded("invalid_argument", "afterSeq is out of range")
+            }
+            afterSeq = parsed
+        } else {
+            afterSeq = nil
+        }
+        let includeData = params["includeData"]?.bool ?? true
+        let result = screenStream.latestFrame(afterSeq: afterSeq)
+        guard let frame = result.frame else {
+            return [
+                "available": false,
+                "streamRunning": result.running,
+                "latestFrameSeq": Int64(bitPattern: result.latestSeq),
+            ]
+        }
+        var payload: [String: Any] = [
+            "available": true,
+            "streamRunning": result.running,
+            "frameSeq": Int64(bitPattern: frame.frameSeq),
+            "timestampMs": frame.timestampMs,
+            "windowId": frame.windowId.map { Int($0) } ?? NSNull(),
+            "displayId": frame.displayId.map { Int($0) } ?? NSNull(),
+            "width": frame.width,
+            "height": frame.height,
+            "format": "jpeg",
+            "byteCount": frame.jpegData.count,
+            "diffScore": frame.diffScore,
+            "thumbnailHash": String(frame.thumbnailHash, radix: 16),
+            "scope": frame.captureScope.rawValue,
+        ]
+        if includeData {
+            payload["data"] = frame.jpegData.base64EncodedString()
+        }
+        return payload
+    }
+
+    func streamStatusLockFree() -> [String: Any] {
+        var status = screenStream.status().toJSONDictionary()
+        status["takeoverMonitorActive"] = takeoverTap.isActive
+        status["isAborted"] = takeoverState.isAborted
+        if let lastEvent = takeoverState.lastEvent {
+            status["lastTakeover"] = lastEvent.notificationDictionary()
+        }
+        return status
+    }
+
+    private func checkNotAborted() throws {
+        if takeoverState.isAborted {
+            let reason = takeoverState.lastEvent?.reason.rawValue ?? TakeoverReason.manualAbort.rawValue
+            throw ProviderError.coded(
+                "user_takeover",
+                "action aborted due to physical user takeover or explicit abort (\(reason))"
+            )
+        }
+    }
+
+    private func effectiveExecutionMode(_ params: [String: JSONValue]) throws -> ExecutionMode {
+        guard let raw = params["mode"]?.string else {
+            return executionMode
+        }
+        guard let parsed = ExecutionMode.parse(raw) else {
+            throw ProviderError.coded("invalid_argument", "unsupported execution mode '\(raw)'")
+        }
+        return parsed
+    }
+
+    private func evaluateMode(
+        _ mode: ExecutionMode,
+        channel: ActionDeliveryChannel,
+        action: String
+    ) throws -> ExecutionModePolicy.Decision {
+        let decision = ExecutionModePolicy.evaluate(mode: mode, channel: channel, action: action)
+        if case let .reject(code, message) = decision {
+            throw ProviderError.coded(code, message)
+        }
+        return decision
+    }
+
+    private func dryRunActionMetadata(_ preview: DryRunPreviewGeometry) -> [String: Any] {
+        var metadata = actionMetadata(path: "dryRun", actionName: preview.plannedChannel.rawValue)
+        metadata["dryRun"] = true
+        metadata["preview"] = preview.toJSONDictionary()
+        return metadata
     }
 
     private func sleepOutsideProviderLock(milliseconds: Int) {
@@ -307,6 +447,7 @@ final class Provider {
     /// named in the request. Checked before every key so a TerminalX dialog
     /// that takes the focus mid-way receives nothing further.
     private func refuseKeyboardIntoProtectedApp() throws {
+        try checkNotAborted()
         // Why: the accessibility focus is what the target-focus check before
         // this one read, so the two cannot disagree about a window that was
         // only just brought forward; the workspace answers when it is silent.
@@ -338,6 +479,20 @@ final class Provider {
             )
             ownAppAllowedBySetting = params["allowOwnApp"]?.bool == true
             return providerHandshake()
+        case "capabilities":
+            return providerHandshake()
+        case "startStream":
+            return try startStream(params: params)
+        case "stopStream":
+            return stopStream()
+        case "latestFrame":
+            return try latestFrameLockFree(params: params)
+        case "streamStatus":
+            return streamStatusLockFree()
+        case "setMode":
+            return try setMode(params: params)
+        case "abort":
+            return abortImmediately(params: params)
         case "listApps":
             return ["apps": listApps().map(renderListedApp)]
         case "listWindows":
@@ -368,11 +523,37 @@ final class Provider {
     }
 
     private func actionResult(params: [String: JSONValue], action runAction: () throws -> [String: Any]) throws -> [String: Any] {
+        let mode = try effectiveExecutionMode(params)
+        if mode == .drive {
+            try checkNotAborted()
+        }
+        let beforeOS = captureOSVerificationSnapshot()
         var action = try runAction()
+        let isDryRun = (action["dryRun"] as? Bool) == true
+        if !isDryRun {
+            let afterOS = captureOSVerificationSnapshot()
+            let verificationDict = action["verification"] as? [String: Any]
+            let isSensitive = (verificationDict?["redacted"] as? Bool) == true
+            let osVerification = PostActionOSVerification.compare(
+                before: beforeOS,
+                after: afterOS,
+                isSensitive: isSensitive
+            )
+            action["osVerification"] = osVerification.toJSONDictionary()
+            screenStream.signalActivity()
+        }
+        let observeParams: [String: JSONValue]
+        if mode != .drive {
+            var nonActivatingParams = params
+            nonActivatingParams["restoreWindow"] = .bool(false)
+            observeParams = nonActivatingParams
+        } else {
+            observeParams = params
+        }
         do {
-            return try renderActionResult(action: action, snapshot: observe(params: params))
-        } catch let error as ProviderError where (error.code == "window_not_found" || error.code == "window_stale") && hasRequestedWindowSelector(params) {
-            var fallbackParams = params
+            return try renderActionResult(action: action, snapshot: observe(params: observeParams))
+        } catch let error as ProviderError where (error.code == "window_not_found" || error.code == "window_stale") && hasRequestedWindowSelector(observeParams) {
+            var fallbackParams = observeParams
             fallbackParams.removeValue(forKey: "windowId")
             fallbackParams.removeValue(forKey: "windowIndex")
             if action["verification"] == nil {
@@ -641,6 +822,12 @@ final class Provider {
             "provider": providerName,
             "providerVersion": providerVersion,
             "protocolVersion": providerProtocolVersion,
+            "capabilities": [
+                "liveStream": true,
+                "physicalTakeover": true,
+                "captureExclusion": true,
+                "backgroundMode": true,
+            ],
             "supports": [
                 "apps": [
                     "list": true,
@@ -659,11 +846,28 @@ final class Provider {
                     "annotatedScreenshot": false,
                     "elementFrames": true,
                     "ocr": false,
+                    "liveStream": true,
+                    "captureExclusion": true,
                 ],
                 "safety": [
                     "ownAppProtection": true,
                     "ownWindowsAllowedForTests": ownWindowsAllowedForTests,
                     "ownAppAllowedBySetting": ownAppAllowedBySetting,
+                    "physicalTakeover": true,
+                    "backgroundMode": true,
+                    "captureExclusion": true,
+                ],
+                "streaming": [
+                    "liveStream": true,
+                    "captureExclusion": true,
+                    "activeWindowOnly": true,
+                    "displayCapture": true,
+                ],
+                "modes": [
+                    "dryRun": true,
+                    "guide": true,
+                    "background": true,
+                    "drive": true,
                 ],
                 "actions": [
                     "click": true,
@@ -684,6 +888,126 @@ final class Provider {
                 ],
             ],
         ]
+    }
+
+    private func setMode(params: [String: JSONValue]) throws -> [String: Any] {
+        let rawMode = try requiredString(params, "mode")
+        guard let mode = ExecutionMode.parse(rawMode) else {
+            throw ProviderError.coded("invalid_argument", "unsupported execution mode '\(rawMode)'")
+        }
+        let resetAbort = params["resetAbort"]?.bool ?? true
+        let jitter = params["jitterThresholdPoints"]?.number
+        let doubleEscWindow: Int64?
+        if let rawWindow = params["doubleEscapeWindowMs"]?.number {
+            guard rawWindow > 0, let parsed = boundedInteger(rawWindow, as: Int64.self) else {
+                throw ProviderError.coded("invalid_argument", "doubleEscapeWindowMs is out of range")
+            }
+            doubleEscWindow = parsed
+        } else {
+            doubleEscWindow = nil
+        }
+
+        executionMode = mode
+        let currentCursor = CGEvent(source: nil)?.location
+        let anchor = currentCursor.map { PhysicalTakeoverPoint(x: Double($0.x), y: Double($0.y)) }
+        if resetAbort {
+            takeoverState.reset(anchorPoint: anchor)
+        }
+        let shouldMonitor = ExecutionModePolicy.shouldMonitorPhysicalTakeover(mode: mode)
+        takeoverState.setDriveModeActive(
+            shouldMonitor,
+            anchorPoint: anchor,
+            jitterThresholdPoints: jitter,
+            doubleEscapeWindowMs: doubleEscWindow
+        )
+
+        let tapResult: (active: Bool, warning: String?)
+        if shouldMonitor {
+            tapResult = takeoverTap.start()
+        } else {
+            takeoverTap.stop()
+            tapResult = (false, nil)
+        }
+
+        return [
+            "mode": mode.rawValue,
+            "takeoverMonitorActive": tapResult.active,
+            "isAborted": takeoverState.isAborted,
+            "warning": jsonNullable(tapResult.warning),
+        ]
+    }
+
+    private func startStream(params: [String: JSONValue]) throws -> [String: Any] {
+        let scope: ScreenStreamCaptureScope
+        if let rawScope = params["scope"]?.string {
+            guard let parsed = ScreenStreamCaptureScope.parse(rawScope) else {
+                throw ProviderError.coded("invalid_argument", "unsupported stream scope '\(rawScope)'")
+            }
+            scope = parsed
+        } else {
+            scope = .activeWindow
+        }
+
+        var targetWindowId = try requestedWindowId(params)
+        if scope == .activeWindow, targetWindowId == nil, let appQuery = params["app"]?.string, !appQuery.isEmpty {
+            let app = try resolveApp(appQuery)
+            if protectedReason(pid: app.pid, bundleId: app.bundleId) != nil {
+                throw ProviderError.coded(OwnAppProtection.errorCode, OwnAppProtection.screenshotRefusal)
+            }
+            let candidates = WindowCapture.candidates(pid: app.pid)
+            let windowIndex = try requestedWindowIndex(params)
+            if let capture = WindowCapture.resolve(
+                candidates: candidates,
+                titleHint: nil,
+                windowId: nil,
+                windowIndex: windowIndex,
+                captureImage: false
+            ) {
+                targetWindowId = capture.windowId
+            }
+        }
+
+        let targetDisplayId: CGDirectDisplayID?
+        if let rawDisplay = params["displayId"]?.number {
+            guard rawDisplay >= 0, let parsed = boundedInteger(rawDisplay, as: UInt32.self) else {
+                throw ProviderError.coded("invalid_argument", "displayId is out of range")
+            }
+            targetDisplayId = CGDirectDisplayID(parsed)
+        } else {
+            targetDisplayId = nil
+        }
+
+        let config = ScreenStreamConfiguration(
+            scope: scope,
+            idleFps: params["idleFps"]?.number ?? ScreenStreamConfiguration.defaultIdleFps,
+            activeFps: params["activeFps"]?.number ?? ScreenStreamConfiguration.defaultActiveFps,
+            activeCooldownMs: (params["activeCooldownMs"]?.number).flatMap { boundedInteger($0, as: Int64.self) }
+                ?? ScreenStreamConfiguration.defaultActiveCooldownMs,
+            maxLongEdge: (params["maxLongEdge"]?.number).flatMap { boundedInteger($0, as: Int.self) }
+                ?? ScreenStreamConfiguration.defaultMaxLongEdge,
+            jpegQuality: params["jpegQuality"]?.number ?? ScreenStreamConfiguration.defaultJpegQuality,
+            ringBufferCapacity: (params["ringBufferCapacity"]?.number).flatMap { boundedInteger($0, as: Int.self) }
+                ?? ScreenStreamConfiguration.defaultRingBufferCapacity,
+            diffThreshold: params["diffThreshold"]?.number ?? ScreenStreamConfiguration.defaultDiffThreshold,
+            hammingThreshold: (params["hammingThreshold"]?.number).flatMap { boundedInteger($0, as: Int.self) }
+                ?? ScreenStreamConfiguration.defaultHammingThreshold,
+            maxStaticSkipMs: (params["maxStaticSkipMs"]?.number).flatMap { boundedInteger($0, as: Int64.self) }
+        )
+
+        let options = ScreenStreamController.StartOptions(
+            configuration: config,
+            targetWindowId: targetWindowId,
+            targetDisplayId: targetDisplayId,
+            helperOwnerPid: owner?.pid,
+            helperPid: getpid()
+        )
+        let status = try screenStream.start(options: options)
+        return status.toJSONDictionary()
+    }
+
+    private func stopStream() -> [String: Any] {
+        screenStream.stop()
+        return streamStatusLockFree()
     }
 
     private func resolveApp(_ query: String) throws -> AppDescriptor {
@@ -1022,6 +1346,7 @@ final class Provider {
 
     private func click(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let button = try mouseButton(params["mouseButton"]?.string)
         let count = try positiveInteger(params["clickCount"]?.number, defaultValue: 1, name: "clickCount")
         guard count <= SyntheticMouseClickDelivery.maxClickCount else {
@@ -1031,24 +1356,51 @@ final class Provider {
             )
         }
         let modifiers = try KeyMap.parseModifiers(params["modifiers"]?.string)
-        // Why: agents expect a click into a target app to make the next
-        // keyboard action safe, even when the click uses an AX action path.
-        try recoverWindow(snapshot.app, windowId: snapshot.windowId, windowBounds: snapshot.windowBounds)
         if let elementIndex = try optionalInteger(params, "elementIndex") {
             let record = try element(snapshot, elementIndex)
-            if modifiers.isEmpty,
-               count <= 1,
-               button.hasAccessibilityAction,
-               let actionName = try performClickAction(record: record, mouseButton: button) {
+            let canUseAX = modifiers.isEmpty && count <= 1 && button.hasAccessibilityAction
+            let axCandidate = canUseAX ? preferredAXClickAction(record: record, mouseButton: button) : nil
+            let plannedChannel: ActionDeliveryChannel = {
+                switch axCandidate {
+                case "AXPress": return .axPress
+                case "AXConfirm": return .axConfirm
+                case "AXOpen": return .axOpen
+                case "AXShowMenu": return .axShowMenu
+                default: return .hidMouseClick
+                }
+            }()
+            let decision = try evaluateMode(mode, channel: plannedChannel, action: "click")
+            let targetPoint = center(record.localFrame, in: snapshot.windowBounds)
+            if decision == .dryRunPreview {
+                return dryRunActionMetadata(DryRunPreviewGeometry(
+                    action: "click",
+                    appName: snapshot.app.name,
+                    windowId: snapshot.windowId,
+                    windowBounds: previewRect(snapshot.windowBounds),
+                    targetPoint: targetPoint.map(previewPoint),
+                    localPoint: record.localFrame.map { PreviewPoint(x: Double($0.midX), y: Double($0.midY)) },
+                    targetFrame: record.localFrame.map(previewRect),
+                    elementIndex: record.index,
+                    plannedChannel: plannedChannel
+                ))
+            }
+            if ExecutionModePolicy.shouldActivateTargetWindow(mode: mode) {
+                // Why: agents expect a click into a target app to make the next
+                // keyboard action safe, even when the click uses an AX action path.
+                try recoverWindow(snapshot.app, windowId: snapshot.windowId, windowBounds: snapshot.windowBounds)
+            }
+            if canUseAX, let actionName = try performClickAction(record: record, mouseButton: button) {
                 return actionMetadata(path: "accessibility", actionName: actionName)
             }
-            if let point = center(record.localFrame, in: snapshot.windowBounds) {
+            _ = try evaluateMode(mode, channel: .hidMouseClick, action: "click")
+            if let point = targetPoint {
                 try Input.click(
                     at: point,
                     button: button,
                     count: count,
                     modifiers: modifiers,
-                    targetWindow: snapshot
+                    targetWindow: snapshot,
+                    abortCheck: checkNotAborted
                 )
                 return actionMetadata(
                     path: "synthetic",
@@ -1059,17 +1411,48 @@ final class Provider {
             throw ProviderError.coded("element_not_clickable", "element \(record.index) has no clickable frame")
         }
         let point = try coordinatePoint(params: params, xKey: "x", yKey: "y", snapshot: snapshot)
+        let decision = try evaluateMode(mode, channel: .hidMouseClick, action: "click")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "click",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                targetPoint: previewPoint(point),
+                localPoint: PreviewPoint(
+                    x: Double(point.x - snapshot.windowBounds.minX),
+                    y: Double(point.y - snapshot.windowBounds.minY)
+                ),
+                plannedChannel: .hidMouseClick
+            ))
+        }
+        if ExecutionModePolicy.shouldActivateTargetWindow(mode: mode) {
+            try recoverWindow(snapshot.app, windowId: snapshot.windowId, windowBounds: snapshot.windowBounds)
+        }
         try Input.click(
             at: point,
             button: button,
             count: count,
             modifiers: modifiers,
-            targetWindow: snapshot
+            targetWindow: snapshot,
+            abortCheck: checkNotAborted
         )
         return actionMetadata(
             path: "synthetic",
             verification: unverifiedAction(reason: "synthetic_input")
         )
+    }
+
+    private func preferredAXClickAction(record: ElementRecord, mouseButton: MouseButtonSelection) -> String? {
+        if mouseButton == .right {
+            return record.actions.contains(where: { $0.caseInsensitiveCompare("AXShowMenu") == .orderedSame }) ? "AXShowMenu" : nil
+        }
+        for candidate in ["AXPress", "AXConfirm", "AXOpen"] {
+            if record.actions.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame }) {
+                return candidate
+            }
+        }
+        return nil
     }
 
     private func performClickAction(record: ElementRecord, mouseButton: MouseButtonSelection) throws -> String? {
@@ -1086,11 +1469,26 @@ final class Provider {
 
     private func performSecondaryAction(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let record = try element(snapshot, try requiredInteger(params, "elementIndex"))
         let requested = try requiredString(params, "action")
         let action = record.actions.first { SnapshotRenderHeuristics.prettyAction($0).caseInsensitiveCompare(requested) == .orderedSame || $0.caseInsensitiveCompare(requested) == .orderedSame }
         guard let action else {
             throw ProviderError.coded("action_not_supported", "'\(requested)' is not a valid secondary action for element \(record.index)")
+        }
+        let decision = try evaluateMode(mode, channel: .axSecondaryAction, action: "performSecondaryAction")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "performSecondaryAction",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                targetPoint: center(record.localFrame, in: snapshot.windowBounds).map(previewPoint),
+                localPoint: record.localFrame.map { PreviewPoint(x: Double($0.midX), y: Double($0.midY)) },
+                targetFrame: record.localFrame.map(previewRect),
+                elementIndex: record.index,
+                plannedChannel: .axSecondaryAction
+            ))
         }
         guard performAction(record.element, action) else {
             throw ProviderError.coded("accessibility_error", "AXUIElementPerformAction(\(action)) failed")
@@ -1100,10 +1498,25 @@ final class Provider {
 
     private func setValue(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let record = try element(snapshot, try requiredInteger(params, "elementIndex"))
         let expected = try requiredStringAllowingEmpty(params, "value")
         guard isSettable(record.element, kAXValueAttribute as String) else {
             throw ProviderError.coded("value_not_settable", "element \(record.index) is not settable")
+        }
+        let decision = try evaluateMode(mode, channel: .axSetValue, action: "setValue")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "setValue",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                targetPoint: center(record.localFrame, in: snapshot.windowBounds).map(previewPoint),
+                localPoint: record.localFrame.map { PreviewPoint(x: Double($0.midX), y: Double($0.midY)) },
+                targetFrame: record.localFrame.map(previewRect),
+                elementIndex: record.index,
+                plannedChannel: .axSetValue
+            ))
         }
         let sensitive = isSensitiveElement(record.element)
         if sensitive {
@@ -1151,12 +1564,38 @@ final class Provider {
 
     private func typeText(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentKeyboardSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let text = try requiredString(params, "text")
-        if let focused = focusedRecord(snapshot), let verification = TextInput.replaceSelection(focused.element, with: text) {
-            return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification)
+        if let focused = focusedRecord(snapshot), TextInput.canReplaceSelection(focused.element) {
+            let decision = try evaluateMode(mode, channel: .axReplaceSelection, action: "typeText")
+            if decision == .dryRunPreview {
+                return dryRunActionMetadata(DryRunPreviewGeometry(
+                    action: "typeText",
+                    appName: snapshot.app.name,
+                    windowId: snapshot.windowId,
+                    windowBounds: previewRect(snapshot.windowBounds),
+                    targetPoint: center(focused.localFrame, in: snapshot.windowBounds).map(previewPoint),
+                    targetFrame: focused.localFrame.map(previewRect),
+                    elementIndex: focused.index >= 0 ? focused.index : nil,
+                    plannedChannel: .axReplaceSelection
+                ))
+            }
+            if let verification = TextInput.replaceSelection(focused.element, with: text) {
+                return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification)
+            }
+        }
+        let decision = try evaluateMode(mode, channel: .hidKeyboard, action: "typeText")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "typeText",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                plannedChannel: .hidKeyboard
+            ))
         }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
-        try Input.typeText(text, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp)
+        try Input.typeText(text, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp, abortCheck: checkNotAborted)
         return actionMetadata(
             path: "synthetic",
             actionName: "typeText",
@@ -1166,8 +1605,21 @@ final class Provider {
 
     private func pressKey(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentKeyboardSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
+        let key = try requiredString(params, "key")
+        let decision = try evaluateMode(mode, channel: .hidKeyboard, action: "pressKey")
+        if decision == .dryRunPreview {
+            _ = try KeyMap.parse(key)
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "pressKey",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                plannedChannel: .hidKeyboard
+            ))
+        }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
-        try Input.pressKey(try requiredString(params, "key"), pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp)
+        try Input.pressKey(key, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp, takeoverState: takeoverState)
         return actionMetadata(
             path: "synthetic",
             actionName: "pressKey",
@@ -1177,16 +1629,42 @@ final class Provider {
 
     private func hotkey(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentKeyboardSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let key = try requiredString(params, "key")
-        if isSelectAllHotkey(key), let focused = focusedRecord(snapshot), TextInput.selectAll(focused.element) {
-            return actionMetadata(
-                path: "accessibility",
-                actionName: "AXSelectAll",
-                verification: TextInput.selectionVerification(focused.element)
-            )
+        if isSelectAllHotkey(key), let focused = focusedRecord(snapshot) {
+            let decision = try evaluateMode(mode, channel: .axSelectAll, action: "hotkey")
+            if decision == .dryRunPreview {
+                return dryRunActionMetadata(DryRunPreviewGeometry(
+                    action: "hotkey",
+                    appName: snapshot.app.name,
+                    windowId: snapshot.windowId,
+                    windowBounds: previewRect(snapshot.windowBounds),
+                    targetFrame: focused.localFrame.map(previewRect),
+                    elementIndex: focused.index >= 0 ? focused.index : nil,
+                    plannedChannel: .axSelectAll
+                ))
+            }
+            if TextInput.selectAll(focused.element) {
+                return actionMetadata(
+                    path: "accessibility",
+                    actionName: "AXSelectAll",
+                    verification: TextInput.selectionVerification(focused.element)
+                )
+            }
+        }
+        let decision = try evaluateMode(mode, channel: .hidKeyboard, action: "hotkey")
+        if decision == .dryRunPreview {
+            _ = try KeyMap.parse(key)
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "hotkey",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                plannedChannel: .hidKeyboard
+            ))
         }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
-        try Input.pressKey(key, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp)
+        try Input.pressKey(key, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp, takeoverState: takeoverState)
         return actionMetadata(
             path: "synthetic",
             actionName: "hotkey",
@@ -1196,12 +1674,37 @@ final class Provider {
 
     private func pasteText(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentKeyboardSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let text = try requiredString(params, "text")
-        if let focused = focusedRecord(snapshot), let verification = TextInput.replaceSelection(focused.element, with: text) {
-            return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification)
+        if let focused = focusedRecord(snapshot), TextInput.canReplaceSelection(focused.element) {
+            let decision = try evaluateMode(mode, channel: .axReplaceSelection, action: "pasteText")
+            if decision == .dryRunPreview {
+                return dryRunActionMetadata(DryRunPreviewGeometry(
+                    action: "pasteText",
+                    appName: snapshot.app.name,
+                    windowId: snapshot.windowId,
+                    windowBounds: previewRect(snapshot.windowBounds),
+                    targetFrame: focused.localFrame.map(previewRect),
+                    elementIndex: focused.index >= 0 ? focused.index : nil,
+                    plannedChannel: .axReplaceSelection
+                ))
+            }
+            if let verification = TextInput.replaceSelection(focused.element, with: text) {
+                return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: verification)
+            }
+        }
+        let decision = try evaluateMode(mode, channel: .hidClipboardPaste, action: "pasteText")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "pasteText",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                plannedChannel: .hidClipboardPaste
+            ))
         }
         try requireTargetWindowFocused(snapshot, restoreWindowRequested: params["restoreWindow"]?.bool == true)
-        try Input.pasteText(text, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp)
+        try Input.pasteText(text, pid: snapshot.app.pid, fence: refuseKeyboardIntoProtectedApp, takeoverState: takeoverState)
         return actionMetadata(
             path: "clipboard",
             actionName: "paste",
@@ -1211,6 +1714,7 @@ final class Provider {
 
     private func scroll(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let direction = try scrollDirection(try requiredString(params, "direction"))
         let pages = try positiveNumber(params["pages"]?.number, defaultValue: 1, name: "pages")
         if let elementIndex = try optionalInteger(params, "elementIndex") {
@@ -1218,7 +1722,21 @@ final class Provider {
             let action = "AXScroll\(direction.capitalized)ByPage"
             if pages.rounded() == pages, let pageCount = boundedInteger(pages, as: Int.self),
                record.actions.contains(action) {
+                let decision = try evaluateMode(mode, channel: .axScrollByPage, action: "scroll")
+                if decision == .dryRunPreview {
+                    return dryRunActionMetadata(DryRunPreviewGeometry(
+                        action: "scroll",
+                        appName: snapshot.app.name,
+                        windowId: snapshot.windowId,
+                        windowBounds: previewRect(snapshot.windowBounds),
+                        targetPoint: center(record.localFrame, in: snapshot.windowBounds).map(previewPoint),
+                        targetFrame: record.localFrame.map(previewRect),
+                        elementIndex: record.index,
+                        plannedChannel: .axScrollByPage
+                    ))
+                }
                 for _ in 0..<max(1, pageCount) {
+                    if mode == .drive { try checkNotAborted() }
                     _ = performAction(record.element, action)
                 }
                 return actionMetadata(path: "accessibility", actionName: action)
@@ -1226,18 +1744,48 @@ final class Provider {
             guard let point = center(record.localFrame, in: snapshot.windowBounds) else {
                 throw ProviderError.coded("element_not_found", "element \(record.index) has no scrollable frame")
             }
+            let decision = try evaluateMode(mode, channel: .postToPid, action: "scroll")
+            if decision == .dryRunPreview {
+                return dryRunActionMetadata(DryRunPreviewGeometry(
+                    action: "scroll",
+                    appName: snapshot.app.name,
+                    windowId: snapshot.windowId,
+                    windowBounds: previewRect(snapshot.windowBounds),
+                    targetPoint: previewPoint(point),
+                    targetFrame: record.localFrame.map(previewRect),
+                    elementIndex: record.index,
+                    plannedChannel: .postToPid
+                ))
+            }
             try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages)
             return actionMetadata(path: "synthetic", fallbackReason: "actionUnsupported")
         }
         let point = try coordinatePoint(params: params, xKey: "x", yKey: "y", snapshot: snapshot)
+        let decision = try evaluateMode(mode, channel: .postToPid, action: "scroll")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "scroll",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                targetPoint: previewPoint(point),
+                localPoint: PreviewPoint(
+                    x: Double(point.x - snapshot.windowBounds.minX),
+                    y: Double(point.y - snapshot.windowBounds.minY)
+                ),
+                plannedChannel: .postToPid
+            ))
+        }
         try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages)
         return actionMetadata(path: "synthetic")
     }
 
     private func drag(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentSnapshot(params: params)
+        let mode = try effectiveExecutionMode(params)
         let start: CGPoint
         let end: CGPoint
+        var startElementIndex: Int?
         if let fromIndex = try optionalInteger(params, "fromElementIndex"),
            let toIndex = try optionalInteger(params, "toElementIndex") {
             let from = try element(snapshot, fromIndex)
@@ -1249,11 +1797,33 @@ final class Provider {
             }
             start = fromPoint
             end = toPoint
+            startElementIndex = fromIndex
         } else {
             start = try coordinatePoint(params: params, xKey: "fromX", yKey: "fromY", snapshot: snapshot)
             end = try coordinatePoint(params: params, xKey: "toX", yKey: "toY", snapshot: snapshot)
         }
-        try Input.drag(pid: snapshot.app.pid, from: start, to: end)
+        let decision = try evaluateMode(mode, channel: .postToPid, action: "drag")
+        if decision == .dryRunPreview {
+            return dryRunActionMetadata(DryRunPreviewGeometry(
+                action: "drag",
+                appName: snapshot.app.name,
+                windowId: snapshot.windowId,
+                windowBounds: previewRect(snapshot.windowBounds),
+                targetPoint: previewPoint(start),
+                localPoint: PreviewPoint(
+                    x: Double(start.x - snapshot.windowBounds.minX),
+                    y: Double(start.y - snapshot.windowBounds.minY)
+                ),
+                endTargetPoint: previewPoint(end),
+                endLocalPoint: PreviewPoint(
+                    x: Double(end.x - snapshot.windowBounds.minX),
+                    y: Double(end.y - snapshot.windowBounds.minY)
+                ),
+                elementIndex: startElementIndex,
+                plannedChannel: .postToPid
+            ))
+        }
+        try Input.drag(pid: snapshot.app.pid, from: start, to: end, abortCheck: checkNotAborted)
         return actionMetadata(path: "synthetic")
     }
 
@@ -3130,13 +3700,70 @@ private func resizePng(_ image: CGImage, scale: CGFloat) -> BoundedPNG? {
     return BoundedPNG(data: data, width: width, height: height)
 }
 
+private func currentEpochMs() -> Int64 {
+    Int64((Date().timeIntervalSince1970 * 1_000.0).rounded())
+}
+
+private func previewPoint(_ point: CGPoint) -> PreviewPoint {
+    PreviewPoint(x: Double(point.x), y: Double(point.y))
+}
+
+private func previewRect(_ rect: CGRect) -> PreviewRect {
+    PreviewRect(
+        x: Double(rect.origin.x),
+        y: Double(rect.origin.y),
+        width: Double(rect.size.width),
+        height: Double(rect.size.height)
+    )
+}
+
+/// Fast (<20ms) single-attribute AX observation of focused app/window/element
+/// and non-sensitive value for post-action OS-layer verification.
+private func captureOSVerificationSnapshot() -> OSVerificationSnapshot {
+    let timestampMs = currentEpochMs()
+    let systemWide = AXUIElementCreateSystemWide()
+    let focusedApp = copyElement(systemWide, kAXFocusedApplicationAttribute as String)
+    let appPid = focusedApp.flatMap(pidAttribute) ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let bundleId = appPid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+
+    let focusedWin = copyElement(systemWide, kAXFocusedWindowAttribute as String)
+        ?? focusedApp.flatMap { copyElement($0, kAXFocusedWindowAttribute as String) }
+    let windowId = focusedWin.flatMap(windowNumber)
+    let windowBounds = focusedWin.flatMap(absoluteFrame).map(previewRect)
+
+    let focusedEl = focusedApp.flatMap { copyElement($0, kAXFocusedUIElementAttribute as String) }
+    var focusedSignature: String?
+    var valuePreview: String?
+    if let focusedEl {
+        let role = rawStringAttribute(focusedEl, kAXRoleAttribute as String) ?? "AXUnknown"
+        let title = stringAttribute(focusedEl, kAXTitleAttribute as String) ?? ""
+        let desc = stringAttribute(focusedEl, kAXDescriptionAttribute as String) ?? ""
+        focusedSignature = "\(role)|\(title)|\(desc)"
+        if !isSensitiveElement(focusedEl),
+           let rawVal = rawStringAttribute(focusedEl, kAXValueAttribute as String) {
+            valuePreview = preview(rawVal, maxLength: 80)
+        }
+    }
+
+    return OSVerificationSnapshot(
+        focusedAppPid: appPid,
+        focusedAppBundleId: bundleId,
+        focusedWindowId: windowId,
+        focusedWindowBounds: windowBounds,
+        focusedElementSignature: focusedSignature,
+        targetValuePreview: valuePreview,
+        timestampMs: timestampMs
+    )
+}
+
 private enum Input {
     static func click(
         at point: CGPoint,
         button: MouseButtonSelection,
         count: Int,
         modifiers: [KeyModifier],
-        targetWindow: Snapshot
+        targetWindow: Snapshot,
+        abortCheck: () throws -> Void = {}
     ) throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw ProviderError.coded("accessibility_error", "failed to create event source")
@@ -3153,6 +3780,7 @@ private enum Input {
                     currentSyntheticClickRecipient(snapshot: targetWindow, point: point)
                 },
                 makeEvent: { step in
+                    try abortCheck()
                     let type: CGEventType
                     switch step {
                     case .move:
@@ -3170,6 +3798,7 @@ private enum Input {
                     ) else {
                         throw ProviderError.coded("accessibility_error", "failed to create mouse event")
                     }
+                    event.setIntegerValueField(.eventSourceUserData, value: TerminalXSyntheticEventMarker)
                     event.flags = flags
                     let clickState = SyntheticMouseClickDelivery.clickState(for: step)
                     if clickState > 0 {
@@ -3206,17 +3835,20 @@ private enum Input {
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: wheel1, wheel2: wheel2, wheel3: 0) else {
             throw ProviderError.coded("accessibility_error", "failed to create scroll event")
         }
+        event.setIntegerValueField(.eventSourceUserData, value: TerminalXSyntheticEventMarker)
         event.location = point
         event.postToPid(pid)
     }
 
-    static func drag(pid: pid_t, from start: CGPoint, to end: CGPoint) throws {
+    static func drag(pid: pid_t, from start: CGPoint, to end: CGPoint, abortCheck: () throws -> Void = {}) throws {
         guard let source = CGEventSource(stateID: .combinedSessionState) else {
             throw ProviderError.coded("accessibility_error", "failed to create event source")
         }
+        try abortCheck()
         try mouse(.mouseMoved, source: source, point: start, button: .left, pid: pid)
         try mouse(.leftMouseDown, source: source, point: start, button: .left, pid: pid)
         for step in 1...10 {
+            try abortCheck()
             let progress = CGFloat(step) / 10
             try mouse(
                 .leftMouseDragged,
@@ -3229,9 +3861,15 @@ private enum Input {
         try mouse(.leftMouseUp, source: source, point: end, button: .left, pid: pid)
     }
 
-    static func typeText(_ text: String, pid: pid_t, fence: () throws -> Void) throws {
+    static func typeText(
+        _ text: String,
+        pid: pid_t,
+        fence: () throws -> Void,
+        abortCheck: () throws -> Void = {}
+    ) throws {
         var throttle = KeyboardInputSafety.TypingFenceThrottle()
         for unit in text.utf16 {
+            try abortCheck()
             if throttle.shouldCheckFence(now: ProcessInfo.processInfo.systemUptime) {
                 try fence()
             }
@@ -3241,6 +3879,8 @@ private enum Input {
             else {
                 throw ProviderError.coded("accessibility_error", "failed to create keyboard event")
             }
+            down.setIntegerValueField(.eventSourceUserData, value: TerminalXSyntheticEventMarker)
+            up.setIntegerValueField(.eventSourceUserData, value: TerminalXSyntheticEventMarker)
             down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &char)
             up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &char)
             down.post(tap: .cghidEventTap)
@@ -3248,7 +3888,12 @@ private enum Input {
         }
     }
 
-    static func pressKey(_ key: String, pid: pid_t, fence: () throws -> Void) throws {
+    static func pressKey(
+        _ key: String,
+        pid: pid_t,
+        fence: () throws -> Void,
+        takeoverState: PhysicalTakeoverState? = nil
+    ) throws {
         let parsed = try KeyMap.parse(key)
         try fence()
         var flags = CGEventFlags()
@@ -3257,12 +3902,14 @@ private enum Input {
             for modifier in pressedModifiers.reversed() {
                 flags.remove(modifier.flag)
                 try? keyEvent(modifier.keyCode, down: false, flags: flags, pid: pid)
+                takeoverState?.noteModifierReleased(modifier.keyCode)
             }
         }
         for modifier in parsed.modifiers {
             flags.insert(modifier.flag)
             try keyEvent(modifier.keyCode, down: true, flags: flags, pid: pid)
             pressedModifiers.append(modifier)
+            takeoverState?.noteModifierPressed(modifier.keyCode)
         }
         // Why: holding the modifiers took time; look once more before the key
         // that makes the chord act.
@@ -3271,7 +3918,12 @@ private enum Input {
         try keyEvent(parsed.keyCode, down: false, flags: flags, pid: pid)
     }
 
-    static func pasteText(_ text: String, pid: pid_t, fence: () throws -> Void) throws {
+    static func pasteText(
+        _ text: String,
+        pid: pid_t,
+        fence: () throws -> Void,
+        takeoverState: PhysicalTakeoverState? = nil
+    ) throws {
         // Why: checked before the clipboard is touched, and again by pressKey.
         try fence()
         let pasteboard = NSPasteboard.general
@@ -3292,7 +3944,7 @@ private enum Input {
                 pasteboard.writeObjects(previousItems)
             }
         }
-        try pressKey("cmd+v", pid: pid, fence: fence)
+        try pressKey("cmd+v", pid: pid, fence: fence, takeoverState: takeoverState)
     }
 
     private static func mouse(
@@ -3306,6 +3958,7 @@ private enum Input {
         guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
             throw ProviderError.coded("accessibility_error", "failed to create mouse event")
         }
+        event.setIntegerValueField(.eventSourceUserData, value: TerminalXSyntheticEventMarker)
         event.flags = flags
         event.postToPid(pid)
     }
@@ -3314,6 +3967,7 @@ private enum Input {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: down) else {
             throw ProviderError.coded("accessibility_error", "failed to create key event")
         }
+        event.setIntegerValueField(.eventSourceUserData, value: TerminalXSyntheticEventMarker)
         event.flags = flags
         event.post(tap: .cghidEventTap)
     }
@@ -3350,6 +4004,12 @@ private func isSensitiveElement(_ element: AXUIElement, maxAncestorDepth: Int = 
 }
 
 private enum TextInput {
+    static func canReplaceSelection(_ element: AXUIElement) -> Bool {
+        !isSensitiveElement(element) &&
+            isSettable(element, kAXValueAttribute as String) &&
+            rawStringAttribute(element, kAXValueAttribute as String) != nil
+    }
+
     static func replaceSelection(_ element: AXUIElement, with text: String) -> [String: Any]? {
         // Why: never read, splice, or echo plaintext from a password/sensitive field;
         // returning nil falls through to synthetic/clipboard input without readback.
@@ -4546,6 +5206,34 @@ private final class ButtonTarget: NSObject {
     }
 }
 
+private final class SocketLineWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fd: Int32
+
+    init(fd: Int32) {
+        self.fd = fd
+    }
+
+    func write(_ object: Any) {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+        else {
+            return
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard fd >= 0 else { return }
+        _ = writeAll(data, to: fd)
+        _ = writeAll(Data([10]), to: fd)
+    }
+
+    func invalidate() {
+        lock.lock()
+        fd = -1
+        lock.unlock()
+    }
+}
+
 private final class SocketListener: @unchecked Sendable {
     private let socketPath: String
     private let token: String?
@@ -4556,6 +5244,7 @@ private final class SocketListener: @unchecked Sendable {
     private let providerLock = NSLock()
     private let sessionLock = NSLock()
     private var sessionOwnership = AgentSessionOwnership()
+    private var connectionWriters: [AgentSessionConnectionID: SocketLineWriter] = [:]
     private var lastConnectionID: UInt64 = 0
     private var socketFd: Int32 = -1
     private var isStopped = false
@@ -4572,6 +5261,9 @@ private final class SocketListener: @unchecked Sendable {
         self.onSessionClosed = onSessionClosed
         self.provider = Provider(trustMode: trust.mode, lock: providerLock)
         try bindSocket()
+        self.provider.setNotificationSink { [weak self] payload in
+            self?.broadcastNotification(payload)
+        }
     }
 
     func start() {
@@ -4582,12 +5274,22 @@ private final class SocketListener: @unchecked Sendable {
 
     func stop() {
         isStopped = true
+        provider.shutdown()
         if socketFd >= 0 {
             close(socketFd)
             socketFd = -1
         }
         // Why: the parent owns the private temp directory cleanup; the helper
         // must not unlink arbitrary caller-supplied paths on shutdown.
+    }
+
+    private func broadcastNotification(_ payload: [String: Any]) {
+        sessionLock.lock()
+        let writers = Array(connectionWriters.values)
+        sessionLock.unlock()
+        for writer in writers {
+            writer.write(payload)
+        }
     }
 
     private func bindSocket() throws {
@@ -4672,7 +5374,9 @@ private final class SocketListener: @unchecked Sendable {
     private func handleConnection(_ fd: Int32, connectionID: AgentSessionConnectionID) {
         var registeredSession = false
         var hangupMonitor: AuthenticatedConnectionHangupMonitor?
+        let writer = SocketLineWriter(fd: fd)
         defer {
+            writer.invalidate()
             hangupMonitor?.cancel()
             if registeredSession {
                 disconnectSession(connectionID)
@@ -4721,6 +5425,9 @@ private final class SocketListener: @unchecked Sendable {
                         connectionID,
                         authenticated: true
                     )
+                    if registration != .rejected {
+                        connectionWriters[connectionID] = writer
+                    }
                     sessionLock.unlock()
                     guard registration != .rejected else {
                         monitor.cancel()
@@ -4743,7 +5450,7 @@ private final class SocketListener: @unchecked Sendable {
                     expectedToken: token,
                     authorizedPeer: authorizedPeer
                 )
-                writeJSON(response, to: fd)
+                writer.write(response)
                 return .next
             }
             if loopAction == .close {
@@ -4754,9 +5461,11 @@ private final class SocketListener: @unchecked Sendable {
 
     private func disconnectSession(_ connectionID: AgentSessionConnectionID) {
         sessionLock.lock()
+        connectionWriters.removeValue(forKey: connectionID)?.invalidate()
         let shouldTerminate = sessionOwnership.disconnect(connectionID)
         sessionLock.unlock()
         if shouldTerminate {
+            provider.shutdown()
             onSessionClosed()
         }
     }
@@ -4960,10 +5669,29 @@ private func handleRequest(
         return ["id": request.id, "ok": false, "error": ["code": "permission_denied", "message": "computer-use agent peer is not authorized"]]
     }
     if request.method == "terminate" {
+        provider.shutdown()
         DispatchQueue.main.async {
             NSApp.terminate(nil)
         }
         return ["id": request.id, "ok": true, "result": ["ok": true]]
+    }
+    if request.method == "abort" {
+        let result = provider.abortImmediately(params: request.params ?? [:])
+        return ["id": request.id, "ok": true, "result": result]
+    }
+    if request.method == "latestFrame" {
+        do {
+            let result = try provider.latestFrameLockFree(params: request.params ?? [:])
+            return ["id": request.id, "ok": true, "result": result]
+        } catch let error as ProviderError {
+            return ["id": request.id, "ok": false, "error": ["code": error.code, "message": error.message]]
+        } catch {
+            return ["id": request.id, "ok": false, "error": ["code": "accessibility_error", "message": String(describing: error)]]
+        }
+    }
+    if request.method == "streamStatus" {
+        let result = provider.streamStatusLockFree()
+        return ["id": request.id, "ok": true, "result": result]
     }
 
     do {
