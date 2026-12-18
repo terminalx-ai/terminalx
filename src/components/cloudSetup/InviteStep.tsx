@@ -707,7 +707,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
         </>
       )}
       <StepError>{error}</StepError>
-      <div className="mt-8">
+      <div className="mt-8 border-t border-hairline/60 pt-5">
         <FinishActions {...props} onDone={props.onDone} />
       </div>
     </StepPage>

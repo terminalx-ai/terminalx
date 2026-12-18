@@ -330,8 +330,10 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 key={item.id}
                 data-testid={`cloud-setup-provider-${item.id}`}
                 className={cn(
-                  "grid cursor-pointer content-start gap-2 rounded-xl border p-3.5 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
-                  current ? "border-accent/60 bg-accent/5" : "border-hairline bg-card hover:bg-veil-raised",
+                  "flex cursor-pointer flex-col gap-2 rounded-xl border p-4 transition-colors has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
+                  current
+                    ? "border-accent/70 bg-accent/[0.06] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_22%,transparent)]"
+                    : "border-hairline bg-card hover:border-border-control hover:bg-veil-raised",
                 )}
               >
                 <input type="radio" name="cloud-setup-provider" className="sr-only" checked={current} onChange={() => choose(item.id)} />
@@ -348,7 +350,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   </span>
                 )}
                 {itemCopy && <span className="text-xs leading-[17px] text-muted-foreground">{itemCopy.description}</span>}
-                <span className="flex flex-wrap items-center gap-x-2 text-xs">
+                <span className="mt-auto flex flex-wrap items-center gap-x-2 pt-1 text-xs">
                   {itemCopy && <span className="text-faint">{itemCopy.billing}</span>}
                   {state && (
                     <span className={cn("flex items-center gap-1", state.tone)}>
@@ -365,7 +367,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
 
       {provider && (
         <>
-          <div className="mt-4 grid grid-cols-[1fr_200px] gap-3 max-sm:grid-cols-1">
+          <div className="mt-5 grid grid-cols-[1fr_220px] gap-3.5 max-sm:grid-cols-1">
             <div className="min-w-0">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
                 <span className="text-xs font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
@@ -376,14 +378,6 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   </button>
                 )}
               </div>
-              {!platform &&
-                copy?.credentialFields
-                  .filter((field) => field.helpUrl?.startsWith("https://"))
-                  .map((field) => (
-                    <button key={field.name} type="button" className="mb-1 text-xs text-accent hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
-                      Where to get the {field.label}
-                    </button>
-                  ))}
               <div className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-3 text-xs" data-testid="cloud-setup-provider-connection">
                 {platform ? (
                   // The connected row without a key: there is none to show, replace or remove.
@@ -424,6 +418,14 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   <span className="text-faint">Not connected</span>
                 )}
               </div>
+              {!platform &&
+                copy?.credentialFields
+                  .filter((field) => field.helpUrl?.startsWith("https://"))
+                  .map((field) => (
+                    <button key={field.name} type="button" className="mt-1.5 inline-block text-xs text-accent hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
+                      Where to get the {field.label}
+                    </button>
+                  ))}
             </div>
             <div>
               <FieldLabel htmlFor="cloud-setup-region">Region</FieldLabel>
@@ -475,7 +477,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </p>
           )}
           {entering && connection && (
-            <div className="mt-3 rounded-lg border border-hairline bg-raised p-3" data-testid="cloud-setup-provider-connect">
+            <div className="mt-3 rounded-xl border border-hairline bg-raised p-4" data-testid="cloud-setup-provider-connect">
               <p className="text-xs leading-[19px] text-muted-foreground">
                 A secure system dialog asks for the key, so it never passes through this window. It is saved only after {provider.displayName} accepts it
                 {connection.state !== "not-connected" ? ", and only for the same provider account" : ""}.
@@ -532,7 +534,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </p>
           )}
 
-          <div className="mt-4 mb-1.5 text-xs font-medium">
+          <div className="mt-5 mb-2 text-xs font-medium">
             Machine size
             {offered && <span className="font-normal text-faint"> · {offered.pricing === "provider-rate" ? `prices from ${provider.displayName}` : "estimated prices"}</span>}
           </div>
@@ -601,7 +603,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
         </>
       )}
 
-      <div className="mt-4 flex flex-wrap items-end gap-6">
+      <div className="mt-5 flex flex-wrap items-end gap-4">
         <div>
           <FieldLabel htmlFor="cloud-setup-computer-name">Computer name and colour</FieldLabel>
           <div className="flex items-center gap-3">
@@ -669,10 +671,12 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
         </p>
       )}
 
-      <p className="mt-3 text-xs leading-[18px] text-faint">
-        {idleMinutes > 0 && provider?.capabilities.suspend ? `Idle workspaces sleep after ${idleMinutes} minutes. ` : ""}
-        {billed ? "Stopped disks and snapshots keep charging until they're deleted, and provider bills can arrive late." : ""}
-      </p>
+      {((idleMinutes > 0 && provider?.capabilities.suspend) || billed) && (
+        <p className="mt-3 text-xs leading-[18px] text-faint">
+          {idleMinutes > 0 && provider?.capabilities.suspend ? `Idle workspaces sleep after ${idleMinutes} minutes. ` : ""}
+          {billed ? "Stopped disks and snapshots keep charging until they're deleted, and provider bills can arrive late." : ""}
+        </p>
+      )}
 
       <StepActions note={platform ? "Choosing compute doesn't create a machine" : "Connecting a token doesn't create a machine"}>
         <PrimaryButton busy={busy === "save"} disabled={Boolean(busy) || (identityChanged && !nameValid)} onClick={() => void goOn(true)}>
