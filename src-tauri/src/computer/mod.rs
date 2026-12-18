@@ -24,7 +24,9 @@ pub mod killswitch;
 pub mod macos_native;
 pub mod permissions;
 pub mod policy;
+pub mod realtime;
 pub mod screenshot;
+pub mod stream;
 pub mod validation;
 pub mod verbs;
 
