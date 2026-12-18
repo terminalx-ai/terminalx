@@ -151,6 +151,10 @@ mod found_projects;
 #[cfg(feature = "desktop")]
 mod nudge_overlay;
 #[cfg(feature = "desktop")]
+pub mod computer_overlay;
+#[cfg(feature = "desktop")]
+pub mod computer_hud;
+#[cfg(feature = "desktop")]
 mod floating;
 #[cfg(feature = "desktop")]
 mod media;
@@ -1022,6 +1026,23 @@ pub fn run() {
             marketplace_plugins::marketplace_plugins_set,
             commands::nudge_send,
             nudge_overlay::nudge_overlay_show,
+            computer_overlay::computer_overlay_show,
+            computer_overlay::computer_overlay_hide,
+            computer_overlay::computer_overlay_update,
+            computer_overlay::computer_overlay_clear,
+            computer_overlay::computer_overlay_state,
+            computer_overlay::computer_overlay_capabilities,
+            computer_hud::computer_hud_show,
+            computer_hud::computer_hud_hide,
+            computer_hud::computer_hud_status,
+            computer_hud::computer_hud_update_status,
+            computer_hud::computer_hud_resolve_confirm,
+            computer_hud::computer_hud_stop,
+            computer_hud::computer_hud_set_mode,
+            computer_hud::computer_hud_set_scope,
+            computer_hud::computer_hud_toggle_voice,
+            computer_hud::computer_hud_submit_command,
+            computer_hud::computer_hud_set_expanded,
             commands::desktop_presence_put,
             commands::desktop_presence_read,
             commands::desktop_inbox,
