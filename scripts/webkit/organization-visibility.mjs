@@ -35,7 +35,6 @@ try {
   const prefs = () => page.evaluate(() => window.__PW_STUB__.settingsFile.preferences);
   const openOrganizations = async () => {
     const { settings } = await openSettingsSection(page, "Account", { subTab: "Organizations" });
-    await settings.getByRole("button", { name: "All organizations", exact: true }).click();
     await settings.getByRole("heading", { name: "Organizations", exact: true }).waitFor();
   };
   const closeSettings = async () => {
