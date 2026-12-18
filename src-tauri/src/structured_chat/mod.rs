@@ -1177,7 +1177,7 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1576,7 +1576,8 @@ done
 
     /// A stand-in for an agent's CLI: it ignores the Claude flags appended
     /// after `extra_args` and either waits, or exits with `exit_code` at once.
-    fn stand_in_agent(session_id: &str, exit_code: Option<i32>) -> StructuredSessionConfig {
+    /// A harmless process standing in for an agent: it sleeps, or exits with `exit_code`.
+    pub(crate) fn stand_in_agent(session_id: &str, exit_code: Option<i32>) -> StructuredSessionConfig {
         #[cfg(windows)]
         let (binary, extra_args) = {
             let script = match exit_code {

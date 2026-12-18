@@ -3098,12 +3098,18 @@ impl SessionManager {
             // Claimed once everything this event says is out: what follows a
             // turn's end (a notice about why it ended) belongs to that turn,
             // not to the queued prompt's.
-            if claim_queued {
+            // Not to the agent whose sign-in was just refused: it is ended first, below.
+            if claim_queued && !signed_out {
                 next_queued = self.claim_next_structured_queued(&mut rt);
             }
         }
-        if signed_out && next_queued.is_none() {
-            self.retire_signed_out_structured(rt_arc, session_id, tab_id);
+        if signed_out {
+            // A queued prompt then starts a new agent with the sign-in there is now,
+            // instead of failing on the refused one.
+            self.retire_signed_out_structured(rt_arc, session_id, tab_id, claim_queued);
+            if claim_queued {
+                next_queued = self.claim_next_structured_queued(&mut rt_arc.lock().unwrap());
+            }
         }
         let queued_send_error = next_queued.and_then(|next| {
             self.dispatch_structured_queued(rt_arc, session_id, tab_id, next).err()
@@ -3138,16 +3144,21 @@ impl SessionManager {
     /// holds the credential it started with for as long as it lives, so every
     /// prompt sent to it would be refused the same way. The next prompt starts
     /// a new one with whatever sign-in there is then, resuming the saved
-    /// conversation. Ended off this thread, the way Stop ends one.
+    /// conversation. Ended here, before any prompt can reach it; ending does not
+    /// wait on the process.
     /// Claude only: its sign-in rides in the process's environment. A pooled
     /// Codex server is released, not ended, so ending it would change nothing.
-    fn retire_signed_out_structured(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str) {
+    /// `queued_next`: a queued prompt goes out right after, and starts the new
+    /// agent itself, so the tab keeps its engine for that prompt to be claimed.
+    fn retire_signed_out_structured(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str, queued_next: bool) {
         use crate::structured_chat::provider::ProviderKind;
         let mut rt = rt_arc.lock().unwrap();
         if rt.turn_open || !matches!(&rt.engine, Engine::StructuredStdio(state) if state.provider == ProviderKind::Claude) {
             return;
         }
-        rt.engine = Engine::None;
+        if !queued_next {
+            rt.engine = Engine::None;
+        }
         rt.structured_bg_tasks.clear();
         rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
