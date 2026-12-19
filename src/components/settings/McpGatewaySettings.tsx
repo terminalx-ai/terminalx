@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
+import { Check, ChevronRight, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
@@ -54,6 +54,7 @@ export function McpGatewaySettings() {
   const [defaultProfileDraft, setDefaultProfileDraft] = useState("");
   const [tokenProfile, setTokenProfile] = useState("");
   const [tokenInput, setTokenInput] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -254,6 +255,16 @@ export function McpGatewaySettings() {
   const endpointError = config ? validateGatewayEndpointUrl(endpointDraft, config.mode) : null;
   const serverNameError = validateGatewayServerName(serverNameDraft);
   const defaultProfileError = validateGatewayProfileName(defaultProfileDraft);
+  const hasOverrides =
+    config !== null &&
+    (Object.keys(config.projectProfiles).length > 0 ||
+      Object.keys(config.accountProfiles).length > 0);
+  const autoExpanded = Boolean(config && (config.enabled || hasOverrides));
+  const expanded = autoExpanded || detailsOpen;
+  const selectedProfileKey = tokenProfile.trim();
+  const selectedTokenSaved = selectedProfileKey
+    ? Boolean(view?.profileTokens[selectedProfileKey])
+    : Boolean(view?.hasDefaultToken);
 
   return (
     <section aria-label="Executor MCP Gateway" className="flex flex-col gap-3 rounded-lg border border-hairline p-4">
@@ -276,26 +287,28 @@ export function McpGatewaySettings() {
             Opt-in external MCP gateway (such as <span className="font-mono">executor.sh</span>) injected additively alongside TerminalX’s built-in tools.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {dirty && (
+        {expanded && (
+          <div className="flex items-center gap-2">
+            {dirty && (
+              <Button
+                size="sm"
+                disabled={busy || Boolean(endpointError || serverNameError || defaultProfileError)}
+                onClick={handleSaveEndpointAndAlias}
+              >
+                Save changes
+              </Button>
+            )}
             <Button
               size="sm"
-              disabled={busy || Boolean(endpointError || serverNameError || defaultProfileError)}
-              onClick={handleSaveEndpointAndAlias}
+              variant="outline"
+              disabled={!config || testing || busy}
+              onClick={() => void handleTestConnection()}
             >
-              Save changes
+              {testing ? <RefreshCw aria-hidden className="animate-spin" /> : <Wifi aria-hidden />}
+              {testing ? "Testing…" : "Test connection"}
             </Button>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!config || testing || busy}
-            onClick={() => void handleTestConnection()}
-          >
-            {testing ? <RefreshCw aria-hidden className="animate-spin" /> : <Wifi aria-hidden />}
-            {testing ? "Testing…" : "Test connection"}
-          </Button>
-        </div>
+          </div>
+        )}
       </div>
 
       {error && (
@@ -324,7 +337,13 @@ export function McpGatewaySettings() {
             {testResult.status === "connected" ? (
               <Check aria-hidden className="size-3.5 shrink-0 text-add" />
             ) : (
-              <ShieldAlert aria-hidden className="size-3.5 shrink-0" />
+              <ShieldAlert
+                aria-hidden
+                className={cn(
+                  "size-3.5 shrink-0",
+                  testResult.status === "needs_auth" && "text-warning",
+                )}
+              />
             )}
             <span>{testResult.detail}</span>
           </span>
@@ -347,20 +366,38 @@ export function McpGatewaySettings() {
               />
             }
           />
-          <RegisteredSetting
-            setting="mcp.gatewayMode"
-            control={
-              <Segmented
-                aria-label="Gateway mode"
-                value={config.mode}
-                options={MCP_GATEWAY_MODE_OPTIONS.map((opt) => ({
-                  value: opt.value,
-                  label: opt.label,
-                }))}
-                onChange={(val) => handleModeChange(val as McpGatewayMode)}
+          <details
+            className="group/gateway"
+            open={expanded}
+            onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
+          >
+            <summary
+              className={cn(
+                "flex cursor-pointer list-none items-center gap-1.5 rounded py-2 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden",
+                autoExpanded && "hidden",
+              )}
+            >
+              <ChevronRight
+                aria-hidden
+                className="size-3.5 shrink-0 transition-transform group-open/gateway:rotate-90"
               />
-            }
-          />
+              <span>{expanded ? "Hide configuration" : "Configure…"}</span>
+            </summary>
+            <div className="flex flex-col divide-y divide-hairline">
+              <RegisteredSetting
+                setting="mcp.gatewayMode"
+                control={
+                  <Segmented
+                    aria-label="Gateway mode"
+                    value={config.mode}
+                    options={MCP_GATEWAY_MODE_OPTIONS.map((opt) => ({
+                      value: opt.value,
+                      label: opt.label,
+                    }))}
+                    onChange={(val) => handleModeChange(val as McpGatewayMode)}
+                  />
+                }
+              />
           <RegisteredSetting
             setting="mcp.gatewayEndpointUrl"
             control={
@@ -463,7 +500,7 @@ export function McpGatewaySettings() {
               <input
                 type="password"
                 aria-label="Gateway bearer token"
-                placeholder={view?.hasDefaultToken ? "Saved · paste to replace" : "Paste bearer token"}
+                placeholder={selectedTokenSaved ? "Saved · paste to replace" : "Paste bearer token"}
                 value={tokenInput}
                 disabled={busy}
                 onChange={(e) => setTokenInput(e.target.value)}
@@ -494,7 +531,7 @@ export function McpGatewaySettings() {
                         aria-label={`Clear token for ${profileName}`}
                         disabled={busy}
                         onClick={() => void handleClearToken(profileName)}
-                        className="text-muted-foreground hover:text-destructive"
+                        className="rounded p-0.5 text-muted-foreground outline-none hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring/40"
                       >
                         <Trash2 aria-hidden className="size-3" />
                       </button>
@@ -530,6 +567,8 @@ export function McpGatewaySettings() {
               onChange={updateAccountOverrides}
             />
           </RegisteredSetting>
+            </div>
+          </details>
         </div>
       )}
     </section>

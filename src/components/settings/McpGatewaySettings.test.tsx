@@ -136,11 +136,15 @@ describe("MCP Gateway client validation", () => {
 });
 
 describe("McpGatewaySettings", () => {
-  it("renders disabled by default and toggles opt-in enablement", async () => {
-    render(<McpGatewaySettings />);
+  it("starts collapsed when disabled and expands smoothly when toggled on", async () => {
+    const { container } = render(<McpGatewaySettings />);
     const toggle = await screen.findByRole("switch", { name: "Enable Executor MCP Gateway" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Off")).toBeTruthy();
+    const details = container.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(screen.getByText("Configure…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
 
     fireEvent.click(toggle);
     await waitFor(() =>
@@ -151,23 +155,40 @@ describe("McpGatewaySettings", () => {
     );
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("Enabled")).toBeTruthy();
+    expect(details.open).toBe(true);
+    expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy();
   });
 
-  it("saves and clears OS Keychain tokens without putting secrets in config saves", async () => {
+  it("saves and clears OS Keychain tokens and keys placeholder off selected profile", async () => {
+    currentView = makeView({ enabled: true, defaultProfile: "work" }, { hasDefaultToken: true, profileTokens: { work: false } });
     render(<McpGatewaySettings />);
     const tokenField = (await screen.findByLabelText("Gateway bearer token")) as HTMLInputElement;
     expect(tokenField.type).toBe("password");
-    fireEvent.change(tokenField, { target: { value: "exec_secret_123" } });
+    expect(tokenField.placeholder).toBe("Saved · paste to replace");
+
+    // Switching token profile to one without a dedicated token updates placeholder
+    const profileField = screen.getByLabelText("Token profile");
+    fireEvent.change(profileField, { target: { value: "work" } });
+    expect(tokenField.placeholder).toBe("Paste bearer token");
+
+    fireEvent.change(tokenField, { target: { value: "exec_work_secret" } });
     fireEvent.click(screen.getByRole("button", { name: "Save token" }));
 
     await waitFor(() =>
       expect(calls).toContainEqual([
         "mcp_gateway_set_token",
-        { profile: null, token: "exec_secret_123" },
+        { profile: "work", token: "exec_work_secret" },
       ]),
     );
     expect(tokenField.value).toBe("");
-    expect(screen.getByText(/Default token: Saved/)).toBeTruthy();
+    expect(tokenField.placeholder).toBe("Saved · paste to replace");
+
+    const clearWorkBtn = screen.getByRole("button", { name: "Clear token for work" });
+    expect(clearWorkBtn.className).toContain("focus-visible:ring-2");
+    fireEvent.click(clearWorkBtn);
+    await waitFor(() =>
+      expect(calls).toContainEqual(["mcp_gateway_clear_token", { profile: "work" }]),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Clear default" }));
     await waitFor(() =>
@@ -177,6 +198,7 @@ describe("McpGatewaySettings", () => {
   });
 
   it("validates reserved server names inline and tests gateway connectivity", async () => {
+    currentView = makeView({ enabled: true });
     render(<McpGatewaySettings />);
     const serverInput = await screen.findByLabelText("Gateway server name");
     fireEvent.change(serverInput, { target: { value: "terminalx" } });
@@ -198,6 +220,7 @@ describe("McpGatewaySettings", () => {
   });
 
   it("adds and removes per-project and per-account overrides", async () => {
+    currentView = makeView({ enabled: true });
     render(<McpGatewaySettings />);
     await screen.findByRole("switch", { name: "Enable Executor MCP Gateway" });
 

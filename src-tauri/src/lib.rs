@@ -2138,6 +2138,10 @@ mod navigation_guard_tests {
             "transfer_write_local_chunk",
             "transfer_commit_apply_local",
             "transfer_cancel_local",
+            "mcp_gateway_save_config",
+            "mcp_gateway_set_token",
+            "mcp_gateway_clear_token",
+            "mcp_gateway_test_connection",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }
