@@ -229,19 +229,23 @@ const AUTO_SWITCHES = [
   { key: "resumeAfterReset", setting: "orchestrator.resumeAfterReset", label: "Go on when the usage window resets" },
 ] as const satisfies readonly { key: keyof AutoDecide; setting: SettingId; label: string }[];
 
-/** A titled group of rows on a raised card, as design 18.05 has them. */
+/** A titled group of rows on a raised card, matching SettingsCardGroup. */
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={title} className="min-w-0">
-      <div className="mb-2 text-xs font-medium uppercase tracking-wide text-faint">{title}</div>
-      <div className="rounded-lg bg-well hairline">{children}</div>
+      <div className="mb-2 text-xs font-medium text-foreground">{title}</div>
+      <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">{children}</div>
     </div>
   );
 }
 
-/** One row of a card, with the hairline between rows. */
+/** One row of a card, with a single crisp hairline between rows. */
 function CardRow({ children }: { children: ReactNode }) {
-  return <div className="min-w-0 border-b border-hairline px-4 last:border-b-0">{children}</div>;
+  return (
+    <div className="min-w-0 border-b border-hairline px-4 last:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:py-3.5">
+      {children}
+    </div>
+  );
 }
 
 /** Settings → Orchestrator: what a lead's run of workers may do without asking, for every project. */
@@ -251,7 +255,7 @@ export function OrchestratorTab() {
   return (
     <div className="flex flex-col gap-5 @container/orchestrator" data-testid="orchestrator-settings">
       <p className="text-xs text-muted-foreground">How a lead session splits work across worker sessions: whether it asks first, how far it may split, the permissions its workers run with, which model each kind of piece starts on, and the limits a run stays inside. A repository can answer for itself in its own settings.</p>
-      <div className="grid items-start gap-5 @[38rem]/orchestrator:grid-cols-2">
+      <div data-compact-grid="" className="grid items-start gap-5 @[38rem]/orchestrator:grid-cols-2">
         <Card title="Runs">
           <CardRow><RegisteredSetting setting="orchestrator.requireApproval"
             control={<Switch aria-label="Ask before a run starts" checked={settings?.requireApproval ?? true} disabled={!ready} onCheckedChange={(on) => void save({ requireApproval: on })} />}
@@ -378,11 +382,11 @@ export function SwarmTab() {
             />
           }
         /></CardRow>
-        <CardRow><RegisteredSetting setting="swarm.workspaceMode"
+        <CardRow><RegisteredSetting setting="swarm.workspaceMode" stacked
           control={
             <select
               aria-label="Default worker workspace"
-              className={selectClass}
+              className={`${selectClass} w-full max-w-[26rem]`}
               value={settings?.swarmWorkspaceMode ?? "inherit"}
               disabled={!ready}
               onChange={(event) =>

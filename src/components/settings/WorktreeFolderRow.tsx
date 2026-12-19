@@ -14,7 +14,7 @@ export const DEFAULT_WORKTREE_DIR = ".raccoon/worktrees";
  * PRO-202, design 09.29: Settings → Advanced row "Worktree folder for new projects"
  * with Browse… and Reset. Applies to new worktrees only; existing worktrees stay where they are.
  */
-export function WorktreeFolderRow({ last = false }: { last?: boolean }) {
+export function WorktreeFolderRow({ last = false, inCard = false }: { last?: boolean; inCard?: boolean }) {
   const [value, setValue] = useState(DEFAULT_WORKTREE_DIR);
   const [defaultValue, setDefaultValue] = useState(DEFAULT_WORKTREE_DIR);
   const [loading, setLoading] = useState(true);
@@ -80,10 +80,10 @@ export function WorktreeFolderRow({ last = false }: { last?: boolean }) {
   const isDefault = value === defaultValue;
 
   return (
-    <div className={cn("min-w-0 py-4", !last && "border-b border-hairline")} data-testid="worktree-folder-row">
+    <div className={cn("min-w-0", inCard ? "px-4 py-3.5" : cn("py-4", !last && "border-b border-hairline"))} data-testid="worktree-folder-row">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <h4 className="text-xs font-medium">Worktree folder for new projects</h4>
+          <h4 className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>Worktree folder for new projects</h4>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             Where new workspaces go unless a project sets its own. Applies to new worktrees only.
           </p>

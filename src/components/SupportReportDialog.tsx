@@ -104,17 +104,17 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
       </div>
       {error && <p role="alert">{error}</p>}
     </div> : <>
-      {!preview && <fieldset disabled={busy} className="grid gap-3 text-sm">
-        <label className="flex items-center gap-2"><input type="checkbox" checked={attach} onChange={(event) => setAttach(event.target.checked)} /> Add to a report</label>
-        {attach ? <label className="grid gap-1">Support reference<input className="rounded border border-input bg-background p-2" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
+      {!preview && <fieldset disabled={busy} className="grid gap-3 text-xs">
+        <label className="flex items-center gap-2 text-foreground"><input type="checkbox" className="size-3.5 shrink-0 accent-accent" checked={attach} onChange={(event) => setAttach(event.target.checked)} /> Add to a report</label>
+        {attach ? <label className="grid gap-1.5 font-medium text-foreground">Support reference<input className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
           <>
-            <label className="grid gap-1">Feature<select className="rounded border border-input bg-background p-2" value={problem.feature} onChange={(event) => setProblem({ ...problem, feature: event.target.value as Problem["feature"] })}>{features.map((part) => <option key={part} value={part}>{part.replace("-", " ")}</option>)}</select></label>
-            <label className="grid gap-1">What happened?<select className="rounded border border-input bg-background p-2" value={problem.symptom} onChange={(event) => setProblem({ ...problem, symptom: event.target.value as Problem["symptom"] })}>{symptoms.map((part) => <option key={part}>{part}</option>)}</select></label>
-            <label className="grid gap-1">Time window<select className="rounded border border-input bg-background p-2" value={hours} onChange={(event) => setHours(Number(event.target.value) as ReportHours)}>{reportWindows.map((part) => <option key={part} value={part}>{part === 168 ? "Last 7 days" : part === 24 ? "Last 24 hours" : "Last hour"}</option>)}</select></label>
+            <label className="grid gap-1.5 font-medium text-foreground">Feature<select className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={problem.feature} onChange={(event) => setProblem({ ...problem, feature: event.target.value as Problem["feature"] })}>{features.map((part) => <option key={part} value={part}>{part.replace("-", " ")}</option>)}</select></label>
+            <label className="grid gap-1.5 font-medium text-foreground">What happened?<select className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={problem.symptom} onChange={(event) => setProblem({ ...problem, symptom: event.target.value as Problem["symptom"] })}>{symptoms.map((part) => <option key={part}>{part}</option>)}</select></label>
+            <label className="grid gap-1.5 font-medium text-foreground">Time window<select className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={hours} onChange={(event) => setHours(Number(event.target.value) as ReportHours)}>{reportWindows.map((part) => <option key={part} value={part}>{part === 168 ? "Last 7 days" : part === 24 ? "Last 24 hours" : "Last hour"}</option>)}</select></label>
           </>}
-        <label className="flex items-center gap-2"><input type="checkbox" checked={local} onChange={(event) => setLocal(event.target.checked)} /> This desktop’s runtime connections</label>
-        {!attach && <label className="flex items-center gap-2"><input type="checkbox" checked={server} onChange={(event) => setServer(event.target.checked)} /> Server events for this account</label>}
-        <p className="text-muted-foreground">Times, app versions, and event types can reveal when you used TerminalX. Prompts, raw logs, and terminal output are excluded.</p>
+        <label className="flex items-center gap-2 text-foreground"><input type="checkbox" className="size-3.5 shrink-0 accent-accent" checked={local} onChange={(event) => setLocal(event.target.checked)} /> This desktop’s runtime connections</label>
+        {!attach && <label className="flex items-center gap-2 text-foreground"><input type="checkbox" className="size-3.5 shrink-0 accent-accent" checked={server} onChange={(event) => setServer(event.target.checked)} /> Server events for this account</label>}
+        <p className="leading-relaxed text-muted-foreground">Times, app versions, and event types can reveal when you used TerminalX. Prompts, raw logs, and terminal output are excluded.</p>
       </fieldset>}
       {preview && <div className="space-y-2 text-sm">
         <p>{new Date(preview.from).toISOString()} to {new Date(preview.to).toISOString()}</p>
@@ -129,7 +129,7 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
         <details><summary>Review diagnostic fields</summary><pre className="max-h-60 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify({ desktop: preview.local, ...(!attach && { server: preview.server }) }, null, 2)}</pre></details>
       </div>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={dismiss}>{attempted ? "Close" : "Cancel"}</Button>
         {preview ? <>
           {!attempted && <Button variant="outline" disabled={busy} onClick={() => { setPreview(undefined); setError(undefined); }}>Edit draft</Button>}

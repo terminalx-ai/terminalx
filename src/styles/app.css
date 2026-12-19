@@ -521,6 +521,9 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 [data-testid="settings-modal"] [data-setting-id][data-setting-layout="row"] > div > div:not(.flex-col) > :first-child {
   flex: 1 1 13rem;
 }
+[data-testid="settings-modal"] [data-compact-grid] [data-setting-id][data-setting-layout="row"] > div > div:not(.flex-col) > :first-child {
+  flex: 1 1 8rem;
+}
 [data-testid="settings-modal"] [data-setting-id][data-setting-layout="row"] > div > div > :last-child {
   max-width: 100%;
 }
