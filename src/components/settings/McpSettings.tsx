@@ -7,8 +7,9 @@ import { useAccount } from "@/lib/account";
 import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
-import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
+import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, mcpSettingsOffered, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { RegisteredSetting } from "./settingsRegistry";
+import { McpGatewaySettings } from "./McpGatewaySettings";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
 import { thisComputer } from "@/lib/platform";
@@ -18,9 +19,20 @@ const ICONS: Record<string, LucideIcon> = { Activity, BookOpen, Bug, ChartLine, 
 
 type Tab = "installed" | "recommended";
 
-/** Settings › MCP (PRO-239, designs 10.09–10.18). */
+/** Settings › MCP (PRO-239, designs 10.09–10.18 + opt-in Executor MCP Gateway). */
 export function McpSettings() {
-  return <RegisteredSetting setting="mcp.servers"><McpPage /></RegisteredSetting>;
+  const { status: account } = useAccount();
+  const showManagedServers = mcpSettingsOffered(account);
+  return (
+    <div className="flex flex-col gap-6">
+      <McpGatewaySettings />
+      {showManagedServers && (
+        <RegisteredSetting setting="mcp.servers">
+          <McpPage />
+        </RegisteredSetting>
+      )}
+    </div>
+  );
 }
 
 export function McpPage() {

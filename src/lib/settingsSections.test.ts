@@ -21,6 +21,12 @@ describe("sections behind an Experimental switch", () => {
       expect(PALETTE_SECTIONS.some((section) => (section.id as string) === "swarm")).toBe(true);
     } finally { noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: false }); }
   });
+
+  it("offers Settings → MCP for local/gateway users even when signed out", () => {
+    expect(settingsSectionOffered("mcp")).toBe(true);
+    expect(PALETTE_SECTIONS.some((section) => section.id === "mcp")).toBe(true);
+    expect(SETTINGS_SECTIONS.mcp).toMatchObject({ title: "MCP", entry: "mcp.gatewayEnabled" });
+  });
 });
 
 describe("Settings → Machines for everyone (PRO-342, PRO-360)", () => {

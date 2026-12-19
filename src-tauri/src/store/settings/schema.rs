@@ -190,6 +190,15 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         super::MAX_TERMINAL_SCROLLBACK_MB,
         "expected a scrollback size in MB from 1 to 64",
     ),
+    // Executor (`executor.sh`) opt-in MCP Gateway settings.
+    one_of("mcpGateway.mode", &super::MCP_GATEWAY_MODES),
+    Constraint { key: "mcpGateway.defaultProfile", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "mcpGateway.projectProfiles.*.enabled", rule: Rule::BoolOrNull, why: "expected true or false" },
+    Constraint { key: "mcpGateway.projectProfiles.*.profile", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "mcpGateway.projectProfiles.*.endpointUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "mcpGateway.accountProfiles.*.enabled", rule: Rule::BoolOrNull, why: "expected true or false" },
+    Constraint { key: "mcpGateway.accountProfiles.*.profile", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "mcpGateway.accountProfiles.*.endpointUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {

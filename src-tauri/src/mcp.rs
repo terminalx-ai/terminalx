@@ -189,11 +189,64 @@ pub fn with_builtin_server(mut snapshot: McpStatusSnapshot, enabled: bool, sessi
     snapshot
 }
 
+/// Overlay the active opt-in Executor MCP Gateway alongside `terminalx` when
+/// enabled for `cwd`.
+pub fn with_gateway_server(
+    mut snapshot: McpStatusSnapshot,
+    gateway: &crate::store::settings::McpGatewaySettings,
+    cwd: &Path,
+) -> McpStatusSnapshot {
+    let cwd_str = cwd.to_string_lossy();
+    match crate::mcp_gateway::resolve_effective(gateway, Some(cwd_str.as_ref()), None) {
+        Ok(Some(resolved)) => {
+            if snapshot.servers.iter().any(|s| s.name == resolved.server_name) {
+                return snapshot;
+            }
+            let insert_at = usize::from(
+                snapshot
+                    .servers
+                    .first()
+                    .is_some_and(|s| s.name == crate::mcp_server::SERVER_NAME),
+            );
+            snapshot.servers.insert(
+                insert_at,
+                McpServerInfo {
+                    name: resolved.server_name,
+                    state: McpServerState::Connected,
+                    tool_count: None,
+                    target: Some(resolved.endpoint_url),
+                    transport: Some("HTTP".to_string()),
+                    error: None,
+                    built_in: false,
+                },
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            let name = gateway.server_name.trim();
+            let display_name = if name.is_empty() { "executor" } else { name }.to_string();
+            if !snapshot.servers.iter().any(|s| s.name == display_name) {
+                snapshot.servers.push(McpServerInfo {
+                    name: display_name,
+                    state: McpServerState::Error,
+                    tool_count: None,
+                    target: Some(gateway.endpoint_url.clone()),
+                    transport: Some("HTTP".to_string()),
+                    error: Some(err.to_string()),
+                    built_in: false,
+                });
+            }
+        }
+    }
+    snapshot
+}
+
 /// Probe MCP server status for `(harness, cwd)`, using a short TTL cache unless `force_refresh` is true.
 pub fn status(cwd: &Path, harness: &str, force_refresh: bool) -> McpStatusSnapshot {
     let snapshot = probe_cached_with(cache(), harness, cwd, force_refresh, CACHE_TTL, MAX_CACHED_KEYS, probe_live);
-    let experimental = crate::store::settings::load().experimental;
-    with_builtin_server(snapshot, experimental.agent_tools_mcp, experimental.agent_session_tools_mcp)
+    let settings = crate::store::settings::load();
+    let snapshot = with_builtin_server(snapshot, settings.experimental.agent_tools_mcp, settings.experimental.agent_session_tools_mcp);
+    with_gateway_server(snapshot, &settings.mcp_gateway, cwd)
 }
 
 fn probe_live(harness: &str, cwd: &Path) -> McpStatusSnapshot {
