@@ -50,7 +50,7 @@ it("nothing connected yet: each agent says how it can sign in", async () => {
   expect(text()).toContain("REPOSITORIES");
   expect(rows()).toEqual([
     "Codex, Not connected, ChatGPT sign-in or API key",
-    "Claude Code, Not connected, API key",
+    "Claude Code, Not connected, Claude sign-in or API key",
     "Antigravity, Not connected, API key",
     "Cursor, Not connected, API key",
     "GitHub, Not connected, A token, for private repositories",
@@ -82,7 +82,7 @@ it("a login the service calls disconnected reads as not connected, and one it do
   await open();
   expect(rows()).toEqual([
     "Codex, Not connected, ChatGPT sign-in or API key",
-    "Claude Code, Not connected, API key",
+    "Claude Code, Not connected, Claude sign-in or API key",
     "Antigravity, Not connected, API key",
     "Cursor, Not connected, API key",
     "GitHub, Not connected, A token, for private repositories",
