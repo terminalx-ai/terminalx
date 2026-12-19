@@ -2759,6 +2759,16 @@ pub(crate) fn installed() -> Option<&'static Arc<GrantStore>> {
     STORE.get()
 }
 
+/// Directory containing the active cloud Codex `auth.json` when a cloud grant
+/// store is installed and holds a live Codex login. `codex::models` passes it
+/// as `CODEX_HOME` so `codex app-server model/list` queries the organization's
+/// cloud account instead of an unauthenticated `~/.codex`.
+pub(crate) fn codex_home_dir() -> Option<PathBuf> {
+    installed()?
+        .codex_auth_file(Instant::now())
+        .and_then(|file| file.parent().map(Path::to_path_buf))
+}
+
 static SIGN_IN_CHANGED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// Call `changed` when [`sign_in_required`] may answer differently with no

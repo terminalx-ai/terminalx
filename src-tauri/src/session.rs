@@ -2793,11 +2793,28 @@ impl SessionManager {
         } else {
             (None, None, None, None)
         };
-        let effective_model = grant
-            .route
-            .as_ref()
-            .and_then(|route| route.model.clone())
-            .or_else(|| (!tab.model.is_empty()).then(|| tab.model.clone()));
+        let route_model = grant.route.as_ref().and_then(|route| route.model.clone());
+        let codex_home_for_models = (provider == ProviderKind::Codex)
+            .then(|| env.get("CODEX_HOME").map(PathBuf::from))
+            .flatten();
+        let substitute = if provider == ProviderKind::Codex && route_model.is_none() && !tab.model.is_empty() {
+            self.codex_models.substitute_for_home(codex_home_for_models.as_deref(), &tab.model)
+        } else {
+            None
+        };
+        let effective_model = match (route_model, substitute) {
+            (Some(model), _) => Some(model),
+            (None, Some(sub)) => {
+                let text = codex::models::substitution_notice(&tab.model, &sub);
+                let mut rt = rt_arc.lock().unwrap();
+                self.publish(&mut rt, Payload::Status { text, handoff: None }, None);
+                if let Err(error) = self.update_settings(&mut rt, |s| s.model = sub.id.clone()) {
+                    log::warn!("record the substituted Codex model: {error:#}");
+                }
+                Some(sub.id)
+            }
+            (None, None) => (!tab.model.is_empty()).then(|| tab.model.clone()),
+        };
 
         let config = StructuredSessionConfig {
             session_id,
@@ -10385,7 +10402,15 @@ impl SessionManager {
         let route_model = route.and_then(|route| route.model.clone());
         // A tab stored before the account's list was known can name a model
         // this account cannot run; sending it would fail the turn with a 400.
-        let substitute = if route_model.is_some() { None } else { self.codex_models.substitute_for(&tab.model) };
+        let codex_home_for_models = on
+            .home
+            .as_deref()
+            .or_else(|| grant.codex_auth.as_ref().and_then(|auth| auth.as_deref()).and_then(Path::parent));
+        let substitute = if route_model.is_some() {
+            None
+        } else {
+            self.codex_models.substitute_for_home(codex_home_for_models, &tab.model)
+        };
         let model = match (route_model, substitute) {
             (Some(model), _) => model,
             (None, Some(sub)) => {
