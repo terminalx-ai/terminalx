@@ -364,6 +364,30 @@ impl StructuredProvider for AcpStdioDriver {
         Ok(())
     }
 
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        let maybe_frame = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_model(model);
+        if let Some(frame) = maybe_frame {
+            self.child.stdin.write_json(&frame)?;
+        }
+        Ok(())
+    }
+
+    fn set_effort(&self, effort: Option<&str>) -> anyhow::Result<()> {
+        let maybe_frame = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_effort(effort);
+        if let Some(frame) = maybe_frame {
+            self.child.stdin.write_json(&frame)?;
+        }
+        Ok(())
+    }
+
     fn provider_session_id(&self) -> Option<String> {
         self.protocol
             .lock()
@@ -3163,5 +3187,92 @@ mod tests {
             err_cancel.outbound_frames[0]["params"]["prompt"][0]["text"],
             "Pick 1"
         );
+    }
+
+    #[test]
+    fn opencode_acp_live_set_model_and_effort_use_discovered_config_option_ids() {
+        let mut cfg = sample_cfg(ProviderKind::OpenCode);
+        cfg.model = None;
+        cfg.effort = None;
+        let mut proto = AcpProtocol::new(&cfg);
+
+        // Before session is opened: updates launch config without emitting premature frames.
+        assert!(proto.set_model("openrouter/deepseek/deepseek-v4").is_none());
+        assert!(proto.set_effort(Some("medium")).is_none());
+
+        let init = proto.build_initialize();
+        let init_id = init["id"].as_u64().unwrap();
+        let r1 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }
+            }),
+            1,
+        );
+        assert_eq!(r1.outbound_frames[0]["method"], "session/new");
+        let open_id = r1.outbound_frames[0]["id"].as_u64().unwrap();
+
+        // Session opens advertising custom option id `reasoning_effort` for `thought_level`.
+        let r2 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": open_id,
+                "result": {
+                    "sessionId": "oc-ses-1",
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "category": "model",
+                            "type": "select",
+                            "currentValue": "openrouter/deepseek/deepseek-v4",
+                            "options": [
+                                { "value": "openrouter/deepseek/deepseek-v4", "name": "DeepSeek V4" },
+                                { "value": "anthropic/claude-opus-4-5", "name": "Claude Opus 4.5" }
+                            ]
+                        },
+                        {
+                            "id": "reasoning_effort",
+                            "category": "thought_level",
+                            "type": "select",
+                            "currentValue": "medium",
+                            "options": [
+                                { "value": "low", "name": "Low" },
+                                { "value": "medium", "name": "Medium" },
+                                { "value": "high", "name": "High" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+            2,
+        );
+        assert!(r2.outbound_frames.iter().any(|f| {
+            f["method"] == "session/set_config_option"
+                && f["params"]["configId"] == "model"
+                && f["params"]["value"] == "openrouter/deepseek/deepseek-v4"
+        }));
+        assert!(r2.outbound_frames.iter().any(|f| {
+            f["method"] == "session/set_config_option"
+                && f["params"]["configId"] == "reasoning_effort"
+                && f["params"]["value"] == "medium"
+        }));
+
+        // Live switches after session open emit `session/set_config_option` immediately.
+        let model_frame = proto.set_model("anthropic/claude-opus-4-5").expect("live set_model frame");
+        assert_eq!(model_frame["method"], "session/set_config_option");
+        assert_eq!(model_frame["params"]["sessionId"], "oc-ses-1");
+        assert_eq!(model_frame["params"]["configId"], "model");
+        assert_eq!(model_frame["params"]["value"], "anthropic/claude-opus-4-5");
+
+        let effort_frame = proto.set_effort(Some("high")).expect("live set_effort frame");
+        assert_eq!(effort_frame["method"], "session/set_config_option");
+        assert_eq!(effort_frame["params"]["sessionId"], "oc-ses-1");
+        assert_eq!(effort_frame["params"]["configId"], "reasoning_effort");
+        assert_eq!(effort_frame["params"]["value"], "high");
+
+        // Clearing effort or selecting "default" updates config without sending a bogus wire value.
+        assert!(proto.set_effort(None).is_none());
+        assert!(proto.set_model("default").is_none());
     }
 }

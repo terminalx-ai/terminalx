@@ -61,6 +61,36 @@ fn claude_state(value: &Value) -> State {
     }
 }
 
+/// OpenCode readiness from its local `auth.json` and `opencode.json` files
+/// alone (never contacts the network). Ready when at least one provider is
+/// connected, SignedOut when none are configured, and Unknown when its files
+/// cannot be read.
+fn opencode_state(paths: &super::opencode::manage::Paths) -> (State, Option<String>) {
+    let overview = super::opencode::manage::overview_in(paths, false);
+    if !overview.connected.is_empty() {
+        let method = if overview.connected.len() == 1 {
+            let name = overview.connected[0].name.trim();
+            if !name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control) {
+                Some(name.to_owned())
+            } else {
+                Some("Configured provider".to_owned())
+            }
+        } else {
+            Some(format!("{} providers", overview.connected.len()))
+        };
+        return (State::Ready, method);
+    }
+    if overview.auth_problem.is_some()
+        || overview
+            .config_problem
+            .as_deref()
+            .is_some_and(|problem| !problem.contains("has comments"))
+    {
+        return (State::Unknown, None);
+    }
+    (State::SignedOut, None)
+}
+
 /// Only allowlisted display metadata reaches the webview, never the account
 /// document (which may gain credential fields in a future CLI release).
 fn account_details(agent: &str, value: &Value) -> (Option<String>, Option<String>) {
@@ -253,6 +283,16 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
                         State::Ready
                     } else {
                         State::Unknown
+                    }
+                }
+                "opencode" => {
+                    match super::opencode::manage::Paths::user() {
+                        Some(paths) => {
+                            let (state, method) = opencode_state(&paths);
+                            login_method = method;
+                            state
+                        }
+                        None => State::Unknown,
                     }
                 }
                 _ => State::Unknown,
@@ -487,5 +527,129 @@ esac
         assert_eq!(claude_state(&json!({"loggedIn": true})), State::Ready);
         assert_eq!(claude_state(&json!({"loggedIn": false})), State::SignedOut);
         assert_eq!(claude_state(&json!({"error": "unavailable"})), State::Unknown);
+    }
+
+    #[test]
+    fn opencode_readiness_reflects_connected_providers_without_network() {
+        use super::super::opencode::manage::Paths;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config_dir: dir.path().join("config"),
+            data_dir: dir.path().join("data"),
+            cache_dir: dir.path().join("cache"),
+        };
+
+        // No providers configured yet -> SignedOut.
+        assert_eq!(opencode_state(&paths), (State::SignedOut, None));
+
+        // Corrupt auth.json -> Unknown (never misreport as SignedOut).
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(paths.auth_file(), "{broken").unwrap();
+        assert_eq!(opencode_state(&paths), (State::Unknown, None));
+
+        // Connected via auth.json -> Ready.
+        std::fs::write(
+            paths.auth_file(),
+            json!({"openrouter": {"type": "api", "key": "sk-or-0123456789abcdef"}}).to_string(),
+        )
+        .unwrap();
+        let (state, method) = opencode_state(&paths);
+        assert_eq!(state, State::Ready);
+        assert!(method.is_some());
+
+        // Remove auth.json and configure a keyless local provider in opencode.json -> Ready.
+        std::fs::remove_file(paths.auth_file()).unwrap();
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "provider": {
+                    "local-vllm": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "name": "Local vLLM",
+                        "options": { "baseURL": "http://127.0.0.1:8000/v1" },
+                        "whitelist": ["qwen2.5-coder-32b"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(opencode_state(&paths), (State::Ready, Some("Local vLLM".to_owned())));
+
+        // Add a second provider via auth.json -> Ready with provider count.
+        std::fs::write(
+            paths.auth_file(),
+            json!({"anthropic": {"type": "oauth", "refresh": "r", "access": "a", "expires": 1}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(opencode_state(&paths), (State::Ready, Some("2 providers".to_owned())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opencode_check_binary_uses_local_readiness_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        struct XdgGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for XdgGuard {
+            fn drop(&mut self) {
+                for (key, prev) in &self.0 {
+                    match prev {
+                        Some(val) => std::env::set_var(key, val),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = XdgGuard(
+            [
+                ("XDG_CONFIG_HOME", dir.path().join("xdg-config")),
+                ("XDG_DATA_HOME", dir.path().join("xdg-data")),
+                ("XDG_CACHE_HOME", dir.path().join("xdg-cache")),
+            ]
+            .into_iter()
+            .map(|(k, v)| {
+                let prev = std::env::var_os(k);
+                std::env::set_var(k, &v);
+                (k, prev)
+            })
+            .collect(),
+        );
+
+        let fake = dir.path().join("opencode");
+        std::fs::write(&fake, "#!/bin/sh\necho '1.19.5'\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = Some(fake.to_string_lossy().into_owned());
+
+        let paths = super::super::opencode::manage::Paths::user().unwrap();
+        assert!(paths.config_dir.starts_with(dir.path()), "test must stay isolated in tempdir");
+
+        let signed_out = check_binary("opencode", path.clone());
+        assert_eq!(signed_out.state, State::SignedOut);
+        assert_eq!(signed_out.version.as_deref(), Some("1.19.5"));
+
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "provider": {
+                    "custom-local": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "name": "Custom Local",
+                        "options": { "baseURL": "http://127.0.0.1:8000/v1" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ready = check_binary("opencode", path);
+        assert_eq!(ready.state, State::Ready);
+        assert_eq!(ready.login_method.as_deref(), Some("Custom Local"));
+        assert_eq!(check_binary("opencode", None).state, State::Missing);
     }
 }

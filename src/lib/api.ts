@@ -4290,12 +4290,33 @@ export interface OpenCodeOverview {
 
 export type OpenCodeKeyCheck = { result: "accepted" } | { result: "notChecked"; reason: string };
 
+export type OpenCodeCustomSdk = "@ai-sdk/openai-compatible" | "@ai-sdk/anthropic";
+
+export interface OpenCodeCustomProviderInput {
+  id: string;
+  name: string;
+  sdk: OpenCodeCustomSdk;
+  baseUrl: string;
+  apiKey?: string | null;
+  models?: string[];
+}
+
 export const opencode = {
   overview: (fetch = true) => invoke<OpenCodeOverview>("opencode_overview", { fetch }),
   catalogModels: (provider: string) => invoke<{ id: string; name: string }[]>("opencode_catalog_models", { provider }),
   /** Checked with the provider first; a refused key is an error and nothing is saved. `baseUrl` "" clears one, undefined leaves it. */
   connect: (provider: string, key: string, baseUrl?: string) =>
     invoke<{ overview: OpenCodeOverview; check: OpenCodeKeyCheck }>("opencode_connect", { provider, key, baseUrl: baseUrl ?? null }),
+  /** Configure any custom OpenAI-compatible or Anthropic provider natively in OpenCode's config file. */
+  connectCustom: (input: OpenCodeCustomProviderInput) =>
+    invoke<{ overview: OpenCodeOverview; check: OpenCodeKeyCheck }>("opencode_connect_custom", {
+      id: input.id,
+      name: input.name,
+      sdk: input.sdk,
+      baseUrl: input.baseUrl,
+      apiKey: input.apiKey?.trim() || null,
+      models: input.models ?? [],
+    }),
   disconnect: (provider: string) => invoke<OpenCodeOverview>("opencode_disconnect", { provider }),
   addModel: (provider: string, model: string) => invoke<OpenCodeOverview>("opencode_add_model", { provider, model }),
   removeModel: (provider: string, model: string) => invoke<OpenCodeOverview>("opencode_remove_model", { provider, model }),

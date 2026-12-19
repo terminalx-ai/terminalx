@@ -8755,6 +8755,11 @@ impl SessionManager {
             Engine::OpenCode(o) => o.model = Some(model.into()),
             // Experimental Codex names the model on each turn it starts.
             Engine::CodexStdio(e) => e.set_model(&after.model),
+            Engine::StructuredStdio(_) => {
+                if let Err(error) = self.structured_chat.set_model(session_id, tab_id, &after.model) {
+                    log::warn!("live structured set_model failed for {session_id}/{tab_id}: {error:#}");
+                }
+            }
             _ => {}
         }
         drop(rt);
@@ -9512,6 +9517,11 @@ impl SessionManager {
             }
             Engine::Acp(_) | Engine::OpenCode(_) => {}
             Engine::CodexStdio(e) => e.set_effort(after.effort.as_deref()),
+            Engine::StructuredStdio(state) if state.provider.is_acp() => {
+                if let Err(error) = self.structured_chat.set_effort(session_id, tab_id, after.effort.as_deref()) {
+                    log::warn!("live structured set_effort failed for {session_id}/{tab_id}: {error:#}");
+                }
+            }
             _ => respawn = !turn_open,
         }
         if respawn {
