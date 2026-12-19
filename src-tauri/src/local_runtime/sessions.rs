@@ -300,6 +300,65 @@ impl Sessions {
         self.quick("runtime.session.rowStatuses", json!({"ids":ids}))
     }
 
+    pub fn read_background_task_output(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        task_id: &str,
+        output_file: Option<&str>,
+        offset: u64,
+    ) -> Result<crate::background_tasks::BackgroundTaskOutput> {
+        match self.quick(
+            "runtime.session.readBackgroundTaskOutput",
+            json!({
+                "sessionId": session_id,
+                "tabId": tab_id,
+                "taskId": task_id,
+                "outputFile": output_file,
+                "offset": offset,
+            }),
+        ) {
+            Ok(out) => Ok(out),
+            Err(error) if unsupported(&error) => {
+                let resolved = crate::background_tasks::resolve_output_file(&[output_file], task_id);
+                let (content, next_offset, truncated) = match resolved.as_deref() {
+                    Some(path) => crate::background_tasks::read_output_file(path, offset)
+                        .unwrap_or_else(|_| (String::new(), offset, false)),
+                    None => (String::new(), offset, false),
+                };
+                Ok(crate::background_tasks::BackgroundTaskOutput {
+                    content,
+                    offset: next_offset,
+                    truncated,
+                    running: None,
+                    output_file: resolved.map(|p| p.to_string_lossy().into_owned()),
+                    command: None,
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn kill_background_task(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        task_id: &str,
+        command: Option<&str>,
+        output_file: Option<&str>,
+    ) -> Result<crate::background_tasks::KillBackgroundTaskResult> {
+        self.call(
+            "runtime.session.killBackgroundTask",
+            json!({
+                "sessionId": session_id,
+                "tabId": tab_id,
+                "taskId": task_id,
+                "command": command,
+                "outputFile": output_file,
+            }),
+        )
+    }
+
     pub fn running_tabs(&self) -> Result<Vec<RunningTab>> {
         self.quick("runtime.session.running", json!({}))
     }

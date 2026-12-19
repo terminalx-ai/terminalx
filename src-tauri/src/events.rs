@@ -404,6 +404,10 @@ pub struct BackgroundTask {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
 }
 
 /// Codex's reported goal state. Budget accounting is independent of context occupancy.

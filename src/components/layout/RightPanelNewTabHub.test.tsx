@@ -500,6 +500,45 @@ describe("RightPanelNewTabHub Terminal & Background Task launch (#1829)", () => 
     fireEvent.click(screen.getByRole("button", { name: /Terminal 1/i }));
     expect(onFocusBackgroundTask).toHaveBeenCalledWith("pane-1");
   });
+
+  it("invokes onKillBackgroundTask without focusing the task when clicking Kill", () => {
+    const onFocusBackgroundTask = vi.fn();
+    const onKillBackgroundTask = vi.fn();
+    const task = {
+      id: "bweb1",
+      label: "Start web app",
+      command: "npm run start",
+      status: "running" as const,
+      kind: "shell" as const,
+    };
+    render(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={0}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts={false}
+          hasBrowser={false}
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals
+          canOpenLocalShell
+          openFiles={[]}
+          backgroundTasks={[task]}
+          onOpenCoreTab={() => {}}
+          onOpenHubTab={() => {}}
+          onFocusBackgroundTask={onFocusBackgroundTask}
+          onKillBackgroundTask={onKillBackgroundTask}
+        />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("hub-task-kill-bweb1"));
+    expect(onKillBackgroundTask).toHaveBeenCalledWith(task);
+    expect(onFocusBackgroundTask).not.toHaveBeenCalled();
+  });
 });
 
 describe("RightPanelPluginsTab", () => {

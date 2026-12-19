@@ -37,6 +37,7 @@ mod project_overview;
 #[cfg(feature = "desktop")]
 mod desktop_links;
 mod automations;
+pub mod background_tasks;
 mod bots;
 mod binpath;
 mod graphite;
@@ -1155,6 +1156,8 @@ pub fn run() {
             commands::project_template_remove,
             commands::list_sessions,
             commands::session_row_statuses,
+            commands::read_background_task_output,
+            commands::kill_background_task,
             commands::local_sections,
             commands::edit_local_section,
             commands::automations_list,

@@ -102,7 +102,8 @@ import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
 import type { WorkStatus } from "@/types/session";
-import { onPanelFile, onPanelOverview, onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelFile, takePanelTab, type PanelTab } from "@/lib/panelTab";
+import { onPanelBackgroundTask, onPanelFile, onPanelOverview, onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelBackgroundTask, takePanelFile, takePanelTab, type PanelTab } from "@/lib/panelTab";
+import { RightPanelBackgroundTaskTab, useBackgroundTaskKillState } from "@/components/session/BackgroundTaskOutputView";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
 import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
@@ -194,7 +195,8 @@ type AuxPanelTab =
   | RightPanelHubTabId
   | `file:${string}`
   | `terminal:${string}`
-  | `subagent:${string}`;
+  | `subagent:${string}`
+  | `task:${string}`;
 
 type NonHubPanelTab =
   | { kind: "core"; id: PanelTab }
@@ -439,6 +441,8 @@ export const RightPanel = memo(function RightPanel({
     return (persistedPanelTerminalIdsBySession.get(sessionId) ?? []).filter((id) => liveIds.has(id));
   });
   const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
+  const [openBackgroundTasks, setOpenBackgroundTasks] = useState<RightPanelBackgroundTask[]>([]);
+  const { isKilled: isBackgroundTaskKilled, killTask: killBackgroundTask } = useBackgroundTaskKillState(sessionId);
   // A file the chat opened (`showPanelFile`) before this panel was drawn.
   const initialFileRef = useRef<string | null | undefined>(undefined);
   if (initialFileRef.current === undefined) {
@@ -620,6 +624,7 @@ export const RightPanel = memo(function RightPanel({
 
     setOpenHubTabs([]);
     setOpenSubagents([]);
+    setOpenBackgroundTasks([]);
     setOpenCoreTabs(restoredCore);
     setOpenTerminalIds(restoredTermIds);
     lastNonHubTabRef.current = null;
@@ -886,6 +891,42 @@ export const RightPanel = memo(function RightPanel({
     [openHubTabs, activeAuxTab, visibleOpenCoreTabs, openPanelFiles, visibleOpenTerminals, openSubagents, showOpenCoreTab],
   );
 
+  const openBackgroundTaskTab = useCallback((task: RightPanelBackgroundTask) => {
+    setOpenBackgroundTasks((prev) => {
+      const idx = prev.findIndex((item) => item.id === task.id);
+      if (idx === -1) return [...prev, task];
+      const next = [...prev];
+      next[idx] = task;
+      return next;
+    });
+    setActiveAuxTab(`task:${task.id}`);
+  }, []);
+
+  const closeBackgroundTaskTab = useCallback(
+    (taskId: string) => {
+      const remainingTasks = openBackgroundTasks.filter((item) => item.id !== taskId);
+      setOpenBackgroundTasks(remainingTasks);
+      if (activeAuxTab === `task:${taskId}`) {
+        if (remainingTasks.length > 0) {
+          setActiveAuxTab(`task:${remainingTasks[remainingTasks.length - 1].id}`);
+        } else if (visibleOpenCoreTabs.length > 0) {
+          showOpenCoreTab();
+        } else if (openPanelFiles.length > 0) {
+          setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+        } else if (visibleOpenTerminals.length > 0) {
+          setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
+        } else if (openSubagents.length > 0) {
+          setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+        } else if (openHubTabs.length > 0) {
+          setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+        } else {
+          setActiveAuxTab("hub");
+        }
+      }
+    },
+    [openBackgroundTasks, activeAuxTab, visibleOpenCoreTabs, openPanelFiles, visibleOpenTerminals, openSubagents, openHubTabs, showOpenCoreTab],
+  );
+
   const openSubagentTab = useCallback((worker: SwarmWorker) => {
     setOpenSubagents((prev) => {
       const idx = prev.findIndex((item) => item.name === worker.name);
@@ -965,6 +1006,7 @@ export const RightPanel = memo(function RightPanel({
     setOpenCoreTabs([]);
     setOpenHubTabs([]);
     setOpenSubagents([]);
+    setOpenBackgroundTasks([]);
     if (openTerminalIds.length > 0) {
       savePersistedTerminalIds(current.current, []);
       setOpenTerminalIds([]);
@@ -980,7 +1022,8 @@ export const RightPanel = memo(function RightPanel({
         | { kind: "file"; id: string }
         | { kind: "terminal"; id: string }
         | { kind: "hub"; id: OpenableHubTabId }
-        | { kind: "subagent"; worker: SwarmWorker },
+        | { kind: "subagent"; worker: SwarmWorker }
+        | { kind: "task"; task: RightPanelBackgroundTask },
     ) => {
       const keepFileId = keep.kind === "file" ? keep.id : null;
       if (!(await closePanelFilesInTurn(openPanelFiles.filter((entry) => entry.id !== keepFileId).map((entry) => entry.id)))) return;
@@ -996,28 +1039,39 @@ export const RightPanel = memo(function RightPanel({
         setOpenCoreTabs([keep.id]);
         setOpenHubTabs([]);
         setOpenSubagents([]);
+        setOpenBackgroundTasks([]);
         setActiveAuxTab(null);
         setChoice({ sessionId: current.current, tab: keep.id });
       } else if (keep.kind === "file") {
         setOpenCoreTabs([]);
         setOpenHubTabs([]);
         setOpenSubagents([]);
+        setOpenBackgroundTasks([]);
         setActiveAuxTab(`file:${keep.id}`);
       } else if (keep.kind === "terminal") {
         setOpenCoreTabs([]);
         setOpenHubTabs([]);
         setOpenSubagents([]);
+        setOpenBackgroundTasks([]);
         setActiveAuxTab(`terminal:${keep.id}`);
       } else if (keep.kind === "hub") {
         setOpenCoreTabs([]);
         setOpenHubTabs([keep.id]);
         setOpenSubagents([]);
+        setOpenBackgroundTasks([]);
         setActiveAuxTab(keep.id);
-      } else {
+      } else if (keep.kind === "subagent") {
         setOpenCoreTabs([]);
         setOpenHubTabs([]);
         setOpenSubagents([keep.worker]);
+        setOpenBackgroundTasks([]);
         setActiveAuxTab(`subagent:${keep.worker.name}`);
+      } else {
+        setOpenCoreTabs([]);
+        setOpenHubTabs([]);
+        setOpenSubagents([]);
+        setOpenBackgroundTasks([keep.task]);
+        setActiveAuxTab(`task:${keep.task.id}`);
       }
     },
     [openPanelFiles, openTerminalIds, closePanelFilesInTurn],
@@ -1280,6 +1334,7 @@ export const RightPanel = memo(function RightPanel({
           .filter((pane) => pane.sessionId === sessionId && !pane.hidden)
           .map((pane, idx) => ({
             id: pane.id,
+            paneId: pane.id,
             label: pane.title?.trim() || `Shell ${idx + 1}`,
             status: !pane.exited ? "running" : pane.exitCode && pane.exitCode !== 0 ? "error" : "done",
           }))
@@ -1305,10 +1360,14 @@ export const RightPanel = memo(function RightPanel({
     () => extractOverviewSubagents(events, hubSubagents),
     [events, hubSubagents, version],
   );
-  const overviewBackgroundTasks = useMemo(
-    () => extractOverviewBackgroundTasks(events, backgroundTasks),
-    [events, backgroundTasks, version],
-  );
+  const overviewBackgroundTasks = useMemo(() => {
+    const extracted = extractOverviewBackgroundTasks(events, backgroundTasks);
+    return extracted.map((task) =>
+      task.status === "running" && isBackgroundTaskKilled(task.id)
+        ? { ...task, status: "done" as const }
+        : task,
+    );
+  }, [events, backgroundTasks, version, isBackgroundTaskKilled]);
   const overviewGoals = useMemo(() => extractOverviewGoals(events), [events, version]);
   const overviewArtifacts = useMemo(
     () => extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : []),
@@ -1327,6 +1386,81 @@ export const RightPanel = memo(function RightPanel({
     const targetName = activeAuxTab.slice("subagent:".length);
     return openSubagents.find((worker) => worker.name === targetName) ?? null;
   }, [activeAuxTab, openSubagents]);
+
+  const liveBackgroundTaskById = useMemo(
+    () => new Map(overviewBackgroundTasks.map((task) => [task.id, task])),
+    [overviewBackgroundTasks],
+  );
+
+  const activeBackgroundTask = useMemo(() => {
+    if (!activeAuxTab || !activeAuxTab.startsWith("task:")) return null;
+    const targetId = activeAuxTab.slice("task:".length);
+    const open = openBackgroundTasks.find((entry) => entry.id === targetId);
+    if (!open) return null;
+    const fresh = liveBackgroundTaskById.get(targetId);
+    return fresh ? { ...open, ...fresh } : open;
+  }, [activeAuxTab, openBackgroundTasks, liveBackgroundTaskById]);
+
+  const focusBackgroundTask = useCallback(
+    (taskId: string) => {
+      if (visibleOpenTerminals.some((pane) => pane.id === taskId)) {
+        setActiveAuxTab(`terminal:${taskId}`);
+        return;
+      }
+      if (sessionDockPanes.some((pane) => pane.id === taskId)) {
+        const nextIds = openTerminalIds.includes(taskId)
+          ? openTerminalIds
+          : [...openTerminalIds, taskId];
+        savePersistedTerminalIds(sessionId, nextIds);
+        setOpenTerminalIds(nextIds);
+        setActiveAuxTab(`terminal:${taskId}`);
+        return;
+      }
+      const matched = liveBackgroundTaskById.get(taskId);
+      if (matched) {
+        if (externalBackgroundTasks?.some((t) => t.id === taskId) && onFocusExternalTerminal) {
+          onFocusExternalTerminal(taskId);
+          return;
+        }
+        openBackgroundTaskTab(matched);
+        return;
+      }
+      if (onFocusExternalTerminal && externalBackgroundTasks?.some((t) => t.id === taskId)) {
+        onFocusExternalTerminal(taskId);
+        return;
+      }
+      openBackgroundTaskTab({
+        id: taskId,
+        label: taskId,
+        status: "running",
+        kind: "shell",
+      });
+    },
+    [
+      visibleOpenTerminals,
+      sessionDockPanes,
+      openTerminalIds,
+      sessionId,
+      liveBackgroundTaskById,
+      externalBackgroundTasks,
+      onFocusExternalTerminal,
+      openBackgroundTaskTab,
+    ],
+  );
+
+  const focusBackgroundTaskRef = useRef(focusBackgroundTask);
+  focusBackgroundTaskRef.current = focusBackgroundTask;
+
+  useEffect(() => {
+    const pendingTaskId = takePanelBackgroundTask();
+    if (pendingTaskId) {
+      focusBackgroundTaskRef.current(pendingTaskId);
+    }
+    return onPanelBackgroundTask((taskId) => {
+      takePanelBackgroundTask();
+      focusBackgroundTaskRef.current(taskId);
+    });
+  }, []);
 
   const effectiveCoreTab =
     !isSwitchingSession && activeAuxTab === null && tab !== null && visibleOpenCoreTabs.includes(tab)
@@ -1379,6 +1513,7 @@ export const RightPanel = memo(function RightPanel({
     visibleOpenTerminals.length,
     openHubTabs.length,
     openSubagents.length,
+    openBackgroundTasks.length,
   ]);
 
   useEffect(() => {
@@ -1521,7 +1656,8 @@ export const RightPanel = memo(function RightPanel({
               openPanelFiles.length +
               visibleOpenTerminals.length +
               openHubTabs.length +
-              openSubagents.length;
+              openSubagents.length +
+              openBackgroundTasks.length;
             return (
               <>
           {visibleOpenCoreTabs.map((id, idx) => {
@@ -1885,6 +2021,63 @@ export const RightPanel = memo(function RightPanel({
               </span>
             );
           })}
+          {openBackgroundTasks.map((openTask, idx) => {
+            const task = liveBackgroundTaskById.get(openTask.id) ?? openTask;
+            const key: AuxPanelTab = `task:${task.id}`;
+            const active = activeAuxTab === key;
+            const tabStop =
+              active ||
+              (!hasAnySelectedTab &&
+                visibleOpenCoreTabs.length === 0 &&
+                openPanelFiles.length === 0 &&
+                visibleOpenTerminals.length === 0 &&
+                openHubTabs.length === 0 &&
+                openSubagents.length === 0 &&
+                idx === 0);
+            return (
+              <span
+                key={key}
+                className={cn(
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-veil-strong text-foreground"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid={`panel-task-tab-${task.id}`}
+                  aria-selected={active}
+                  tabIndex={tabStop ? 0 : -1}
+                  title={task.command ? `${task.label} — ${task.command}` : task.label}
+                  onClick={() => setActiveAuxTab(key)}
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <StatusPinwheel
+                    state={task.status === "running" ? "working" : task.status === "error" ? "failed" : "done"}
+                    decorative
+                    className="size-3"
+                  />
+                  <span className="max-w-36 truncate">{task.label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid={`panel-task-tab-close-${task.id}`}
+                  aria-label={`Close ${task.label} tab`}
+                  onClick={() => closeBackgroundTaskTab(task.id)}
+                  className={cn(
+                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    active
+                      ? "opacity-75 hover:opacity-100"
+                      : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+                  )}
+                >
+                  <X aria-hidden className="size-2.5" />
+                </button>
+              </span>
+            );
+          })}
               </>
             );
           })()}
@@ -1918,6 +2111,8 @@ export const RightPanel = memo(function RightPanel({
                       visibleOpenTerminals.some((pane) => pane.id === aux.slice("terminal:".length))) ||
                     (aux.startsWith("subagent:") &&
                       openSubagents.some((worker) => worker.name === aux.slice("subagent:".length))) ||
+                    (aux.startsWith("task:") &&
+                      openBackgroundTasks.some((entry) => entry.id === aux.slice("task:".length))) ||
                     ((aux === "side-question" || aux === "plugins") && openHubTabs.includes(aux));
                   if (stillOpen) {
                     setActiveAuxTab(aux);
@@ -2055,24 +2250,14 @@ export const RightPanel = memo(function RightPanel({
               onOpenCoreTab={(next) => openCoreTab(next)}
               onOpenHubTab={(next) => openHubTab(next)}
               onOpenTerminal={canOpenLocalShell ? handleOpenPanelTerminal : onOpenExternalTerminal}
-              onFocusBackgroundTask={(paneId) => {
-                if (visibleOpenTerminals.some((pane) => pane.id === paneId)) {
-                  setActiveAuxTab(`terminal:${paneId}`);
-                } else if (sessionDockPanes.some((pane) => pane.id === paneId)) {
-                  const nextIds = openTerminalIds.includes(paneId)
-                    ? openTerminalIds
-                    : [...openTerminalIds, paneId];
-                  savePersistedTerminalIds(sessionId, nextIds);
-                  setOpenTerminalIds(nextIds);
-                  setActiveAuxTab(`terminal:${paneId}`);
-                } else if (canOpenLocalShell) {
-                  handleOpenPanelTerminal();
-                } else if (onFocusExternalTerminal) {
-                  onFocusExternalTerminal(paneId);
-                } else if (onOpenExternalTerminal) {
-                  onOpenExternalTerminal();
-                }
-              }}
+              onFocusBackgroundTask={focusBackgroundTask}
+              onKillBackgroundTask={
+                sessionId
+                  ? (task) => {
+                      void killBackgroundTask(task, mentionTabId ?? undefined);
+                    }
+                  : undefined
+              }
               onOpenSubagent={(worker) => openSubagentTab(worker)}
               onOpenArtifact={(artifact) => {
                 if (artifact.slug && sessionId) {
@@ -2192,6 +2377,14 @@ export const RightPanel = memo(function RightPanel({
               worker={activeSubagent}
               onFocusTab={() => focusWorkerSession(activeSubagent)}
               onOpenSwarm={() => openCoreTab("swarm")}
+            />
+          )}
+          {activeBackgroundTask && (
+            <RightPanelBackgroundTaskTab
+              sessionId={sessionId}
+              tabId={mentionTabId ?? undefined}
+              task={activeBackgroundTask}
+              active
             />
           )}
           {isGit && (

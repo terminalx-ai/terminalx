@@ -1327,7 +1327,7 @@ struct RouteStandIn {
 }
 
 enum StructuredTaskCall {
-    Launch { label: Option<String>, command: Option<String>, explicit: bool },
+    Launch { label: Option<String>, command: Option<String>, full_command: Option<String>, explicit: bool },
     Poll { task_id: String },
 }
 
@@ -2772,18 +2772,28 @@ impl SessionManager {
         use crate::structured_chat::provider::StructuredEvent;
         use crate::structured_chat::structured_event_to_payloads;
 
-        if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running } = event {
+        if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
             let provisional = tool_use_id.as_ref().and_then(|id| rt.structured_bg_tasks.remove(id));
             if *running {
                 let task = rt.structured_bg_tasks.entry(task_id.clone()).or_insert_with(|| {
                     provisional.unwrap_or_else(|| crate::events::BackgroundTask {
                         id: task_id.clone(),
-                        label: Some("Background task".into()),
+                        label: label.clone().or_else(|| Some("Background task".into())),
                         kind: Some("background".into()),
+                        command: None,
+                        output_file: output_file.clone(),
                     })
                 });
                 task.id.clone_from(task_id);
+                if task.label.as_deref().is_none_or(|l| l == "Background task") {
+                    if let Some(l) = label {
+                        task.label = Some(l.clone());
+                    }
+                }
+                if output_file.is_some() {
+                    task.output_file = output_file.clone();
+                }
             } else {
                 rt.structured_bg_tasks.remove(task_id);
             }
@@ -2914,13 +2924,19 @@ impl SessionManager {
                 let label = ["toolSummary", "description", "command", "CommandLine", "Prompt"]
                     .iter()
                     .find_map(|key| input[*key].as_str().and_then(task_label));
+                let full_command = input["command"]
+                    .as_str()
+                    .or_else(|| input["CommandLine"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
                 if let Some(task_id) = input["TaskId"].as_str() {
                     rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Poll { task_id: task_id.into() });
                 } else if provisional || matches!(tool, "execute" | "run_command" | "Bash" | "bash" | "execute_command" | "shell" | "schedule") {
                     let explicit = provisional || tool == "schedule" || ["IsDaemon", "isDaemon", "background"]
                         .iter().any(|key| input[*key] == true);
-                    let command = input["command"].as_str().or_else(|| input["CommandLine"].as_str()).and_then(task_label);
-                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, explicit });
+                    let command = full_command.as_deref().and_then(task_label);
+                    rt.structured_task_calls.insert(call_id.clone(), StructuredTaskCall::Launch { label: label.clone(), command, full_command: full_command.clone(), explicit });
                 }
                 let mut bg_changed = false;
                 if provisional {
@@ -2931,6 +2947,8 @@ impl SessionManager {
                             id: call_id.clone(),
                             label: label.or_else(|| Some(kind.to_string())),
                             kind: Some(kind.to_string()),
+                            command: full_command,
+                            output_file: None,
                         },
                     );
                     bg_changed = true;
@@ -2956,7 +2974,8 @@ impl SessionManager {
                 let mut bg_changed = false;
                 if *is_error {
                     bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
-                } else if let Some(StructuredTaskCall::Launch { label, command, explicit }) = call {
+                } else if let Some(StructuredTaskCall::Launch { label, command, full_command, explicit }) = call {
+                    let output_file = crate::background_tasks::extract_output_file(output);
                     // Raw stdout can itself start with a past launch report. An implicit
                     // background launch has no exit code and describes this command.
                     let report = background_report(output).filter(|(_, description)| {
@@ -2973,9 +2992,23 @@ impl SessionManager {
                                 id: tid.to_string(),
                                 label: Some(label),
                                 kind: Some("background".to_string()),
+                                command: full_command,
+                                output_file,
                             },
                         );
                         bg_changed = true;
+                    } else if let Some(out_path) = output_file {
+                        // Attach output file path to a provisional/Claude background task entry.
+                        if let Some(existing) = rt.structured_bg_tasks.get_mut(call_id) {
+                            existing.output_file = Some(out_path);
+                            bg_changed = true;
+                        } else if let Some(existing) = rt.structured_bg_tasks.values_mut().find(|t| {
+                            t.output_file.is_none()
+                                && (t.command.as_deref() == full_command.as_deref() && full_command.is_some())
+                        }) {
+                            existing.output_file = Some(out_path);
+                            bg_changed = true;
+                        }
                     }
                 } else if let Some(StructuredTaskCall::Poll { task_id }) = call {
                     let mut lines = output.trim_start().lines();
@@ -3201,6 +3234,7 @@ impl SessionManager {
         rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
+            self.row_prs.clear_background(&rt.key());
             self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
         }
         true
@@ -4940,6 +4974,9 @@ impl SessionManager {
         // A failed launch also completes a turn and settles to idle. Keep its
         // reason until work actually starts again.
         if status == TabStatus::InProgress { rt.setup_failed = false; }
+        if matches!(status, TabStatus::Idle | TabStatus::Completed) && rt.last_background_tasks.is_empty() {
+            self.row_prs.clear_background(&rt.key());
+        }
         if status != TabStatus::Waiting {
             rt.stalled_at = None;
             if rt.recovery.take().is_some() {
@@ -8029,6 +8066,7 @@ impl SessionManager {
                 rt.structured_task_calls.clear();
                 if !rt.last_background_tasks.is_empty() {
                     rt.last_background_tasks.clear();
+                    self.row_prs.clear_background(&rt.key());
                     self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
                 }
                 if !(keep_unread && rt.status == TabStatus::Completed) {
@@ -10472,6 +10510,7 @@ impl SessionManager {
         rt.structured_task_calls.clear();
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
+            self.row_prs.clear_background(&rt.key());
             self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
         }
         self.cli_panes.lock().unwrap_or_else(|e| e.into_inner()).remove(&rt.key());
@@ -10547,6 +10586,9 @@ impl SessionManager {
         let mut tasks: Vec<crate::events::BackgroundTask> = rt.structured_bg_tasks.values().cloned().collect();
         tasks.sort_by(|a, b| a.id.cmp(&b.id));
         if tasks != rt.last_background_tasks {
+            if tasks.is_empty() {
+                self.row_prs.clear_background(&rt.key());
+            }
             rt.last_background_tasks = tasks.clone();
             self.publish(rt, Payload::BackgroundTasksChanged { tasks }, None);
         }
@@ -10561,9 +10603,181 @@ impl SessionManager {
         let tasks = watch.lock().unwrap().active_tasks(chrono::Utc::now());
         let mut rt = rt_arc.lock().unwrap();
         if rt.background.is_some() && tasks != rt.last_background_tasks {
+            if tasks.is_empty() {
+                self.row_prs.clear_background(&rt.key());
+            }
             rt.last_background_tasks = tasks.clone();
             self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks }, None);
         }
+    }
+
+    fn session_runtimes(&self, session_id: &str, tab_id: Option<&str>) -> Vec<Arc<Mutex<TabRuntime>>> {
+        let map = self.tabs.lock().unwrap();
+        if let Some(tid) = tab_id.filter(|s| !s.is_empty()) {
+            if let Some(rt) = map.get(&key_of(session_id, tid)) {
+                return vec![rt.clone()];
+            }
+        }
+        let prefix = format!("{session_id}/");
+        map.iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(_, rt)| rt.clone())
+            .collect()
+    }
+
+    fn find_runtime_task(
+        &self,
+        runtimes: &[Arc<Mutex<TabRuntime>>],
+        task_id: &str,
+    ) -> (Option<Arc<Mutex<TabRuntime>>>, Option<u32>, Option<crate::events::BackgroundTask>) {
+        let lookup_id = task_id.strip_prefix("cmd:").unwrap_or(task_id);
+        let mut fallback_leader: Option<u32> = None;
+        for rt_arc in runtimes {
+            let rt = rt_arc.lock().unwrap();
+            let leader = match &rt.engine {
+                Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
+                Engine::None => None,
+                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
+            };
+            let matched = rt
+                .structured_bg_tasks
+                .get(task_id)
+                .or_else(|| rt.structured_bg_tasks.get(lookup_id))
+                .or_else(|| rt.structured_bg_tasks.values().find(|t| t.id == task_id || t.id == lookup_id))
+                .or_else(|| rt.last_background_tasks.iter().find(|t| t.id == task_id || t.id == lookup_id))
+                .cloned();
+            if let Some(task) = matched {
+                return (Some(rt_arc.clone()), leader, Some(task));
+            }
+            if fallback_leader.is_none() && leader.is_some() {
+                fallback_leader = leader;
+            }
+        }
+        (None, fallback_leader, None)
+    }
+
+    /// Read incremental live output for an agent background task.
+    pub fn read_background_task_output(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        task_id: &str,
+        output_file: Option<&str>,
+        offset: u64,
+    ) -> Result<crate::background_tasks::BackgroundTaskOutput> {
+        let runtimes = self.session_runtimes(session_id, tab_id);
+        let (_, _, matched) = self.find_runtime_task(&runtimes, task_id);
+        let found_running = matched.is_some();
+        let known_output_file = matched.as_ref().and_then(|t| t.output_file.clone());
+        let known_command = matched.as_ref().and_then(|t| t.command.clone());
+        let resolved = crate::background_tasks::resolve_output_file(
+            &[known_output_file.as_deref(), output_file],
+            task_id.strip_prefix("cmd:").unwrap_or(task_id),
+        );
+        let (content, next_offset, truncated) = match resolved.as_deref() {
+            Some(path) => crate::background_tasks::read_output_file(path, offset)
+                .unwrap_or_else(|_| (String::new(), offset, false)),
+            None => (String::new(), offset, false),
+        };
+        Ok(crate::background_tasks::BackgroundTaskOutput {
+            content,
+            offset: next_offset,
+            truncated,
+            // Only report `running: Some(true)` when positively tracked, or `Some(false)` when a
+            // live runtime exists and the task is not a synthesized `cmd:` transcript fallback.
+            running: if found_running {
+                Some(true)
+            } else if !runtimes.is_empty() && !task_id.starts_with("cmd:") {
+                Some(false)
+            } else {
+                None
+            },
+            output_file: resolved.map(|p| p.to_string_lossy().into_owned()).or(known_output_file),
+            command: known_command,
+        })
+    }
+
+    /// Terminate an agent background task's OS process subtree (or shell PTY pane)
+    /// and immediately dismiss it from the tab's active background task list.
+    pub fn kill_background_task(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        task_id: &str,
+        command: Option<&str>,
+        output_file: Option<&str>,
+    ) -> Result<crate::background_tasks::KillBackgroundTaskResult> {
+        // Only terminate a PTY pane when it is a shell pane owned by this session (never an agent PTY or another session).
+        if crate::pty::is_shell_id(task_id) && crate::pty::shell_session(task_id) == Some(session_id) {
+            self.terminals.kill(task_id);
+            self.sink.emit("pty_closed", task_id);
+            return Ok(crate::background_tasks::KillBackgroundTaskResult {
+                killed: true,
+                pids: Vec::new(),
+                dismissed: true,
+            });
+        }
+
+        let lookup_id = task_id.strip_prefix("cmd:").unwrap_or(task_id);
+        let runtimes = self.session_runtimes(session_id, tab_id);
+        let (matched_rt, leader_pid, matched_task) = self.find_runtime_task(&runtimes, task_id);
+        let known_command = matched_task.as_ref().and_then(|t| t.command.clone());
+        let known_output_file = matched_task.as_ref().and_then(|t| t.output_file.clone());
+
+        let effective_command = known_command.or_else(|| command.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+        let resolved_output = crate::background_tasks::resolve_output_file(
+            &[known_output_file.as_deref(), output_file],
+            lookup_id,
+        );
+        let target_pids = crate::background_tasks::find_task_pids(
+            leader_pid,
+            effective_command.as_deref(),
+            resolved_output.as_deref(),
+        );
+        let signaled = crate::background_tasks::terminate_pids(&target_pids);
+
+        let mut dismissed = false;
+        let targets: Vec<Arc<Mutex<TabRuntime>>> = match matched_rt {
+            Some(rt) => vec![rt],
+            None => runtimes,
+        };
+        for rt_arc in targets {
+            let watch = {
+                let mut rt = rt_arc.lock().unwrap();
+                let before = rt.structured_bg_tasks.len();
+                rt.structured_bg_tasks.retain(|k, v| k != task_id && k != lookup_id && v.id != task_id && v.id != lookup_id);
+                if rt.structured_bg_tasks.len() != before {
+                    dismissed = true;
+                    self.publish_structured_background_tasks(&mut rt);
+                }
+                rt.background.clone()
+            };
+            if let Some(watch) = watch {
+                let mut w = watch.lock().unwrap();
+                if w.dismiss_task(task_id) || (lookup_id != task_id && w.dismiss_task(lookup_id)) {
+                    dismissed = true;
+                    drop(w);
+                    self.sync_cli_background_tasks(&rt_arc);
+                }
+            }
+            let mut rt = rt_arc.lock().unwrap();
+            let before_last = rt.last_background_tasks.len();
+            rt.last_background_tasks.retain(|t| t.id != task_id && t.id != lookup_id);
+            if rt.last_background_tasks.len() != before_last {
+                dismissed = true;
+                if rt.last_background_tasks.is_empty() {
+                    self.row_prs.clear_background(&rt.key());
+                }
+                let tasks = rt.last_background_tasks.clone();
+                self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks }, None);
+            }
+        }
+
+        Ok(crate::background_tasks::KillBackgroundTaskResult {
+            killed: !signaled.is_empty(),
+            pids: signaled,
+            dismissed,
+        })
     }
 
     fn pump_read_from(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tail: &tui::Tail, read: impl FnOnce() -> Vec<tui::Record>) {

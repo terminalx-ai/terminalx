@@ -226,6 +226,15 @@ impl PrCache {
         let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
         cache.background_at.is_some_and(|at| at.elapsed() < LOCAL_FRESH) && cache.background.contains(key)
     }
+
+    /// Drop a tab's cached background-work mark as soon as its tasks clear so the
+    /// sidebar row does not linger in "Working" until the next off-path scan.
+    pub(crate) fn clear_background(&self, key: &str) {
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.background.remove(key) {
+            cache.next = None;
+        }
+    }
     fn read(&self, project: &str, session: &str, branch: &str) -> Value {
         let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(p) = cache.projects.get(project).filter(|p| p.local_at.elapsed() < LOCAL_FRESH && p.observed.get(session).is_some_and(|b| b == branch)) else { return Value::Null; };

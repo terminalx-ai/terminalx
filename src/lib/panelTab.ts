@@ -6,9 +6,11 @@ export type PanelTab = "artifacts" | "branch" | "changes" | "files" | "browser" 
 
 let pending: PanelTab | null = null;
 let pendingFile: string | null = null;
+let pendingBackgroundTask: string | null = null;
 const listeners = new Set<(tab: PanelTab) => void>();
 const fileListeners = new Set<(id: string) => void>();
 const overviewListeners = new Set<() => void>();
+const backgroundTaskListeners = new Set<(taskId: string) => void>();
 
 /**
  * Opens the right panel on `tab`, from a menu elsewhere in the window. The
@@ -18,6 +20,7 @@ const overviewListeners = new Set<() => void>();
 export function showPanelTab(tab: PanelTab) {
   pending = tab;
   pendingFile = null;
+  pendingBackgroundTask = null;
   if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
   for (const listener of listeners) listener(tab);
 }
@@ -26,8 +29,31 @@ export function showPanelTab(tab: PanelTab) {
 export function showPanelOverview() {
   pending = null;
   pendingFile = null;
+  pendingBackgroundTask = null;
   if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
   for (const listener of overviewListeners) listener();
+}
+
+/** Opens the right panel directly on a specific background task's live output tab (or its terminal pane). */
+export function showPanelBackgroundTask(taskId: string) {
+  pending = null;
+  pendingFile = null;
+  pendingBackgroundTask = taskId;
+  if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
+  for (const listener of backgroundTaskListeners) listener(taskId);
+}
+
+export function takePanelBackgroundTask(): string | null {
+  const id = pendingBackgroundTask;
+  pendingBackgroundTask = null;
+  return id;
+}
+
+export function onPanelBackgroundTask(listener: (taskId: string) => void): () => void {
+  backgroundTaskListeners.add(listener);
+  return () => {
+    backgroundTaskListeners.delete(listener);
+  };
 }
 
 export function onPanelOverview(listener: () => void): () => void {
@@ -103,5 +129,6 @@ export function resetPanelTabs() {
   shown.clear();
   pending = null;
   pendingFile = null;
+  pendingBackgroundTask = null;
   resetLastView();
 }

@@ -4,7 +4,7 @@ import { agent, api } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
-import { refreshSessionRowSoon } from "./sessionRowStatus";
+import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
 import { contextMaxForUsage, type AgentEvent, type BlockRef } from "@/types/events";
 import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
@@ -331,7 +331,16 @@ export function applyEvent(ev: AgentEvent) {
   const log = getLog(k);
   const p = ev.payload;
   noteProgress(log, ev.sessionId, ev.tabId, ev);
-  if (p.type === "background_tasks_changed") refreshSessionRowSoon(ev.sessionId);
+  if (
+    p.type === "background_tasks_changed" ||
+    p.type === "turn_completed" ||
+    p.type === "permission_requested" ||
+    p.type === "permission_decided" ||
+    p.type === "questions_asked" ||
+    p.type === "recovery"
+  ) {
+    refreshSessionRowSoon(ev.sessionId);
+  }
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const hadVisibleStream = log.stream.some((s) => s.text.length > 0);
@@ -667,6 +676,16 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const prev = tab?.status ?? "idle";
   patchTab(sessionId, tabId, { status });
   touch(k, true);
+  if (prev !== status) {
+    if (session) {
+      syncSessionTabStatus(
+        sessionId,
+        session.tabs.map((t) => (t.id === tabId ? { status } : { status: t.status })),
+      );
+    } else {
+      refreshSessionRowSoon(sessionId);
+    }
+  }
   if (session && tab && prev !== status) noteStatusChange(session, { ...tab, status }, prev, status);
   // Once a turn ends the agent may have titled the conversation: it takes that name while it has a made-up one.
   if (session && prev === "in_progress" && status !== "in_progress") void Promise.resolve().then(() => api.adoptAgentTitle(session.id)).catch(() => {});

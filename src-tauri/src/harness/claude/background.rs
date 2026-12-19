@@ -71,6 +71,10 @@ struct Task {
     what: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_file: Option<String>,
     /// For a non-persistent Monitor, when its configured timeout elapses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<DateTime<Utc>>,
@@ -271,17 +275,19 @@ impl Ledger {
             }
             "Monitor" => {
                 let label = task_label(input);
+                let command = task_command(input);
                 let persistent = input["persistent"].as_bool() == Some(true);
                 let expires_at = (!persistent)
                     .then(|| input["timeout_ms"].as_i64().filter(|&ms| ms > 0))
                     .flatten()
                     .map(|ms| at + Duration::milliseconds(ms));
-                self.tasks.insert(id.into(), Task { id: None, what: "a monitor".into(), label, expires_at });
+                self.tasks.insert(id.into(), Task { id: None, what: "a monitor".into(), label, command, output_file: None, expires_at });
             }
             _ if input["run_in_background"].as_bool() == Some(true) => {
                 let what = if name == "Bash" { "a background command" } else { "a background agent" };
                 let label = task_label(input);
-                self.tasks.insert(id.into(), Task { id: None, what: what.into(), label, expires_at: None });
+                let command = task_command(input);
+                self.tasks.insert(id.into(), Task { id: None, what: what.into(), label, command, output_file: None, expires_at: None });
             }
             _ => {}
         }
@@ -291,6 +297,23 @@ impl Ledger {
         let Some(id) = part["tool_use_id"].as_str() else { return };
         let failed = part["is_error"].as_bool() == Some(true);
         let task_id = structured["backgroundTaskId"].as_str().or_else(|| structured["taskId"].as_str());
+        let output_file = structured["outputFile"]
+            .as_str()
+            .or_else(|| structured["output_file"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                let content_text = part["content"].as_str().map(String::from).or_else(|| {
+                    part["content"].as_array().map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| item["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                });
+                content_text.as_deref().and_then(crate::background_tasks::extract_output_file)
+            });
         match self.tasks.get_mut(id) {
             Some(_) if failed => {
                 self.tasks.remove(id);
@@ -298,6 +321,9 @@ impl Ledger {
             Some(task) => {
                 if let Some(task_id) = task_id {
                     task.id = Some(task_id.into());
+                }
+                if output_file.is_some() {
+                    task.output_file = output_file;
                 }
                 if task.is_monitor() {
                     if structured["persistent"].as_bool() == Some(true) {
@@ -309,7 +335,7 @@ impl Ledger {
             }
             // Sent to the background while it ran.
             None if !failed && structured["backgroundTaskId"].is_string() => {
-                self.tasks.insert(id.into(), Task { id: task_id.map(String::from), what: "a background command".into(), label: None, expires_at: None });
+                self.tasks.insert(id.into(), Task { id: task_id.map(String::from), what: "a background command".into(), label: None, command: None, output_file, expires_at: None });
             }
             None => {}
         }
@@ -408,6 +434,8 @@ impl Ledger {
                 id: task.id.clone().unwrap_or_else(|| key.clone()),
                 label: task.label.clone().or_else(|| Some(task.what.clone())),
                 kind: Some(task.what.clone()),
+                command: task.command.clone(),
+                output_file: task.output_file.clone(),
             });
         }
         if self.wakeup.is_some_and(|due| now < due + WAKEUP_SLACK) {
@@ -415,6 +443,8 @@ impl Ledger {
                 id: "wakeup".into(),
                 label: Some("Scheduled wakeup".into()),
                 kind: Some("wakeup".into()),
+                command: None,
+                output_file: None,
             });
         }
         for (key, cron) in &self.crons {
@@ -423,11 +453,31 @@ impl Ledger {
                     id: cron.id.clone().unwrap_or_else(|| key.clone()),
                     label: Some(if cron.recurring { "Recurring job" } else { "Scheduled job" }.into()),
                     kind: Some("cron".into()),
+                    command: None,
+                    output_file: None,
                 });
             }
         }
         out
     }
+
+    /// Remove a task from the ledger when the user explicitly kills it from the UI.
+    pub fn dismiss_task(&mut self, task_id: &str) -> bool {
+        let before_tasks = self.tasks.len();
+        self.tasks.retain(|key, task| key != task_id && task.id.as_deref() != Some(task_id));
+        let before_crons = self.crons.len();
+        self.crons.retain(|key, cron| key != task_id && cron.id.as_deref() != Some(task_id));
+        let cleared_wakeup = task_id == "wakeup" && self.wakeup.take().is_some();
+        self.tasks.len() != before_tasks || self.crons.len() != before_crons || cleared_wakeup
+    }
+}
+
+fn task_command(input: &Value) -> Option<String> {
+    let raw = input["command"]
+        .as_str()
+        .or_else(|| input["CommandLine"].as_str())?
+        .trim();
+    (!raw.is_empty()).then(|| raw.to_string())
 }
 
 fn task_label(input: &Value) -> Option<String> {
@@ -581,6 +631,10 @@ impl Watch {
             let _ = self.catch_up();
         }
         self.ledger.active_tasks(now)
+    }
+
+    pub fn dismiss_task(&mut self, task_id: &str) -> bool {
+        self.ledger.dismiss_task(task_id)
     }
 
     pub fn automation_outstanding(&mut self, now: DateTime<Utc>) -> Option<String> {

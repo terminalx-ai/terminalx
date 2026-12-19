@@ -18,8 +18,48 @@ const PR_URL_RE = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pu
 const SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "Agent", "Task", "spawn_agent"]);
 const SHELL_TOOL_NAMES = new Set(["execute", "run_command", "Bash", "bash", "execute_command", "shell"]);
 const ARTIFACT_WRITE_TOOLS = new Set(["write_file", "Write"]);
-const TASK_ID_RE = /task id:\s*([^\s"'`]+)/i;
+const TASK_ID_RE = /(?:task id|background with id):\s*([^\s"'`.,;]+)/i;
+const OUTPUT_FILE_RE = /(?:Output is being written to|Task logs are available at|Output file|output_file|Log file):\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s\r\n]+))/i;
+const OUTPUT_FILE_TAG_RE = /<output-file>([^<]+)<\/output-file>/i;
 const NON_ZERO_EXIT_RE = /Command exited with code ([1-9]\d*)/i;
+
+function extractOutputFilePath(result: ToolCall["result"], text: string): string | undefined {
+  const structured =
+    result?.structured && typeof result.structured === "object"
+      ? (result.structured as Record<string, unknown>)
+      : null;
+  const fromStructured =
+    (typeof structured?.outputFile === "string" && structured.outputFile.trim()) ||
+    (typeof structured?.output_file === "string" && structured.output_file.trim()) ||
+    "";
+  if (fromStructured) return fromStructured;
+  const tagMatch = text.match(OUTPUT_FILE_TAG_RE);
+  if (tagMatch?.[1]?.trim()) return tagMatch[1].trim();
+  const match = text.match(OUTPUT_FILE_RE);
+  const raw = (match?.[1] || match?.[2] || match?.[3] || match?.[4] || "").trim().replace(/^file:\/\//i, "");
+  if (!raw) return undefined;
+  return raw.replace(/[.,;)\]]+$/, "") || undefined;
+}
+
+function meaningfulTaskOutput(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  // Filter pure launch-status boilerplate lines so we only keep real command output.
+  const lines = trimmed.split(/\r?\n/);
+  const kept = lines.filter((line) => {
+    const l = line.trim();
+    if (!l) return true;
+    if (/^Tool is running as a background task with task id:/i.test(l)) return false;
+    if (/^Task Description:/i.test(l)) return false;
+    if (/^Command (?:running in|was moved to the) background with ID:/i.test(l)) return false;
+    if (/^Output is being written to:/i.test(l)) return false;
+    if (/^Task logs are available at:/i.test(l)) return false;
+    if (/^Log output:$/i.test(l)) return false;
+    return true;
+  });
+  const cleaned = kept.join("\n").trim();
+  return cleaned || undefined;
+}
 
 function normalizeToolName(name: string): string {
   const trimmed = name.trim();
@@ -328,6 +368,7 @@ export function extractBackgroundTasksFromTranscript(
   }));
   const seen = new Set(list.map((t) => t.id));
   const killedTaskIds = new Set<string>();
+  const polledOutputs = new Map<string, string>();
   const shellMeta = new Map<string, { labelKey: string; commandKey: string | null; fromTranscript: boolean }>();
   const liveTranscriptTaskLabels = new Set<string>();
 
@@ -340,12 +381,15 @@ export function extractBackgroundTasksFromTranscript(
         task.kind?.toLowerCase().includes("schedule") || task.kind?.toLowerCase().includes("cron")
           ? "schedule"
           : "shell";
-      list.push({
+      const entry: RightPanelBackgroundTask = {
         id: task.id,
         label,
         status: "running",
         kind,
-      });
+      };
+      if (task.command?.trim()) entry.command = task.command.trim();
+      if (task.outputFile?.trim()) entry.outputFile = task.outputFile.trim();
+      list.push(entry);
       if (kind === "shell") {
         liveTranscriptTaskLabels.add(label.toLowerCase());
       }
@@ -365,7 +409,8 @@ export function extractBackgroundTasksFromTranscript(
     }
   };
 
-  // First pass: collect task/job IDs explicitly stopped via manage_task(kill) or CronDelete.
+  // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, or CronDelete,
+  // and collect latest polled outputs from BashOutput / TaskOutput / manage_task(status).
   for (const turn of transcript.turns) {
     for (const call of iterWorkToolCalls(turn.work)) {
       const toolLower = normalizeToolName(call.name).toLowerCase();
@@ -376,9 +421,23 @@ export function extractBackgroundTasksFromTranscript(
         const action = String(input.Action ?? input.action ?? "").toLowerCase();
         const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
         if (action === "kill" && taskId) killedTaskIds.add(taskId);
+        if (action === "status" && taskId && call.result?.text) {
+          const text = call.result.text.trim();
+          if (text) polledOutputs.set(taskId, text);
+        }
+      } else if (toolLower === "taskstop" || toolLower === "killshell" || toolLower === "killbash") {
+        const taskId = String(input.task_id ?? input.shell_id ?? input.id ?? "").trim();
+        if (taskId) killedTaskIds.add(taskId);
       } else if (toolLower === "crondelete" || toolLower === "delete_schedule") {
         const id = String(input.id ?? input.jobId ?? input.TaskId ?? "").trim();
         if (id) killedTaskIds.add(id);
+      } else if (toolLower === "bashoutput" || toolLower === "taskoutput") {
+        const taskId = String(input.task_id ?? input.bash_id ?? input.shell_id ?? input.id ?? "").trim();
+        if (taskId && call.result?.text) {
+          const prev = polledOutputs.get(taskId);
+          const next = call.result.text.trim();
+          if (next) polledOutputs.set(taskId, prev ? `${prev}\n${next}` : next);
+        }
       }
     }
   }
@@ -437,8 +496,19 @@ export function extractBackgroundTasksFromTranscript(
       }
 
       if (!SHELL_TOOL_NAMES.has(tool) && !SHELL_TOOL_NAMES.has(toolLower)) continue;
+      const structuredBgId =
+        call.result?.structured && typeof call.result.structured === "object"
+          ? (() => {
+              const s = call.result.structured as Record<string, unknown>;
+              return (
+                (typeof s.backgroundTaskId === "string" && s.backgroundTaskId.trim()) ||
+                (typeof s.taskId === "string" && s.taskId.trim()) ||
+                null
+              );
+            })()
+          : null;
       const report = backgroundTaskReport(call);
-      const spawnedBg = Boolean(report);
+      const spawnedBg = Boolean(report || structuredBgId);
       const isBg =
         isDaemon ||
         input.run_in_background === true ||
@@ -446,11 +516,18 @@ export function extractBackgroundTasksFromTranscript(
         spawnedBg;
       if (!isBg) continue;
 
-      const id = matchedTaskId ?? `cmd:${call.callId}`;
+      const id = structuredBgId ?? matchedTaskId ?? `cmd:${call.callId}`;
       const commandRaw =
         (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
         (typeof input.command === "string" && input.command.trim()) ||
         "";
+      const cwdRaw =
+        (typeof input.cwd === "string" && input.cwd.trim()) ||
+        (typeof input.Cwd === "string" && input.Cwd.trim()) ||
+        (typeof input.workdir === "string" && input.workdir.trim()) ||
+        undefined;
+      const outputFile = extractOutputFilePath(call.result, resultText);
+      const outputText = polledOutputs.get(id) ?? meaningfulTaskOutput(resultText);
       const label =
         (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
         (typeof input.description === "string" && input.description.trim()) ||
@@ -467,9 +544,15 @@ export function extractBackgroundTasksFromTranscript(
             ? "running"
             : "done";
 
-      if (seen.has(id)) {
-        const existing = list.find((entry) => entry.id === id);
-        if (existing?.status === "running" || status === "running") {
+      const existing =
+        list.find((entry) => entry.id === id) ??
+        list.find((entry) => entry.id === call.callId);
+      if (existing) {
+        if (!existing.command && commandRaw) existing.command = commandRaw;
+        if (!existing.outputFile && outputFile) existing.outputFile = outputFile;
+        if (!existing.output && outputText) existing.output = outputText;
+        if (!existing.cwd && cwdRaw) existing.cwd = cwdRaw;
+        if (existing.status === "running" || status === "running") {
           supersedeFailedShellAttempts(labelKey, commandKey);
         }
         continue;
@@ -478,8 +561,19 @@ export function extractBackgroundTasksFromTranscript(
       if (status === "running") {
         supersedeFailedShellAttempts(labelKey, commandKey);
       }
-      list.push({ id, label, status, kind: "shell" });
+      const taskEntry: RightPanelBackgroundTask = { id, label, status, kind: "shell" };
+      if (commandRaw) taskEntry.command = commandRaw;
+      if (outputFile) taskEntry.outputFile = outputFile;
+      if (outputText) taskEntry.output = outputText;
+      if (cwdRaw) taskEntry.cwd = cwdRaw;
+      list.push(taskEntry);
       shellMeta.set(id, { labelKey, commandKey, fromTranscript: true });
+    }
+  }
+
+  for (const entry of list) {
+    if (!entry.output && polledOutputs.has(entry.id)) {
+      entry.output = polledOutputs.get(entry.id);
     }
   }
 

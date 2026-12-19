@@ -13,19 +13,47 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let reading = false;
 /** Asked for while a read was under way: read again as soon as it ends. */
 let again = false;
+/** Monotonic counter incremented on every live tab status transition so an in-flight poll never overwrites a newer idle/active state. */
+let statusEpoch = 0;
+const localEpochBySession = new Map<string, number>();
+const TRANSIENT_ACTIVE_ACTIVITIES = new Set([
+  "stopping",
+  "setting_up",
+  "needs_permission",
+  "needs_answer",
+  "review_plan",
+]);
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+function notify() {
+  for (const listener of listeners) listener();
+}
 
 async function refresh() {
   timer = undefined;
   if (reading || !visible.size) return;
   reading = true;
+  const readEpoch = statusEpoch;
   try {
     if (!document.hidden) {
       const rows = await api.sessionRowStatuses([...visible.keys()]);
-      const next = Object.fromEntries(Object.entries(rows).filter(([id]) => visible.has(id)));
+      const next: Record<string, SessionStatusInput> = {};
+      for (const [id, row] of Object.entries(rows)) {
+        if (!visible.has(id)) continue;
+        // Preserve a newer live tab transition made while this poll was in flight (even before the
+        // first snapshot landed); `again` will re-read authoritative facts right away.
+        if ((localEpochBySession.get(id) ?? 0) > readEpoch) {
+          if (snapshot[id]) next[id] = snapshot[id];
+        } else {
+          next[id] = row;
+        }
+      }
+      for (const [id, epoch] of localEpochBySession) {
+        if (epoch <= readEpoch) localEpochBySession.delete(id);
+      }
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         snapshot = next;
-        for (const listener of listeners) listener();
+        notify();
       }
     }
   } catch {
@@ -33,7 +61,7 @@ async function refresh() {
     // keep showing a stale merge-ready or permission verdict after disconnect.
     if (Object.keys(snapshot).length) {
       snapshot = {};
-      for (const listener of listeners) listener();
+      notify();
     }
   } finally {
     reading = false;
@@ -43,7 +71,7 @@ async function refresh() {
 }
 
 /**
- * Read a drawn row again now, not at the next poll: its session's background tasks changed, so the
+ * Read a drawn row again now, not at the next poll: its session's status or background tasks changed, so the
  * sidebar's pinwheel appears (or goes) at once. A session that is not drawn costs nothing.
  */
 export function refreshSessionRowSoon(sessionId: string) {
@@ -54,6 +82,39 @@ export function refreshSessionRowSoon(sessionId: string) {
   }
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => void refresh(), 0);
+}
+
+/**
+ * Apply a live tab-status transition (`tab_status` / `session_updated`) to the cached row snapshot
+ * synchronously so a session moving to idle drops its progressing animation at 0 ms instead of
+ * waiting for the next 10 s `session_row_statuses` poll, then immediately schedule an authoritative refresh.
+ */
+export function syncSessionTabStatus(
+  sessionId: string,
+  tabs: readonly { status: SessionStatusInput["tabs"][number]["status"] }[],
+) {
+  statusEpoch += 1;
+  localEpochBySession.set(sessionId, statusEpoch);
+  const current = snapshot[sessionId];
+  if (current) {
+    const sameLength = tabs.length === current.tabs.length;
+    const nextTabs = tabs.map((tab, idx) => {
+      const prevTab = sameLength ? current.tabs[idx] : undefined;
+      let activity = prevTab?.activity ?? null;
+      if (tab.status === "idle" || tab.status === "completed") {
+        if (activity && TRANSIENT_ACTIVE_ACTIVITIES.has(activity)) activity = null;
+      } else if (tab.status === "in_progress" && activity === "background") {
+        activity = null;
+      }
+      return { status: tab.status, activity };
+    });
+    const updated: SessionStatusInput = { ...current, tabs: nextTabs };
+    if (JSON.stringify(updated.tabs) !== JSON.stringify(current.tabs)) {
+      snapshot = { ...snapshot, [sessionId]: updated };
+      notify();
+    }
+  }
+  refreshSessionRowSoon(sessionId);
 }
 
 /** Keep the runtime's status of these rows read while they are drawn. */
@@ -71,6 +132,7 @@ function useVisibleRows(sessions: readonly StatusSession[]) {
       }
       if (!visible.size) {
         snapshot = {};
+        localEpochBySession.clear();
         if (timer) { clearTimeout(timer); timer = undefined; }
       }
     };

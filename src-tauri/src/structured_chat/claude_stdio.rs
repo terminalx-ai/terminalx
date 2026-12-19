@@ -425,10 +425,23 @@ impl ClaudeStreamParser {
                     }
                     "task_started" | "task_notification" => {
                         if let Some(id) = v["task_id"].as_str().filter(|id| !id.is_empty()) {
+                            let output_file = v["output_file"]
+                                .as_str()
+                                .or_else(|| v["outputFile"].as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            let label = v["description"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
                             out.events.push(StructuredEvent::BackgroundTask {
                                 task_id: id.to_owned(),
                                 tool_use_id: v["tool_use_id"].as_str().map(str::to_owned),
                                 running: subtype == "task_started",
+                                label,
+                                output_file,
                             });
                         }
                     }

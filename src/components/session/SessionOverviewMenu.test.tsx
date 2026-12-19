@@ -9,6 +9,7 @@ import { getPrefs, setPrefs } from "@/lib/prefs";
 
 const mocks = vi.hoisted(() => ({
   showPanelTab: vi.fn(),
+  showPanelBackgroundTask: vi.fn(),
   activateLatestTerminal: vi.fn(async () => undefined),
   selectSessionTab: vi.fn(),
   openExternalWebUrl: vi.fn(async () => undefined),
@@ -30,6 +31,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@/lib/panelTab", () => ({
   showPanelTab: mocks.showPanelTab,
+  showPanelBackgroundTask: mocks.showPanelBackgroundTask,
 }));
 vi.mock("@/lib/terminal", () => ({
   useTerminals: () => ({ panes: [], selected: {} }),
@@ -327,11 +329,10 @@ describe("SessionOverviewMenu", () => {
     expect(mocks.showPanelTab).toHaveBeenCalledWith("swarm");
     expect(mocks.setActiveTab).toHaveBeenCalledWith("sess-1", "tab-w1");
 
-    // Clicking Background Task opens the Right Sidebar terminal dock
-    setPrefs({ panelOpen: false, panelTerminalDock: false, panelTerminalOpen: false });
+    // Clicking Background Task focuses the task/terminal in the Right Panel
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByTestId("overview-task-task-1"));
-    expect(getPrefs()).toMatchObject({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+    expect(mocks.showPanelBackgroundTask).toHaveBeenCalledWith("pane-1");
 
     // Clicking Artifact opens artifact tab and Artifacts panel
     fireEvent.click(trigger);
