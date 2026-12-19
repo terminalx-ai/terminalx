@@ -362,6 +362,7 @@ fn replace_entries(text: &str, pairs: &[(String, String)]) -> String {
     out
 }
 
+#[allow(dead_code)]
 pub fn process(
     raw: &str,
     data: &Personalization,

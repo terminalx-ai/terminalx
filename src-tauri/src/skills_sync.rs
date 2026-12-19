@@ -208,7 +208,7 @@ fn parse_lockfile_str(raw: &str) -> Result<ParsedLockfile> {
                 skills.push(entry);
             }
         }
-        skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        skills.sort_by_key(|a| a.name.to_lowercase());
         return Ok(ParsedLockfile { version: None, skills });
     }
 
@@ -259,7 +259,7 @@ fn parse_lockfile_str(raw: &str) -> Result<ParsedLockfile> {
         _ => bail!("skills-lock.json `skills` field must be an object or array"),
     }
 
-    skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    skills.sort_by_key(|a| a.name.to_lowercase());
     Ok(ParsedLockfile { version, skills })
 }
 
@@ -326,10 +326,8 @@ fn collect_skill_files(
         }
         let path = entry.path();
         let Ok(file_type) = entry.file_type() else { continue };
-        if file_type.is_symlink() {
-            if canonical_within(&path, root).is_err() {
-                continue;
-            }
+        if file_type.is_symlink() && canonical_within(&path, root).is_err() {
+            continue;
         }
         let Ok(meta) = fs::metadata(&path) else { continue };
         if meta.is_dir() {

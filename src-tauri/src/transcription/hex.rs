@@ -94,10 +94,11 @@ pub fn probe_with(
         .filter(|p| is_regular_executable(p))
     {
         Some(("cli", bin.to_string_lossy().to_string()))
-    } else if let Some(cli) = cli_candidates.iter().find(|p| is_regular_executable(p)) {
-        Some(("cli", cli.to_string_lossy().to_string()))
     } else {
-        None
+        cli_candidates
+            .iter()
+            .find(|p| is_regular_executable(p))
+            .map(|cli| ("cli", cli.to_string_lossy().to_string()))
     };
 
     match detected {
@@ -134,11 +135,13 @@ pub fn probe_with(
 
 /// Whether dictation should attempt the optional Hex bridge rather than going
 /// directly to TerminalX's built-in local transcription pipeline.
+#[allow(dead_code)]
 pub fn should_use_hex_bridge(status: &HexStatus) -> bool {
     status.installed && status.enabled && status.active
 }
 
 /// Explains why dictation uses TerminalX's built-in local transcription instead of Hex.
+#[allow(dead_code)]
 pub fn fallback_reason(status: &HexStatus) -> Option<&'static str> {
     if should_use_hex_bridge(status) {
         None

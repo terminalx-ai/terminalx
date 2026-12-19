@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::keychain::SecretStore;
 use crate::store::settings::{
     McpGatewayProfileOverride, McpGatewaySettings, DEFAULT_MCP_GATEWAY_ENDPOINT_URL,
-    DEFAULT_MCP_GATEWAY_MODE, DEFAULT_MCP_GATEWAY_SERVER_NAME, MCP_GATEWAY_MODES,
+    MCP_GATEWAY_MODES,
 };
 
 /// OS Keychain service name for Executor MCP Gateway tokens.
@@ -1053,11 +1053,14 @@ pub async fn mcp_gateway_test_connection(
 mod tests {
     use super::*;
     use crate::keychain::testing::MemorySecrets;
+    use crate::store::settings::{DEFAULT_MCP_GATEWAY_MODE, DEFAULT_MCP_GATEWAY_SERVER_NAME};
     use std::sync::Mutex;
+
+    type CapturedProbeRequest = (String, Vec<(String, String)>, String);
 
     struct FakeProbeHttp {
         response: Mutex<Result<ProbeResponse, String>>,
-        captured: Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+        captured: Mutex<Vec<CapturedProbeRequest>>,
     }
 
     impl FakeProbeHttp {
@@ -1254,8 +1257,10 @@ mod tests {
             Some("tok-work")
         );
 
-        let mut cfg = McpGatewaySettings::default();
-        cfg.default_profile = Some("work".into());
+        let cfg = McpGatewaySettings {
+            default_profile: Some("work".into()),
+            ..Default::default()
+        };
         let view = build_config_view_with(&cfg, &secrets);
         assert!(view.has_default_token);
         assert_eq!(view.profile_tokens.get("work"), Some(&true));
