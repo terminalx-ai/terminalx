@@ -95,7 +95,9 @@ export interface CloudWorkspaceSnapshot {
   interrupts: boolean;
   /** Whether the connected runtime granted terminal support (`pty/1`, PRO-632). */
   hasTerminal: boolean;
-  /** Negotiated workspace capabilities granted by the live runtime (`fs/1`, `git/1`, `pty/1`, `session/4`, `composer/3`, PRO-626/PRO-632). */
+  /** Whether the connected runtime granted cloud desktop streaming (`cloud-desktop/1`). */
+  hasDesktop: boolean;
+  /** Negotiated workspace capabilities granted by the live runtime (`fs/1`, `git/1`, `pty/1`, `cloud-desktop/1`, `session/4`, `composer/3`, PRO-626/PRO-632). */
   capabilities: CloudCapabilities;
   /**
    * Whether this phone may start a conversation or add an agent tab here
@@ -1341,6 +1343,7 @@ export class CloudWorkspaceSession {
       // As shown: in the moment after a trip to the home screen an interrupt is refused, never turned into the stop that ends the process.
       interrupts: connection.state === "connected" && connection.capabilities.includes("session/3"),
       hasTerminal: capabilities.hasTerminal,
+      hasDesktop: capabilities.hasDesktop,
       capabilities,
       startOffer: startOffer(actual, actual.state === "connected" ? (this.you ?? actual.you ?? null) : null, listed?.you?.role ?? null),
       tabs: [...(this.tabs?.values() ?? [])].map((tab) => ({ ...tab })),

@@ -87,7 +87,7 @@ describe("the phone's connection to a cloud workspace", () => {
     expect(runtime.requests.map((request) => request.method)).toEqual(["pairing.provisionRelay", "rpc.hello"]);
     expect(runtime.requests[1].params).toEqual({ protocol: "terminalx-workspace-rpc/1", client: { app: "terminalx-mobile", version: "0.1.0" }, want: [...PHONE_CAPABILITIES] });
     // Read-only files/Git (PRO-626) plus terminals, live session controls, and attachments (PRO-632) are negotiated.
-    expect(PHONE_CAPABILITIES).toEqual(expect.arrayContaining(["fs/1", "git/1", "pty/1", "pty/2", "agent-pty/1", "session/4", "composer/3", "composer/4"]));
+    expect(PHONE_CAPABILITIES).toEqual(expect.arrayContaining(["fs/1", "git/1", "pty/1", "pty/2", "agent-pty/1", "session/4", "composer/3", "composer/4", "cloud-desktop/1"]));
     expect(h.link.state).toEqual({ state: "connected", runtimeGeneration: 3, runtimeEpoch: "e1", runtimeVersion: "0.2.7", capabilities: [...PHONE_CAPABILITIES], authority: "participate", you: { userId: "u-me", role: "driver", canApprove: false } });
     expect(h.states.map((state) => state.state)).toEqual(["opening", "connecting", "connected"]);
     expect(h.link.problem).toBeNull();
@@ -497,6 +497,7 @@ describe("the phone's connection to a cloud workspace", () => {
       hasGit: false,
       hasTerminal: false,
       hasAgentTerminal: false,
+      hasDesktop: false,
       hasSessionControls: false,
       hasAttachments: false,
       hasFileAttachments: false,
@@ -509,6 +510,7 @@ describe("the phone's connection to a cloud workspace", () => {
       hasGit: true,
       hasTerminal: true,
       hasAgentTerminal: true,
+      hasDesktop: true,
       hasSessionControls: true,
       hasAttachments: true,
       hasFileAttachments: true,
@@ -517,14 +519,14 @@ describe("the phone's connection to a cloud workspace", () => {
     expect(cloudCapabilities(current.link.state)).toEqual(none);
 
     const older = harness();
-    older.each((runtime) => (runtime.withheld = ["fs/1", "git/1", "pty/1", "pty/2", "agent-pty/1", "session/4", "composer/3", "composer/4"]));
+    older.each((runtime) => (runtime.withheld = ["fs/1", "git/1", "pty/1", "pty/2", "agent-pty/1", "cloud-desktop/1", "session/4", "composer/3", "composer/4"]));
     older.link.start();
     await connected(older);
     expect(cloudCapabilities(older.link.state)).toEqual(none);
     older.link.close();
 
     const partial = harness();
-    partial.each((runtime) => (runtime.withheld = ["git/1", "agent-pty/1", "session/4", "composer/4"]));
+    partial.each((runtime) => (runtime.withheld = ["git/1", "agent-pty/1", "cloud-desktop/1", "session/4", "composer/4"]));
     partial.link.start();
     await connected(partial);
     expect(cloudCapabilities(partial.link.state)).toEqual({
@@ -532,6 +534,7 @@ describe("the phone's connection to a cloud workspace", () => {
       hasGit: false,
       hasTerminal: true,
       hasAgentTerminal: false,
+      hasDesktop: false,
       hasSessionControls: false,
       hasAttachments: true,
       hasFileAttachments: false,
