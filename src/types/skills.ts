@@ -71,3 +71,49 @@ export interface SkillInstalled {
   path: string;
   backup: string | null;
 }
+
+export type SkillSyncState = "synced" | "missing" | "drifted";
+
+export type InstalledSkillScope = "repo" | "personal";
+
+export type SkillsSyncSubcommand = "experimental_install" | "install";
+
+export interface SkillLockEntryStatus {
+  name: string;
+  source?: string;
+  sourceType?: string;
+  computedHash?: string;
+  installedHash?: string;
+  version?: string;
+  path?: string;
+  status: SkillSyncState;
+  installedScope?: InstalledSkillScope;
+  installedPath?: string;
+  reason?: string;
+}
+
+export interface SkillsLockStatus {
+  projectPath: string;
+  lockfileExists: boolean;
+  lockfilePath?: string;
+  lockfileVersion?: string;
+  parseError?: string;
+  skills: SkillLockEntryStatus[];
+  total: number;
+  syncedCount: number;
+  missingCount: number;
+  driftedCount: number;
+  autoSyncEnabled: boolean;
+  trustRequired: boolean;
+  recommendedSubcommand: SkillsSyncSubcommand;
+}
+
+export interface SkillsSyncResult {
+  ok: boolean;
+  subcommand: SkillsSyncSubcommand;
+  command: string;
+  exitCode?: number;
+  stdout: string;
+  stderr: string;
+  status: SkillsLockStatus;
+}

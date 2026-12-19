@@ -128,6 +128,27 @@
       "pattern": "^[^\\u0000]*$",
       "type": "string"
     },
+    "skillsSync": {
+      "additionalProperties": false,
+      "description": "Opt-in npx skills lockfile synchronization settings for this repository. Shared and local values require the person's trust.",
+      "properties": {
+        "autoSyncOnWorktreeCreate": {
+          "default": false,
+          "description": "Whether creating a new worktree automatically runs npx skills sync when skills-lock.json is present. Requires repository trust.",
+          "type": "boolean"
+        },
+        "subcommand": {
+          "default": "experimental_install",
+          "description": "The npx skills subcommand executed during sync.",
+          "enum": [
+            "experimental_install",
+            "install"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "sparseCheckout": {
       "description": "Folders new workspaces of this repository check out, relative to its root, such as \"packages/web\"; root files are always checked out. An empty list checks out root files only; absent checks out everything. Each folder is at most 1024 bytes.",
       "items": {

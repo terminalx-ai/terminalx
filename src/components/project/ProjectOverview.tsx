@@ -15,6 +15,7 @@ import { cn } from "@/lib/cn";
 import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { startChat, startSessionIn, selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
+import { ProjectContextFiles } from "./ProjectContextFiles";
 import { ProjectLeftovers } from "./ProjectLeftovers";
 
 /** One accent per contributor's strip, in order. */
@@ -130,6 +131,9 @@ export function ProjectOverview({ path }: { path: string }) {
 
         {/* What earlier sessions left behind, when there is something safe to remove. */}
         <ProjectLeftovers path={path} />
+
+        {/* Recognized design system & agent instruction files (DESIGN.md, CLAUDE.md, AGENTS.md, GEMINI.md). */}
+        <ProjectContextFiles path={path} reloadKey={reloads} />
 
         <Section title="Top contributors" note="Last 30 days">
           {overview?.contributors.length ? (

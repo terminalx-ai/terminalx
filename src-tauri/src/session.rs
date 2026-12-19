@@ -118,9 +118,10 @@ const STEP_GUIDANCE: &str = "For work with multiple meaningful steps, use your n
 pub(crate) fn cli_prompt(entry: &index::SessionEntry, tab: &TabEntry, workspace: Option<&str>, computer: Option<&str>) -> Result<crate::cloud_config::AppendedPrompt> {
     let repo_prompt = crate::store::projects::repository_general_prompt(Path::new(&entry.project_path));
     let sparse = crate::sparse_checkout::agent_note(Path::new(tab.effective_cwd(&entry.cwd)));
+    let design = crate::design_context::agent_note(Path::new(tab.effective_cwd(&entry.cwd)));
     let bot = crate::bots::chat::launch_note(entry, tab);
-    let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref(), bot.as_deref()]);
-    if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref()]).fits() {
+    let prompt = crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref(), design.as_deref(), bot.as_deref()]);
+    if bot.is_some() && !prompt.fits() && crate::cloud_config::prompt_args(&tab.harness, &[workspace, repo_prompt.as_deref(), computer, sparse.as_deref(), design.as_deref()]).fits() {
         prompt.fits_for_bot()?;
     }
     Ok(prompt)
@@ -2506,9 +2507,10 @@ impl SessionManager {
         if !cloud_cfg.args.trim().is_empty() {
             extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
         }
+        let design_note = crate::design_context::agent_note(Path::new(cwd));
         extra_args.extend(crate::cloud_config::prompt_argv(
             provider.as_str(),
-            &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE)],
+            &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), design_note.as_deref()],
         ));
         if *provider == ProviderKind::Claude && !crate::harness::claude::trust::is_trusted(cwd) {
             extra_args.push("--setting-sources".to_string());
@@ -4273,6 +4275,7 @@ impl SessionManager {
             }),
         );
         crate::workspace_setup::follow_creations(self);
+        crate::skills_sync::follow_creations(self);
     }
 
     pub(crate) fn pipeline(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {

@@ -718,3 +718,44 @@ fn store_configuration_batch_3() {
     writes_add_the_schema_reference_except_to_the_shared_file_and_keep_one_the_person_wrote();
     the_repository_schema_says_what_the_resolver_accepts();
 }
+
+#[test]
+fn skills_sync_requires_trust_and_validates_shape() {
+    let f = Fixture::new();
+    let reg = REGISTRY.iter().find(|r| r.key == SKILLS_SYNC).unwrap();
+    assert!(reg.repository_configurable);
+    assert!(reg.managed_lockable);
+    assert!(reg.requires_trust);
+
+    // Absent means disabled / None.
+    assert_eq!(f.resolve().skills_sync().unwrap(), None);
+
+    // User layer cannot globally enable skillsSync.
+    f.file(Layer::User, json!({ SKILLS_SYNC: { "autoSyncOnWorktreeCreate": true } }));
+    assert!(!f.resolve().values.contains_key(SKILLS_SYNC));
+
+    // Invalid subcommands or extra fields are rejected.
+    assert!(!valid(SKILLS_SYNC, &json!({ "subcommand": "evil && rm -rf /" }), Layer::RepositoryShared));
+    assert!(!valid(SKILLS_SYNC, &json!({ "autoSyncOnWorktreeCreate": "yes" }), Layer::RepositoryShared));
+    assert!(!valid(SKILLS_SYNC, &json!({ "unknownKey": true }), Layer::RepositoryShared));
+    assert!(valid(SKILLS_SYNC, &json!({ "autoSyncOnWorktreeCreate": true, "subcommand": "install" }), Layer::RepositoryShared));
+    assert!(valid(SKILLS_SYNC, &json!({ "autoSyncOnWorktreeCreate": false, "subcommand": "experimental_install" }), Layer::RepositoryShared));
+
+    // Untrusted repository shared config must fail closed.
+    f.file(Layer::RepositoryShared, json!({ SKILLS_SYNC: { "autoSyncOnWorktreeCreate": true, "subcommand": "install" } }));
+    let untrusted = f.resolve();
+    assert!(untrusted.require_trust().is_err());
+    assert!(untrusted.skills_sync().is_err(), "untrusted skillsSync must fail closed");
+
+    // Once explicitly trusted, skillsSync resolves cleanly.
+    let hash = untrusted.trust.unwrap().hash;
+    f.store.trust(&f.repository(), &hash).unwrap();
+    let trusted = f.resolve();
+    assert_eq!(
+        trusted.skills_sync().unwrap(),
+        Some(SkillsSyncConfig {
+            auto_sync_on_worktree_create: true,
+            subcommand: "install".into(),
+        })
+    );
+}

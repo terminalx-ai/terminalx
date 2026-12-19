@@ -705,7 +705,8 @@ impl SessionManager {
         let repo_prompt = project
             .as_deref()
             .and_then(|p| crate::store::projects::repository_general_prompt(Path::new(p)));
-        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), repo_prompt.as_deref(), sparse.as_deref(), bot.as_deref()]);
+        let design = crate::design_context::agent_note(Path::new(cwd));
+        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), repo_prompt.as_deref(), sparse.as_deref(), design.as_deref(), bot.as_deref()]);
         let mut native = native_launch(&grant, &config, &computer, note.as_deref());
         // The cloud desktop's browser, only while the workspace offers it
         // (PRO-209): its server ahead of `app-server`, and the hook socket its

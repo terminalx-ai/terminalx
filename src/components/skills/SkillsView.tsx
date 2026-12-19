@@ -21,6 +21,7 @@ import {
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { InstallSkillDialog } from "./InstallSkillDialog";
+import { SkillsSyncBanner } from "./SkillsSyncBanner";
 import { PluginGlyph, PluginLogo } from "./PluginLogo";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AgentMark } from "@/components/AgentMark";
@@ -1178,6 +1179,14 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                 </div>
               ) : (
                 <>
+                  {(category === "all" || category === "skills") && (
+                    <SkillsSyncBanner
+                      projectPath={projectPath}
+                      refreshKey={refresh}
+                      onSynced={() => setRefresh((value) => value + 1)}
+                    />
+                  )}
+
                   {error && <div className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</div>}
 
                   {loading && !rows.length && (
