@@ -159,6 +159,7 @@ mod media_types;
 mod attachments;
 pub mod artifacts;
 pub mod artifact_preview;
+pub mod environment_recipes;
 pub mod enterprise_secrets;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]

@@ -42,13 +42,23 @@ pub const ORCHESTRATOR_SKILL_STUB: &str = include_str!(concat!(
     "/../skills/terminalx-orchestrator/SKILL.md"
 ));
 
+pub const PER_WORKSPACE_ENV_GUIDE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../skill-guides/terminalx-per-workspace-env.md"
+));
+pub const PER_WORKSPACE_ENV_SKILL_STUB: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../skills/terminalx-per-workspace-env/SKILL.md"
+));
+
 /// Every guide this binary can serve through `terminalx skills get <name>`,
 /// with the discovery stub "Install skills" writes for it.
-pub const SKILLS: [(&str, &str, &str); 4] = [
+pub const SKILLS: [(&str, &str, &str); 5] = [
     ("terminalx-cli", GUIDE, SKILL_STUB),
     ("computer-use", COMPUTER_GUIDE, COMPUTER_SKILL_STUB),
     ("local-vm", VM_GUIDE, VM_SKILL_STUB),
     ("terminalx-orchestrator", ORCHESTRATOR_GUIDE, ORCHESTRATOR_SKILL_STUB),
+    ("terminalx-per-workspace-env", PER_WORKSPACE_ENV_GUIDE, PER_WORKSPACE_ENV_SKILL_STUB),
 ];
 
 const HELP: &str = r#"terminalx — control a running TerminalX app
@@ -203,7 +213,9 @@ Usage:
   terminalx vm tools [TOOL] [--target JSON] [--json]
   terminalx vm call TOOL [ARGUMENTS_JSON] [--target JSON] [--json]
   terminalx vm screenshot [--out PATH] [--target JSON] [--json]
-  terminalx skills get terminalx-cli|computer-use|local-vm|terminalx-orchestrator [--full] [--json]
+  terminalx vm recipe doctor RECIPE_ID [--repo-path PATH] [--provision] [--json]
+  terminalx vm recipe scaffold exe.dev [--repo-path PATH] [--name ID] [--json]
+  terminalx skills get terminalx-cli|computer-use|local-vm|terminalx-orchestrator|terminalx-per-workspace-env [--full] [--json]
 
 Computer use (desktop apps on macOS, Linux and Windows):
 COMPUTER_HELP
@@ -213,7 +225,8 @@ SIMULATOR_HELP
 Use `terminalx skills get terminalx-cli` for the complete guide and
 `terminalx skills get computer-use` for desktop automation, and
 `terminalx skills get local-vm` for the Linux desktop VM, and
-`terminalx skills get terminalx-orchestrator` before splitting a task across workers."#;
+`terminalx skills get terminalx-orchestrator` before splitting a task across workers, and
+`terminalx skills get terminalx-per-workspace-env` for per-workspace `terminalx.yaml` environment recipes."#;
 
 /// The help text with the computer and browser verbs spliced in from their
 /// own modules.
@@ -236,6 +249,16 @@ pub(crate) enum Action {
     Guide {
         name: &'static str,
         guide: &'static str,
+    },
+    VmRecipeDoctor {
+        recipe_id: String,
+        repo_path: Option<String>,
+        provision: bool,
+    },
+    VmRecipeScaffold {
+        provider: String,
+        repo_path: Option<String>,
+        name: Option<String>,
     },
     Help,
     Version,
@@ -368,6 +391,84 @@ fn execute(args: &[String], out: &mut Output) -> (i32, io::Result<()>) {
                 emit(out.stdout, guide.strip_suffix('\n').unwrap_or(guide))
             };
             (0, written)
+        }
+        Action::VmRecipeDoctor {
+            recipe_id,
+            repo_path,
+            provision,
+        } => {
+            let resolved_repo = match repo_path {
+                Some(path) => std::path::PathBuf::from(path),
+                None => match std::env::current_dir() {
+                    Ok(cwd) => cwd,
+                    Err(err) => {
+                        return (
+                            1,
+                            print_error(
+                                out,
+                                ControlError::invalid(format!("Could not determine current directory: {err}")),
+                                parsed.json,
+                            ),
+                        );
+                    }
+                },
+            };
+            let report = crate::environment_recipes::doctor(&resolved_repo, &recipe_id, provision);
+            let status = if report.ok { 0 } else { 1 };
+            let written = if parsed.json {
+                let payload = serde_json::to_value(&report).unwrap_or_else(|_| json!({"ok": report.ok}));
+                print_response(out, &ControlResponse::success("local", payload), true)
+            } else {
+                emit(out.stdout, &crate::environment_recipes::format_doctor_report(&report))
+            };
+            (status, written)
+        }
+        Action::VmRecipeScaffold {
+            provider,
+            repo_path,
+            name,
+        } => {
+            let resolved_repo = match repo_path {
+                Some(path) => std::path::PathBuf::from(path),
+                None => match std::env::current_dir() {
+                    Ok(cwd) => cwd,
+                    Err(err) => {
+                        return (
+                            1,
+                            print_error(
+                                out,
+                                ControlError::invalid(format!("Could not determine current directory: {err}")),
+                                parsed.json,
+                            ),
+                        );
+                    }
+                },
+            };
+            let recipe_name = name
+                .as_deref()
+                .unwrap_or(crate::environment_recipes::DEFAULT_EXE_DEV_RECIPE_ID);
+            let result = if provider.eq_ignore_ascii_case(crate::environment_recipes::PROVIDER_EXE_DEV) {
+                crate::environment_recipes::scaffold_exe_dev_recipe(&resolved_repo, recipe_name)
+            } else {
+                Err(format!(
+                    "Unsupported recipe scaffold provider '{provider}'. Supported providers: exe.dev."
+                ))
+            };
+            match result {
+                Ok(scaffold) => {
+                    let written = if parsed.json {
+                        let payload = serde_json::to_value(&scaffold).unwrap_or(Value::Null);
+                        print_response(out, &ControlResponse::success("local", payload), true)
+                    } else {
+                        emit(
+                            out.stdout,
+                            &crate::environment_recipes::format_scaffold_result(&scaffold),
+                        )
+                    };
+                    (0, written)
+                }
+                Err(err) => (1, print_error(out, ControlError::invalid(err), parsed.json)),
+            }
         }
         Action::Rpc {
             command,
@@ -677,24 +778,58 @@ fn parse_with_stdin(
         "bots" => parse_bots(&mut tokens),
         "computer" => crate::computer::cli::parse(&mut tokens, stdin),
         "vm" => {
-            let action = tokens.required_front("vm action (status, start, stop, tools, call or screenshot)")?;
-            let target = tokens.option("--target")?.map(|raw| serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| invalid("--target must be a JSON computer identity"))).transpose()?;
-            let mut params = match action.as_str() {
-                "inventory" | "status" | "start" | "stop" => json!({}),
-                "call" => {
-                    let tool = tokens.required_front("tool name")?;
-                    let arguments = tokens.take_front().unwrap_or_else(|| "{}".into());
-                    json!({"tool": tool, "arguments": arguments})
+            let action = tokens.required_front("vm action (status, start, stop, tools, call, screenshot or recipe)")?;
+            if action == "recipe" {
+                let sub = tokens.required_front("vm recipe action (doctor or scaffold)")?;
+                match sub.as_str() {
+                    "doctor" => {
+                        let recipe_id = tokens.required_front("recipe id")?;
+                        let repo_path = tokens.option("--repo-path")?;
+                        let provision = tokens.flag("--provision")?;
+                        tokens.finish()?;
+                        Ok(Action::VmRecipeDoctor {
+                            recipe_id,
+                            repo_path,
+                            provision,
+                        })
+                    }
+                    "scaffold" => {
+                        let provider = tokens.required_front("provider (exe.dev)")?;
+                        if !provider.eq_ignore_ascii_case(crate::environment_recipes::PROVIDER_EXE_DEV) {
+                            return Err(invalid(format!(
+                                "Unsupported vm recipe scaffold provider {provider}. Use exe.dev."
+                            )));
+                        }
+                        let repo_path = tokens.option("--repo-path")?;
+                        let name = tokens.option("--name")?;
+                        tokens.finish()?;
+                        Ok(Action::VmRecipeScaffold {
+                            provider,
+                            repo_path,
+                            name,
+                        })
+                    }
+                    other => Err(invalid(format!("Unknown vm recipe action {other}."))),
                 }
-                "tools" => json!({"tool": tokens.take_front()}),
-                "screenshot" => json!({"out": tokens.option("--out")?}),
-                other => return Err(invalid(format!("Unknown vm action {other}."))),
-            };
-            if let Some(target) = target { params["target"] = target; }
-            tokens.finish()?;
-            // The first start downloads the desktop image.
-            let timeout = Duration::from_secs(if action == "start" { 25 * 60 } else { 150 });
-            Ok(Action::Rpc { command: format!("vm.{action}"), params, timeout })
+            } else {
+                let target = tokens.option("--target")?.map(|raw| serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| invalid("--target must be a JSON computer identity"))).transpose()?;
+                let mut params = match action.as_str() {
+                    "inventory" | "status" | "start" | "stop" => json!({}),
+                    "call" => {
+                        let tool = tokens.required_front("tool name")?;
+                        let arguments = tokens.take_front().unwrap_or_else(|| "{}".into());
+                        json!({"tool": tool, "arguments": arguments})
+                    }
+                    "tools" => json!({"tool": tokens.take_front()}),
+                    "screenshot" => json!({"out": tokens.option("--out")?}),
+                    other => return Err(invalid(format!("Unknown vm action {other}."))),
+                };
+                if let Some(target) = target { params["target"] = target; }
+                tokens.finish()?;
+                // The first start downloads the desktop image.
+                let timeout = Duration::from_secs(if action == "start" { 25 * 60 } else { 150 });
+                Ok(Action::Rpc { command: format!("vm.{action}"), params, timeout })
+            }
         }
         "skills" => {
             expect_word(&mut tokens, "get", "skills")?;
@@ -703,7 +838,7 @@ fn parse_with_stdin(
                 return Err(ControlError::new(
                     "not_found",
                     format!("This binary does not embed a guide named {name}."),
-                    Some("Use terminalx-cli, computer-use, local-vm or terminalx-orchestrator exactly.".into()),
+                    Some("Use terminalx-cli, computer-use, local-vm, terminalx-orchestrator or terminalx-per-workspace-env exactly.".into()),
                 ));
             };
             let _full = tokens.flag("--full")?;
@@ -3813,6 +3948,80 @@ mod tests {
         machine_commands_go_to_the_app_as_machine_calls();
         without_a_machine_every_command_is_unchanged();
         a_machine_wait_is_asked_in_short_calls();
+    }
+
+    #[test]
+    fn vm_recipe_cli_runs_locally_and_serves_per_workspace_env_skill() {
+        // Parse vm recipe doctor & scaffold
+        let doc_parsed = parse(&args(&[
+            "vm", "recipe", "doctor", "exe-dev", "--repo-path", "/tmp/repo", "--provision", "--json",
+        ]))
+        .unwrap();
+        assert!(doc_parsed.json);
+        assert_eq!(
+            doc_parsed.action,
+            Action::VmRecipeDoctor {
+                recipe_id: "exe-dev".into(),
+                repo_path: Some("/tmp/repo".into()),
+                provision: true,
+            }
+        );
+
+        let scaf_parsed = parse(&args(&[
+            "vm", "recipe", "scaffold", "exe.dev", "--repo-path", "/tmp/repo", "--name", "dev-vm",
+        ]))
+        .unwrap();
+        assert_eq!(
+            scaf_parsed.action,
+            Action::VmRecipeScaffold {
+                provider: "exe.dev".into(),
+                repo_path: Some("/tmp/repo".into()),
+                name: Some("dev-vm".into()),
+            }
+        );
+
+        // Reject unsupported provider or unknown recipe subcommand
+        assert!(parse(&args(&["vm", "recipe", "scaffold", "unknown-cloud"])).is_err());
+        assert!(parse(&args(&["vm", "recipe", "destroy", "exe-dev"])).is_err());
+
+        // End-to-end local execution (no running GUI app needed)
+        let repo = tempfile::tempdir().unwrap();
+        let repo_str = repo.path().to_string_lossy().into_owned();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run(
+            &args(&["vm", "recipe", "scaffold", "exe.dev", "--repo-path", &repo_str, "--name", "dev-vm", "--json"]),
+            &mut Output { stdout: &mut stdout, stderr: &mut stderr },
+        );
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&stderr));
+        let scaf_json: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(scaf_json["ok"], true);
+        assert_eq!(scaf_json["result"]["recipeId"], "dev-vm");
+
+        // Run doctor locally with --json (never provisions without --provision)
+        stdout.clear();
+        stderr.clear();
+        let _code = run(
+            &args(&["vm", "recipe", "doctor", "dev-vm", "--repo-path", &repo_str, "--json"]),
+            &mut Output { stdout: &mut stdout, stderr: &mut stderr },
+        );
+        let doc_json: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(doc_json["result"]["recipeId"], "dev-vm");
+        assert_eq!(doc_json["result"]["provisionExecuted"], false);
+        assert!(doc_json["result"]["checks"].is_array());
+
+        // 5th embedded skill is served locally
+        let skill_parsed = parse(&args(&["skills", "get", "terminalx-per-workspace-env"])).unwrap();
+        assert_eq!(
+            skill_parsed.action,
+            Action::Guide {
+                name: "terminalx-per-workspace-env",
+                guide: PER_WORKSPACE_ENV_GUIDE,
+            }
+        );
+        assert!(PER_WORKSPACE_ENV_GUIDE.ends_with('\n') && !PER_WORKSPACE_ENV_GUIDE.ends_with("\n\n"));
+        assert!(PER_WORKSPACE_ENV_SKILL_STUB.starts_with("---\nname: terminalx-per-workspace-env\n"));
+        assert!(PER_WORKSPACE_ENV_SKILL_STUB.contains("terminalx skills get terminalx-per-workspace-env"));
     }
 }
 

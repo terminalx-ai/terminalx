@@ -116,6 +116,7 @@ function langKeyFor(path: string): LangKey | null {
     case "py":
       return "py";
     case "json":
+    case "excalidraw":
       return "json";
     case "md":
     case "mdx":

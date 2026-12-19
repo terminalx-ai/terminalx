@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://terminalx.dev/schemas/terminalx-yaml.schema.json",
+  "title": "TerminalX Repository Configuration (terminalx.yaml)",
+  "description": "Repository-level configuration for TerminalX per-workspace environment recipes (e.g. user-owned exe.dev SSH-native persistent VMs and custom SSH/cloud VM providers). Never commit API keys, SSH private keys, or provider credentials.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "description": "Schema version of this terminalx.yaml file.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    },
+    "environmentRecipes": {
+      "description": "Named per-workspace environment recipes keyed by recipe identifier (e.g. \"exe-dev\").",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/environmentRecipe"
+      }
+    }
+  },
+  "$defs": {
+    "lifecycleScripts": {
+      "type": "object",
+      "description": "Repository-relative paths to executable lifecycle hook scripts.",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "string",
+          "description": "Executable script that creates a fresh workspace VM (e.g. .terminalx/recipes/exe-dev/create.sh).",
+          "minLength": 1
+        },
+        "resume": {
+          "type": "string",
+          "description": "Executable script that resumes or verifies reachability of an existing workspace VM.",
+          "minLength": 1
+        },
+        "suspend": {
+          "type": "string",
+          "description": "Executable script that suspends or quiesces a workspace VM while preserving disk state.",
+          "minLength": 1
+        },
+        "destroy": {
+          "type": "string",
+          "description": "Executable script that permanently destroys a workspace VM.",
+          "minLength": 1
+        },
+        "setup": {
+          "type": "string",
+          "description": "Executable script run after create/resume to bootstrap repository toolchains or dependencies.",
+          "minLength": 1
+        }
+      }
+    },
+    "environmentRecipe": {
+      "type": "object",
+      "required": ["provider"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Environment provider identifier. Use \"exe.dev\" for built-in exe.dev SSH-native persistent VMs, or a custom provider name.",
+          "examples": ["exe.dev", "custom-ssh"],
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of what this workspace environment provides."
+        },
+        "sshHost": {
+          "type": "string",
+          "description": "Control-plane or target SSH host. Defaults to \"exe.dev\" when provider is \"exe.dev\".",
+          "examples": ["exe.dev"]
+        },
+        "sshAlias": {
+          "type": "string",
+          "description": "Optional OpenSSH ~/.ssh/config Host alias to use instead of sshHost."
+        },
+        "sshUser": {
+          "type": "string",
+          "description": "Optional SSH username override."
+        },
+        "baseImage": {
+          "type": "string",
+          "description": "Base OS or container image passed when provisioning a VM (e.g. \"ubuntu-24.04\").",
+          "examples": ["ubuntu-24.04"]
+        },
+        "baseSnapshot": {
+          "type": "string",
+          "description": "Optional reusable base snapshot identifier pre-baked with repository toolchains."
+        },
+        "vmNamePrefix": {
+          "type": "string",
+          "description": "Optional DNS-safe prefix prepended to generated per-workspace VM names.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,30}$"
+        },
+        "remotePort": {
+          "type": "integer",
+          "description": "Remote TerminalX daemon / SSH tunnel target port on the VM.",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 6768
+        },
+        "previewUrlTemplate": {
+          "type": "string",
+          "description": "HTTPS preview URL template supporting {vm} and optional {port} placeholders. For provider \"exe.dev\", defaults to \"https://{vm}.exe.xyz\" (port-aware \"https://{vm}.exe.xyz:{port}\") and must resolve strictly under https://*.exe.xyz.",
+          "examples": ["https://{vm}.exe.xyz", "https://{vm}.exe.xyz:{port}"]
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/lifecycleScripts"
+        },
+        "env": {
+          "type": "object",
+          "description": "Non-secret environment variables forwarded to lifecycle scripts. Never place API keys, tokens, or passwords here.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional tags for categorizing this environment recipe.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provider": { "const": "exe.dev" }
+            },
+            "required": ["provider"]
+          },
+          "then": {
+            "properties": {
+              "previewUrlTemplate": {
+                "pattern": "^https://[^\\s/@?#]*\\{vm\\}[^\\s/@?#]*\\.exe\\.xyz(:(\\{port\\}|[0-9]{1,5}))?/?$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
