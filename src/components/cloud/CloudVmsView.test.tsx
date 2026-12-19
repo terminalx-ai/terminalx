@@ -603,4 +603,21 @@ describe("CloudVmsView", () => {
     view.rerender(<TooltipProvider><CloudVmsView /></TooltipProvider>);
     await waitFor(() => expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull());
   });
+
+  it("passes the selected organizationId to openNewCloudWorkspace when scoped to a specific organization", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [
+        { id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } },
+        { id: "org-2", name: "Labs", slug: "labs", role: "owner", cloud: { enabled: true, flags: {} } },
+      ],
+    } as AccountStatus;
+
+    renderView();
+    fireEvent.click(screen.getByTestId("cloud-vms-org-scope"));
+    fireEvent.click(screen.getByRole("option", { name: "Labs" }));
+    fireEvent.click(screen.getByTestId("cloud-vms-empty-primary"));
+    expect(mocks.openNewCloudWorkspace).toHaveBeenCalledWith(true, { organizationId: "org-2" });
+  });
 });
