@@ -266,10 +266,12 @@ function WorkRow({ item }: { item: WorkItem }) {
   if (item.kind === "message") return <ReaderBubble text={item.text} ts={item.messageTs} note={deliveryNote(item)} images={item.images} delivery={messageDelivery(item, false)} />;
   if (item.kind === "shell") return <ShellBlock item={item} />;
   if (item.kind === "background_task_cancelled") {
+    const preview = item.output?.trim();
     return (
       <View style={[styles.thought, { borderLeftColor: palette.border }]}>
         <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{`Cancelled · ${item.label}`}</LinkedText>
         {item.command ? <Text style={[styles.thoughtText, { color: palette.faint }]}>{`$ ${item.command}`}</Text> : null}
+        {preview ? <Text numberOfLines={8} style={[styles.thoughtText, { color: palette.muted }]}>{preview}</Text> : null}
       </View>
     );
   }

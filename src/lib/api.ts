@@ -865,6 +865,7 @@ export const api = {
     command?: string | null;
     cwd?: string | null;
     outputFile?: string | null;
+    output?: string | null;
     kind?: string | null;
   }) =>
     invoke<{
@@ -879,6 +880,7 @@ export const api = {
       command: params.command ?? null,
       cwd: params.cwd ?? null,
       outputFile: params.outputFile ?? null,
+      output: params.output ?? null,
       kind: params.kind ?? null,
     }),
   /** Card snippets for the agent dashboard; every session when no ids are given. */

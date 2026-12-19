@@ -1016,7 +1016,7 @@ export const Chat = memo(function Chat({
               tabId={tabId}
               cwd={cwd}
               linkContext={
-                cwd || fileSourceKey || gitSourceKey
+                !webLinksOnly && (cwd || fileSourceKey || gitSourceKey)
                   ? {
                       sessionId: linkSessionId ?? sessionId,
                       cwd: cwd ?? fileRoot ?? "",

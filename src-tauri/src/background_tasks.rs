@@ -44,6 +44,19 @@ pub struct KillBackgroundTaskResult {
     pub dismissed: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct KillBackgroundTaskRequest<'a> {
+    pub session_id: &'a str,
+    pub tab_id: Option<&'a str>,
+    pub task_id: &'a str,
+    pub label: Option<&'a str>,
+    pub command: Option<&'a str>,
+    pub cwd: Option<&'a str>,
+    pub output_file: Option<&'a str>,
+    pub output: Option<&'a str>,
+    pub kind: Option<&'a str>,
+}
+
 /// Extract a background task output file path from provider tool result text
 /// (e.g. Claude Code's `Output is being written to: /tmp/tasks/b3a8zex3u.output`).
 pub fn extract_output_file(text: &str) -> Option<String> {

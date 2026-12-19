@@ -819,6 +819,26 @@ describe("rightPanelOverview extractors", () => {
     expect(afterCancel).toHaveLength(1);
     expect(afterCancel[0].status).toBe("done");
     expect(afterCancel[0].output).toContain("Shutting down...");
+
+    // A stale/late background_tasks_changed snapshot after cancellation must not resurrect the task.
+    const withLateSnapshot: AgentEvent[] = [
+      ...withCancel,
+      {
+        id: "e7",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 7,
+        ts: "2026-12-19T09:01:02Z",
+        payload: {
+          type: "background_tasks_changed",
+          tasks: [{ id: "bweb123", label: "Start web app", kind: "shell", command: "npm run start" }],
+        },
+      },
+    ];
+    const afterLate = extractOverviewBackgroundTasks(withLateSnapshot, []);
+    expect(afterLate).toHaveLength(1);
+    expect(afterLate[0].status).toBe("done");
   });
 });
 

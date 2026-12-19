@@ -2702,21 +2702,23 @@ pub async fn kill_background_task(
     command: Option<String>,
     cwd: Option<String>,
     output_file: Option<String>,
+    output: Option<String>,
     kind: Option<String>,
 ) -> CmdResult<crate::background_tasks::KillBackgroundTaskResult> {
     let sessions = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
         sessions
-            .kill_background_task(
-                &session_id,
-                tab_id.as_deref(),
-                &task_id,
-                label.as_deref(),
-                command.as_deref(),
-                cwd.as_deref(),
-                output_file.as_deref(),
-                kind.as_deref(),
-            )
+            .kill_background_task(crate::background_tasks::KillBackgroundTaskRequest {
+                session_id: &session_id,
+                tab_id: tab_id.as_deref(),
+                task_id: &task_id,
+                label: label.as_deref(),
+                command: command.as_deref(),
+                cwd: cwd.as_deref(),
+                output_file: output_file.as_deref(),
+                output: output.as_deref(),
+                kind: kind.as_deref(),
+            })
             .map_err(err)
     })
     .await

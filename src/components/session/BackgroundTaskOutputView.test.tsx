@@ -113,6 +113,7 @@ describe("BackgroundTaskOutputView", () => {
       command: "npm run start",
       cwd: null,
       outputFile: "/tmp/tasks/bweb1.output",
+      output: null,
       kind: "shell",
     });
     expect(onKilled).toHaveBeenCalledWith("bweb1");

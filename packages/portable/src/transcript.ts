@@ -483,6 +483,7 @@ export class TranscriptReducer {
   private readonly rowTurn = new Map<CompactionRow, Turn>();
   private readonly resolutions = new WeakMap<CompactionLifecycle, CompactionLifecycle>();
   private tasks: BackgroundTask[] = [];
+  private readonly cancelledTaskIds = new Set<string>();
   private readonly taskReplay = new BackgroundTaskReplay();
   private goal: Goal | undefined;
   private contextUsed: number | undefined;
@@ -1031,11 +1032,17 @@ export class TranscriptReducer {
         }
         break;
       }
-      case "background_tasks_changed":
-        this.tasks = this.taskReplay.snapshot(payload.tasks, event.seq);
+      case "background_tasks_changed": {
+        const replayed = this.taskReplay.snapshot(payload.tasks, event.seq);
+        this.tasks = this.cancelledTaskIds.size
+          ? replayed.filter((t) => !this.cancelledTaskIds.has(t.id) && !this.cancelledTaskIds.has(`cmd:${t.id}`))
+          : replayed;
         break;
+      }
       case "background_task_cancelled": {
         const lookupId = payload.taskId.startsWith("cmd:") ? payload.taskId.slice(4) : payload.taskId;
+        this.cancelledTaskIds.add(payload.taskId);
+        this.cancelledTaskIds.add(lookupId);
         this.tasks = this.tasks.filter((t) => t.id !== payload.taskId && t.id !== lookupId);
         const item: WorkItem = {
           kind: "background_task_cancelled",

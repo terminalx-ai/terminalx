@@ -71,7 +71,7 @@ export function useBackgroundTaskKillState(sessionId: string | undefined) {
   );
   const killTask = useCallback(
     async (
-      task: Pick<RightPanelBackgroundTask, "id" | "paneId" | "label" | "command" | "cwd" | "outputFile" | "kind">,
+      task: Pick<RightPanelBackgroundTask, "id" | "paneId" | "label" | "command" | "cwd" | "outputFile" | "output" | "kind">,
       tabId?: string,
     ): Promise<boolean> => {
       const k = taskStateKey(sessionId, task.id);
@@ -89,6 +89,7 @@ export function useBackgroundTaskKillState(sessionId: string | undefined) {
             command: task.command ?? null,
             cwd: task.cwd ?? null,
             outputFile: task.outputFile ?? null,
+            output: task.output ?? null,
             kind: task.kind ?? null,
           });
           if (task.paneId) {
@@ -136,7 +137,7 @@ function useCopyFeedback() {
   const copy = useCallback((command: string | null, output: string) => {
     const payload = [command ? `$ ${command}` : "", output].filter(Boolean).join("\n");
     if (!payload) return;
-    void copyText(payload).then(() => setCopied(true));
+    void copyText(payload).then(() => setCopied(true), () => {});
   }, []);
   return { copied, copy };
 }
@@ -210,8 +211,8 @@ export function useBackgroundTaskLiveOutput({
         if (res.command) setResolvedCommand(res.command);
         if (res.outputFile) setResolvedOutputFile(res.outputFile);
         if (typeof res.running === "boolean") setBackendRunning(res.running);
-        if (res.truncated) {
-          setTruncated(true);
+        if (res.truncated || task.paneId) {
+          if (res.truncated) setTruncated(true);
           setLiveContent(stripAnsi(res.content).slice(-MAX_DISPLAY_CHARS));
         } else if (res.content) {
           const clean = stripAnsi(res.content);
@@ -508,7 +509,7 @@ export function InlineBackgroundTaskOutput({
   }, [output]);
 
   const promptPath = formatPromptPath(task.cwd ?? cwd);
-  const handleCopy = () => copy(command ?? task.label, output);
+  const handleCopy = () => copy(command, output);
 
   return (
     <div

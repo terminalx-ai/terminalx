@@ -339,29 +339,22 @@ impl Sessions {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn kill_background_task(
         &self,
-        session_id: &str,
-        tab_id: Option<&str>,
-        task_id: &str,
-        label: Option<&str>,
-        command: Option<&str>,
-        cwd: Option<&str>,
-        output_file: Option<&str>,
-        kind: Option<&str>,
+        req: crate::background_tasks::KillBackgroundTaskRequest<'_>,
     ) -> Result<crate::background_tasks::KillBackgroundTaskResult> {
         self.call(
             "runtime.session.killBackgroundTask",
             json!({
-                "sessionId": session_id,
-                "tabId": tab_id,
-                "taskId": task_id,
-                "label": label,
-                "command": command,
-                "cwd": cwd,
-                "outputFile": output_file,
-                "kind": kind,
+                "sessionId": req.session_id,
+                "tabId": req.tab_id,
+                "taskId": req.task_id,
+                "label": req.label,
+                "command": req.command,
+                "cwd": req.cwd,
+                "outputFile": req.output_file,
+                "output": req.output,
+                "kind": req.kind,
             }),
         )
     }

@@ -98,7 +98,7 @@ export function CancelledBackgroundTaskRow({
                 type="button"
                 aria-label={copied ? "Copied" : "Copy command and output"}
                 title={copied ? "Copied" : "Copy command and output"}
-                onClick={() => void copyText(copyPayload).then(() => setCopied(true))}
+                onClick={() => void copyText(copyPayload).then(() => setCopied(true), () => {})}
                 disabled={!copyPayload}
                 className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
               >
