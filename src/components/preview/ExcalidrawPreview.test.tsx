@@ -59,18 +59,32 @@ describe("ExcalidrawPreview", () => {
     expect(svg.querySelectorAll("rect").length).toBeGreaterThanOrEqual(1);
     expect(svg.querySelectorAll("tspan").length).toBe(2);
 
-    // Zoom controls
-    fireEvent.click(screen.getByTestId("excalidraw-zoom-100"));
+    // Zoom controls & aria-pressed / cursor state
+    const fitBtn = screen.getByTestId("excalidraw-zoom-fit");
+    const zoom100Btn = screen.getByTestId("excalidraw-zoom-100");
+    const viewport = screen.getByTestId("excalidraw-viewport");
+    expect(fitBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(zoom100Btn.getAttribute("aria-pressed")).toBe("false");
+    expect(viewport.className).toContain("cursor-default");
+
+    fireEvent.click(zoom100Btn);
     expect(screen.getByTestId("excalidraw-zoom-level").textContent).toBe("100%");
+    expect(fitBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(zoom100Btn.getAttribute("aria-pressed")).toBe("true");
+    expect(viewport.className).toContain("cursor-grab");
 
     fireEvent.click(screen.getByTestId("excalidraw-zoom-in"));
     expect(screen.getByTestId("excalidraw-zoom-level").textContent).toBe("125%");
+    expect(zoom100Btn.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(screen.getByTestId("excalidraw-zoom-out"));
     expect(screen.getByTestId("excalidraw-zoom-level").textContent).toBe("100%");
+    expect(zoom100Btn.getAttribute("aria-pressed")).toBe("true");
 
-    fireEvent.click(screen.getByTestId("excalidraw-zoom-fit"));
+    fireEvent.click(fitBtn);
     expect(screen.getByTestId("excalidraw-zoom-level").textContent).toBe("Fit");
+    expect(fitBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(viewport.className).toContain("cursor-default");
 
     // Theme toggle cycles Canvas -> Light -> Dark -> Canvas
     const themeBtn = screen.getByTestId("excalidraw-theme-toggle");

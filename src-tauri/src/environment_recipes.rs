@@ -747,7 +747,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Resolve a lifecycle script path relative to `repo_path`, rejecting traversal
-/// outside the repository (`..`) and NUL bytes.
+/// outside the repository (`..`), NUL bytes, and symlinks that escape `repo_path`.
 fn resolve_repo_script_path(repo_path: &Path, raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -769,7 +769,27 @@ fn resolve_repo_script_path(repo_path: &Path, raw: &str) -> Result<PathBuf, Stri
             ));
         }
     }
-    Ok(repo_path.join(rel))
+    let candidate = repo_path.join(rel);
+    if let Ok(canonical_repo) = fs::canonicalize(repo_path) {
+        if let Ok(canonical_candidate) = fs::canonicalize(&candidate) {
+            if !canonical_candidate.starts_with(&canonical_repo) {
+                return Err(format!(
+                    "Script path '{trimmed}' resolves outside the repository root via symlink."
+                ));
+            }
+            return Ok(canonical_candidate);
+        }
+        if let Some(parent) = candidate.parent() {
+            if let Ok(canonical_parent) = fs::canonicalize(parent) {
+                if !canonical_parent.starts_with(&canonical_repo) {
+                    return Err(format!(
+                        "Script path '{trimmed}' resolves outside the repository root via symlink."
+                    ));
+                }
+            }
+        }
+    }
+    Ok(candidate)
 }
 
 /// Environment overrides for deterministic testing of [`doctor_with_env`].
@@ -1549,5 +1569,56 @@ environmentRecipes:
             .as_deref()
             .unwrap()
             .contains("escape the repository root"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_blocks_symlink_escape_in_lifecycle_scripts() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempdir().unwrap();
+        let outside_script = outside.path().join("outside-create.sh");
+        fs::write(&outside_script, "#!/bin/sh\necho nope\n").unwrap();
+        set_executable(&outside_script).unwrap();
+
+        let repo = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let recipes_dir = repo.path().join(".terminalx/recipes/sym");
+        fs::create_dir_all(&recipes_dir).unwrap();
+        symlink(&outside_script, recipes_dir.join("create.sh")).unwrap();
+        symlink(outside.path(), repo.path().join(".terminalx/recipes/linked-dir")).unwrap();
+
+        fs::write(
+            repo.path().join("terminalx.yaml"),
+            r#"
+environmentRecipes:
+  sym:
+    provider: exe.dev
+    lifecycle:
+      create: .terminalx/recipes/sym/create.sh
+      setup: .terminalx/recipes/linked-dir/outside-create.sh
+"#,
+        )
+        .unwrap();
+
+        let report = doctor_with_env(
+            repo.path(),
+            "sym",
+            false,
+            &DoctorEnv {
+                home_dir: Some(home.path().to_path_buf()),
+                ssh_binary_override: Some(Some(PathBuf::from("/usr/bin/ssh"))),
+            },
+        );
+        assert!(!report.ok);
+        let script_check = report
+            .checks
+            .iter()
+            .find(|c| c.id == "lifecycle_scripts")
+            .unwrap();
+        assert_eq!(script_check.status, DoctorCheckStatus::Fail);
+        let detail = script_check.detail.as_deref().unwrap();
+        assert!(detail.contains("create:") && detail.contains("resolves outside the repository root via symlink"));
+        assert!(detail.contains("setup:") && detail.contains("resolves outside the repository root via symlink"));
     }
 }

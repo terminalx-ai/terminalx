@@ -322,7 +322,7 @@ export function ExcalidrawPreview({
   }, []);
 
   const onPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (fitMode || event.button !== 0) return;
     const el = viewportRef.current;
     if (!el) return;
     dragOriginRef.current = {
@@ -332,7 +332,7 @@ export function ExcalidrawPreview({
       scrollTop: el.scrollTop,
     };
     setPanning(true);
-  }, []);
+  }, [fitMode]);
 
   const onPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
@@ -451,7 +451,7 @@ export function ExcalidrawPreview({
             disabled={!fitMode && zoom <= MIN_ZOOM}
             data-testid="excalidraw-zoom-out"
           >
-            <ZoomOut className="size-3.5" />
+            <ZoomOut aria-hidden className="size-3.5" />
           </Button>
           <span
             data-testid="excalidraw-zoom-level"
@@ -469,22 +469,24 @@ export function ExcalidrawPreview({
             disabled={!fitMode && zoom >= MAX_ZOOM}
             data-testid="excalidraw-zoom-in"
           >
-            <ZoomIn className="size-3.5" />
+            <ZoomIn aria-hidden className="size-3.5" />
           </Button>
           <Button
             type="button"
             variant={fitMode ? "secondary" : "ghost"}
             size="xs"
+            aria-pressed={fitMode}
             onClick={zoomFit}
             data-testid="excalidraw-zoom-fit"
           >
-            <Maximize2 className="size-3" />
+            <Maximize2 aria-hidden className="size-3" />
             Fit
           </Button>
           <Button
             type="button"
             variant={!fitMode && zoom === 1 ? "secondary" : "ghost"}
             size="xs"
+            aria-pressed={!fitMode && zoom === 1}
             onClick={zoom100}
             data-testid="excalidraw-zoom-100"
           >
@@ -500,9 +502,9 @@ export function ExcalidrawPreview({
             data-testid="excalidraw-theme-toggle"
           >
             {themeMode === "dark" ? (
-              <Moon className="size-3" />
+              <Moon aria-hidden className="size-3" />
             ) : (
-              <Sun className="size-3" />
+              <Sun aria-hidden className="size-3" />
             )}
             {themeLabel}
           </Button>
@@ -530,8 +532,7 @@ export function ExcalidrawPreview({
           onPointerLeave={onPointerEnd}
           className={cn(
             "min-h-0 flex-1 overflow-auto scrollbar-thin p-4",
-            fitMode ? "flex items-center justify-center" : "block",
-            panning ? "cursor-grabbing" : "cursor-grab",
+            fitMode ? "flex cursor-default items-center justify-center" : panning ? "block cursor-grabbing" : "block cursor-grab",
           )}
           style={{ backgroundColor: resolvedBackground }}
         >
