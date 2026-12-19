@@ -102,7 +102,7 @@ describe("before GitHub is connected", () => {
   it("leads with Connect GitHub for an owner or admin, with the typed URL under it", async () => {
     const service = await repositories("admin");
     expect(service.sent("GET", "/github-app")).toHaveLength(1);
-    expect(text("github-connect")).toBe("Connect GitHubChoose repositories from a list, private ones included.You finish on GitHub, in the browser, then come back here.Connect GitHubThe app is already installedFor a GitHub account that already has the TerminalX app, with nothing to change on GitHub. It works only with the GitHub account linked to your TerminalX sign-in.");
+    expect(text("github-connect")).toBe("Connect GitHubChoose repositories from a list, private ones included.You finish on GitHub, in the browser, then come back here.Connect GitHubThe app is already installedFor a GitHub account that already has the TerminalX app, with nothing to change on GitHub. Confirm the organization on the TerminalX page in your browser.");
     expect(page.container.textContent).toContain("Optional. Each repository is cloned before the workspace becomes available.");
     expect(page.container.textContent).toContain("OR TYPE A URL");
     expect(field("repository-url")).not.toBeNull();

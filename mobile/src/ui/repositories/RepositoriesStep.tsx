@@ -1,21 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
-import { ChevronRight, FolderGit2, GitFork, Globe, Link, Lock, SearchX, Settings2 } from "lucide-react-native";
+import { ChevronRight, FolderGit2, Globe, Link, Lock, SearchX, Settings2 } from "lucide-react-native";
 import type { CloudApi, CloudGithubRepository } from "@mobile/cloud/api";
 import { WORDS, chooseableInstallations, launchFull, launchRepository, matchesSearch, repositoriesView, repositoryProblem, sameRepository, suspendedInstallations } from "@mobile/cloud/github";
 import { MAX_LAUNCH_REPOSITORIES, REPOSITORY_INVALID, repositoryOf, type LaunchRepository, type PreflightProblems } from "@mobile/cloud/launch";
-import { useGithubApp, useGithubConnect, type GithubConnect } from "@mobile/cloud/useGithubConnect";
-import { clockText, useRemaining } from "../countdown";
+import { useGithubApp, useGithubConnect } from "@mobile/cloud/useGithubConnect";
 import { Notice } from "../Notice";
 import { Button, Card, EmptyState, SectionTitle } from "../primitives";
 import { RepositoryName, RepositoryRow, SkeletonRows } from "../RepositoryRow";
-import { Spinner } from "../Spinner";
 import { TextField } from "../TextField";
 import { useTheme } from "../theme";
 import { ChooseRepositories } from "./ChooseRepositories";
+import { GithubConnectCard } from "./GithubConnectCard";
 import { BranchSheet, CountLine, Help, Lede, LinkRow, type RepositoriesPage } from "./parts";
 
-type Connect = ReturnType<typeof useGithubConnect>;
 const keyOfOrgRepository = (entry: CloudGithubRepository) => `${entry.installationId}:${entry.githubRepositoryId}`;
 
 /**
@@ -173,7 +171,7 @@ export function RepositoriesStep({ api, orgId, organization, repositories, probl
     const use = () => { const typed = typedRepository(); if (typed) onUse([typed]); };
     return page("Repositories", onBack, <>
       <Lede>{WORDS.lede}</Lede>
-      {view === "connect" ? <ConnectCard connect={connect} /> : view === "ask" ? <Notice testID="github-ask" tone="info" text={WORDS.ask} /> : null}
+      {view === "connect" ? <GithubConnectCard connect={connect} /> : view === "ask" ? <Notice testID="github-ask" tone="info" text={WORDS.ask} /> : null}
       {view === "typed" ? null : <SectionTitle>Or type a URL</SectionTitle>}
       {urlFields(view !== "connect" && empty, unchanged)}
       {unchanged && problems?.needsGithubToken ? tokenRow : <Help>{WORDS.typedToken}</Help>}
@@ -254,7 +252,7 @@ export function RepositoriesStep({ api, orgId, organization, repositories, probl
   if (view !== "pick" && (over || view === "connect" || view === "ask" || view === "typed")) {
     return framed(<>
       <Lede>{WORDS.lede}</Lede>
-      {overBlock ?? (view === "connect" ? <ConnectCard connect={connect} /> : view === "ask" ? <Notice testID="github-ask" tone="info" text={WORDS.ask} /> : null)}
+      {overBlock ?? (view === "connect" ? <GithubConnectCard connect={connect} /> : view === "ask" ? <Notice testID="github-ask" tone="info" text={WORDS.ask} /> : null)}
       {chosenBlock}
       <SectionTitle>Or type a URL</SectionTitle>
       <Card>{typedLink(true)}</Card>
@@ -285,7 +283,7 @@ export function RepositoriesStep({ api, orgId, organization, repositories, probl
     windowSize={7}
     ListHeaderComponent={<View style={styles.sectionGap}>
       {overBlock}
-      {reconnect && !over ? <ConnectCard connect={connect} /> : null}
+      {reconnect && !over ? <GithubConnectCard connect={connect} /> : null}
       {chosenBlock}
       {suspendedInstallations(app).map((installation) => <Notice key={installation.id} testID="installation-suspended" tone="warning" title={installation.title} text={installation.text} />)}
       {chosen.length ? <SectionTitle>All repositories</SectionTitle> : null}
@@ -305,57 +303,6 @@ export function RepositoriesStep({ api, orgId, organization, repositories, probl
   />, useFoot, { scroll: false });
 }
 
-/** Connect GitHub (25.11), and what it becomes while the browser has the attempt: waiting, then checking. */
-function ConnectCard({ connect }: { connect: Connect }) {
-  const { palette } = useTheme();
-  const state = connect.state;
-  const head = (mark: ReactNode, title: string, detail?: string) => <View style={styles.head}>
-    {mark}
-    <View style={styles.grow}>
-      <Text style={[styles.title, { color: palette.ink }]}>{title}</Text>
-      {detail ? <Text style={[styles.detail, { color: palette.muted }]}>{detail}</Text> : null}
-    </View>
-  </View>;
-  if (state.phase === "waiting") return <WaitingCard connect={connect} state={state} head={head} />;
-  if (state.phase === "checking") {
-    return <Card testID="github-checking"><View style={styles.pad}>
-      {head(<Spinner size={20} color={palette.accent} />, "Checking the connection…")}
-      <Text style={[styles.text, { color: palette.muted }]}>{WORDS.checking}</Text>
-    </View></Card>;
-  }
-  const starting = state.phase === "starting";
-  return <Card testID="github-connect"><View style={styles.pad}>
-    {head(<View style={[styles.mark, { backgroundColor: palette.raised, borderColor: palette.border }]}><GitFork size={20} color={palette.ink} /></View>, "Connect GitHub", WORDS.connectDetail)}
-    <Text style={[styles.text, { color: palette.muted }]}>{WORDS.connectHow}</Text>
-    <Button testID="connect-github" label="Connect GitHub" disabled={starting} accessibilityState={{ disabled: starting, busy: starting }} onPress={connect.connect} />
-    <Button testID="connect-installed" label={WORDS.existing} kind="secondary" disabled={starting} onPress={connect.connectExisting} />
-    <Text style={[styles.detail, { color: palette.muted }]}>{WORDS.existingHelp}</Text>
-  </View></Card>;
-}
-
-function WaitingCard({ connect, state, head }: { connect: Connect; state: Extract<GithubConnect, { phase: "waiting" }>; head(mark: ReactNode, title: string): ReactNode }) {
-  const { palette } = useTheme();
-  // The attempt's end is the server's: counted on the server's clock.
-  const left = useRemaining(state.expiresAt, connect.now);
-  const busy = state.browser || !!state.canceling;
-  return <>
-    <Card testID="github-waiting"><View style={styles.pad}>
-      {head(<Spinner size={20} color={palette.accent} />, "Waiting for GitHub")}
-      <Text style={[styles.text, { color: palette.muted }]}>{state.existing ? WORDS.waitingExisting : WORDS.waiting}</Text>
-      {!state.existing && state.canResume && !state.browser && <>
-        <Button testID="connect-installed" label={WORDS.existing} kind="secondary" disabled={busy} onPress={connect.connectExisting} />
-        <Help>{WORDS.existingHelp}</Help>
-      </>}
-      <Text testID="github-ends" style={[styles.detail, styles.number, { color: palette.faint }]}>{`This attempt ends in ${clockText(left)}.`}</Text>
-      <View style={styles.pair}>
-        <Button testID="open-github-again" label="Open GitHub again" kind="secondary" style={styles.grow} disabled={busy} onPress={connect.reopen} />
-        <Button testID="cancel-connect" label="Cancel" kind="secondary" disabled={!!state.canceling} onPress={connect.cancel} />
-      </View>
-    </View></Card>
-    {state.problem ? <Notice testID="github-cancel-problem" tone="danger" text={state.problem} /> : null}
-  </>;
-}
-
 const styles = StyleSheet.create({
   listContent: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16 },
   sectionGap: { gap: 12, marginBottom: 12 },
@@ -370,11 +317,4 @@ const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   detail: { fontSize: 13, lineHeight: 18 },
   branch: { maxWidth: 130, fontSize: 14, lineHeight: 20 },
-  pad: { padding: 14, gap: 12 },
-  head: { flexDirection: "row", alignItems: "center", gap: 12 },
-  mark: { width: 40, height: 40, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  title: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
-  text: { fontSize: 14, lineHeight: 21 },
-  number: { fontVariant: ["tabular-nums"] },
-  pair: { flexDirection: "row", gap: 8 },
 });

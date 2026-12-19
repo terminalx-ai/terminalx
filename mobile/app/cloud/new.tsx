@@ -166,6 +166,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
   // A sheet opened while the name or the task is being typed would open under the keyboard.
   const setSheet = (next: Sheet) => { if (next) Keyboard.dismiss(); setChosenSheet(next); };
   const [busy, setBusy] = useState<"pricing" | "launching" | "checking" | null>(null);
+  const [launched, setLaunched] = useState<{ workspaceId: string; orgId: string; operationId: string; title: string } | null>(null);
   const [problems, setProblems] = useState<PreflightProblems | null>(null);
   const [formRefusal, setFormRefusal] = useState<LaunchRefusal | null>(null);
   const [priced, setPriced] = useState<Priced | null>(null);
@@ -183,8 +184,9 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   // U-61: Intercept OS swipe/hardware Back on internal steps and block dismissal while a launch is in-flight or unanswered.
+  // Once `launched` is set, release the removal guard first so React Navigation lets `router.replace` transition to the workspace.
   const launchPending = busy === "launching" || busy === "checking" || noAnswer;
-  const blockLeave = step !== "form" || launchPending || sheet !== null;
+  const blockLeave = !launched && (step !== "form" || launchPending || sheet !== null);
   const repoBackRef = useRef<(() => void) | null>(null);
   usePreventRemove(blockLeave, () => {
     if (launchPending) return;
@@ -192,6 +194,12 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
     if (step === "review") { setStep("form"); return; }
     if (step === "repository") { (repoBackRef.current ?? (() => setStep("form")))(); }
   });
+  const replacedRef = useRef(false);
+  useEffect(() => {
+    if (!launched || replacedRef.current) return;
+    replacedRef.current = true;
+    router.replace({ pathname: "/cloud/[workspaceId]", params: launched });
+  }, [launched, router]);
   useEffect(() => {
     if (!blockLeave) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -359,7 +367,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
   const launch = async () => {
     // An expired price is never launched. Asking again about a launch already sent is not launching: it goes
     // out under the same key, and the server answers a key it knows before it looks at the quote.
-    if (inFlight.current || !priced || (expired && !noAnswer)) return;
+    if (inFlight.current || launched || !priced || (expired && !noAnswer)) return;
     const asked = noAnswer;
     inFlight.current = true;
     setBusy(asked ? "checking" : "launching");
@@ -369,8 +377,10 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
       catalog.adopt(orgId, answer);
       // Kept on the phone until the agent has it: a canceled launch puts it back in the form.
       if (priced.launch) setConversationState(keptTaskKey(orgId, answer.workspace.id), { ...draft.task, agent: priced.launch.agent });
-      // The workspace exists from here: its own page shows the launch until it runs.
-      router.replace({ pathname: "/cloud/[workspaceId]", params: { workspaceId: answer.workspace.id, orgId, operationId: answer.operation.id, title: answer.workspace.name } });
+      // The workspace exists from here: release `usePreventRemove` and open its own page, which shows the launch until it runs.
+      if (alive.current) {
+        setLaunched({ workspaceId: answer.workspace.id, orgId, operationId: answer.operation.id, title: answer.workspace.name });
+      }
     } catch (error) {
       if (!alive.current) return;
       // No answer, or on asking again an answer that says nothing of the first request (too many requests, a
@@ -412,7 +422,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
 
   if (step === "review" && priced) {
     const { quote } = priced;
-    const launching = busy === "launching" || busy === "checking";
+    const launching = busy === "launching" || busy === "checking" || launched !== null;
     // While a launch may have started, this page is not left for the form: a new price there would be a second launch.
     return page("Review", () => { if (!launching && !noAnswer) setStep("form"); }, <>
       <FactRows testID="review-facts" facts={[
@@ -442,7 +452,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
       ? <Button testID="launch" label="Check again" disabled={busy !== null} onPress={() => void launch()} />
       : expired && !launching
       ? <Button testID="new-price" label={busy === "pricing" ? "Pricing…" : "Get a new price"} disabled={busy !== null} accessibilityState={{ disabled: busy !== null, busy: busy === "pricing" }} onPress={() => void price()} />
-      : <Button testID="launch" label={busy === "checking" ? "Checking whether it started…" : busy === "launching" ? "Launching…" : "Launch workspace"} disabled={busy !== null} accessibilityState={{ disabled: busy !== null, busy: launching }} onPress={confirmSpend} />);
+      : <Button testID="launch" label={busy === "checking" ? "Checking whether it started…" : launching ? "Launching…" : "Launch workspace"} disabled={busy !== null || launched !== null} accessibilityState={{ disabled: busy !== null || launched !== null, busy: launching }} onPress={confirmSpend} />);
   }
 
   const sheets: Record<Exclude<Sheet, null>, { title: string; subtitle?: string; help?: string; chosen: string | null; choices: Choice[]; choose(id: string): void }> = {

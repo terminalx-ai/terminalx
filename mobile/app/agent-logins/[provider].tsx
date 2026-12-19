@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { CloudOff } from "lucide-react-native";
 import { View } from "react-native";
@@ -8,9 +8,11 @@ import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider
 import { CODEX_LOGIN_ITEM, CodexLoginFlow, type CodexLoginState, type CodexLoginStorage } from "@mobile/cloud/codex-login";
 import { CODEX_WORDS, LOGIN_CONSENT, loginAgent, loginPurpose, LOGINS_UNREAD, memberNote, storedLogin } from "@mobile/cloud/logins";
 import { useAgentLogins } from "@mobile/cloud/useAgentLogins";
+import { useGithubApp } from "@mobile/cloud/useGithubConnect";
 import { useApp } from "@mobile/state/AppProvider";
 import { ConsentRow } from "@mobile/ui/ConsentRow";
 import { CodexSignIn, codexSignInLeavable } from "@mobile/ui/logins/CodexSignIn";
+import { GithubAppLogin } from "@mobile/ui/logins/GithubAppLogin";
 import { LoginKeyForm } from "@mobile/ui/logins/LoginKeyForm";
 import { Choices, Help, Lead, LoginHeaderTitle, LoginPage } from "@mobile/ui/logins/LoginPage";
 import { SavedLogin } from "@mobile/ui/logins/SavedLogin";
@@ -31,6 +33,7 @@ const IDLE: CodexLoginState = { phase: "idle" };
 const nothing = () => () => undefined;
 const idle = () => IDLE;
 type Method = "chatgpt" | "key";
+type GithubMode = "app" | "token-saved" | "token-form";
 
 /**
  * One agent's login for an organization (board 25.04), opened from the list
@@ -54,8 +57,18 @@ export default function AgentLoginScreen() {
   const { logins, reload, put, drop } = useAgentLogins(api, orgId);
   const [consent, setConsent] = useState(false);
   const [picked, setPicked] = useState<Method | null>(null);
+  const [githubMode, setGithubMode] = useState<GithubMode>("app");
 
   const codex = agent?.provider === "codex";
+  const isGithub = agent?.provider === "github";
+  const githubApi = isGithub && api && typeof api.githubApp === "function" ? api : null;
+  const { read: githubRead, reload: reloadGithub, put: putGithub } = useGithubApp(githubApi, orgId ?? "");
+  const githubFocused = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!githubApi) return;
+    if (!githubFocused.current) { githubFocused.current = true; return; }
+    void reloadGithub();
+  }, [githubApi, reloadGithub]));
   const flow = useMemo(() => (api && userId && codex ? new CodexLoginFlow({ api, orgId, userId, storage: attempts }) : null), [api, codex, orgId, userId]);
   // In front: a sign-in this phone was waiting on is carried on with. Gone: nothing more is asked.
   useEffect(() => {
@@ -85,21 +98,43 @@ export default function AgentLoginScreen() {
     <EmptyState title={LOGINS_UNREAD.title} detail={LOGINS_UNREAD.detail} icon={(color) => <CloudOff size={28} color={color} />} />
     <View style={{ paddingHorizontal: 8 }}><Button label="Try again" kind="secondary" onPress={() => { void reload(); }} /></View>
   </LoginPage></>;
-  if (logins.status === "loading" || device.phase === "looking") return <>{title(agent.name)}<EmptyState busy title="Reading agent logins" detail={organization.name} /></>;
+  if (logins.status === "loading" || device.phase === "looking" || (githubApi && githubRead.status === "loading")) return <>{title(agent.name)}<EmptyState busy title="Reading agent logins" detail={organization.name} /></>;
 
   const stored = storedLogin(logins.credentials, agent.provider);
-  if (stored && replace !== "1") return <>
+  const githubApp = isGithub && githubRead.status === "ready" && githubRead.app.configured ? githubRead.app : null;
+  const githubAppReady = githubApp !== null;
+
+  if (githubApp && replace !== "1" && githubMode === "app") {
+    return (
+      <GithubAppLogin
+        api={api}
+        orgId={orgId}
+        organization={organization.name}
+        agent={agent}
+        app={githubApp}
+        storedToken={stored}
+        onReload={() => { void reloadGithub(); }}
+        onPut={putGithub}
+        onUseToken={() => setGithubMode("token-form")}
+        onManageToken={() => setGithubMode("token-saved")}
+      />
+    );
+  }
+
+  if (stored && replace !== "1" && (!githubAppReady || githubMode === "token-saved")) return <>
     {title(agent.name, organization.name)}
     <SavedLogin agent={agent} credential={stored} organization={organization.name}
       revoke={() => api.revokeCredential(orgId, agent.provider)}
       remove={() => api.deleteCredential(orgId, agent.provider)}
       onReplace={() => router.push({ pathname: "/agent-logins/[provider]", params: { provider: agent.provider, orgId, replace: "1" } })}
       onRevoked={put}
-      onRemoved={() => { drop(agent.provider); router.back(); }} />
+      onRemoved={() => { drop(agent.provider); if (githubAppReady) setGithubMode("app"); else router.back(); }} />
   </>;
 
   const method: Method = picked ?? (stored?.authKind === "api-key" ? "key" : "chatgpt");
-  const ways = codex ? <Choices<Method> value={method} onChange={setPicked} options={[{ id: "chatgpt", ...CODEX_WORDS.chatgpt }, { id: "key", ...CODEX_WORDS.key }]} /> : null;
+  const ways = codex ? <Choices<Method> value={method} onChange={setPicked} options={[{ id: "chatgpt", ...CODEX_WORDS.chatgpt }, { id: "key", ...CODEX_WORDS.key }]} />
+    : githubAppReady && replace !== "1" ? <Button testID="switch-to-github-app" label="Connect with GitHub App instead" kind="secondary" onPress={() => setGithubMode("app")} />
+    : null;
   if (codex && flow && method === "chatgpt") return <>
     {title(agent.name)}
     <LoginPage testID="codex-method" footer={<Button label="Get a sign-in code" disabled={!consent} accessibilityState={{ disabled: !consent }} onPress={() => { if (consent) void flow.start(AGREED); }} />}>

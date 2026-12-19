@@ -16,6 +16,7 @@ import { workspaceActions } from "./ui/workspace-actions";
 // Each screen runs against the real client and catalog, over an account service that answers as the server does.
 const mocks = vi.hoisted(() => ({
   params: {} as Record<string, string>,
+  preventRemove: { enabled: false, callback: undefined as (() => void) | undefined },
   router: { back: vi.fn(), push: vi.fn(), replace: vi.fn(), dismissAll: vi.fn(), canDismiss: () => true },
   catalog: null as unknown,
   focus: [] as (() => void)[],
@@ -25,7 +26,35 @@ vi.mock("react-native", async () => {
   return { ...native, KeyboardAvoidingView: native.View, ActivityIndicator: () => <i data-busy="true" />, Modal: ({ children }: { children?: unknown }) => <div role="dialog">{children as never}</div> };
 });
 vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/kit")).boardTheme(await actual()));
-vi.mock("expo-router", () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => mocks.params, useRouter: () => mocks.router, useFocusEffect: (run: () => void) => { mocks.focus.push(run); }, usePreventRemove: () => undefined }));
+vi.mock("expo-router", async () => {
+  const { useEffect } = await import("react");
+  return {
+    Stack: { Screen: () => null },
+    useLocalSearchParams: () => mocks.params,
+    useRouter: () => ({
+      ...mocks.router,
+      replace: (...args: unknown[]) => {
+        // React Navigation's `usePreventRemove(true)` intercepts `StackActions.replace` via `beforeRemove`.
+        if (mocks.preventRemove.enabled) {
+          mocks.preventRemove.callback?.();
+          return;
+        }
+        mocks.router.replace(...args);
+      },
+    }),
+    useFocusEffect: (run: () => void) => { mocks.focus.push(run); },
+    usePreventRemove: (enabled: boolean, callback?: () => void) => {
+      useEffect(() => {
+        mocks.preventRemove.enabled = enabled;
+        mocks.preventRemove.callback = callback;
+        return () => {
+          mocks.preventRemove.enabled = false;
+          mocks.preventRemove.callback = undefined;
+        };
+      }, [enabled, callback]);
+    },
+  };
+});
 vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => ({}) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => globalThis.crypto.randomUUID() }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "", hasStringAsync: async () => false }));
@@ -65,6 +94,8 @@ beforeEach(() => {
   vi.setSystemTime(Date.UTC(2026, 10, 23, 10, 0, 0));
   mocks.params = {};
   mocks.focus = [];
+  mocks.preventRemove.enabled = false;
+  mocks.preventRemove.callback = undefined;
   for (const spy of [mocks.router.back, mocks.router.push, mocks.router.replace, mocks.router.dismissAll, alert]) spy.mockReset();
 });
 afterEach(() => { held?.catalog.close(); held = null; vi.useRealTimers(); });
@@ -821,6 +852,27 @@ describe("U-61: system back handling and launch idempotency guard", () => {
     await act(async () => { handled = BackHandler.emit(); });
     expect(handled).toBe(true);
     expect(page.byId("review-facts")).not.toBeNull();
+    expect(service.sent("POST", "/cloud-workspaces")).toHaveLength(1);
+  });
+
+  it("releases usePreventRemove before replacing to the launched workspace so launch never traps the user on Review", async () => {
+    const service = await signedIn();
+    await page.show(<NewWorkspaceScreen />);
+    await pass();
+    await page.type(field("workspace-name"), "Single launch");
+    await page.press(page.byId("review-price"));
+    await pass();
+    expect(mocks.preventRemove.enabled).toBe(true);
+    await page.press(page.byId("launch"));
+    await answer("Launch");
+    expect(mocks.preventRemove.enabled).toBe(false);
+    expect(mocks.router.replace).toHaveBeenCalledTimes(1);
+    expect(mocks.router.replace).toHaveBeenCalledWith({
+      pathname: "/cloud/[workspaceId]",
+      params: expect.objectContaining({ orgId: "org-1", title: "Single launch" }),
+    });
+    // Button stays disabled after success so duplicate launches cannot be triggered while transitioning.
+    expect(disabled("launch")).toBe(true);
     expect(service.sent("POST", "/cloud-workspaces")).toHaveLength(1);
   });
 });

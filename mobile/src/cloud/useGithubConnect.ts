@@ -23,11 +23,12 @@ export type GithubAppRead =
   | { status: "failed" };
 
 /** The organization's installations and chosen repositories, read when the page opens and again when asked. */
-export function useGithubApp(api: Pick<CloudApi, "githubApp">, orgId: string): { read: GithubAppRead; reload(): Promise<void>; put(app: CloudGithubApp): void } {
+export function useGithubApp(api: Pick<CloudApi, "githubApp"> | null, orgId: string): { read: GithubAppRead; reload(): Promise<void>; put(app: CloudGithubApp): void } {
   // What was read is of one organization: for another, nothing is read yet.
   const [held, setHeld] = useState<{ orgId: string; read: GithubAppRead }>({ orgId, read: { status: "loading" } });
   const turn = useRef(0);
   const reload = useCallback(() => {
+    if (!api || !orgId) return Promise.resolve();
     const mine = ++turn.current;
     const kept = (was: { orgId: string; read: GithubAppRead }) => was.orgId === orgId && was.read.status === "ready";
     // What is shown stays while it is read again; only a first read shows as loading.
@@ -38,6 +39,7 @@ export function useGithubApp(api: Pick<CloudApi, "githubApp">, orgId: string): {
     );
   }, [api, orgId]);
   useEffect(() => {
+    if (!api || !orgId) return;
     const mine = ++turn.current;
     api.githubApp(orgId).then(
       (app) => { if (turn.current === mine) setHeld({ orgId, read: { status: "ready", app } }); },

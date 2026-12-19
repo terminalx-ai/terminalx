@@ -168,6 +168,46 @@ export function repositoriesView(app: Pick<CloudGithubApp, "configured" | "canMa
 /** The installations an owner or admin can choose repositories from. */
 export const chooseableInstallations = (app: Pick<CloudGithubApp, "installations">): CloudGithubInstallation[] => app.installations.filter(live);
 
+/** Summary of an organization's GitHub App connection for list rows (Agent logins and Organization settings). */
+export function githubAppRowStatus(app: Pick<CloudGithubApp, "configured" | "installations" | "repositories">): {
+  connected: boolean;
+  badge: "connected" | "attention-required" | "not-connected";
+  accounts: string;
+  repositoryCount: number;
+  detail: string;
+} {
+  const installations = chooseableInstallations(app);
+  if (!installations.length) {
+    return {
+      connected: false,
+      badge: "not-connected",
+      accounts: "",
+      repositoryCount: 0,
+      detail: app.configured ? "GitHub App, for private repositories" : "A token, for private repositories",
+    };
+  }
+  const active = installations.filter((installation) => installation.state === "connected");
+  const accounts = (active.length ? active : installations).map((installation) => installation.accountLogin).join(", ");
+  const repositoryCount = app.repositories.filter((repository) => repository.state === "accessible").length;
+  if (!active.length) {
+    return {
+      connected: false,
+      badge: "attention-required",
+      accounts,
+      repositoryCount,
+      detail: `GitHub App · ${accounts} · suspended`,
+    };
+  }
+  const repoPart = repositoryCount > 0 ? ` · ${repositoryCount} ${repositoryCount === 1 ? "repository" : "repositories"}` : "";
+  return {
+    connected: true,
+    badge: "connected",
+    accounts,
+    repositoryCount,
+    detail: `GitHub App · ${accounts}${repoPart}`,
+  };
+}
+
 /** A repository of the organization's set as a launch takes it; null when its address is not one the server would clone. */
 export function launchRepository(repository: Pick<CloudGithubRepository, "fullName" | "cloneUrl" | "defaultBranch" | "private">): LaunchRepository | null {
   const parsed = (repository.cloneUrl ? repositoryOf(repository.cloneUrl) : null) ?? repositoryOf(`github.com/${repository.fullName}`);
@@ -222,7 +262,7 @@ export const WORDS = {
   waiting: "Finish in your browser: install the app on GitHub, then confirm the organization on the TerminalX page. This updates once you confirm.",
   waitingExisting: "Finish in your browser: confirm the organization on the TerminalX page. This updates once you confirm.",
   existing: "The app is already installed",
-  existingHelp: "For a GitHub account that already has the TerminalX app, with nothing to change on GitHub. It works only with the GitHub account linked to your TerminalX sign-in.",
+  existingHelp: "For a GitHub account that already has the TerminalX app, with nothing to change on GitHub. Confirm the organization on the TerminalX page in your browser.",
   checking: "Back from the browser. TerminalX is asking the account service how it ended.",
   connectedHelp: "Only owners and admins choose them. Every member can then pick from them at launch.",
   typedToken: "A private repository is cloned with the GitHub token saved in Agent logins.",
