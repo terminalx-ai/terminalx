@@ -184,6 +184,7 @@ export type CloudRefusal =
   | "repository-check-unavailable"
   | "device-login-unavailable"
   | "device-login-not-found"
+  | "agent-login-not-found"
   | "rate-limited"
   | "invalid-request"
   | "invalid-response"
@@ -250,6 +251,7 @@ const REFUSALS: Readonly<Record<string, CloudRefusal>> = {
   cloud_workspace_repository_verification_unavailable: "repository-check-unavailable",
   cloud_workspace_device_auth_unavailable: "device-login-unavailable",
   cloud_workspace_device_auth_not_found: "device-login-not-found",
+  cloud_workspace_agent_login_not_found: "agent-login-not-found",
   cloud_workspace_rate_limited: "rate-limited",
   cloud_workspace_request_invalid: "invalid-request",
   cloud_workspace_invalid_response: "invalid-response",
@@ -700,6 +702,36 @@ const deviceLoginPollSchema = z.discriminatedUnion("status", [
 export type CodexDeviceLoginPoll = z.infer<typeof deviceLoginPollSchema>;
 const deviceLoginCancelSchema = z.object({ status: z.enum(["waiting", "connected", "expired", "canceled", "failed"]) });
 export type CodexDeviceLoginState = z.infer<typeof deviceLoginCancelSchema>["status"];
+
+/** Only open Claude/Anthropic OAuth pages over HTTPS (mirrors desktop `claude_login_page`). */
+const CLAUDE_AUTH_URL = z.string().refine((value) => {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return (
+      url.protocol === "https:" &&
+      (host === "claude.com" || host.endsWith(".claude.com") || host === "claude.ai" || host.endsWith(".claude.ai") || host === "anthropic.com" || host.endsWith(".anthropic.com"))
+    );
+  } catch {
+    return false;
+  }
+});
+const claudeLoginStartSchema = z.object({
+  attemptId: z.string().min(1),
+  authorizeUrl: CLAUDE_AUTH_URL,
+  expiresInSeconds: z.number().positive(),
+  mode: z.enum(["paste", "redirect"]),
+});
+/** A Claude subscription sign-in attempt in progress: open `authorizeUrl`, then paste back the code it shows. */
+export type ClaudeOAuthLogin = z.infer<typeof claudeLoginStartSchema>;
+const claudeLoginCompleteSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("complete"), credential: credentialSchema }),
+  z.object({ status: z.literal("code-invalid"), attemptsLeft: z.number().int().nonnegative() }),
+  z.object({ status: z.enum(["unavailable", "pending", "expired", "canceled", "failed"]) }),
+]);
+export type ClaudeOAuthLoginComplete = z.infer<typeof claudeLoginCompleteSchema>;
+const claudeLoginCancelSchema = z.object({ status: z.enum(["waiting", "connected", "expired", "canceled", "failed"]) });
+export type ClaudeOAuthLoginState = z.infer<typeof claudeLoginCancelSchema>["status"];
 
 // ── The GitHub App (PRO-537; terminalx-saas `docs/mobile-github-app.md`) ──
 
@@ -1636,6 +1668,39 @@ export class CloudApi {
   async cancelCodexLogin(orgId: string, login: DeviceLoginReference): Promise<CodexDeviceLoginState> {
     const body = { attemptId: login.attemptId, deviceAuthId: login.deviceAuthId, userCode: login.userCode };
     return read(deviceLoginCancelSchema, await this.request("POST", `${base(orgId)}/cloud-workspace-credentials/codex/device-cancel`, body)).status;
+  }
+
+  /** Begin "Sign in with Claude": returns the Anthropic/Claude OAuth URL to open in a browser. */
+  async startClaudeLogin(orgId: string): Promise<ClaudeOAuthLogin> {
+    return read(claudeLoginStartSchema, await this.request("POST", `${base(orgId)}/cloud-workspace-credentials/claude/login-start`, {}));
+  }
+
+  /**
+   * Finish "Sign in with Claude" with the authentication code (or callback URL) pasted
+   * back after signing in on Claude's page. The code is redacted from any error strings
+   * and the resulting OAuth tokens stay on the server.
+   */
+  async completeClaudeLogin(orgId: string, attemptId: string, code: string, consent: CredentialConsent): Promise<ClaudeOAuthLoginComplete> {
+    const body = {
+      attemptId,
+      code,
+      confirmOrganizationSharing: consent.organizationSharing,
+      confirmMachineInstallation: consent.machineInstallation,
+    };
+    const answer = read(
+      claudeLoginCompleteSchema,
+      await this.request("POST", `${base(orgId)}/cloud-workspace-credentials/claude/login-complete`, body, {}, [code]),
+    );
+    if (answer.status === "complete" && answer.credential.provider !== "claude") throw invalidResponse();
+    return answer;
+  }
+
+  /** Cancel an in-progress Claude subscription sign-in attempt. */
+  async cancelClaudeLogin(orgId: string, attemptId: string): Promise<ClaudeOAuthLoginState> {
+    return read(
+      claudeLoginCancelSchema,
+      await this.request("POST", `${base(orgId)}/cloud-workspace-credentials/claude/login-cancel`, { attemptId }),
+    ).status;
   }
 
   // ── The GitHub App ──

@@ -6,11 +6,12 @@ import { View } from "react-native";
 import type { CredentialConsent } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { CODEX_LOGIN_ITEM, CodexLoginFlow, type CodexLoginState, type CodexLoginStorage } from "@mobile/cloud/codex-login";
-import { CODEX_WORDS, LOGIN_CONSENT, loginAgent, loginPurpose, LOGINS_UNREAD, memberNote, storedLogin } from "@mobile/cloud/logins";
+import { CLAUDE_WORDS, CODEX_WORDS, LOGIN_CONSENT, loginAgent, loginPurpose, LOGINS_UNREAD, memberNote, storedLogin } from "@mobile/cloud/logins";
 import { useAgentLogins } from "@mobile/cloud/useAgentLogins";
 import { useGithubApp } from "@mobile/cloud/useGithubConnect";
 import { useApp } from "@mobile/state/AppProvider";
 import { ConsentRow } from "@mobile/ui/ConsentRow";
+import { ClaudeSignIn } from "@mobile/ui/logins/ClaudeSignIn";
 import { CodexSignIn, codexSignInLeavable } from "@mobile/ui/logins/CodexSignIn";
 import { GithubAppLogin } from "@mobile/ui/logins/GithubAppLogin";
 import { LoginKeyForm } from "@mobile/ui/logins/LoginKeyForm";
@@ -32,7 +33,7 @@ const AGREED: CredentialConsent = { organizationSharing: true, machineInstallati
 const IDLE: CodexLoginState = { phase: "idle" };
 const nothing = () => () => undefined;
 const idle = () => IDLE;
-type Method = "chatgpt" | "key";
+type Method = "subscription" | "key";
 type GithubMode = "app" | "token-saved" | "token-form";
 
 /**
@@ -57,9 +58,12 @@ export default function AgentLoginScreen() {
   const { logins, reload, put, drop } = useAgentLogins(api, orgId);
   const [consent, setConsent] = useState(false);
   const [picked, setPicked] = useState<Method | null>(null);
+  const [claudeActive, setClaudeActive] = useState(false);
+  const [claudeLeavable, setClaudeLeavable] = useState(false);
   const [githubMode, setGithubMode] = useState<GithubMode>("app");
 
   const codex = agent?.provider === "codex";
+  const claude = agent?.provider === "claude";
   const isGithub = agent?.provider === "github";
   const githubApi = isGithub && api && typeof api.githubApp === "function" ? api : null;
   const { read: githubRead, reload: reloadGithub, put: putGithub } = useGithubApp(githubApi, orgId ?? "");
@@ -99,6 +103,16 @@ export default function AgentLoginScreen() {
     <CodexSignIn flow={flow} organization={organization.name} consent={AGREED} onDone={() => router.back()}
       onUseKey={() => { flow.reset(); setPicked("key"); }}
       onBackToList={() => router.dismissTo({ pathname: "/agent-logins", params: { orgId } })} />
+  </>;
+
+  if (claude && claudeActive) return <>
+    {title(CLAUDE_WORDS.subscription.label, null, { leavable: claudeLeavable })}
+    <ClaudeSignIn api={api} orgId={orgId} organization={organization.name} consent={AGREED}
+      onSaved={put}
+      onDone={() => router.back()}
+      onUseKey={() => { setClaudeActive(false); setPicked("key"); }}
+      onBackToList={() => { setClaudeActive(false); router.dismissTo({ pathname: "/agent-logins", params: { orgId } }); }}
+      onLeavableChange={setClaudeLeavable} />
   </>;
 
   if (logins.status === "member") return <>{title(agent.name)}<LoginPage testID="agent-login"><Notice tone="info" text={memberNote(organization.name)} testID="agent-logins-member" /></LoginPage></>;
@@ -148,16 +162,26 @@ export default function AgentLoginScreen() {
       onRemoved={() => { drop(agent.provider); if (githubAppReady) setGithubMode("app"); else router.back(); }} />
   </>;
 
-  const method: Method = picked ?? (stored?.authKind === "api-key" ? "key" : "chatgpt");
-  const ways = codex ? <Choices<Method> value={method} onChange={setPicked} options={[{ id: "chatgpt", ...CODEX_WORDS.chatgpt }, { id: "key", ...CODEX_WORDS.key }]} />
+  const method: Method = picked ?? (stored?.authKind === "api-key" ? "key" : "subscription");
+  const ways = codex ? <Choices<Method> value={method} onChange={setPicked} options={[{ id: "subscription", ...CODEX_WORDS.chatgpt }, { id: "key", ...CODEX_WORDS.key }]} />
+    : claude ? <Choices<Method> value={method} onChange={setPicked} options={[{ id: "subscription", ...CLAUDE_WORDS.subscription }, { id: "key", ...CLAUDE_WORDS.key }]} />
     : githubAppReady && replace !== "1" ? <Button testID="switch-to-github-app" label="Connect with GitHub App instead" kind="secondary" onPress={() => setGithubMode("app")} />
     : null;
-  if (codex && flow && method === "chatgpt") return <>
+  if (codex && flow && method === "subscription") return <>
     {title(agent.name)}
     <LoginPage testID="codex-method" footer={<Button label="Get a sign-in code" disabled={!consent} accessibilityState={{ disabled: !consent }} onPress={() => { if (consent) void flow.start(AGREED); }} />}>
       <Lead>{loginPurpose(agent, organization.name)}</Lead>
       {ways}
       <Help>{CODEX_WORDS.hint}</Help>
+      <ConsentRow text={LOGIN_CONSENT} value={consent} onValueChange={setConsent} testID="login-consent" />
+    </LoginPage>
+  </>;
+  if (claude && method === "subscription") return <>
+    {title(agent.name)}
+    <LoginPage testID="claude-method" footer={<Button label="Sign in with Claude" disabled={!consent} accessibilityState={{ disabled: !consent }} onPress={() => { if (consent) setClaudeActive(true); }} />}>
+      <Lead>{loginPurpose(agent, organization.name)}</Lead>
+      {ways}
+      <Help>{CLAUDE_WORDS.hint}</Help>
       <ConsentRow text={LOGIN_CONSENT} value={consent} onValueChange={setConsent} testID="login-consent" />
     </LoginPage>
   </>;

@@ -26,7 +26,7 @@ export interface LoginAgent {
 /** The logins the server keeps for an organization, in the order the list shows them. */
 export const LOGIN_AGENTS: readonly LoginAgent[] = [
   { provider: "codex", name: "Codex", group: "agents", how: "ChatGPT sign-in or API key", keyLabel: "Codex API key", keyKind: "api-key", noun: "key", issuer: "OpenAI" },
-  { provider: "claude", name: "Claude Code", group: "agents", how: "API key", keyLabel: "Claude Code API key", keyKind: "api-key", noun: "key", issuer: "Anthropic" },
+  { provider: "claude", name: "Claude Code", group: "agents", how: "Claude sign-in or API key", keyLabel: "Claude Code API key", keyKind: "api-key", noun: "key", issuer: "Anthropic" },
   { provider: "antigravity", name: "Antigravity", group: "agents", how: "API key", keyLabel: "Antigravity API key", keyKind: "api-key", noun: "key", issuer: "Google" },
   { provider: "cursor", name: "Cursor", group: "agents", how: "API key", keyLabel: "Cursor API key", keyKind: "api-key", noun: "key", issuer: "Cursor" },
   { provider: "github", name: "GitHub", group: "repositories", how: "A token, for private repositories", keyLabel: "GitHub personal access token", keyKind: "personal-access-token", noun: "token", issuer: "GitHub" },
@@ -139,6 +139,58 @@ export function deviceStartText(refusal: CloudRefusal): string {
   if (refusal === "signed-out") return "Sign in again to manage agent logins.";
   if (refusal === "rate-limited") return "Too many sign-ins were started in a short time. Wait a while, then try again.";
   return "The service could not be reached. No code was made. Try again in a moment, or use an API key.";
+}
+
+export const CLAUDE_WORDS = {
+  subscription: { label: "Sign in with Claude", detail: "Your Claude plan. Opens Claude in a browser, then paste back the code it shows." },
+  key: { label: "API key", detail: "Billed per token by Anthropic." },
+  hint: "Signs in with your Claude subscription. After approving on Claude’s page, copy the authentication code it shows and paste it back here.",
+  starting: "Opening Claude sign-in…",
+  instructions: "Sign in on Claude’s page, copy the authentication code (or full callback URL) shown after approving, and paste it below.",
+  codeLabel: "Authentication code",
+  codePlaceholder: "Paste the code from Claude",
+  codeHelp: "Paste the code shown on Claude’s page (including any #state suffix or full callback URL). Sent once and never kept on this phone.",
+  verifying: "Verifying code…",
+  pending: "Still verifying your code. Wait a moment and try again.",
+  expired: "This sign-in expired. Start Claude sign-in again.",
+  failed: "Claude sign-in failed. Start it again, or use an API key.",
+  canceled: "Sign-in canceled. Nothing was saved.",
+  unavailable: "Claude sign-in could not be reached right now. Try again in a moment, or use an API key.",
+  notSupported: "This server does not support Claude subscription sign-in yet. Update the server, or use an API key.",
+  notCanceled: "The service could not be reached. The sign-in was not canceled.",
+  pageNotOpened: "The sign-in page could not be opened automatically. Tap Open sign-in page to try again.",
+  codeInvalid: (attemptsLeft: number) =>
+    attemptsLeft > 0
+      ? `That code was not accepted. Copy the latest code from Claude and try again (${attemptsLeft} ${attemptsLeft === 1 ? "try" : "tries"} left).`
+      : "Too many invalid codes. Start Claude sign-in again.",
+} as const;
+
+export function claudeConnectedText(credential: Pick<CloudCredential, "displayIdentity">, organization: string): { title: string; detail: string } {
+  return {
+    title: credential.displayIdentity ? `Claude Code connected as ${credential.displayIdentity}.` : "Claude Code connected.",
+    detail: `${organization}’s cloud workspaces sign Claude Code in with this Claude plan.`,
+  };
+}
+
+/** Why Claude subscription sign-in could not start. */
+export function claudeStartText(error: unknown): string {
+  if (error instanceof CloudApiError && error.status === 404 && error.refusal !== "not-found") return CLAUDE_WORDS.notSupported;
+  const refusal = refusalOf(error);
+  if (refusal === "admin-required") return ADMIN_ONLY;
+  if (refusal === "signed-out") return "Sign in again to manage agent logins.";
+  if (refusal === "rate-limited") return "Too many sign-ins were started in a short time. Wait a while, then try again.";
+  return CLAUDE_WORDS.unavailable;
+}
+
+/** Why completing a Claude subscription sign-in failed with an error response. */
+export function claudeCompleteErrorText(error: unknown): { where: "field" | "form"; text: string } {
+  const refusal = refusalOf(error);
+  if (refusal === "login-invalid") return { where: "field", text: "Anthropic refused that sign-in. Copy a fresh code and try again." };
+  if (refusal === "login-check-unavailable") return { where: "form", text: "Anthropic could not verify that sign-in right now. Try again in a moment." };
+  if (refusal === "admin-required") return { where: "form", text: ADMIN_ONLY };
+  if (refusal === "signed-out") return { where: "form", text: "Sign in again to manage agent logins." };
+  if (refusal === "rate-limited") return { where: "form", text: "Too many attempts. Wait a while and try again." };
+  return { where: "form", text: "The service could not be reached. Try again in a moment." };
 }
 
 /** Why a device sign-in ended without a login. */

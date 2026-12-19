@@ -16,6 +16,7 @@ const ROOT = `/v1/mobile/orgs/${ORG}/cloud-workspace-credentials`;
 
 export const NOW = Date.UTC(2026, 10, 23, 10, 25, 0);
 export const DEVICE = { attemptId: "attempt_1", deviceAuthId: "device-auth-1", userCode: "K7QM-4TXP", verificationUri: "https://auth.openai.com/codex/device", intervalSeconds: 5, expiresInSeconds: 900 };
+export const CLAUDE_LOGIN = { attemptId: "attempt_claude_1", authorizeUrl: "https://claude.com/cai/oauth/authorize?code=true&state=abc", expiresInSeconds: 600, mode: "paste" as const };
 
 /** A login as `credentialResponseFor` answers it. */
 export function credential(provider: string, over: Partial<CloudCredential> = {}): CloudCredential {
@@ -34,6 +35,7 @@ export function loginService(stored: CloudCredential[] = []) {
     /** What the next device poll says. */
     device: "pending" as "pending" | "complete" | "failed" | "expired" | "canceled",
     starts: 0,
+    claudeStarts: 0,
     /** Answer one route differently until `restore`: `on("POST", "/codex/device-poll", …)`; the list is `""`. */
     on(method: string, route: string, handler: Handler) { overrides.set(`${method} ${route}`, handler); },
     restore(method: string, route: string) { overrides.delete(`${method} ${route}`); },
@@ -56,6 +58,19 @@ export function loginService(stored: CloudCredential[] = []) {
       return { body: { status: "complete", credential: saved } };
     }
     if (sent.method === "POST" && route === "/codex/device-cancel") return { body: { status: "canceled" } };
+    if (sent.method === "POST" && route === "/claude/login-start") {
+      service.claudeStarts += 1;
+      return { body: { ...CLAUDE_LOGIN, attemptId: `attempt_claude_${service.claudeStarts}` } };
+    }
+    if (sent.method === "POST" && route === "/claude/login-complete") {
+      if (typeof sent.body?.code !== "string" || !sent.body.code || sent.body?.confirmOrganizationSharing !== true || sent.body?.confirmMachineInstallation !== true) {
+        return refuse("cloud_workspace_request_invalid", 422);
+      }
+      const saved = credential("claude", { authKind: "oauth-credentials-json", displayIdentity: "ada@example.com" });
+      service.credentials = [...service.credentials.filter((entry) => entry.provider !== "claude"), saved];
+      return { body: { status: "complete", credential: saved } };
+    }
+    if (sent.method === "POST" && route === "/claude/login-cancel") return { body: { status: "canceled" } };
     if (sent.method === "POST" && route === `/${provider}/revoke`) {
       const current = service.credentials.find((entry) => entry.provider === provider);
       if (!current) return refuse("cloud_workspace_credential_required", 404);

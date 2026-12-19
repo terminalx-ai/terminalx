@@ -365,13 +365,111 @@ describe("Codex: sign in with ChatGPT", () => {
   });
 });
 
+describe("Claude Code: sign in with Claude", () => {
+  const codeField = () => page.byLabel("Authentication code") as HTMLInputElement;
+  const AUTH_CODE = "claude-auth-code-xyz#state-123";
+
+  it("defaults to Sign in with Claude and requires authorization before starting", async () => {
+    serve([], "claude");
+    await open();
+    expect(header().textContent).toBe("Claude Code");
+    expect(text()).toContain("How Claude Code signs in on Northwind’s cloud workspaces.");
+    expect(page.byLabel("Sign in with Claude")!.getAttribute("aria-selected")).toBe("true");
+    expect(consent().checked).toBe(false);
+    expect(off("Sign in with Claude")).toBe(true);
+    await press("Sign in with Claude");
+    expect(service.claudeStarts).toBe(0);
+    await agree();
+    expect(off("Sign in with Claude")).toBe(false);
+  });
+
+  it("opens Claude in the browser, accepts a pasted authentication code, clears the field, and saves the subscription login", async () => {
+    serve([], "claude");
+    await open();
+    await agree();
+    await press("Sign in with Claude");
+    expect(service.claudeStarts).toBe(1);
+    expect(mocks.browser).toHaveBeenCalledExactlyOnceWith("https://claude.com/cai/oauth/authorize?code=true&state=abc");
+    expect(header().getAttribute("data-back")).toBe("false");
+    expect(codeField().type).toBe("password");
+    expect(page.byLabel("Paste Authentication code")).not.toBeNull();
+    expect(off("Complete sign-in")).toBe(true);
+
+    mocks.clipboard = `${AUTH_CODE}\n`;
+    await page.press(page.byLabel("Paste Authentication code"));
+    await pass();
+    expect(page.container.innerHTML).not.toContain(AUTH_CODE);
+    expect(off("Complete sign-in")).toBe(false);
+
+    await press("Complete sign-in");
+    expect(service.sent("POST", "/claude/login-complete")).toHaveLength(1);
+    expect(service.sent("POST", "/claude/login-complete")[0]!.body).toEqual({
+      attemptId: "attempt_claude_1",
+      code: AUTH_CODE,
+      confirmOrganizationSharing: true,
+      confirmMachineInstallation: true,
+    });
+    expect(page.container.innerHTML).not.toContain(AUTH_CODE);
+    expect(text()).toContain("Claude Code connected as ada@example.com.");
+    expect(header().getAttribute("data-back")).toBe("true");
+    await press("Done");
+    expect(mocks.back).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows remaining tries when Claude rejects a pasted code and allows pasting a fresh one", async () => {
+    serve([], "claude");
+    service.on("POST", "/claude/login-complete", () => ({ body: { status: "code-invalid", attemptsLeft: 4 } }));
+    await open();
+    await agree();
+    await press("Sign in with Claude");
+    await page.type(codeField(), "bad-code");
+    await press("Complete sign-in");
+    expect(text()).toContain("That code was not accepted.");
+    expect(text()).toContain("4 tries left");
+    expect(codeField().value).toBe("");
+    service.restore("POST", "/claude/login-complete");
+    await page.type(codeField(), AUTH_CODE);
+    await press("Complete sign-in");
+    expect(text()).toContain("Claude Code connected as ada@example.com.");
+  });
+
+  it("lets the user reopen the browser page or cancel the in-progress sign-in", async () => {
+    serve([], "claude");
+    await open();
+    await agree();
+    await press("Sign in with Claude");
+    await press("Open sign-in page again");
+    expect(mocks.browser).toHaveBeenCalledTimes(2);
+    await press("Cancel sign-in");
+    await answerAlert("Cancel sign-in");
+    expect(service.sent("POST", "/claude/login-cancel")).toHaveLength(1);
+    expect(page.byId("claude-sign-in-notice")!.textContent).toBe("Sign-in canceled. Nothing was saved.");
+  });
+
+  it("explains when the server does not yet expose Claude subscription login and offers API key fallback", async () => {
+    serve([], "claude");
+    service.on("POST", "/claude/login-start", () => refuse("not_found", 404));
+    await open();
+    await agree();
+    await press("Sign in with Claude");
+    expect(page.byId("claude-sign-in-notice")!.textContent).toContain("does not support Claude subscription sign-in yet");
+    await press("Use an API key");
+    expect(page.byLabel("Claude Code API key")).not.toBeNull();
+  });
+});
+
 describe("a key or token", () => {
   const field = () => page.byLabel("Claude Code API key") as HTMLInputElement;
   const SECRET = "sk-ant-api03-phone-test-key";
+  const openClaudeKey = async () => {
+    await open();
+    await page.press(page.byLabel("API key"));
+    await pass();
+  };
 
   it("is empty with Save off until a key is entered and the authorization is given", async () => {
     serve([], "claude");
-    await open();
+    await openClaudeKey();
     expect(header().textContent).toBe("Claude Code");
     expect(text()).toContain("How Claude Code signs in on Northwind’s cloud workspaces.");
     expect(text()).toContain("Sent once, encrypted, and never shown again. It is checked before it is saved.");
@@ -392,7 +490,7 @@ describe("a key or token", () => {
     serve([], "claude");
     let answer!: () => void;
     service.on("PUT", "/claude", () => new Promise((resolve) => { answer = () => resolve({ body: credential("claude", { displayIdentity: "alex@example.com" }) }); }));
-    await open();
+    await openClaudeKey();
     await page.type(field(), `  ${SECRET}\n`);
     await page.type(page.byLabel("Whose account this is"), " alex@example.com ");
     await agree();
@@ -416,7 +514,7 @@ describe("a key or token", () => {
   it("a pasted key is only ever dots", async () => {
     serve([], "claude");
     mocks.clipboard = `${SECRET}\n`;
-    await open();
+    await openClaudeKey();
     await page.press(page.byLabel("Paste Claude Code API key"));
     await pass();
     expect(page.container.innerHTML).not.toContain(SECRET);
@@ -430,7 +528,7 @@ describe("a key or token", () => {
   it("the key failed the check: the console's sentence under an emptied field", async () => {
     serve([], "claude");
     service.on("PUT", "/claude", () => refuse("cloud_workspace_credential_invalid", 422));
-    await open();
+    await openClaudeKey();
     await page.type(field(), SECRET);
     await agree();
     await press("Save");
@@ -449,7 +547,7 @@ describe("a key or token", () => {
   it("the check could not run: says the key was not saved", async () => {
     serve([], "claude");
     service.on("PUT", "/claude", () => refuse("cloud_workspace_credential_verification_unavailable", 503));
-    await open();
+    await openClaudeKey();
     await page.type(field(), SECRET);
     await agree();
     await press("Save");
@@ -462,7 +560,7 @@ describe("a key or token", () => {
   it("no answer at all: does not claim the key was or was not saved", async () => {
     serve([], "claude");
     service.on("PUT", "/claude", offline);
-    await open();
+    await openClaudeKey();
     await page.type(field(), SECRET);
     await agree();
     await press("Save");
