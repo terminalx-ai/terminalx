@@ -820,7 +820,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                 data-testid="automations-connect-banner"
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-card/50 px-4 py-2.5"
               >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-xs text-foreground">
+                <div className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-2.5 text-xs text-foreground">
                   <TriangleAlert aria-hidden className="size-4 shrink-0 text-warning" />
                   <span className="min-w-0">Connect an account so the agent can run automations while you’re offline.</span>
                 </div>
@@ -840,7 +840,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               data-testid="automations-chat-setup-card"
               className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-hairline bg-card/60 px-4 py-3.5"
             >
-              <div className="flex min-w-0 flex-1 items-center gap-3.5">
+              <div className="flex min-w-[min(100%,17rem)] flex-1 items-center gap-3.5">
                 <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
                   <Sparkles aria-hidden className="size-4" />
                 </div>
