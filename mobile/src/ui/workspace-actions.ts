@@ -19,12 +19,14 @@ import type { RowAction } from "./row-actions";
  * start agents (25.10), New conversation and Add agent tab come first: each
  * is given only where it can be done (`start`).
  */
-export function workspaceActions({ catalog, item, openDelete, openSettings, start }: {
+export function workspaceActions({ catalog, item, openDelete, openSettings, openAntigravitySignIn, start }: {
   catalog: CloudCatalog | null;
   item: CloudWorkspaceItem | null | undefined;
   openDelete(): void;
   /** Opens Workspace Settings & Snapshots sheet when the server supports settings or snapshots (PRO-632). */
   openSettings?(): void;
+  /** Opens per-workspace Antigravity sign-in (`agy acp --login` on the VM) while running. */
+  openAntigravitySignIn?(): void;
   start?: { newConversation?(): void; addTab?(): void };
 }): RowAction[] {
   if (!catalog || !item || !mayManage(item.workspace)) return [];
@@ -39,6 +41,9 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, star
   const canSettings = catalog.api?.updatesWorkspaceSettings?.() === true || catalog.api?.listsWorkspaceSnapshots?.() === true;
   if (openSettings && canSettings && !deleting) {
     actions.push({ name: "settings", label: "Workspace settings", run: openSettings });
+  }
+  if (openAntigravitySignIn && !deleting) {
+    actions.push({ name: "antigravity-sign-in", label: "Antigravity sign-in", run: openAntigravitySignIn });
   }
 
   const refused = (title: string, error: unknown) => {

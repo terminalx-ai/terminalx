@@ -8,7 +8,7 @@ import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceReassignDialog 
 import { useAccount } from "@/lib/account";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useState } from "react";
-import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Copy, Info, Lock, RotateCcw, Pause, Play, Trash2, Users } from "@/icons";
+import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Copy, Info, Lock, RotateCcw, Pause, Play, Sparkles, Trash2, Users } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { copyWorkspaceLink, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { useShortcutKeys } from "@/lib/hotkeys";
@@ -28,6 +28,7 @@ import {
   DropdownMenuSubTrigger,
 } from "@/components/ui/menu";
 import { CloudWorkspaceLifecycleDialog, actionsFor, type LifecycleAction } from "@/components/cloud/CloudWorkspaceLifecycle";
+import { openCloudAntigravitySignInDialog } from "@/components/cloud/CloudAntigravitySignInDialog";
 import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
 import { openShareDialog } from "@/components/cloud/CloudShareDialog";
 import { api, type CloudWorkspaceIdleSuspend, type CloudWorkspaceListItem } from "@/lib/api";
@@ -180,6 +181,11 @@ export function WorkspaceActionItems({
       {schedules && (
         <DropdownMenuItem onSelect={() => openSchedulesDialog({ orgId: workspace.orgId, workspaceId: workspace.id, name: workspace.name })}>
           <CalendarClock /> Scheduled tasks…
+        </DropdownMenuItem>
+      )}
+      {lifecycle && present && workspace.state === "ready" && (
+        <DropdownMenuItem onSelect={() => openCloudAntigravitySignInDialog({ orgId: workspace.orgId, workspaceId: workspace.id, name: workspace.name })}>
+          <Sparkles /> Sign in to Antigravity…
         </DropdownMenuItem>
       )}
       {/* How long it may sit idle (PRO-410): whoever manages it, on a server that reports the window. A preparation workspace keeps its own. */}

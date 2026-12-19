@@ -157,6 +157,7 @@ const LinkSessionDialog = lazy(() => import("@/components/start/LinkSessionDialo
 const ProjectStartDialogHost = lazy(() => import("@/components/start/ProjectStartDialogs").then((module) => ({ default: module.ProjectStartDialogHost })));
 const ShareSessionDialogHost = lazy(() => import("@/components/session/ShareSessionDialog").then((module) => ({ default: module.ShareSessionDialogHost })));
 const GuestSessionHost = lazy(() => import("@/components/session/GuestSession").then((module) => ({ default: module.GuestSessionHost })));
+const CloudAntigravitySignInDialogHost = lazy(() => import("@/components/cloud/CloudAntigravitySignInDialog").then((module) => ({ default: module.CloudAntigravitySignInDialogHost })));
 const CloudSchedulesDialogHost = lazy(() => import("@/components/cloud/CloudSchedulesDialog").then((module) => ({ default: module.CloudSchedulesDialogHost })));
 const CloudShareDialogHost = lazy(() => import("@/components/cloud/CloudShareDialog").then((module) => ({ default: module.CloudShareDialogHost })));
 const CloudWorkspaceLinkHost = lazy(() => import("@/components/cloud/CloudWorkspaceLinkHost").then((module) => ({ default: module.CloudWorkspaceLinkHost })));
@@ -554,6 +555,9 @@ export function AppShell() {
         <CloudWorkspaceLinkHost />
         <CloudEditorOpenHost />
         <CloudSchedulesDialogHost />
+      </Suspense>
+      <Suspense fallback={null}>
+        <CloudAntigravitySignInDialogHost />
         <ShareSessionDialogHost />
         <SignInLinkDialog />
         <GuestSessionHost />
