@@ -133,10 +133,10 @@ export function BrowserSettingsTab({
         </SettingsCardRow>
 
         <SettingsCardRow
-          wrap
           label="Website links"
           description="Choose whether links clicked in conversations open in TerminalX Browser, your system browser, or ask each time."
-          control={
+        >
+          <div className="pt-0.5">
             <Segmented
               aria-label="Browser website links"
               value={prefs.linkBrowser}
@@ -147,8 +147,8 @@ export function BrowserSettingsTab({
                 { value: "terminalx", label: "TerminalX Browser" },
               ]}
             />
-          }
-        />
+          </div>
+        </SettingsCardRow>
 
         <SettingsCardRow
           label="Link actions"

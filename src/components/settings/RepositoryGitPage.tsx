@@ -210,7 +210,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
     <div className="flex flex-col gap-6" data-testid="repository-git-page">
       <section aria-label="Branches and remote">
         <h3 className="mb-2 text-xs font-medium text-foreground">Branches &amp; Remote</h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-3.5">
           <RegisteredSetting
             setting="repositories.defaultBaseBranch"
             instance={project.path}
@@ -339,7 +339,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
 
       <section aria-label="Workspace removal">
         <h3 className="mb-2 text-xs font-medium text-foreground">Workspace Removal</h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-3.5">
           <RegisteredSetting
             setting="repositories.removeWorkspaceBehavior"
             instance={project.path}
