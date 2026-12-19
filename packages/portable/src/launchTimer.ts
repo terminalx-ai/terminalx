@@ -133,7 +133,9 @@ export function computeStageTimers({
       continue;
     }
 
-    // Completed stage: ends when the next observed stage began, else at endClock.
+    // Completed stage: ends when the next observed stage began. While the launch is still running,
+    // leave a completed stage's duration unset if no next-stage timestamp is known rather than
+    // letting a completed stage keep ticking against `now`.
     let nextStart: number | null = null;
     for (let next = index + 1; next < count; next++) {
       const candidate = validTime(stageStarts[next]);
@@ -142,7 +144,8 @@ export function computeStageTimers({
         break;
       }
     }
-    const stageEnd = nextStart ?? endClock;
+    const stageEnd = nextStart ?? (status === "running" ? null : endClock);
+    if (stageEnd === null) continue;
     stages[index] = Math.max(0, stageEnd - start);
   }
 

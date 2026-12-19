@@ -50,5 +50,5 @@ export function cloudInstalledHarnesses(
   const filtered = localHarnesses
     .filter((harness) => DEFAULT_CLOUD_AGENT_SET.has(harness.id))
     .map((harness) => ({ ...harness, available: true }));
-  return filtered.length ? filtered : localHarnesses.map((harness) => ({ ...harness, available: true }));
+  return filtered;
 }

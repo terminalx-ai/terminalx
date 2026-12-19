@@ -72,18 +72,19 @@ export function useCloudStart(
   const [timing, setTiming] = useState<{ scope: StartScope; reply: CloudWorkspaceStartProgress } | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const observedRef = useRef<{ key: string | null; startedAt: number; stages: Record<number, number> }>({
-    key: null,
+    key: scopeKey,
     startedAt: Date.now(),
     stages: {},
   });
+  if (observedRef.current.key !== scopeKey) {
+    observedRef.current = { key: scopeKey, startedAt: Date.now(), stages: {} };
+  }
   const current = useRef<StartScope | null>(null);
   useLayoutEffect(() => {
     current.current = scope;
     setUpdate(null);
     setTiming(null);
-    const now = Date.now();
-    observedRef.current = { key: scopeKey, startedAt: now, stages: {} };
-    setClockNow(now);
+    setClockNow(Date.now());
     return () => { current.current = null; };
   }, [scope, scopeKey]);
   const active = scope && update?.scope === scope ? update : null;

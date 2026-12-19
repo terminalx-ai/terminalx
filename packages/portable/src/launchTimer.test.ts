@@ -99,4 +99,16 @@ describe("computeStageTimers", () => {
     expect(result.stages).toEqual([1_000, 3_000, 10_000, 10_000, 5_000, null]);
     expect(result.totalMs).toBe(29_000);
   });
+
+  it("does not keep ticking a completed stage whose next-stage start is unknown", () => {
+    const result = computeStageTimers({
+      stageStarts: [1_000, null, null, null, null, null],
+      current: 2,
+      status: "running",
+      now: 25_000,
+    });
+
+    expect(result.stages).toEqual([null, null, null, null, null, null]);
+    expect(result.totalMs).toBe(24_000);
+  });
 });
