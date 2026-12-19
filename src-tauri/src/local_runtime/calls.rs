@@ -191,12 +191,18 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         return Ok(serde_json::to_value(manager.read_background_task_output(session_id, tab_id, task_id, output_file, offset)?)?);
     }
     if method == "killBackgroundTask" {
-        let session_id = string(&params, "sessionId")?;
-        let tab_id = params["tabId"].as_str();
-        let task_id = string(&params, "taskId")?;
-        let command = params["command"].as_str();
-        let output_file = params["outputFile"].as_str();
-        return Ok(serde_json::to_value(manager.kill_background_task(session_id, tab_id, task_id, command, output_file)?)?);
+        let req = crate::background_tasks::KillBackgroundTaskRequest {
+            session_id: string(&params, "sessionId")?,
+            tab_id: params["tabId"].as_str(),
+            task_id: string(&params, "taskId")?,
+            label: params["label"].as_str(),
+            command: params["command"].as_str(),
+            cwd: params["cwd"].as_str(),
+            output_file: params["outputFile"].as_str(),
+            output: params["output"].as_str(),
+            kind: params["kind"].as_str(),
+        };
+        return Ok(serde_json::to_value(manager.kill_background_task(req)?)?);
     }
     if method == "running" { return Ok(serde_json::to_value(manager.running_tabs())?); }
     if method == "permissions" { return Ok(serde_json::to_value(manager.pending_permissions())?); }

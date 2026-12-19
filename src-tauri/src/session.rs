@@ -10772,7 +10772,7 @@ impl SessionManager {
         (None, fallback_leader, None)
     }
 
-    /// Read incremental live output for an agent background task.
+    /// Read incremental live output for an agent background task or shell PTY pane.
     pub fn read_background_task_output(
         &self,
         session_id: &str,
@@ -10781,6 +10781,24 @@ impl SessionManager {
         output_file: Option<&str>,
         offset: u64,
     ) -> Result<crate::background_tasks::BackgroundTaskOutput> {
+        if crate::pty::is_shell_id(task_id) && crate::pty::shell_session(task_id) == Some(session_id) {
+            const MAX_PTY_LINES: usize = 400;
+            let content = self
+                .terminals
+                .dump_scrollback(task_id, MAX_PTY_LINES)
+                .unwrap_or_default();
+            let running = self.terminals.pid(task_id).is_some();
+            let truncated = content.lines().count() >= MAX_PTY_LINES;
+            return Ok(crate::background_tasks::BackgroundTaskOutput {
+                offset: content.len() as u64,
+                content,
+                truncated,
+                running: Some(running),
+                output_file: None,
+                command: None,
+            });
+        }
+
         let runtimes = self.session_runtimes(session_id, tab_id);
         let (_, _, matched) = self.find_runtime_task(&runtimes, task_id);
         let found_running = matched.is_some();
@@ -10813,20 +10831,75 @@ impl SessionManager {
         })
     }
 
-    /// Terminate an agent background task's OS process subtree (or shell PTY pane)
-    /// and immediately dismiss it from the tab's active background task list.
-    pub fn kill_background_task(
+    fn publish_cancelled_background_task(
         &self,
         session_id: &str,
         tab_id: Option<&str>,
-        task_id: &str,
-        command: Option<&str>,
-        output_file: Option<&str>,
+        matched_rt: Option<Arc<Mutex<TabRuntime>>>,
+        payload: Payload,
+    ) -> bool {
+        // When a specific tab was requested, always target that exact tab — never spill into a sibling tab.
+        if let Some(tid) = tab_id.filter(|s| !s.is_empty()) {
+            let exact = self.tabs.lock().unwrap().get(&key_of(session_id, tid)).cloned();
+            if let Some(rt_arc) = exact {
+                self.publish_event_unlocked(&rt_arc, payload, None, None);
+                return true;
+            }
+            return self.publish_external(session_id, tid, payload).is_ok();
+        }
+        if let Some(rt_arc) = matched_rt {
+            self.publish_event_unlocked(&rt_arc, payload, None, None);
+            return true;
+        }
+        false
+    }
+
+    /// Terminate an agent background task's OS process subtree (or shell PTY pane),
+    /// immediately dismiss it from the tab's active background task list, and
+    /// persist a `BackgroundTaskCancelled` event with its command and trace output.
+    pub fn kill_background_task(
+        &self,
+        req: crate::background_tasks::KillBackgroundTaskRequest<'_>,
     ) -> Result<crate::background_tasks::KillBackgroundTaskResult> {
+        let non_empty = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let session_id = req.session_id;
+        let tab_id = req.tab_id;
+        let task_id = req.task_id;
+        let runtimes = self.session_runtimes(session_id, tab_id);
+
         // Only terminate a PTY pane when it is a shell pane owned by this session (never an agent PTY or another session).
         if crate::pty::is_shell_id(task_id) && crate::pty::shell_session(task_id) == Some(session_id) {
+            let trace = self
+                .terminals
+                .dump_scrollback(task_id, 400)
+                .ok()
+                .and_then(|s| crate::background_tasks::cap_trace_tail(&s, crate::background_tasks::MAX_CANCELLED_TRACE_BYTES))
+                .or_else(|| req.output.and_then(|s| crate::background_tasks::cap_trace_tail(s, crate::background_tasks::MAX_CANCELLED_TRACE_BYTES)));
             self.terminals.kill(task_id);
             self.sink.emit("pty_closed", task_id);
+
+            let resolved_label = non_empty(req.label)
+                .or_else(|| non_empty(req.command))
+                .unwrap_or_else(|| task_id.to_owned());
+            let fallback_rt = if tab_id.is_none() && runtimes.len() == 1 {
+                runtimes.into_iter().next()
+            } else {
+                None
+            };
+            self.publish_cancelled_background_task(
+                session_id,
+                tab_id,
+                fallback_rt,
+                Payload::BackgroundTaskCancelled {
+                    task_id: task_id.to_owned(),
+                    label: resolved_label,
+                    kind: non_empty(req.kind).or_else(|| Some("shell".to_owned())),
+                    command: non_empty(req.command),
+                    cwd: non_empty(req.cwd),
+                    output: trace,
+                    output_file: None,
+                },
+            );
             return Ok(crate::background_tasks::KillBackgroundTaskResult {
                 killed: true,
                 pids: Vec::new(),
@@ -10835,14 +10908,15 @@ impl SessionManager {
         }
 
         let lookup_id = task_id.strip_prefix("cmd:").unwrap_or(task_id);
-        let runtimes = self.session_runtimes(session_id, tab_id);
         let (matched_rt, leader_pid, matched_task) = self.find_runtime_task(&runtimes, task_id);
+        let known_label = matched_task.as_ref().and_then(|t| t.label.clone()).filter(|s| !s.trim().is_empty());
+        let known_kind = matched_task.as_ref().and_then(|t| t.kind.clone()).filter(|s| !s.trim().is_empty());
         let known_command = matched_task.as_ref().and_then(|t| t.command.clone());
         let known_output_file = matched_task.as_ref().and_then(|t| t.output_file.clone());
 
-        let effective_command = known_command.or_else(|| command.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+        let effective_command = known_command.or_else(|| non_empty(req.command));
         let resolved_output = crate::background_tasks::resolve_output_file(
-            &[known_output_file.as_deref(), output_file],
+            &[known_output_file.as_deref(), req.output_file],
             lookup_id,
         );
         let target_pids = crate::background_tasks::find_task_pids(
@@ -10853,7 +10927,7 @@ impl SessionManager {
         let signaled = crate::background_tasks::terminate_pids(&target_pids);
 
         let mut dismissed = false;
-        let targets: Vec<Arc<Mutex<TabRuntime>>> = match matched_rt {
+        let targets: Vec<Arc<Mutex<TabRuntime>>> = match matched_rt.clone() {
             Some(rt) => vec![rt],
             None => runtimes,
         };
@@ -10886,6 +10960,47 @@ impl SessionManager {
                 }
                 let tasks = rt.last_background_tasks.clone();
                 self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks }, None);
+            }
+        }
+
+        // Only persist a cancelled event when we actually terminated the process, removed a tracked task,
+        // or cleanly dismissed a synthesized `cmd:` transcript entry with no remaining live PIDs.
+        let kill_failed = !target_pids.is_empty() && signaled.is_empty();
+        let can_record_cancel = !kill_failed
+            && (!signaled.is_empty()
+                || dismissed
+                || (task_id.starts_with("cmd:") && target_pids.is_empty()));
+
+        if can_record_cancel {
+            let trace = resolved_output
+                .as_deref()
+                .and_then(|path| crate::background_tasks::read_output_tail_clean(path, crate::background_tasks::MAX_CANCELLED_TRACE_BYTES))
+                .or_else(|| req.output.and_then(|s| crate::background_tasks::cap_trace_tail(s, crate::background_tasks::MAX_CANCELLED_TRACE_BYTES)));
+            let resolved_label = non_empty(req.label)
+                .or(known_label)
+                .or_else(|| effective_command.clone())
+                .unwrap_or_else(|| lookup_id.to_owned());
+            let resolved_kind = non_empty(req.kind).or(known_kind);
+            let resolved_output_str = resolved_output
+                .map(|p| p.to_string_lossy().into_owned())
+                .or(known_output_file)
+                .or_else(|| non_empty(req.output_file));
+
+            if self.publish_cancelled_background_task(
+                session_id,
+                tab_id,
+                matched_rt,
+                Payload::BackgroundTaskCancelled {
+                    task_id: task_id.to_owned(),
+                    label: resolved_label,
+                    kind: resolved_kind,
+                    command: effective_command,
+                    cwd: non_empty(req.cwd),
+                    output: trace,
+                    output_file: resolved_output_str,
+                },
+            ) {
+                dismissed = true;
             }
         }
 

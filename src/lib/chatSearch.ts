@@ -72,6 +72,11 @@ export function createChatSearchIndex() {
           add(`${item.key}:command`, item.command, true);
           add(`${item.key}:output`, [item.stdout, item.stderr].filter(Boolean).join("\n"), true, [`shell:${item.key}`]);
           break;
+        case "background_task_cancelled":
+          add(item.key, `Cancelled ${item.label}`);
+          add(`${item.key}:command`, item.command, true, [`bg-cancelled:${item.key}`]);
+          add(`${item.key}:output`, item.output, true, [`bg-cancelled:${item.key}`]);
+          break;
         case "error":
           add(item.key, item.text, false, ["fold"]);
           add(`${item.key}:detail`, item.detail, false, ["fold"]);

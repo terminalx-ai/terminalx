@@ -1352,4 +1352,79 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     const settledTurns = container.querySelectorAll<HTMLElement>("[data-turn]");
     expect(settledTurns[settledTurns.length - 1]!.className).toContain("pb-9");
   });
+
+  it("expands a running task's inline terminal below the row on click and renders persisted cancelled task traces in chat history", () => {
+    const events: AgentEvent[] = [
+      ...syntheticLog(1, false),
+      {
+        id: "bg-cancel-1",
+        sessionId: "s",
+        tabId: "t",
+        harness: "claude",
+        seq: 100,
+        ts: "2026-12-19T19:34:00Z",
+        payload: {
+          type: "background_task_cancelled",
+          taskId: "b-api",
+          label: "Start local API dev server",
+          kind: "shell",
+          command: "pnpm --filter api dev",
+          cwd: "/repo/api",
+          output: "API listening on http://localhost:4000\nReceived SIGTERM",
+          outputFile: "/tmp/tasks/b-api.output",
+        },
+      },
+    ];
+    const base = buildTranscript(events, false);
+    const withTasks = {
+      ...base,
+      tasks: [
+        {
+          id: "b-console",
+          label: "Start local Console dev server",
+          kind: "shell",
+          command: "pnpm --filter console dev",
+          outputFile: "/tmp/tasks/b-console.output",
+        },
+      ],
+    };
+
+    render(
+      <Chat
+        sessionId="s"
+        tabId="t"
+        cwd="/repo"
+        transcript={withTasks}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+
+    // Clicking the running task expands the inline terminal card directly below it with command + Cancel button.
+    fireEvent.click(screen.getByTestId("chat-background-tasks-toggle"));
+    const itemBtn = screen.getByTestId("chat-background-task-item-b-console");
+    expect(itemBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(itemBtn);
+    expect(itemBtn.getAttribute("aria-expanded")).toBe("true");
+    const inlineCard = screen.getByTestId("chat-background-task-output-b-console");
+    expect(inlineCard.textContent).toContain("pnpm --filter console dev");
+    expect(screen.getByTestId("chat-background-task-inline-kill-b-console").textContent).toContain("Cancel");
+
+    // The persisted cancelled task event appears directly in the chat timeline and expands to show its saved trace.
+    const cancelledRow = screen.getByTestId("cancelled-background-task-b-api");
+    expect(cancelledRow.textContent).toContain("Cancelled");
+    expect(cancelledRow.textContent).toContain("Start local API dev server");
+    expect(screen.queryByTestId("cancelled-background-task-card-b-api")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("cancelled-background-task-toggle-b-api"));
+    const cancelledCard = screen.getByTestId("cancelled-background-task-card-b-api");
+    expect(cancelledCard.textContent).toContain("pnpm --filter api dev");
+    expect(cancelledCard.textContent).toContain("API listening on http://localhost:4000");
+    expect(cancelledCard.textContent).toContain("Received SIGTERM");
+    expect(screen.getByTestId("cancelled-background-task-status-b-api").textContent).toBe("cancelled");
+  });
 });

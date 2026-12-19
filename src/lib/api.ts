@@ -861,8 +861,12 @@ export const api = {
     sessionId: string;
     tabId?: string | null;
     taskId: string;
+    label?: string | null;
     command?: string | null;
+    cwd?: string | null;
     outputFile?: string | null;
+    output?: string | null;
+    kind?: string | null;
   }) =>
     invoke<{
       killed: boolean;
@@ -872,8 +876,12 @@ export const api = {
       sessionId: params.sessionId,
       tabId: params.tabId ?? null,
       taskId: params.taskId,
+      label: params.label ?? null,
       command: params.command ?? null,
+      cwd: params.cwd ?? null,
       outputFile: params.outputFile ?? null,
+      output: params.output ?? null,
+      kind: params.kind ?? null,
     }),
   /** Card snippets for the agent dashboard; every session when no ids are given. */
   sessionSummaries: (sessionIds?: string[]) => invoke<SessionSummary[]>("session_summaries", { sessionIds: sessionIds ?? null }),

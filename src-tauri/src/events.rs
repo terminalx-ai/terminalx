@@ -624,6 +624,23 @@ pub enum Payload {
     BackgroundTasksChanged {
         tasks: Vec<BackgroundTask>,
     },
+    /// A running background task or shell pane cancelled by the reader from the UI.
+    /// Persisted in the tab log so future reloads show the task's command, output
+    /// trace, and cancellation marker in the conversation timeline.
+    BackgroundTaskCancelled {
+        task_id: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
+    },
 
     // ---- asks
     PermissionRequested {
@@ -843,5 +860,25 @@ mod tests {
         assert_eq!(ToolType::from_tool_name("Bash"), ToolType::Shell);
         assert_eq!(ToolType::from_tool_name("mcp__linear__list"), ToolType::Mcp);
         assert_eq!(ToolType::from_tool_name("Whatever"), ToolType::Other);
+    }
+
+    #[test]
+    fn background_task_cancelled_round_trips_and_is_persisted() {
+        let p = Payload::BackgroundTaskCancelled {
+            task_id: "b1".into(),
+            label: "Start local API dev server".into(),
+            kind: Some("shell".into()),
+            command: Some("pnpm dev:api".into()),
+            cwd: Some("/repo".into()),
+            output: Some("Listening on :3000\n".into()),
+            output_file: Some("/tmp/tasks/b1.output".into()),
+        };
+        assert!(p.is_persisted());
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["type"], "background_task_cancelled");
+        assert_eq!(v["taskId"], "b1");
+        assert_eq!(v["outputFile"], "/tmp/tasks/b1.output");
+        let back: Payload = serde_json::from_value(v).unwrap();
+        assert_eq!(back, p);
     }
 }

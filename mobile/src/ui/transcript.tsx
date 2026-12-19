@@ -265,6 +265,16 @@ function WorkRow({ item }: { item: WorkItem }) {
   if (item.kind === "queued") return <ReaderBubble text={item.text} ts={item.messageTs} note={deliveryNote(item)} images={item.images} delivery={messageDelivery(item, true)} />;
   if (item.kind === "message") return <ReaderBubble text={item.text} ts={item.messageTs} note={deliveryNote(item)} images={item.images} delivery={messageDelivery(item, false)} />;
   if (item.kind === "shell") return <ShellBlock item={item} />;
+  if (item.kind === "background_task_cancelled") {
+    const preview = item.output?.trim();
+    return (
+      <View style={[styles.thought, { borderLeftColor: palette.border }]}>
+        <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{`Cancelled · ${item.label}`}</LinkedText>
+        {item.command ? <Text style={[styles.thoughtText, { color: palette.faint }]}>{`$ ${item.command}`}</Text> : null}
+        {preview ? <Text numberOfLines={8} style={[styles.thoughtText, { color: palette.muted }]}>{preview}</Text> : null}
+      </View>
+    );
+  }
   if (item.kind === "decision") return <LinkedText style={[styles.reasoning, { color: item.allowed ? palette.success : palette.danger }]}>{item.label}</LinkedText>;
   if (item.kind === "subagent") return <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{`${item.label ?? "Background agent"} · ${item.done ? "done" : "working"}`}</LinkedText>;
   // Running, it has no row: the conversation's `CompactingLine` says so (#644).

@@ -10,6 +10,7 @@ import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, ty
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
 import { parseTurnAnchorHash, TurnLinkContext } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
@@ -1013,6 +1014,18 @@ export const Chat = memo(function Chat({
             <RunningTasksIndicator
               sessionId={sessionId}
               tabId={tabId}
+              cwd={cwd}
+              linkContext={
+                !webLinksOnly && (cwd || fileSourceKey || gitSourceKey)
+                  ? {
+                      sessionId: linkSessionId ?? sessionId,
+                      cwd: cwd ?? fileRoot ?? "",
+                      fileSourceKey,
+                      fileRoot,
+                      gitSourceKey,
+                    }
+                  : undefined
+              }
               tasks={activeBackgroundTasks}
               onOpenTask={showPanelBackgroundTask}
               onKillTask={(task) => void killBackgroundTask(task, tabId)}
@@ -1276,6 +1289,8 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
 function RunningTasksIndicator({
   sessionId,
   tabId,
+  cwd,
+  linkContext,
   tasks,
   onOpenTask,
   onKillTask,
@@ -1283,6 +1298,8 @@ function RunningTasksIndicator({
 }: {
   sessionId?: string;
   tabId?: string;
+  cwd?: string;
+  linkContext?: ChatLinkContext;
   tasks: RightPanelBackgroundTask[];
   onOpenTask?: (taskId: string) => void;
   onKillTask?: (task: RightPanelBackgroundTask) => void;
@@ -1325,25 +1342,15 @@ function RunningTasksIndicator({
                   <button
                     type="button"
                     title={task.command && task.command !== taskText ? `${taskText}\n$ ${task.command}` : taskText}
-                    aria-expanded={!task.paneId ? expanded : undefined}
+                    aria-expanded={expanded}
                     data-testid={`chat-background-task-item-${task.id}`}
-                    onClick={() => {
-                      if (task.paneId) {
-                        onOpenTask?.(task.id);
-                      } else {
-                        toggleTask(task.id);
-                      }
-                    }}
+                    onClick={() => toggleTask(task.id)}
                     className="-ml-1.5 inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
-                    {!task.paneId ? (
-                      <ChevronRight
-                        aria-hidden
-                        className={cn("size-3 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")}
-                      />
-                    ) : (
-                      <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
-                    )}
+                    <ChevronRight
+                      aria-hidden
+                      className={cn("size-3 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")}
+                    />
                     <span className="min-w-0 truncate">{taskText}</span>
                     {task.command && task.command !== taskText && (
                       <span className="hidden min-w-0 truncate text-faint sm:inline">— {task.command}</span>
@@ -1365,8 +1372,8 @@ function RunningTasksIndicator({
                     <button
                       type="button"
                       data-testid={`chat-background-task-kill-${task.id}`}
-                      aria-label={`Kill ${taskText}`}
-                      title="Kill background task"
+                      aria-label={`Cancel ${taskText}`}
+                      title="Cancel running task"
                       disabled={killing}
                       onClick={() => onKillTask(task)}
                       className="flex size-5 shrink-0 items-center justify-center rounded text-faint opacity-75 transition-colors hover:bg-destructive/15 hover:text-destructive hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"
@@ -1375,11 +1382,13 @@ function RunningTasksIndicator({
                     </button>
                   )}
                 </div>
-                {!task.paneId && expanded && (
+                {expanded && (
                   <InlineBackgroundTaskOutput
                     sessionId={sessionId}
                     tabId={tabId}
                     task={task}
+                    cwd={cwd}
+                    linkContext={linkContext}
                     onOpenInPanel={onOpenTask ? () => onOpenTask(task.id) : undefined}
                     onKill={onKillTask ? () => onKillTask(task) : undefined}
                     killing={killing}

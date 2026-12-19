@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertCircle, ArrowDown, Check, CheckCircle2, Clock, Copy, PanelRight, Square, Terminal, X } from "@/icons";
+import { AlertCircle, ArrowDown, Check, CheckCircle2, Clock, Copy, PanelRight, Square } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import type { ChatLinkContext } from "@/lib/chatLinks";
+import { LinkedText } from "@/components/chat/LinkedText";
+import { ShellCommandText } from "@/components/chat/Markdown";
+import { formatPromptPath } from "@/components/chat/tools/shellSummary";
 import type { RightPanelBackgroundTask } from "@/components/layout/RightPanelNewTabHub";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -66,31 +70,50 @@ export function useBackgroundTaskKillState(sessionId: string | undefined) {
     [sessionId, version],
   );
   const killTask = useCallback(
-    async (task: Pick<RightPanelBackgroundTask, "id" | "paneId" | "command" | "outputFile">, tabId?: string): Promise<boolean> => {
+    async (
+      task: Pick<RightPanelBackgroundTask, "id" | "paneId" | "label" | "command" | "cwd" | "outputFile" | "output" | "kind">,
+      tabId?: string,
+    ): Promise<boolean> => {
       const k = taskStateKey(sessionId, task.id);
       if (killingTasks.has(k)) return false;
       killingTasks.add(k);
       notifyKillStore();
       let stopped = false;
       try {
-        if (task.paneId) {
-          await closeTerminal(task.paneId);
-          killedTasks.add(k);
-          stopped = true;
-        } else if (sessionId) {
+        if (sessionId) {
           const res = await api.killBackgroundTask({
             sessionId,
             tabId: tabId ?? null,
             taskId: task.id,
+            label: task.label ?? null,
             command: task.command ?? null,
+            cwd: task.cwd ?? null,
             outputFile: task.outputFile ?? null,
+            output: task.output ?? null,
+            kind: task.kind ?? null,
           });
-          if (res.killed || res.dismissed) {
+          if (task.paneId) {
+            await closeTerminal(task.paneId);
+          }
+          if (res.killed || res.dismissed || task.paneId) {
             killedTasks.add(k);
             stopped = true;
           }
+        } else if (task.paneId) {
+          await closeTerminal(task.paneId);
+          killedTasks.add(k);
+          stopped = true;
         }
       } catch {
+        if (task.paneId) {
+          try {
+            await closeTerminal(task.paneId);
+            killedTasks.add(k);
+            stopped = true;
+          } catch {
+            // Leave the task killable if closing the terminal also failed.
+          }
+        }
         // Leave the task killable if the backend refused or is unavailable.
       } finally {
         killingTasks.delete(k);
@@ -114,7 +137,7 @@ function useCopyFeedback() {
   const copy = useCallback((command: string | null, output: string) => {
     const payload = [command ? `$ ${command}` : "", output].filter(Boolean).join("\n");
     if (!payload) return;
-    void copyText(payload).then(() => setCopied(true));
+    void copyText(payload).then(() => setCopied(true), () => {});
   }, []);
   return { copied, copy };
 }
@@ -167,7 +190,7 @@ export function useBackgroundTaskLiveOutput({
   const effectiveRunning = !killed && (backendRunning ?? task.status === "running");
 
   useEffect(() => {
-    if (!active || !sessionId || task.paneId) return;
+    if (!active || !sessionId) return;
     let cancelled = false;
     let inFlight = false;
 
@@ -188,8 +211,8 @@ export function useBackgroundTaskLiveOutput({
         if (res.command) setResolvedCommand(res.command);
         if (res.outputFile) setResolvedOutputFile(res.outputFile);
         if (typeof res.running === "boolean") setBackendRunning(res.running);
-        if (res.truncated) {
-          setTruncated(true);
+        if (res.truncated || task.paneId) {
+          if (res.truncated) setTruncated(true);
           setLiveContent(stripAnsi(res.content).slice(-MAX_DISPLAY_CHARS));
         } else if (res.content) {
           const clean = stripAnsi(res.content);
@@ -443,11 +466,17 @@ export function RightPanelBackgroundTaskTab({
   );
 }
 
-/** Compact inline live-output drawer shown below an expanded background task inside the main Chat view. */
+/**
+ * Inline live-output terminal card shown directly below an expanded background task
+ * inside the main Chat view — matching the `ShellLeafCard` design used for commands
+ * inside the "Worked for…" disclosure, with live tailing and a Cancel action.
+ */
 export function InlineBackgroundTaskOutput({
   sessionId,
   tabId,
   task,
+  cwd,
+  linkContext,
   onOpenInPanel,
   onKill,
   killing = false,
@@ -455,11 +484,13 @@ export function InlineBackgroundTaskOutput({
   sessionId?: string;
   tabId?: string;
   task: RightPanelBackgroundTask;
+  cwd?: string;
+  linkContext?: ChatLinkContext;
   onOpenInPanel?: () => void;
   onKill?: () => void;
   killing?: boolean;
 }) {
-  const { output, command, running, loading } = useBackgroundTaskLiveOutput({
+  const { output, command, outputFile, running, loading } = useBackgroundTaskLiveOutput({
     sessionId,
     tabId,
     task,
@@ -477,26 +508,50 @@ export function InlineBackgroundTaskOutput({
     }
   }, [output]);
 
+  const promptPath = formatPromptPath(task.cwd ?? cwd);
   const handleCopy = () => copy(command, output);
 
   return (
     <div
       data-testid={`chat-background-task-output-${task.id}`}
-      className="mt-1 mb-2 ml-2.5 overflow-hidden rounded-lg border border-hairline bg-surface-subtle/75 font-mono text-2xs"
+      className="mt-1.5 mb-2 overflow-hidden rounded-xl border border-hairline bg-surface-subtle/75"
     >
-      <div className="flex items-center gap-2 border-b border-hairline px-2.5 py-1.5">
-        <Terminal aria-hidden className="size-3 shrink-0 text-faint" />
-        <span className="min-w-0 flex-1 truncate text-foreground/90 select-text" title={command ?? task.label}>
-          {command ? `$ ${command}` : task.label}
+      <div
+        data-testid={`chat-background-task-command-${task.id}`}
+        className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
+      >
+        <span className="max-w-[35%] shrink-0 truncate text-faint select-none" title={promptPath}>
+          {promptPath ? `${promptPath} $ ` : "$ "}
         </span>
-        <div className="flex shrink-0 items-center gap-0.5">
+        <code className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-foreground/90">
+          {command ? <ShellCommandText command={command} context={linkContext} /> : task.label}
+        </code>
+        <div className="flex shrink-0 items-center gap-1.5 pl-1">
+          {onKill && running && (
+            <button
+              type="button"
+              data-testid={`chat-background-task-inline-kill-${task.id}`}
+              aria-label={`Cancel ${task.label}`}
+              title="Cancel running task"
+              disabled={killing}
+              onClick={onKill}
+              className="inline-flex h-5 items-center gap-1 rounded px-1.5 font-sans text-2xs font-medium text-destructive/90 transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+            >
+              {killing ? (
+                <ProcessingMark size={12} tone="destructive" decorative />
+              ) : (
+                <Square aria-hidden className="size-2.5 fill-current" />
+              )}
+              <span>{killing ? "Cancelling…" : "Cancel"}</span>
+            </button>
+          )}
           <button
             type="button"
             aria-label={copied ? "Copied" : "Copy command and output"}
             title={copied ? "Copied" : "Copy command and output"}
             onClick={handleCopy}
             disabled={!command && !output}
-            className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
+            className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
           >
             {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
           </button>
@@ -507,42 +562,37 @@ export function InlineBackgroundTaskOutput({
               aria-label={`Open ${task.label} in right panel`}
               title="Open in right panel"
               onClick={onOpenInPanel}
-              className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground"
+              className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               <PanelRight className="size-3" />
             </button>
           )}
-          {onKill && running && (
-            <button
-              type="button"
-              data-testid={`chat-background-task-inline-kill-${task.id}`}
-              aria-label={`Kill ${task.label}`}
-              title="Kill background task"
-              disabled={killing}
-              onClick={onKill}
-              className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
-            >
-              {killing ? <ProcessingMark size={12} tone="destructive" decorative /> : <X className="size-3" />}
-            </button>
-          )}
         </div>
       </div>
-      <pre
-        ref={scrollerRef}
-        className="max-h-56 overflow-auto scrollbar-thin bg-well/60 px-2.5 py-2 leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
-      >
-        {output ? (
-          output
-        ) : (
-          <span className="font-sans text-faint">
-            {loading
-              ? "Loading output…"
-              : running
-                ? "Running in background — waiting for output…"
-                : "No output captured."}
-          </span>
+      <div className="border-t border-hairline">
+        <pre
+          ref={scrollerRef}
+          data-testid={`chat-background-task-output-pre-${task.id}`}
+          className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+        >
+          {output ? (
+            <LinkedText text={output} context={linkContext} />
+          ) : (
+            <span className="font-sans text-faint">
+              {loading
+                ? "Loading output…"
+                : running
+                  ? "Running in background — waiting for output…"
+                  : "No output captured."}
+            </span>
+          )}
+        </pre>
+        {outputFile && (
+          <div className="border-t border-hairline/60 bg-surface-subtle/40 px-3 py-1 font-mono text-2xs text-faint truncate" title={outputFile}>
+            log: {outputFile}
+          </div>
         )}
-      </pre>
+      </div>
     </div>
   );
 }

@@ -362,19 +362,73 @@ export function extractBackgroundTasksFromTranscript(
   transcript: Pick<Transcript, "turns"> & { tasks?: Transcript["tasks"] },
   terminalTasks: readonly RightPanelBackgroundTask[],
 ): RightPanelBackgroundTask[] {
-  const list: RightPanelBackgroundTask[] = terminalTasks.map((t) => ({
-    ...t,
-    kind: t.kind ?? "shell",
-  }));
-  const seen = new Set(list.map((t) => t.id));
+  const list: RightPanelBackgroundTask[] = [];
+  const seen = new Set<string>();
   const killedTaskIds = new Set<string>();
   const polledOutputs = new Map<string, string>();
   const shellMeta = new Map<string, { labelKey: string; commandKey: string | null; fromTranscript: boolean }>();
   const liveTranscriptTaskLabels = new Set<string>();
 
+  // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, CronDelete,
+  // or a persisted UI `background_task_cancelled` event, and collect latest polled outputs.
+  for (const turn of transcript.turns) {
+    for (const item of turn.work) {
+      if (item.kind === "background_task_cancelled") {
+        const rawId = item.taskId.trim();
+        if (rawId) {
+          const strippedId = rawId.startsWith("cmd:") ? rawId.slice(4) : rawId;
+          killedTaskIds.add(rawId);
+          killedTaskIds.add(strippedId);
+          if (item.output?.trim()) {
+            const trimmed = item.output.trim();
+            polledOutputs.set(rawId, trimmed);
+            polledOutputs.set(strippedId, trimmed);
+          }
+        }
+      }
+    }
+    for (const call of iterWorkToolCalls(turn.work)) {
+      const toolLower = normalizeToolName(call.name).toLowerCase();
+      const input = (call.input && typeof call.input === "object"
+        ? call.input
+        : {}) as Record<string, unknown>;
+      if (toolLower.includes("manage_task")) {
+        const action = String(input.Action ?? input.action ?? "").toLowerCase();
+        const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
+        if (action === "kill" && taskId) killedTaskIds.add(taskId);
+        if (action === "status" && taskId && call.result?.text) {
+          const text = call.result.text.trim();
+          if (text) polledOutputs.set(taskId, text);
+        }
+      } else if (toolLower === "taskstop" || toolLower === "killshell" || toolLower === "killbash") {
+        const taskId = String(input.task_id ?? input.shell_id ?? input.id ?? "").trim();
+        if (taskId) killedTaskIds.add(taskId);
+      } else if (toolLower === "crondelete" || toolLower === "delete_schedule") {
+        const id = String(input.id ?? input.jobId ?? input.TaskId ?? "").trim();
+        if (id) killedTaskIds.add(id);
+      } else if (toolLower === "bashoutput" || toolLower === "taskoutput") {
+        const taskId = String(input.task_id ?? input.bash_id ?? input.shell_id ?? input.id ?? "").trim();
+        if (taskId && call.result?.text) {
+          const prev = polledOutputs.get(taskId);
+          const next = call.result.text.trim();
+          if (next) polledOutputs.set(taskId, prev ? `${prev}\n${next}` : next);
+        }
+      }
+    }
+  }
+
+  for (const t of terminalTasks) {
+    if (!t.id || seen.has(t.id) || killedTaskIds.has(t.id)) continue;
+    seen.add(t.id);
+    list.push({
+      ...t,
+      kind: t.kind ?? "shell",
+    });
+  }
+
   if (Array.isArray(transcript.tasks)) {
     for (const task of transcript.tasks) {
-      if (!task.id || seen.has(task.id)) continue;
+      if (!task.id || seen.has(task.id) || killedTaskIds.has(task.id) || killedTaskIds.has(`cmd:${task.id}`)) continue;
       seen.add(task.id);
       const label = task.label?.trim() || task.kind?.trim() || task.id;
       const kind =
@@ -408,39 +462,6 @@ export function extractBackgroundTasksFromTranscript(
       }
     }
   };
-
-  // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, or CronDelete,
-  // and collect latest polled outputs from BashOutput / TaskOutput / manage_task(status).
-  for (const turn of transcript.turns) {
-    for (const call of iterWorkToolCalls(turn.work)) {
-      const toolLower = normalizeToolName(call.name).toLowerCase();
-      const input = (call.input && typeof call.input === "object"
-        ? call.input
-        : {}) as Record<string, unknown>;
-      if (toolLower.includes("manage_task")) {
-        const action = String(input.Action ?? input.action ?? "").toLowerCase();
-        const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
-        if (action === "kill" && taskId) killedTaskIds.add(taskId);
-        if (action === "status" && taskId && call.result?.text) {
-          const text = call.result.text.trim();
-          if (text) polledOutputs.set(taskId, text);
-        }
-      } else if (toolLower === "taskstop" || toolLower === "killshell" || toolLower === "killbash") {
-        const taskId = String(input.task_id ?? input.shell_id ?? input.id ?? "").trim();
-        if (taskId) killedTaskIds.add(taskId);
-      } else if (toolLower === "crondelete" || toolLower === "delete_schedule") {
-        const id = String(input.id ?? input.jobId ?? input.TaskId ?? "").trim();
-        if (id) killedTaskIds.add(id);
-      } else if (toolLower === "bashoutput" || toolLower === "taskoutput") {
-        const taskId = String(input.task_id ?? input.bash_id ?? input.shell_id ?? input.id ?? "").trim();
-        if (taskId && call.result?.text) {
-          const prev = polledOutputs.get(taskId);
-          const next = call.result.text.trim();
-          if (next) polledOutputs.set(taskId, prev ? `${prev}\n${next}` : next);
-        }
-      }
-    }
-  }
 
   for (const turn of transcript.turns) {
     for (const call of iterWorkToolCalls(turn.work)) {
@@ -479,9 +500,10 @@ export function extractBackgroundTasksFromTranscript(
         const id = matchedTaskId ?? `sched:${call.callId}`;
         if (seen.has(id)) continue;
         seen.add(id);
+        const scheduleKilled = isKilled || killedTaskIds.has(id) || killedTaskIds.has(call.callId);
         const status: RightPanelBackgroundTask["status"] = isFailed
           ? "error"
-          : isKilled
+          : scheduleKilled
             ? "done"
             : isDaemon || Boolean(cronExpr) || isRunningCall
               ? "running"
@@ -536,9 +558,10 @@ export function extractBackgroundTasksFromTranscript(
         "Background command";
       const labelKey = label.toLowerCase();
       const commandKey = commandRaw ? commandRaw.toLowerCase() : null;
+      const taskKilled = isKilled || killedTaskIds.has(id) || killedTaskIds.has(call.callId);
       const status: RightPanelBackgroundTask["status"] = isFailed
         ? "error"
-        : isKilled
+        : taskKilled
           ? "done"
           : isDaemon || spawnedBg || isRunningCall
             ? "running"

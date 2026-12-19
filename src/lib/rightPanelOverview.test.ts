@@ -793,6 +793,52 @@ describe("rightPanelOverview extractors", () => {
         output: "Local: http://localhost:3000/",
       },
     ]);
+
+    // After a persisted background_task_cancelled event, the task is no longer running on reload.
+    const withCancel: AgentEvent[] = [
+      ...events,
+      {
+        id: "e6",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 6,
+        ts: "2026-12-19T09:01:00Z",
+        payload: {
+          type: "background_task_cancelled",
+          taskId: "bweb123",
+          label: "Start web app",
+          kind: "shell",
+          command: "npm run start",
+          output: "Local: http://localhost:3000/\nShutting down...",
+          outputFile: "/tmp/tasks/bweb123.output",
+        },
+      },
+    ];
+    const afterCancel = extractOverviewBackgroundTasks(withCancel, []);
+    expect(afterCancel).toHaveLength(1);
+    expect(afterCancel[0].status).toBe("done");
+    expect(afterCancel[0].output).toContain("Shutting down...");
+
+    // A stale/late background_tasks_changed snapshot after cancellation must not resurrect the task.
+    const withLateSnapshot: AgentEvent[] = [
+      ...withCancel,
+      {
+        id: "e7",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 7,
+        ts: "2026-12-19T09:01:02Z",
+        payload: {
+          type: "background_tasks_changed",
+          tasks: [{ id: "bweb123", label: "Start web app", kind: "shell", command: "npm run start" }],
+        },
+      },
+    ];
+    const afterLate = extractOverviewBackgroundTasks(withLateSnapshot, []);
+    expect(afterLate).toHaveLength(1);
+    expect(afterLate[0].status).toBe("done");
   });
 });
 

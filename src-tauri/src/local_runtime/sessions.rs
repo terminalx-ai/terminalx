@@ -341,20 +341,20 @@ impl Sessions {
 
     pub fn kill_background_task(
         &self,
-        session_id: &str,
-        tab_id: Option<&str>,
-        task_id: &str,
-        command: Option<&str>,
-        output_file: Option<&str>,
+        req: crate::background_tasks::KillBackgroundTaskRequest<'_>,
     ) -> Result<crate::background_tasks::KillBackgroundTaskResult> {
         self.call(
             "runtime.session.killBackgroundTask",
             json!({
-                "sessionId": session_id,
-                "tabId": tab_id,
-                "taskId": task_id,
-                "command": command,
-                "outputFile": output_file,
+                "sessionId": req.session_id,
+                "tabId": req.tab_id,
+                "taskId": req.task_id,
+                "label": req.label,
+                "command": req.command,
+                "cwd": req.cwd,
+                "outputFile": req.output_file,
+                "output": req.output,
+                "kind": req.kind,
             }),
         )
     }
