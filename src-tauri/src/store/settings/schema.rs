@@ -52,6 +52,9 @@ pub(crate) enum Rule {
     /// The ACP agents a person added (`super::CustomAgent`): each an object of
     /// strings, with `args` a list of strings and `env` an object of strings.
     CustomAgents,
+    /// Ordered fallback agents (`super::AgentFailoverTarget`): each an object
+    /// with `harness` string and optional `model` / `effort`.
+    FailoverChain,
 }
 
 pub(crate) struct Constraint {
@@ -119,6 +122,18 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     intervals("agents.idleStopMinutes", &super::IDLE_STOP_MINUTES),
     one_of("agents.claudeOutputStyle", &super::CLAUDE_OUTPUT_STYLES),
     one_of("agents.codexPersonality", &super::CODEX_PERSONALITIES),
+    one_of("agents.failover.contextMode", &super::FAILOVER_CONTEXT_MODES),
+    whole(
+        "agents.failover.maxHops",
+        super::MIN_FAILOVER_MAX_HOPS,
+        super::MAX_FAILOVER_MAX_HOPS,
+        "expected a maximum switch count from 1 to 10",
+    ),
+    Constraint {
+        key: "agents.failover.chain",
+        rule: Rule::FailoverChain,
+        why: "expected a list of fallback agents, each with a harness and optional model and effort",
+    },
     intervals("conversations.archiveIdleDays", &super::ARCHIVE_IDLE_DAYS),
     intervals("mergedCleanup.graceMinutes", &super::GRACE_MINUTES),
     intervals("statusBar.usageRefreshMinutes", &super::USAGE_REFRESH_MINUTES),
@@ -258,6 +273,18 @@ impl Rule {
                 "env" => field.as_object().is_some_and(|env| env.values().all(Value::is_string)),
                 _ => false,
             })))),
+            Rule::FailoverChain => value.as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                    item.as_object().is_some_and(|target| {
+                        target.get("harness").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                            && target.iter().all(|(key, field)| match key.as_str() {
+                                "harness" | "model" => field.is_string(),
+                                "effort" => field.is_string() || field.is_null(),
+                                _ => false,
+                            })
+                    })
+                })
+            }),
         }
     }
 }
@@ -337,6 +364,19 @@ pub(crate) mod generator {
                             "args": {"type": "array", "items": {"type": "string"}},
                             "env": {"type": "object", "additionalProperties": {"type": "string"}},
                             "approved": {"description": "Not read: approvals are kept outside this file."}
+                        }
+                    }
+                }),
+                Rule::FailoverChain => json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["harness"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "harness": {"type": "string"},
+                            "model": {"type": "string"},
+                            "effort": {"type": ["string", "null"]}
                         }
                     }
                 }),

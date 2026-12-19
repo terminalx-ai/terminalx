@@ -128,6 +128,10 @@ impl ControlService {
             "mcp.simulator_screenshot" => self.mcp_simulator_forward("simulator.screenshot", params, request_id),
             "mcp.simulator_interact" => self.mcp_simulator_interact(params, request_id),
             "mcp.simulator_app" => self.mcp_simulator_app(params, request_id),
+            "mcp.memory_read" => self.mcp_memory_read(params),
+            "mcp.memory_search" => self.mcp_memory_search(params),
+            "mcp.memory_write" => self.mcp_memory_write(params),
+            "mcp.memory_delete" => self.mcp_memory_delete(params),
             other => Err(ControlError::invalid(format!("Unknown MCP tool command {other}."))),
         }
     }
@@ -643,6 +647,139 @@ impl ControlService {
             other => return Err(ControlError::invalid(format!("Unknown simulator_app action '{other}'."))),
         };
         self.execute_gated(cmd, Value::Object(map), request_id)
+    }
+
+    fn resolve_project_memory_scope(
+        &self,
+        params: &Value,
+    ) -> Result<(String, Option<String>, Option<String>, Option<String>), ControlError> {
+        let (session, cwd) = if let Some(cap) = crate::hooks::caller_capability() {
+            let entry = index::get(&cap.session_id)
+                .map_err(|e| ControlError::invalid(format!("Session not found: {e}")))?;
+            let cwd = PathBuf::from(&entry.cwd);
+            (Some(entry), cwd)
+        } else {
+            resolve_workspace_cwd(params)?
+        };
+        if let Some(entry) = session {
+            let cap_tab = crate::hooks::caller_capability().map(|c| c.tab_id);
+            let tab_id = cap_tab.as_deref().or_else(|| caller_field(params, "tab"));
+            let tab = tab_id.and_then(|id| entry.tab(id)).or_else(|| entry.tabs.first());
+            let author_agent = tab.map(|t| t.harness.clone());
+            let author_model = tab
+                .map(|t| t.model.trim())
+                .filter(|m| !m.is_empty() && *m != "default")
+                .map(str::to_string);
+            let project = if !entry.project_path.trim().is_empty() {
+                entry.project_path.clone()
+            } else {
+                entry.cwd.clone()
+            };
+            return Ok((project, author_agent, author_model, Some(entry.id)));
+        }
+        Ok((cwd.to_string_lossy().into_owned(), None, None, None))
+    }
+
+    fn mcp_memory_read(&self, params: Value) -> Result<Value, ControlError> {
+        let (project_path, _, _, _) = self.resolve_project_memory_scope(&params)?;
+        let topic = params.get("topic").and_then(Value::as_str);
+        let tag = params.get("tag").and_then(Value::as_str);
+        let pinned_only = params
+            .get("pinned_only")
+            .or_else(|| params.get("pinnedOnly"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(200).clamp(1, 200));
+        let view = crate::project_memory::list(&project_path, topic, tag, pinned_only, limit)
+            .map_err(|e| ControlError::internal(format!("{e:#}")))?;
+        serde_json::to_value(view).map_err(|e| ControlError::internal(e.to_string()))
+    }
+
+    fn mcp_memory_search(&self, params: Value) -> Result<Value, ControlError> {
+        let (project_path, _, _, _) = self.resolve_project_memory_scope(&params)?;
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ControlError::invalid("query is required."))?;
+        let topic = params.get("topic").and_then(Value::as_str);
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(50).clamp(1, 100));
+        let view = crate::project_memory::search(&project_path, query, topic, limit)
+            .map_err(|e| ControlError::internal(format!("{e:#}")))?;
+        serde_json::to_value(view).map_err(|e| ControlError::internal(e.to_string()))
+    }
+
+    fn mcp_memory_write(&self, params: Value) -> Result<Value, ControlError> {
+        let (project_path, author_agent, author_model, session_id) =
+            self.resolve_project_memory_scope(&params)?;
+        let title = params
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ControlError::invalid("title is required."))?
+            .to_string();
+        let content = params
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ControlError::invalid("content is required."))?
+            .to_string();
+        let tags = params
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let input = crate::project_memory::UpsertMemoryInput {
+            id: params.get("id").and_then(Value::as_str).map(str::to_string),
+            topic: params.get("topic").and_then(Value::as_str).map(str::to_string),
+            title,
+            content,
+            tags,
+            pinned: params.get("pinned").and_then(Value::as_bool),
+            author_agent,
+            author_model,
+            session_id,
+        };
+        let saved = crate::project_memory::upsert(&project_path, input)
+            .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+        self.sink.emit(
+            crate::project_memory::EVENT_UPDATED,
+            &json!({ "projectPath": project_path }),
+        );
+        Ok(json!({ "saved": true, "entry": saved }))
+    }
+
+    fn mcp_memory_delete(&self, params: Value) -> Result<Value, ControlError> {
+        let (project_path, _, _, _) = self.resolve_project_memory_scope(&params)?;
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ControlError::invalid("id is required."))?;
+        let deleted = crate::project_memory::delete(&project_path, id)
+            .map_err(|e| ControlError::internal(format!("{e:#}")))?;
+        if deleted {
+            self.sink.emit(
+                crate::project_memory::EVENT_UPDATED,
+                &json!({ "projectPath": project_path }),
+            );
+        }
+        Ok(json!({ "deleted": deleted, "id": id }))
     }
 
     fn mcp_ask_user_question(&self, params: Value) -> Result<Value, ControlError> {

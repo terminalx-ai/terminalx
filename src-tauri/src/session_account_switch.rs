@@ -108,6 +108,12 @@ struct TabFacts {
 }
 
 impl SessionManager {
+    /// Whether same-agent automatic account switching is active for `harness` in
+    /// `project`, so cross-agent failover should let it try another account first.
+    pub(super) fn same_agent_account_switch_can_handle(&self, harness: &str, project: Option<&str>) -> bool {
+        Switching::of(harness).is_some_and(|switching| switching.setting.switches_in(project))
+    }
+
     /// The memory automatic switching keeps between decisions.
     fn switch_memory(&self) -> MutexGuard<'_, auto_switch::Memory> {
         self.account_switch.lock().unwrap_or_else(|error| error.into_inner())
@@ -503,6 +509,7 @@ impl SessionManager {
             Decision::Switch { to, reason } => self.switch_tab_now(session_id, tab_id, &switching, &facts, &to, &reason, limit_hit, retry, last_switch_at),
             Decision::Stay(Stay::NoneAvailable { full, earliest_reset, lacking_model }) if limit_hit => {
                 self.none_available(session_id, tab_id, &switching, &facts, full, earliest_reset, lacking_model);
+                self.agent_failover_after_accounts_exhausted(session_id, tab_id);
                 Ok(())
             }
             Decision::Stay(_) => Ok(()),
@@ -550,6 +557,9 @@ impl SessionManager {
             if !retry {
                 return self.try_account_switch(session_id, tab_id, true);
             }
+            if limit_hit {
+                self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+            }
             return Ok(());
         }
         self.tab_account_changed(session_id);
@@ -596,6 +606,9 @@ impl SessionManager {
         });
         if just.retried {
             self.switch_back(session_id, tab_id, &just, &from_label, &to_label);
+            if just.limit_hit {
+                self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+            }
             return;
         }
         let _ = self.publish_external(session_id, tab_id, Payload::Status { text: format!("{to_label} needs signing in again, so this tab could not continue on it."), handoff: None });
@@ -608,10 +621,18 @@ impl SessionManager {
         });
         match self.try_account_switch(session_id, tab_id, true) {
             Ok(()) if self.switch_memory().tabs.get(&key).is_some_and(|tab| tab.just_switched.is_some()) => {}
-            Ok(()) => self.switch_back(session_id, tab_id, &just, &from_label, &to_label),
+            Ok(()) => {
+                self.switch_back(session_id, tab_id, &just, &from_label, &to_label);
+                if just.limit_hit {
+                    self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+                }
+            }
             Err(error) => {
                 log::warn!("retry the account switch of {session_id}/{tab_id}: {error:#}");
                 self.switch_back(session_id, tab_id, &just, &from_label, &to_label);
+                if just.limit_hit {
+                    self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+                }
             }
         }
     }

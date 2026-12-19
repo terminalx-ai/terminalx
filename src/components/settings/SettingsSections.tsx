@@ -39,6 +39,7 @@ import changelog from "../../../CHANGELOG.md?raw";
 import { setStatusSettings, useStatus } from "@/lib/status";
 import { setSidebarVisibilityOverrides, useResolvedSidebarVisibility } from "@/components/layout/ProjectRail";
 import { useAccount } from "@/lib/account";
+import { AgentFailoverSettings } from "./AgentFailoverSettings";
 import { AgentIdleSettings } from "./AgentIdleSettings";
 import { CommandApprovalSettings } from "./CommandApprovalSettings";
 import { ArchiveIdleSettings } from "./ArchiveIdleSettings";
@@ -1080,6 +1081,7 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
         } />
       </SettingsCardGroup>
       <div className="flex flex-col gap-3">
+        <AgentFailoverSettings />
         <AgentIdleSettings />
         <CommandApprovalSettings />
         <ArchiveIdleSettings />

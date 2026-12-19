@@ -4184,6 +4184,47 @@ export interface WorkCloudSession {
   modified: string;
 }
 
+/** One target in the automatic cross-agent failover priority list. */
+export interface AgentFailoverTarget {
+  harness: string;
+  model?: string;
+  effort?: string | null;
+}
+
+/** Automatic cross-agent failover settings (`settings.json#agents.failover`). */
+export interface AgentFailoverSettings {
+  enabled: boolean;
+  chain: AgentFailoverTarget[];
+  contextMode: "full" | "focused";
+  notify: boolean;
+  maxHops: number;
+}
+
+export const DEFAULT_AGENT_FAILOVER: AgentFailoverSettings = {
+  enabled: false,
+  chain: [],
+  contextMode: "full",
+  notify: true,
+  maxHops: 4,
+};
+
+export const FAILOVER_MAX_HOPS_OPTIONS = [2, 4, 6, 8] as const;
+
+export interface AgentFailoverLogEntry {
+  at: number;
+  sessionId: string;
+  fromTabId: string;
+  toTabId?: string | null;
+  title?: string | null;
+  fromHarness: string;
+  fromLabel: string;
+  toHarness?: string | null;
+  toLabel?: string | null;
+  toModel?: string | null;
+  outcome: "switched" | "noneAvailable" | "failed";
+  reason: string;
+}
+
 /** When an agent nobody is using is stopped (#696) and default model styles (PRO-219). */
 export interface AgentSettings {
   readOnlyCommands: boolean;
@@ -4193,6 +4234,8 @@ export interface AgentSettings {
   claudeOutputStyle?: string;
   /** Personality passed to Codex chats via `-c personality=...` (PRO-219). */
   codexPersonality?: string;
+  /** Automatic cross-agent failover when quota is exhausted within a session. */
+  failover?: AgentFailoverSettings;
 }
 
 /** The idle limits Settings → Agents offers, as the Rust side accepts them; 0 is never. */
@@ -4204,6 +4247,58 @@ export const agentSettings = {
   setIdleStopMinutes: (minutes: number) => invoke<AgentSettings>("set_agent_idle_stop_minutes", { minutes }),
   setClaudeOutputStyle: (style: string) => invoke<AgentSettings>("set_claude_output_style", { style }),
   setCodexPersonality: (personality: string) => invoke<AgentSettings>("set_codex_personality", { personality }),
+  setFailover: (failover: AgentFailoverSettings) => invoke<AgentSettings>("set_agent_failover", { failover }),
+  failoverLog: () => invoke<AgentFailoverLogEntry[]>("agent_failover_log"),
+};
+
+/** One shared project memory entry accessible across all agents and sessions. */
+export interface ProjectMemoryEntry {
+  id: string;
+  topic: string;
+  title: string;
+  content: string;
+  tags?: string[];
+  authorAgent?: string | null;
+  authorModel?: string | null;
+  sessionId?: string | null;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectMemoryTopicCount {
+  topic: string;
+  count: number;
+}
+
+export interface ProjectMemoryView {
+  projectPath: string;
+  markdownPath: string;
+  totalCount: number;
+  topics: ProjectMemoryTopicCount[];
+  entries: ProjectMemoryEntry[];
+}
+
+export interface UpsertProjectMemoryInput {
+  id?: string | null;
+  topic?: string | null;
+  title: string;
+  content: string;
+  tags?: string[];
+  pinned?: boolean | null;
+}
+
+export const projectMemory = {
+  list: (projectPath: string, topic?: string | null, query?: string | null) =>
+    invoke<ProjectMemoryView>("project_memory_list", {
+      projectPath,
+      topic: topic || null,
+      query: query || null,
+    }),
+  upsert: (projectPath: string, entry: UpsertProjectMemoryInput) =>
+    invoke<ProjectMemoryEntry>("project_memory_upsert", { projectPath, entry }),
+  delete: (projectPath: string, id: string) =>
+    invoke<boolean>("project_memory_delete", { projectPath, id }),
 };
 
 /** The program an agent runs as (PRO-157): the one chosen in Settings, else the PATH's. */

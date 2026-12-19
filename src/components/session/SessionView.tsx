@@ -10,7 +10,8 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
@@ -1060,8 +1061,9 @@ export const SessionView = memo(function SessionView({
   const workspaceTitle = session.removedWorkspace?.path ?? session.cwd;
   const baseNote = session.worktreeBase && !session.worktreeBase.warning ? `Base ${session.worktreeBase.commit.slice(0, 7)}${session.worktreeBase.fetched ? " · fetched at creation" : ""}` : null;
   const [continuationSource, setContinuationSource] = useState<TabEntry | null>(null);
+  const [sharedMemoryOpen, setSharedMemoryOpen] = useState(false);
   // Sibling sessions share mounted pane bodies. Session-specific dialogs still reset.
-  useEffect(() => { setContinuationSource(null); }, [session.id]);
+  useEffect(() => { setContinuationSource(null); setSharedMemoryOpen(false); }, [session.id]);
   // The title-bar button and workspace menu carry the open tab into the same continuation dialog.
   // A machine session's continues in a new tab on the machine (PRO-408).
   const continueTab = activeTab && (local || (machine && cloud?.canAddTabs && cloud.client?.hasCapability("machine/8"))) ? () => setContinuationSource(activeTab) : null;
@@ -1454,6 +1456,20 @@ export const SessionView = memo(function SessionView({
             {!calmHeader && machine && cloud && !compact && <MachineRunMenu key={`run-menu:${session.id}`} cloud={cloud} />}
             {/* The Git keys and palette rows live here; the calm header mounts them without the pill. */}
             {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} keysOnly={calmLocalHeader} />}
+            {local && !quick && !compact && (session.projectPath || session.cwd) && (
+              <WithTooltip label="Project shared memory">
+                <Button
+                  variant="ghost"
+                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  aria-label="Project shared memory"
+                  data-testid="session-shared-memory-button"
+                  onClick={() => setSharedMemoryOpen(true)}
+                  className={cn(calmHeader ? "text-muted-foreground hover:text-foreground" : undefined)}
+                >
+                  <BookOpen />
+                </Button>
+              </WithTooltip>
+            )}
             {!calmHeader && machine && !compact && <MachineBranchButton key={`machine-branch:${session.id}`} branch={machineBranch} workspace={cloud?.removableWorkspace} />}
             {/* Local Share button stays in SessionMenu in the calm header until a share is active or guests wait. */}
             {local && !compact && (!calmHeader || localShare.active || localShare.people.length > 0) && <LocalShareButton sessionId={session.id} />}
@@ -1689,6 +1705,16 @@ export const SessionView = memo(function SessionView({
             {machine && cloud
               ? <MachineContinueDialog cloud={cloud} source={continuationSource} onClose={() => setContinuationSource(null)} />
               : <ContinuationDialog session={session} source={continuationSource} onClose={() => setContinuationSource(null)} />}
+          </Suspense>
+        )}
+        {sharedMemoryOpen && (session.projectPath || session.cwd) && (
+          <Suspense fallback={null}>
+            <ProjectSharedMemoryDialog
+              open={sharedMemoryOpen}
+              onOpenChange={setSharedMemoryOpen}
+              projectPath={session.projectPath || session.cwd}
+              projectName={project?.name}
+            />
           </Suspense>
         )}
         {/* Fix errors at work, or what it sent. A failure is a toast with Try again (PRO-394, design 05.17). */}

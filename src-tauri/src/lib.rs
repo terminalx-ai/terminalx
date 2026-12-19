@@ -33,6 +33,7 @@ pub mod data_privacy;
 mod updater;
 mod archive_script;
 mod project_icons;
+pub mod project_memory;
 mod project_overview;
 #[cfg(feature = "desktop")]
 mod desktop_links;
@@ -1559,6 +1560,8 @@ pub fn run() {
             commands::set_work_status_settings,
             commands::agent_settings,
             commands::set_agent_idle_stop_minutes,
+            commands::set_agent_failover,
+            commands::agent_failover_log,
             agent_config_commands::agent_executable,
             agent_config_commands::set_agent_executable,
             agent_config_commands::custom_agents,
@@ -1850,6 +1853,9 @@ pub fn run() {
             skills_sync::skills_lock_status,
             skills_sync::skills_lock_sync,
             design_context::project_context_files,
+            commands::project_memory_list,
+            commands::project_memory_upsert,
+            commands::project_memory_delete,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
