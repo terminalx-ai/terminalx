@@ -159,6 +159,7 @@ export const RECOMMENDED: readonly RecommendedServer[] = [
   { name: "context7", title: "Context7", description: "Current library docs for prompts", target: "https://mcp.context7.com/mcp", auth: "none", icon: "BookOpen", tint: "text-foreground" },
   { name: "playwright", title: "Playwright", description: "Drive a browser from the agent", target: "npx @playwright/mcp@latest", auth: "none", icon: "Drama", tint: "text-[#2ead33]" },
   { name: "firecrawl", title: "Firecrawl", description: "Fetch and clean web pages", target: "https://mcp.firecrawl.dev/v2/mcp", auth: "none", icon: "Flame", tint: "text-[#ff6b35]" },
+  { name: "health-vietnam", title: "Health Vietnam", description: "Clinical calculators, medical guides and healthcare directory", target: "https://healthvietnam.com/mcp", auth: "none", icon: "BookOpen", tint: "text-foreground" },
 ];
 
 /** A recommended server counts as added when one installed here reaches the same place. */
