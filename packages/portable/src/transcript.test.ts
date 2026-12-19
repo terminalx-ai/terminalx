@@ -25,6 +25,34 @@ it("carries only checklist events through repeated follow-ups without rescanning
   expect(stepsForLiveTurn([...prior, { ...active, agent: "other" }], extract)).toBeNull();
 });
 
+it("restores workingSince when live tool or model activity resumes after a previous turn completed", () => {
+  const mk = (seq: number, payload: Payload, ts: string): AgentEvent => ({
+    id: `ev-${seq}`,
+    seq,
+    sessionId: "s",
+    tabId: "t",
+    harness: "antigravity",
+    ts,
+    payload,
+  });
+  const reducer = new TranscriptReducer();
+  reducer.push(mk(1, { type: "user_message", text: "First prompt", queued: false }, "2026-12-20T02:00:00Z"));
+  reducer.push(mk(2, { type: "turn_completed", status: "ok", authFailed: false }, "2026-12-20T02:00:10Z"));
+  expect(reducer.snapshot(false).workingSince).toBeUndefined();
+
+  // Reactive post-settle wakeup or follow-up activity emits a tool call without a fresh prompt event.
+  reducer.push(
+    mk(
+      3,
+      { type: "tool_call_started", callId: "c1", name: "run_command", toolType: "command", input: { command: "ls" } },
+      "2026-12-20T02:00:15Z",
+    ),
+  );
+  const live = reducer.snapshot(true);
+  expect(live.workingSince).toBe(Date.parse("2026-12-20T02:00:15Z"));
+  expect(live.turns.at(-1)?.live).toBe(true);
+});
+
 describe("Codex goals", () => {
   const goal: Goal = { objective: "Reduce latency", status: "active", tokenBudget: 1000, tokensUsed: 0 };
   const event = (seq: number, payload: Payload, extra: Partial<AgentEvent> = {}): AgentEvent => ({

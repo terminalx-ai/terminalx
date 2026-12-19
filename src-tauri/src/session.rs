@@ -3025,6 +3025,30 @@ impl SessionManager {
                     rt.open_turn();
                     rt.turn_started_at = Some(Instant::now());
                 }
+                if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
+                    self.set_status(&mut rt, TabStatus::InProgress);
+                }
+            }
+            // Reactive post-settle wakeups and mid-turn steered follow-ups can emit
+            // live tool calls or deltas after a prior TurnCompleted closed the turn
+            // without a new TurnStarted(turn_id: Some(..)). Re-open the turn and
+            // restore InProgress so the UI stays on "Working" instead of folding
+            // active work as a completed "N tool calls" summary.
+            if !rt.stopping
+                && matches!(
+                    event,
+                    StructuredEvent::ToolUse { .. }
+                        | StructuredEvent::ThinkingDelta { .. }
+                        | StructuredEvent::TokenDelta { .. }
+                )
+            {
+                if !rt.turn_open {
+                    rt.open_turn();
+                    rt.turn_started_at = Some(Instant::now());
+                }
+                if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
+                    self.set_status(&mut rt, TabStatus::InProgress);
+                }
             }
             if is_live_activity {
                 rt.last_activity = Instant::now();

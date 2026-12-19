@@ -1759,7 +1759,6 @@ impl GrantStore {
     }
 
     /// The Codex auth file new sessions should see, if there is a usable one.
-    #[cfg(test)]
     pub fn codex_auth_file(&self, now: Instant) -> Option<PathBuf> {
         self.state().active.get(&Provider::Codex).filter(|grant| grant.usable(now)).and_then(|grant| grant.codex_file.clone())
     }

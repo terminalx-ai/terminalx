@@ -739,6 +739,7 @@ export class TranscriptReducer {
         const current = this.current;
         if (current && !current.completed) {
           current.work.push(message);
+          if (this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
           this.touch(current);
         } else turn.work.splice(at, 0, message);
         break;
@@ -779,18 +780,21 @@ export class TranscriptReducer {
       }
       case "assistant_text": {
         const turn = this.ensureTurn(event);
+        if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
         if (payload.text.trim()) turn.work.push({ kind: "text", text: payload.text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         this.modelRequestOpen = false;
         break;
       }
       case "reasoning": {
         const turn = this.ensureTurn(event);
+        if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
         const durationMs = !event.subagent && previousTs != null && Number.isFinite(eventAt) && eventAt >= previousTs ? eventAt - previousTs : undefined;
         if (payload.text.trim()) turn.work.push({ kind: "reasoning", text: payload.text, key: `r${event.seq}`, seq: event.seq, ...(durationMs != null ? { durationMs } : {}) });
         break;
       }
       case "tool_call_started": {
         const turn = this.ensureTurn(event);
+        if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
         const rawCallId = payload.callId?.trim() ?? "";
         // One id names one call: repeated streaming/reconciled starts for the same callId
         // update the existing tool row in place instead of appending duplicate spinning rows.
@@ -1083,6 +1087,7 @@ export class TranscriptReducer {
         // A provider continuation can precede its prompt echo. Keep the
         // stopped turn historical while this new request is visibly active.
         this.ensureTurn(event);
+        if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
         this.modelRequestOpen = true;
         break;
       case "usage_update":
