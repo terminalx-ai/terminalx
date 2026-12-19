@@ -123,9 +123,12 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
-    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
+    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
     "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
+
+/// Per-workspace Google Antigravity sign-in via the VM's own `agy acp --login`.
+pub const ANTIGRAVITY_LOGIN: &str = "antigravity-login/1";
 
 /// Live multi-agent swarm board RPCs and `swarm.event` notifications.
 pub const SWARM: &str = "swarm/1";
@@ -301,6 +304,13 @@ pub const METHODS: &[Method] = &[
     method("session.followUp", "follow-ups/1", Participate, true, Served),
     // What a new session or tab may run; read-only, like `harness::offered`.
     method("runtime.agents", "agents/1", Participate, false, Served),
+    // Per-workspace Google Antigravity sign-in via the runtime's own `agy acp --login`.
+    // Runs on the workspace itself so no Google OAuth secrets touch TerminalX servers.
+    method("antigravity.status", "antigravity-login/1", Manage, false, Served),
+    method("antigravity.start", "antigravity-login/1", Manage, false, Served),
+    method("antigravity.complete", "antigravity-login/1", Manage, false, Served),
+    method("antigravity.cancel", "antigravity-login/1", Manage, false, Served),
+    method("antigravity.signOut", "antigravity-login/1", Manage, false, Served),
     // What the composer of an agent tab offers: read-only, and never more
     // than the caller may send (PRO-88).
     method("session.commands", "composer/1", Participate, false, Served),
@@ -521,6 +531,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "session/1" | "session/2" | "session/3" | "session/4" | "session-repository/1" | "session-base/1" => &["session."],
         // `agents/1` describes the runtime's agents: `runtime.agents`.
         "agents/1" => &["runtime.agents"],
+        ANTIGRAVITY_LOGIN => &["antigravity."],
         "environment/1" => &["environment."],
         // The bots that live on the runtime (PRO-482, `remote::bots`).
         "bots/1" => &["bots."],

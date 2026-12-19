@@ -2423,6 +2423,11 @@ impl WorkspaceRpc {
             "session.addTab" => self.session_add_tab(peer, self.start_params(peer, method, params)?),
             "session.delete" => self.session_delete(peer, params),
             "runtime.agents" => self.runtime_agents(peer, &params),
+            "antigravity.status"
+            | "antigravity.start"
+            | "antigravity.complete"
+            | "antigravity.cancel"
+            | "antigravity.signOut" => self.antigravity_login_call(method, &params),
             "bots.list" | "bots.home" | "bots.answer" | "bots.importPart" | "bots.import" | "bots.export" | "bots.exportPart" | "bots.remove" => {
                 super::bots::call(self.manager()?, method, &params, peer.user_id.as_deref(), &peer.device_id)
             }
@@ -5119,6 +5124,49 @@ impl WorkspaceRpc {
             listed["missing"] = missing;
         }
         Ok(listed)
+    }
+
+    /// `antigravity-login/1`: per-workspace Google Antigravity sign-in backed by
+    /// the workspace's own `agy acp --login` CLI (isolated `workspace` profile
+    /// with file storage so headless Linux Cloud VMs need no OS keyring).
+    fn antigravity_login_call(&self, method: &str, params: &Value) -> Result<Value, RpcError> {
+        use crate::agent_accounts::antigravity_login as agy;
+        let key = agy::WORKSPACE_ACCOUNT_KEY;
+        match method {
+            "antigravity.status" => Ok(json!({
+                "cliAvailable": agy::cli_available(),
+                "signedIn": agy::has_saved_oauth_credentials(key),
+                "auth": agy::load_auth_config(key),
+                "signIn": agy::sign_in_status(),
+            })),
+            "antigravity.start" => {
+                let status = agy::start_sign_in(key).map_err(|error| RpcError::new("unavailable", error.to_string()))?;
+                serde_json::to_value(status).map_err(|error| RpcError::internal(error.to_string()))
+            }
+            "antigravity.complete" => {
+                let flow_id = params["flowId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| RpcError::invalid("flowId is required"))?;
+                let code = params["code"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| RpcError::invalid("code is required"))?;
+                let status = agy::complete_sign_in(flow_id, code).map_err(|error| RpcError::invalid(error.to_string()))?;
+                serde_json::to_value(status).map_err(|error| RpcError::internal(error.to_string()))
+            }
+            "antigravity.cancel" => {
+                let status = agy::cancel_sign_in();
+                serde_json::to_value(status).map_err(|error| RpcError::internal(error.to_string()))
+            }
+            "antigravity.signOut" => {
+                let status = agy::sign_out(key).map_err(|error| RpcError::internal(error.to_string()))?;
+                serde_json::to_value(status).map_err(|error| RpcError::internal(error.to_string()))
+            }
+            _ => Err(RpcError::new("method_not_found", format!("{method} is not a workspace method"))),
+        }
     }
 
     /// How an agent's login is read: its CLI, or a stand-in under test.

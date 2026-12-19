@@ -32,6 +32,10 @@ use crate::structured_chat::provider::ProviderKind;
 /// the temporary verification code for the user to paste back.
 pub const ANTIGRAVITY_CODE_REDIRECT_URI: &str = "https://antigravity.google/oauth-callback";
 
+/// Isolated Antigravity profile slot used for per-workspace cloud VM sign-in
+/// (`agy acp --login` over workspace RPC `antigravity-login/1`).
+pub const WORKSPACE_ACCOUNT_KEY: &str = "workspace";
+
 /// Supported Antigravity authentication methods (matching `agy acp` `authMethods`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -234,6 +238,31 @@ pub fn remove_api_key(account_key: &str) -> anyhow::Result<AntigravityAuthConfig
         existing.gcp_location,
         false,
     )
+}
+
+/// Whether the `agy` CLI binary is installed and resolvable on this runtime.
+pub fn cli_available() -> bool {
+    resolve_provider_binary(&ProviderKind::Antigravity, None).is_some()
+}
+
+/// Whether an isolated profile slot already holds saved `agy` OAuth credentials
+/// on disk (written by `agy acp --login` with `AGY_ACP_FORCE_FILE_STORAGE=1`).
+pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
+    let profile_dir = default_antigravity_profile_dir(normalized_key(account_key));
+    has_oauth_credentials_in_dir(&profile_dir)
+}
+
+fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {
+    [
+        "antigravity-acp/oauth_creds.json",
+        "oauth_creds.json",
+        "credentials.json",
+    ]
+    .iter()
+    .any(|rel| {
+        let path = profile_dir.join(rel);
+        std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 2)
+    })
 }
 
 /// Sign out of Antigravity for `account_key`: cancels any active login flow,

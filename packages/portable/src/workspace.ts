@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -165,6 +165,11 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.handoff": "handoff/1",
   "session.handoffContext": "handoff/1",
   "runtime.agents": "agents/1",
+  "antigravity.status": "antigravity-login/1",
+  "antigravity.start": "antigravity-login/1",
+  "antigravity.complete": "antigravity-login/1",
+  "antigravity.cancel": "antigravity-login/1",
+  "antigravity.signOut": "antigravity-login/1",
   "environment.report": "environment/1",
   "environment.cancel": "environment/1",
   "transfer.preview": "workspace-transfer/3",
@@ -1104,6 +1109,46 @@ export interface RuntimeAgentModel {
  * configuration, not of provider access.
  */
 export type RuntimeAgentSignIn = "signedIn" | "signedOut" | "unknown";
+
+/** Live state of an in-flight `agy acp --login` flow on the workspace runtime (`antigravity-login/1`). */
+export interface RuntimeAntigravitySignInStatus {
+  flowId?: string | null;
+  accountKey: string;
+  phase: "idle" | "starting" | "waiting" | "verifying" | "signed_in" | "failed" | "cancelled" | string;
+  authorizationUrl?: string | null;
+  redirectUri?: string | null;
+  error?: string | null;
+}
+
+/** Per-workspace Antigravity CLI availability and sign-in state (`antigravity.status`). */
+export interface RuntimeAntigravityStatus {
+  cliAvailable: boolean;
+  signedIn: boolean;
+  auth: {
+    accountKey: string;
+    authMethod: string;
+    gcpProject?: string | null;
+    gcpLocation?: string | null;
+    hasApiKey: boolean;
+    apiKeyMasked?: string | null;
+  };
+  signIn: RuntimeAntigravitySignInStatus;
+}
+
+/** Validate that an Antigravity sign-in URL returned by a workspace points strictly to Google's OAuth page. */
+export function isAntigravityAuthorizeUrl(value: string | null | undefined): value is string {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase() === "accounts.google.com" &&
+      (parsed.pathname === "/o/oauth2/auth" || parsed.pathname === "/o/oauth2/v2/auth")
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** An agent installed on the runtime (`runtime.agents`, `agents/1`). */
 export interface RuntimeAgent {
@@ -2159,6 +2204,31 @@ export class WorkspaceRpcClient {
   async runtimeAgentsReport(options: { refresh?: boolean } = {}): Promise<RuntimeAgentsReport> {
     const result = await this.call<{ agents?: RuntimeAgent[]; missing?: RuntimeMissingAgent[] }>("runtime.agents", options.refresh ? { refresh: true } : {});
     return { agents: result.agents ?? [], missing: result.missing ?? null };
+  }
+
+  /** `antigravity-login/1`: read whether `agy` is installed and signed in on this workspace. */
+  async antigravityStatus(): Promise<RuntimeAntigravityStatus> {
+    return this.call<RuntimeAntigravityStatus>("antigravity.status");
+  }
+
+  /** `antigravity-login/1`: spawn `agy acp --login` on this workspace in website code-exchange mode. */
+  async antigravityStartSignIn(): Promise<RuntimeAntigravitySignInStatus> {
+    return this.call<RuntimeAntigravitySignInStatus>("antigravity.start");
+  }
+
+  /** `antigravity-login/1`: submit the pasted temporary code or `antigravity.google/oauth-callback` URL. */
+  async antigravityCompleteSignIn(flowId: string, code: string): Promise<RuntimeAntigravitySignInStatus> {
+    return this.call<RuntimeAntigravitySignInStatus>("antigravity.complete", { flowId, code });
+  }
+
+  /** `antigravity-login/1`: cancel an active `agy acp --login` flow on this workspace. */
+  async antigravityCancelSignIn(): Promise<RuntimeAntigravitySignInStatus> {
+    return this.call<RuntimeAntigravitySignInStatus>("antigravity.cancel");
+  }
+
+  /** `antigravity-login/1`: remove saved per-workspace Antigravity OAuth credentials on this workspace. */
+  async antigravitySignOut(): Promise<RuntimeAntigravitySignInStatus> {
+    return this.call<RuntimeAntigravitySignInStatus>("antigravity.signOut");
   }
 
   /**

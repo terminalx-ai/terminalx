@@ -2705,13 +2705,21 @@ impl SessionManager {
         }
         let loaded_settings = store::settings::load_arc();
         let project_key = crate::session_ops::project_key(entry);
-        let account_key = grant
-            .account
-            .clone()
-            .or_else(|| {
-                (grant.codex_auth.is_some() || !grant.env.is_empty()).then(|| "cloud".to_string())
-            })
-            .unwrap_or_else(|| "local".to_string());
+        let has_workspace_antigravity_oauth = provider == ProviderKind::Antigravity
+            && crate::agent_accounts::antigravity_login::has_saved_oauth_credentials(
+                crate::agent_accounts::antigravity_login::WORKSPACE_ACCOUNT_KEY,
+            );
+        let account_key = if has_workspace_antigravity_oauth {
+            crate::agent_accounts::antigravity_login::WORKSPACE_ACCOUNT_KEY.to_string()
+        } else {
+            grant
+                .account
+                .clone()
+                .or_else(|| {
+                    (grant.codex_auth.is_some() || !grant.env.is_empty()).then(|| "cloud".to_string())
+                })
+                .unwrap_or_else(|| "local".to_string())
+        };
         let mut mcp_servers = resolve_structured_acp_mcp_servers(
             &provider,
             loaded_settings.experimental.agent_tools_mcp,
@@ -2776,7 +2784,21 @@ impl SessionManager {
             }
         }
         let (auth_method, api_key, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
-            if let Some((_, key)) = env.iter().find(|(k, v)| k.as_str() == "GEMINI_API_KEY" && !v.trim().is_empty()) {
+            if has_workspace_antigravity_oauth {
+                let agy_cfg =
+                    crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
+                let method = if agy_cfg.auth_method.uses_browser() {
+                    agy_cfg.auth_method.as_str()
+                } else {
+                    "oauth-personal"
+                };
+                (
+                    Some(method.to_string()),
+                    None,
+                    agy_cfg.gcp_project,
+                    agy_cfg.gcp_location,
+                )
+            } else if let Some((_, key)) = env.iter().find(|(k, v)| k.as_str() == "GEMINI_API_KEY" && !v.trim().is_empty()) {
                 (Some("gemini-api-key".to_string()), Some(key.clone()), None, None)
             } else if let Some((_, key)) = env.iter().find(|(k, v)| k.as_str() == "GOOGLE_API_KEY" && !v.trim().is_empty()) {
                 (Some("agent-platform".to_string()), Some(key.clone()), None, None)

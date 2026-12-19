@@ -1,6 +1,6 @@
 import { BYPASS_MODE } from "@terminalx/portable/agentSettings";
 import { mergeAgentEvents, type AgentEvent } from "@terminalx/portable/events";
-import { agentPtyId, WorkspaceRpcClient, WorkspaceRpcError, type AgentTabInfo, type PtyAttachment, type PtyHandlers, type PtyInfo, type WorkspaceConnectionState, type WorkspaceYou } from "@terminalx/portable/workspace";
+import { agentPtyId, WorkspaceRpcClient, WorkspaceRpcError, type AgentTabInfo, type PtyAttachment, type PtyHandlers, type PtyInfo, type RuntimeAntigravitySignInStatus, type RuntimeAntigravityStatus, type WorkspaceConnectionState, type WorkspaceYou } from "@terminalx/portable/workspace";
 import { collabGranted, WorkspaceCollab, type Participant, type TabLease, type WorkspaceNote } from "@terminalx/portable/workspaceCollab";
 import { BYPASS_NOT_FROM_PHONE, isPhoneMode } from "./agent-settings";
 import { CloudApiError, type CloudApi, type CloudRole, type CloudWorkspace } from "./api";
@@ -693,6 +693,31 @@ export class CloudWorkspaceSession {
   /** The agents this workspace can start, as the start sheet offers them (`runtime.agents`). */
   async startAgents(options?: { refresh?: boolean }): Promise<StartAgent[]> {
     return startAgents(await this.client.runtimeAgentsReport(options));
+  }
+
+  /** Whether this workspace runtime supports per-workspace `agy acp --login` (`antigravity-login/1`). */
+  canSignInAntigravity(): boolean {
+    return this.client.hasCapability("antigravity-login/1");
+  }
+
+  antigravityStatus(): Promise<RuntimeAntigravityStatus> {
+    return this.client.antigravityStatus();
+  }
+
+  antigravityStartSignIn(): Promise<RuntimeAntigravitySignInStatus> {
+    return this.client.antigravityStartSignIn();
+  }
+
+  antigravityCompleteSignIn(flowId: string, code: string): Promise<RuntimeAntigravitySignInStatus> {
+    return this.client.antigravityCompleteSignIn(flowId, code);
+  }
+
+  antigravityCancelSignIn(): Promise<RuntimeAntigravitySignInStatus> {
+    return this.client.antigravityCancelSignIn();
+  }
+
+  antigravitySignOut(): Promise<RuntimeAntigravitySignInStatus> {
+    return this.client.antigravitySignOut();
   }
 
   /**

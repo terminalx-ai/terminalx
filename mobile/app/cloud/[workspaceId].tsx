@@ -61,6 +61,7 @@ import { useDictation } from "@mobile/ui/useDictation";
 import { Waveform } from "@mobile/ui/Waveform";
 import { useReadAloud } from "@mobile/voice/read-aloud";
 import { ReadingAloudBar } from "@mobile/ui/voice/ReadingAloudBar";
+import { CloudAntigravitySignInSheet } from "@mobile/ui/cloud/CloudAntigravitySignInSheet";
 import { CloudControlsSheet } from "@mobile/ui/cloud/CloudControlsSheet";
 import { CloudTerminalPane } from "@mobile/ui/cloud/CloudTerminalPane";
 import { CloudWakeSheet } from "@mobile/ui/cloud/CloudWakeSheet";
@@ -188,6 +189,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   // The link stopped trying by itself, or was refused: it tries again only when asked.
   const canReconnect = !deleting && snapshot.connection.state === "stopped" && listedState === "ready";
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [antigravityOpen, setAntigravityOpen] = useState(false);
   const actions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }), openSettings: () => setSettingsOpen(true) });
   // Beside two buttons the line has less room: the role is then said in one word.
   const role = unshared ? null : sharing && actions.length ? roleLabel(roleNow) : rolePhrase(roleNow);
@@ -289,7 +291,15 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     addTab: tab && !tab.gone && tab.sessionId ? () => openSheet("tab") : undefined,
   } : undefined;
   const actionsMessage = manager && live && offer === "old" ? START_WORDS.old : undefined;
-  const allActions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }), openSettings: () => setSettingsOpen(true), start: startActions });
+  const canAntigravitySignIn = manager && live && !unshared && session.canSignInAntigravity?.() === true;
+  const allActions = unshared ? [] : workspaceActions({
+    catalog,
+    item,
+    openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }),
+    openSettings: () => setSettingsOpen(true),
+    openAntigravitySignIn: canAntigravitySignIn ? () => setAntigravityOpen(true) : undefined,
+    start: startActions,
+  });
   const stopAction = allActions.find((action) => action.name === "stop");
   // A tab that is gone, for the conversation under it: what a manager can do about it, or who can.
   const goneHelp: GoneHelp = manager && offer === "yes" ? { kind: "button", run: (text, id) => openSheet("conversation", text, id) }
@@ -419,6 +429,14 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
         workspace={listed}
         organizationName={orgName}
         onClose={() => setSettingsOpen(false)}
+      />
+    ) : null}
+    {listed && canAntigravitySignIn && antigravityOpen ? (
+      <CloudAntigravitySignInSheet
+        visible={antigravityOpen}
+        workspaceName={title}
+        session={session}
+        onClose={() => setAntigravityOpen(false)}
       />
     ) : null}
   </>;
