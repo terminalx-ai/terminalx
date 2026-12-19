@@ -104,7 +104,9 @@ export type WorkItem =
    * only its output is on record; `done` once that output came. Empty output
    * is "".
    */
-  | { kind: "shell"; command?: string; stdout: string; stderr: string; exitCode?: number; done: boolean; author?: { userId: string; displayName: string }; key: string; seq: number; ts?: string };
+  | { kind: "shell"; command?: string; stdout: string; stderr: string; exitCode?: number; done: boolean; author?: { userId: string; displayName: string }; key: string; seq: number; ts?: string }
+  /** A background task or shell pane cancelled by the reader from the UI, with its captured trace. */
+  | { kind: "background_task_cancelled"; taskId: string; label: string; taskKind?: string; command?: string; cwd?: string; output?: string; outputFile?: string; key: string; seq: number; ts?: string };
 
 export interface Turn {
   key: string;
@@ -1032,6 +1034,44 @@ export class TranscriptReducer {
       case "background_tasks_changed":
         this.tasks = this.taskReplay.snapshot(payload.tasks, event.seq);
         break;
+      case "background_task_cancelled": {
+        const lookupId = payload.taskId.startsWith("cmd:") ? payload.taskId.slice(4) : payload.taskId;
+        this.tasks = this.tasks.filter((t) => t.id !== payload.taskId && t.id !== lookupId);
+        const item: WorkItem = {
+          kind: "background_task_cancelled",
+          taskId: payload.taskId,
+          label: payload.label,
+          ...(payload.kind ? { taskKind: payload.kind } : {}),
+          ...(payload.command ? { command: payload.command } : {}),
+          ...(payload.cwd ? { cwd: payload.cwd } : {}),
+          ...(payload.output ? { output: payload.output } : {}),
+          ...(payload.outputFile ? { outputFile: payload.outputFile } : {}),
+          key: `bgc${event.seq}`,
+          seq: event.seq,
+          ts: event.ts,
+        };
+        if (this.current) {
+          this.current.work.push(item);
+          this.touch(this.current);
+        } else {
+          // Record as a standalone chronological timeline entry without opening an incomplete turn
+          // that a future prompt might merge into.
+          const standalone: Turn = {
+            key: `t${event.seq}`,
+            seq: event.seq,
+            ts: event.ts,
+            agent: event.harness,
+            model: this.model,
+            work: [item],
+            toolCount: 0,
+            editedFiles: 0,
+            live: false,
+          };
+          this.turns.push(standalone);
+          this.touch(standalone);
+        }
+        break;
+      }
       case "model_request_started":
         // A provider continuation can precede its prompt echo. Keep the
         // stopped turn historical while this new request is visibly active.
@@ -1194,6 +1234,7 @@ export class TranscriptReducer {
         case "retry":
         case "decision":
         case "media":
+        case "background_task_cancelled":
           return item;
         default: {
           const _exhaustive: never = item;
@@ -1611,6 +1652,14 @@ function fullTurnBlocks(turn: Turn, agent: string): { blocks: string[]; hasAgent
         if (item.stdout.trim()) lines.push(item.stdout.trim());
         if (item.stderr.trim()) lines.push(item.stderr.trim());
         if (lines.length) sections.push(`### Shell${item.exitCode != null ? ` (exit ${item.exitCode})` : ""}\n\n\`\`\`\n${lines.join("\n")}\n\`\`\``);
+        break;
+      }
+      case "background_task_cancelled": {
+        const lines: string[] = [];
+        if (item.command?.trim()) lines.push(`$ ${item.command.trim()}`);
+        if (item.output?.trim()) lines.push(item.output.trim());
+        const body = lines.length ? `\n\n\`\`\`\n${lines.join("\n")}\n\`\`\`` : "";
+        sections.push(`### Cancelled background task: ${item.label}${body}`);
         break;
       }
       case "compaction": {

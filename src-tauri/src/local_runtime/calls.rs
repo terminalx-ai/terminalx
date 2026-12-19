@@ -194,9 +194,21 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         let session_id = string(&params, "sessionId")?;
         let tab_id = params["tabId"].as_str();
         let task_id = string(&params, "taskId")?;
+        let label = params["label"].as_str();
         let command = params["command"].as_str();
+        let cwd = params["cwd"].as_str();
         let output_file = params["outputFile"].as_str();
-        return Ok(serde_json::to_value(manager.kill_background_task(session_id, tab_id, task_id, command, output_file)?)?);
+        let kind = params["kind"].as_str();
+        return Ok(serde_json::to_value(manager.kill_background_task(
+            session_id,
+            tab_id,
+            task_id,
+            label,
+            command,
+            cwd,
+            output_file,
+            kind,
+        )?)?);
     }
     if method == "running" { return Ok(serde_json::to_value(manager.running_tabs())?); }
     if method == "permissions" { return Ok(serde_json::to_value(manager.pending_permissions())?); }

@@ -269,6 +269,16 @@ export type Payload =
   | { type: "subagent_completed"; agentId: string; callId?: string; summary?: string }
   | { type: "background_tasks_changed"; tasks: BackgroundTask[] }
   | {
+      type: "background_task_cancelled";
+      taskId: string;
+      label: string;
+      kind?: string;
+      command?: string;
+      cwd?: string;
+      output?: string;
+      outputFile?: string;
+    }
+  | {
       type: "permission_requested";
       requestId: string;
       toolUseId: string;

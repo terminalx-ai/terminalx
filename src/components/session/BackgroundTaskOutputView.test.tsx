@@ -109,8 +109,11 @@ describe("BackgroundTaskOutputView", () => {
       sessionId: "s1",
       tabId: "t1",
       taskId: "bweb1",
+      label: "Start web app",
       command: "npm run start",
+      cwd: null,
       outputFile: "/tmp/tasks/bweb1.output",
+      kind: "shell",
     });
     expect(onKilled).toHaveBeenCalledWith("bweb1");
     expect(screen.getByTestId("panel-task-status").textContent).toBe("Stopped");

@@ -409,9 +409,19 @@ export function extractBackgroundTasksFromTranscript(
     }
   };
 
-  // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, or CronDelete,
-  // and collect latest polled outputs from BashOutput / TaskOutput / manage_task(status).
+  // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, CronDelete,
+  // or a persisted UI `background_task_cancelled` event, and collect latest polled outputs.
   for (const turn of transcript.turns) {
+    for (const item of turn.work) {
+      if (item.kind === "background_task_cancelled") {
+        const rawId = item.taskId.trim();
+        if (rawId) {
+          killedTaskIds.add(rawId);
+          if (rawId.startsWith("cmd:")) killedTaskIds.add(rawId.slice(4));
+          if (item.output?.trim()) polledOutputs.set(rawId, item.output.trim());
+        }
+      }
+    }
     for (const call of iterWorkToolCalls(turn.work)) {
       const toolLower = normalizeToolName(call.name).toLowerCase();
       const input = (call.input && typeof call.input === "object"
@@ -479,9 +489,10 @@ export function extractBackgroundTasksFromTranscript(
         const id = matchedTaskId ?? `sched:${call.callId}`;
         if (seen.has(id)) continue;
         seen.add(id);
+        const scheduleKilled = isKilled || killedTaskIds.has(id) || killedTaskIds.has(call.callId);
         const status: RightPanelBackgroundTask["status"] = isFailed
           ? "error"
-          : isKilled
+          : scheduleKilled
             ? "done"
             : isDaemon || Boolean(cronExpr) || isRunningCall
               ? "running"
@@ -536,9 +547,10 @@ export function extractBackgroundTasksFromTranscript(
         "Background command";
       const labelKey = label.toLowerCase();
       const commandKey = commandRaw ? commandRaw.toLowerCase() : null;
+      const taskKilled = isKilled || killedTaskIds.has(id) || killedTaskIds.has(call.callId);
       const status: RightPanelBackgroundTask["status"] = isFailed
         ? "error"
-        : isKilled
+        : taskKilled
           ? "done"
           : isDaemon || spawnedBg || isRunningCall
             ? "running"

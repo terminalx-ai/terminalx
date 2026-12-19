@@ -41,6 +41,7 @@ import {
 } from "./RunningStepsBox";
 import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
+import { CancelledBackgroundTaskRow } from "./CancelledBackgroundTaskRow";
 import { usePrefs } from "@/lib/prefs";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { TurnChanges } from "./TurnChanges";
@@ -608,12 +609,18 @@ function TurnBody({
     wasLiveStepsDoneRef.current = isLiveStepsDone;
   }, [turn.live, isLiveStepsDone, setExpanded]);
 
+  const isStandaloneCancelledTaskTurn =
+    !turn.prompt &&
+    !turn.completed &&
+    turn.work.length > 0 &&
+    turn.work.every((w) => w.kind === "background_task_cancelled");
+
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div
       className={cn(
         "transcript-turn group/turn relative flow-root transition-opacity",
-        compactBottom ? "pb-5" : "pb-9",
+        isStandaloneCancelledTaskTurn ? "pb-3" : compactBottom ? "pb-5" : "pb-9",
         highlighted && "turn-jump-highlight",
         undoPreviewAfter && "opacity-55",
       )}
@@ -972,9 +979,16 @@ function inFoldSummary(item: WorkItem): boolean {
   return item.kind === "tool" || item.kind === "tool_group" || item.kind === "reasoning" || item.kind === "subagent";
 }
 
-/** What a folded turn still shows: the answer, and the reader's own words (#551) and `!` commands (#1294). */
+/** What a folded turn still shows: the answer, and the reader's own words (#551), `!` commands (#1294), and cancelled background task events. */
 function outsideFold(item: WorkItem): boolean {
-  return item.kind === "text" || item.kind === "message" || item.kind === "queued" || item.kind === "media" || item.kind === "shell";
+  return (
+    item.kind === "text" ||
+    item.kind === "message" ||
+    item.kind === "queued" ||
+    item.kind === "media" ||
+    item.kind === "shell" ||
+    item.kind === "background_task_cancelled"
+  );
 }
 
 type Outcome = { tone: "ok" | "stopped" | "failed"; word: string; label: string; duration: string | null };
@@ -1305,6 +1319,8 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
       );
     case "shell":
       return <ShellBlock item={item} linkContext={linkContext} />;
+    case "background_task_cancelled":
+      return <CancelledBackgroundTaskRow item={item} cwd={cwd} linkContext={linkContext} />;
     case "media":
       return linkContext ? <div className="mb-3"><ChatMedia paths={item.paths} context={linkContext} /></div> : null;
     case "decision":

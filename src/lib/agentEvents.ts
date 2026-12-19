@@ -333,6 +333,7 @@ export function applyEvent(ev: AgentEvent) {
   noteProgress(log, ev.sessionId, ev.tabId, ev);
   if (
     p.type === "background_tasks_changed" ||
+    p.type === "background_task_cancelled" ||
     p.type === "turn_completed" ||
     p.type === "permission_requested" ||
     p.type === "permission_decided" ||

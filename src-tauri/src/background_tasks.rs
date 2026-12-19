@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 const MAX_INITIAL_BYTES: u64 = 256 * 1024;
 /// Maximum bytes read in a single incremental poll chunk.
 const MAX_CHUNK_BYTES: usize = 256 * 1024;
+/// Maximum trace bytes persisted inside a `background_task_cancelled` transcript event.
+pub const MAX_CANCELLED_TRACE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +310,82 @@ pub fn resolve_output_file(known_paths: &[Option<&str>], task_id: &str) -> Optio
 /// and resetting cleanly if the file was truncated.
 pub fn read_output_file(path: &Path, offset: u64) -> Result<(String, u64, bool)> {
     read_output_file_with_limits(path, offset, MAX_INITIAL_BYTES, MAX_CHUNK_BYTES)
+}
+
+/// Strip ANSI CSI, OSC, and single-character ESC sequences and normalize CRLF.
+pub fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    // CSI: ESC [ <params 0x30-0x3F>* <interm 0x20-0x2F>* <final 0x40-0x7E>
+                    i += 2;
+                    while i < bytes.len() && (0x20..=0x3F).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    if i < bytes.len() && (0x40..=0x7E).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    continue;
+                }
+                b']' => {
+                    // OSC: ESC ] ... (BEL | ESC \)
+                    i += 2;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                b'@'..=b'_' => {
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            out.push('\n');
+            i += 2;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Clean and tail-cap captured output so a persisted cancelled-task event stays bounded.
+pub fn cap_trace_tail(text: &str, max_bytes: usize) -> Option<String> {
+    let cleaned = strip_ansi(text);
+    if cleaned.trim().is_empty() {
+        return None;
+    }
+    if cleaned.len() <= max_bytes {
+        return Some(cleaned);
+    }
+    let mut start = cleaned.len().saturating_sub(max_bytes);
+    while start < cleaned.len() && !cleaned.is_char_boundary(start) {
+        start += 1;
+    }
+    Some(cleaned[start..].to_string())
+}
+
+/// Read the latest bounded, ANSI-stripped trace tail from a background task's log file.
+pub fn read_output_tail_clean(path: &Path, max_bytes: usize) -> Option<String> {
+    let (raw, _, _) = read_output_file_with_limits(path, 0, max_bytes as u64, max_bytes).ok()?;
+    cap_trace_tail(&raw, max_bytes)
 }
 
 fn read_output_file_with_limits(
@@ -765,5 +843,21 @@ mod tests {
         let (c3, off3, _) = read_output_file_with_limits(&path, off2, 100, 4).unwrap();
         assert_eq!(c3, "cd");
         assert_eq!(off3, 8);
+    }
+
+    #[test]
+    fn strips_ansi_and_caps_cancelled_trace_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.output");
+        std::fs::write(&path, "\x1B[32mready\x1B[0m on \x1B]0;title\x07http://localhost:5173\r\nline2\r\n").unwrap();
+        assert_eq!(
+            read_output_tail_clean(&path, 1024).as_deref(),
+            Some("ready on http://localhost:5173\nline2\n")
+        );
+        assert_eq!(cap_trace_tail("   \x1B[31m\x1B[0m  ", 64), None);
+        // Multibyte boundary safety when capping tail.
+        let capped = cap_trace_tail("prefix🚀suffix", 8).unwrap();
+        assert!(capped.ends_with("suffix"));
+        assert!(capped.len() <= 8);
     }
 }
