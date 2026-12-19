@@ -13,6 +13,7 @@ import {
   MessageSquare,
   MessageSquareDashed,
   Mic,
+  Monitor,
   Paperclip,
   Play,
   Plus,
@@ -63,6 +64,7 @@ import { useReadAloud } from "@mobile/voice/read-aloud";
 import { ReadingAloudBar } from "@mobile/ui/voice/ReadingAloudBar";
 import { CloudAntigravitySignInSheet } from "@mobile/ui/cloud/CloudAntigravitySignInSheet";
 import { CloudControlsSheet } from "@mobile/ui/cloud/CloudControlsSheet";
+import { CloudDesktopView } from "@mobile/ui/cloud/CloudDesktopView";
 import { CloudTerminalPane } from "@mobile/ui/cloud/CloudTerminalPane";
 import { CloudWakeSheet } from "@mobile/ui/cloud/CloudWakeSheet";
 import { CloudWorkspaceSettingsSheet } from "@mobile/ui/cloud/CloudWorkspaceSettingsSheet";
@@ -217,15 +219,18 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     if (!canInspectChanges && changesOpen) setChangesOpen(false);
   }, [canInspectChanges, changesOpen]);
 
-  // PRO-632: Chat <-> Terminal header toggle gated on `live && !unshared && snapshot.hasTerminal`.
+  // PRO-632: Chat <-> Terminal <-> Desktop header toggle gated on negotiated capabilities.
   const hasTerminal = snapshot.hasTerminal === true || snapshot.capabilities?.hasTerminal === true;
   const canToggleTerminal = live && !unshared && !snapshot.checkingAccess && hasTerminal;
-  const [view, setView] = useState<"chat" | "terminal">("chat");
+  const hasDesktop = snapshot.hasDesktop === true || snapshot.capabilities?.hasDesktop === true;
+  const canToggleDesktop = live && !unshared && !snapshot.checkingAccess && hasDesktop;
+  const [view, setView] = useState<"chat" | "terminal" | "desktop">("chat");
   const [pendingTerminalAfterWake, setPendingTerminalAfterWake] = useState(false);
   const [wakePrompt, setWakePrompt] = useState<{ actionLabel: string; confirmLabel: string; openTerminal?: boolean } | null>(null);
   useEffect(() => {
     if (!canToggleTerminal && view === "terminal") setView("chat");
-  }, [canToggleTerminal, view]);
+    if (!canToggleDesktop && view === "desktop") setView("chat");
+  }, [canToggleTerminal, canToggleDesktop, view]);
   useEffect(() => {
     if (canToggleTerminal && pendingTerminalAfterWake) {
       setPendingTerminalAfterWake(false);
@@ -321,7 +326,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
       trailing={<>
-        {canToggleTerminal ? (
+        {canToggleTerminal || canToggleDesktop ? (
           <View
             testID="cloud-view-toggle"
             accessibilityRole="tablist"
@@ -341,19 +346,38 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
                 Chat
               </Text>
             </Pressable>
-            <Pressable
-              testID="cloud-view-terminal"
-              accessibilityRole="tab"
-              accessibilityLabel="Terminal"
-              accessibilityState={{ selected: view === "terminal" }}
-              onPress={() => setView("terminal")}
-              style={[styles.viewToggleTab, view === "terminal" ? { backgroundColor: palette.ink } : null]}
-            >
-              <SquareTerminal size={14} color={view === "terminal" ? palette.page : palette.muted} strokeWidth={2} />
-              <Text style={[styles.viewToggleText, { color: view === "terminal" ? palette.page : palette.muted, fontWeight: view === "terminal" ? "600" : "500" }]}>
-                Term
-              </Text>
-            </Pressable>
+            {canToggleTerminal ? (
+              <Pressable
+                testID="cloud-view-terminal"
+                accessibilityRole="tab"
+                accessibilityLabel="Terminal"
+                accessibilityState={{ selected: view === "terminal" }}
+                onPress={() => setView("terminal")}
+                style={[styles.viewToggleTab, view === "terminal" ? { backgroundColor: palette.ink } : null]}
+              >
+                <SquareTerminal size={14} color={view === "terminal" ? palette.page : palette.muted} strokeWidth={2} />
+                <Text style={[styles.viewToggleText, { color: view === "terminal" ? palette.page : palette.muted, fontWeight: view === "terminal" ? "600" : "500" }]}>
+                  Term
+                </Text>
+              </Pressable>
+            ) : null}
+            {canToggleDesktop ? (
+              <Pressable
+                testID="cloud-view-desktop"
+                accessibilityRole="tab"
+                accessibilityLabel="Desktop"
+                accessibilityState={{ selected: view === "desktop" }}
+                onPress={() => setView("desktop")}
+                style={[styles.viewToggleTab, view === "desktop" ? { backgroundColor: palette.ink } : null]}
+              >
+                <Monitor size={14} color={view === "desktop" ? palette.page : palette.muted} strokeWidth={2} />
+                {!canToggleTerminal ? (
+                  <Text style={[styles.viewToggleText, { color: view === "desktop" ? palette.page : palette.muted, fontWeight: view === "desktop" ? "600" : "500" }]}>
+                    Desktop
+                  </Text>
+                ) : null}
+              </Pressable>
+            ) : null}
           </View>
         ) : stopped && !unshared && (manager || roleNow === "driver") ? (
           <GlassIconButton
@@ -379,8 +403,17 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     {snapshot.error && !connectingQuietly && !deleting ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}
     {/* The person's bots that live here ask here (PRO-482): answered without the Mac. */}
     {!unshared ? <CloudBotQuestions client={session.client} live={live} /> : null}
-    {snapshot.tabs.length > 1 && !unshared ? <View accessibilityRole="tablist" style={styles.tabs}><ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsContent}>{snapshot.tabs.map((entry, index) => <Pressable key={entry.tabId} accessibilityRole="tab" accessibilityState={{ selected: entry.tabId === tabId }} hitSlop={{ top: 4, bottom: 4 }} onPress={() => setChosen(entry.tabId)} style={[styles.tab, { backgroundColor: entry.tabId === tabId ? palette.selected : palette.raised }]}><Text numberOfLines={1} style={[styles.tabText, { color: palette.ink }]}>{entry.title ?? `Agent ${index + 1}`}</Text></Pressable>)}</ScrollView></View> : null}
+    {snapshot.tabs.length > 1 && !unshared && view !== "desktop" ? <View accessibilityRole="tablist" style={styles.tabs}><ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsContent}>{snapshot.tabs.map((entry, index) => <Pressable key={entry.tabId} accessibilityRole="tab" accessibilityState={{ selected: entry.tabId === tabId }} hitSlop={{ top: 4, bottom: 4 }} onPress={() => setChosen(entry.tabId)} style={[styles.tab, { backgroundColor: entry.tabId === tabId ? palette.selected : palette.raised }]}><Text numberOfLines={1} style={[styles.tabText, { color: palette.ink }]}>{entry.title ?? `Agent ${index + 1}`}</Text></Pressable>)}</ScrollView></View> : null}
     {unshared ? <EmptyState title={accessText("not-shared").title} detail={accessText("not-shared").detail} />
+      : canToggleDesktop && view === "desktop" ? (
+        <CloudDesktopView
+          session={session}
+          snapshot={snapshot}
+          live={live}
+          workspaceName={title}
+          onReconnect={() => { session.reconnect(); void catalog.refresh(); }}
+        />
+      )
       : canToggleTerminal && view === "terminal" ? (
         <CloudTerminalPane
           session={session}

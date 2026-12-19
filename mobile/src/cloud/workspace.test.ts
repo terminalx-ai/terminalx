@@ -1054,11 +1054,13 @@ describe("a cloud workspace on the phone", () => {
       await h.session.start();
       await connected(h);
       expect(h.session.getSnapshot().hasTerminal).toBe(true);
+      expect(h.session.getSnapshot().hasDesktop).toBe(true);
       expect(h.session.getSnapshot().capabilities).toEqual({
         hasFiles: true,
         hasGit: true,
         hasTerminal: true,
         hasAgentTerminal: true,
+        hasDesktop: true,
         hasSessionControls: true,
         hasAttachments: true,
         hasFileAttachments: true,
@@ -1069,11 +1071,13 @@ describe("a cloud workspace on the phone", () => {
       h.runtimes[0].drop(1006);
       await waitFor(() => expect(h.session.getSnapshot().connection.state).toBe("reconnecting"));
       expect(h.session.getSnapshot().hasTerminal).toBe(false);
+      expect(h.session.getSnapshot().hasDesktop).toBe(false);
       expect(h.session.getSnapshot().capabilities).toEqual({
         hasFiles: false,
         hasGit: false,
         hasTerminal: false,
         hasAgentTerminal: false,
+        hasDesktop: false,
         hasSessionControls: false,
         hasAttachments: false,
         hasFileAttachments: false,

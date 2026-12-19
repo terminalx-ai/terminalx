@@ -52,6 +52,7 @@ export const PHONE_CAPABILITIES = [
   "collab/1",
   "agents/1",
   "bots/1",
+  "cloud-desktop/1",
 ] as const;
 
 /** Negotiated workspace capabilities granted by the runtime in `rpc.hello` (PRO-626, PRO-632). */
@@ -60,6 +61,7 @@ export interface CloudCapabilities {
   hasGit: boolean;
   hasTerminal: boolean;
   hasAgentTerminal: boolean;
+  hasDesktop: boolean;
   hasSessionControls: boolean;
   hasAttachments: boolean;
   hasFileAttachments: boolean;
@@ -70,12 +72,13 @@ const NO_CAPABILITIES: CloudCapabilities = {
   hasGit: false,
   hasTerminal: false,
   hasAgentTerminal: false,
+  hasDesktop: false,
   hasSessionControls: false,
   hasAttachments: false,
   hasFileAttachments: false,
 };
 
-/** Whether the connected runtime granted workspace inspection, terminal, session-control, and attachment capabilities during `rpc.hello`. */
+/** Whether the connected runtime granted workspace inspection, terminal, desktop, session-control, and attachment capabilities during `rpc.hello`. */
 export function cloudCapabilities(connection: WorkspaceConnectionState): CloudCapabilities {
   if (connection.state !== "connected") return { ...NO_CAPABILITIES };
   const granted = Array.isArray(connection.capabilities) ? connection.capabilities : [];
@@ -85,6 +88,7 @@ export function cloudCapabilities(connection: WorkspaceConnectionState): CloudCa
     hasGit: has("git/1"),
     hasTerminal: has("pty/1"),
     hasAgentTerminal: has("pty/1") && has("agent-pty/1"),
+    hasDesktop: has("cloud-desktop/1"),
     hasSessionControls: has("session/4"),
     hasAttachments: has("composer/3"),
     hasFileAttachments: has("composer/3") && has("composer/4"),
