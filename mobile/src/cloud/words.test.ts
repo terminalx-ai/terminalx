@@ -101,5 +101,12 @@ describe("a stopped workspace, in words (#988)", () => {
     expect(listStatus({ state: "attention-required" })).toEqual({ words: "Needs attention", mark: "attention" });
     // A stopped workspace's last report of work is not work now.
     expect(listStatus({ state: "suspended", runtimeActivity: { activeTurns: 2, pendingApprovals: 1 } }).words).toBe("Stopped");
+    // Deleting a stopped workspace reports Deleting… while the delete operation is active.
+    expect(listStatus({ state: "suspended" }, { action: "delete", state: "running" })).toEqual({ words: "Deleting…", mark: "changing" });
+    expect(connectionLine({ state: "suspended" }, "suspended", null, false, { role: "manager", checking: false }, { action: "delete", state: "queued" })).toEqual({ tone: "idle", text: "Deleting…", short: "Deleting…" });
+    // First 2 reconnect attempts stay quietly as Connecting… before showing warning banner.
+    expect(connectionLine({ state: "reconnecting", attempt: 1, reason: "closed", retryInMs: 500 }, "ready", null)).toEqual({ tone: "idle", text: "Connecting…", short: "Connecting…" });
+    expect(connectionLine({ state: "reconnecting", attempt: 2, reason: "closed", retryInMs: 1000 }, "ready", null)).toEqual({ tone: "idle", text: "Connecting…", short: "Connecting…" });
+    expect(connectionLine({ state: "reconnecting", attempt: 3, reason: "closed", retryInMs: 2000 }, "ready", null)).toEqual({ tone: "warn", text: "Reconnecting…", short: "Reconnecting…" });
   });
 });

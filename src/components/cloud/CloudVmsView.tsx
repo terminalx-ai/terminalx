@@ -52,7 +52,7 @@ import {
   type CloudLease,
 } from "@/lib/cloudConnections";
 import { useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
-import { isArchived, lifecycleErrorMessage, machineRunning, machineStarting, resuming as workspaceResuming } from "@/lib/cloudLifecycle";
+import { archiving, deletion, isArchived, lifecycleErrorMessage, machineRunning, machineStarting, resuming as workspaceResuming } from "@/lib/cloudLifecycle";
 import { cloudProviderIcon, cloudProviderLabel, learnCloudProviders, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
 import { openCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
@@ -97,7 +97,7 @@ function isSharedWithMe(item: CloudWorkspaceListItem, viewerUserId: string | und
 }
 
 function isSuspendedVm(item: CloudWorkspaceListItem): boolean {
-  return item.workspace.state === "suspended" && !workspaceResuming(item);
+  return item.workspace.state === "suspended" && !workspaceResuming(item) && deletion(item) !== "running" && !archiving(item);
 }
 
 function primaryRepositoryLabel(

@@ -1,5 +1,6 @@
 import { CloudApiError, SUPPORTED_PROVIDERS, type CloudApi, type CloudOrganization, type CloudWorkspace, type CloudWorkspaceItem } from "./api";
 import { CloudPeople } from "./people";
+import { operationActive } from "./launch";
 import { listedAsStarting, mayBeUnderWay, resumeFailure, resumeLogDetail, ResumeUnconfirmed } from "./resume";
 import { keyItemName, type SecretStorage } from "./keys";
 import type { CloudLinkOptions } from "./link";
@@ -565,11 +566,15 @@ export class CloudCatalog {
   private followChanges(): void {
     if (this.closed || this.paused) return this.unfollow();
     const now = (this.options.now ?? Date.now)();
-    const changing = [...this.sessions.values()].some((session) => session.changing);
+    const watched = this.watchers > 0;
+    const changing = [...this.sessions.values()].some((session) => session.changing)
+      || (watched && this.organizations.some((entry) => entry.workspaces.some((item) =>
+        item.workspace.state === "deleting"
+        || (item.latestOperation?.action === "delete" && operationActive(item.latestOperation)),
+      )));
     if (changing) this.changingSince ??= now;
     else this.changingSince = null;
     const fast = changing && now - (this.changingSince ?? now) <= CHANGING_POLL_LIMIT_MS;
-    const watched = this.watchers > 0;
     if (!fast && !watched) return this.unfollow();
     const delay = fast ? CHANGING_POLL_MS : WATCH_POLL_MS;
     if (this.changingTimer) {

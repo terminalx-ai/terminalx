@@ -931,8 +931,8 @@ async function sessionsCreate(params: Params) {
   if (!project.selected) throw forbidden("This repository is no longer selected for cloud workspaces in its organization.");
   const prefs = getPrefs();
   const defaults = launchDefaults(prefs);
-  // Cloud workspaces run Claude Code or Codex; ignore local-only default agents.
-  const cloudDefaultAgent = defaults.harness === "codex" ? "codex" : "claude";
+  // Cloud workspaces run Claude Code, Codex, or Antigravity; ignore local-only default agents.
+  const cloudDefaultAgent = defaults.harness === "codex" || defaults.harness === "antigravity" ? defaults.harness : "claude";
   const agent = text(params, "agent") ?? cloudDefaultAgent;
   const agentDefaults = defaultLaunchForAgent(agent, prefs);
   const explicitMode = typeof params.mode === "string";

@@ -927,6 +927,21 @@ describe("mobile conversation navigation", () => {
     expect(container.textContent).not.toContain("Could not load transcript");
   });
 
+  it("hides the Load earlier button while the initial transcript is loading", async () => {
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "initial", 10)], hasMore: true });
+    await render();
+    expect(button("Load earlier")).toBeTruthy();
+
+    let finish!: (value: unknown) => void;
+    mocks.app.api.tail.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    mocks.app = { ...mocks.app, connectionEpoch: 1 };
+    await render();
+    expect(() => button("Load earlier")).toThrow();
+
+    await act(async () => finish({ events: [event("claude", "fresh", 11)], hasMore: true }));
+    expect(button("Load earlier")).toBeTruthy();
+  });
+
   it("offers earlier context when a page split inside a turn contains only tool results", async () => {
     mocks.app.api.tail.mockResolvedValueOnce({ events: [{
       ...event("claude", "", 8), payload: { type: "tool_call_completed", callId: "read", result: { text: "contents", isError: false } },

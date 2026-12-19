@@ -12,7 +12,7 @@ const SAID: Record<StageState, string> = { done: "done", current: "in progress",
  * spinner on the one under way, a cross where it stopped, and nothing yet on
  * the rest. The latest event sits under the stage it belongs to.
  */
-export function OperationStages({ stages, current, status, detail, testID }: {
+export function OperationStages({ stages, current, status, detail, durations, testID }: {
   /** Each stage's name, in the order the operation goes through them. */
   stages: readonly string[];
   /** The stage the operation is at, by its place in `stages`. */
@@ -21,6 +21,8 @@ export function OperationStages({ stages, current, status, detail, testID }: {
   status: "running" | "failed" | "finished";
   /** The latest event, or why it stopped: under the current stage. */
   detail?: string;
+  /** Optional formatted per-stage durations (`hh:mm:ss`), aligned to `stages`. */
+  durations?: readonly (string | null)[];
   testID?: string;
 }) {
   const { palette } = useTheme();
@@ -28,6 +30,7 @@ export function OperationStages({ stages, current, status, detail, testID }: {
     {stages.map((name, index) => {
       const state: StageState = status === "finished" || index < current ? "done" : index > current ? "todo" : status === "failed" ? "failed" : "current";
       const under = index === current && status !== "finished" ? detail : undefined;
+      const duration = durations?.[index] ?? null;
       return <View key={index} testID={`operation-stage-${index}`} accessible accessibilityLabel={`${name}, ${SAID[state]}${under ? `: ${under}` : ""}`} style={[styles.row, under ? styles.tall : null]}>
         <View style={[styles.mark, state === "done" ? { backgroundColor: `${palette.success}29` } : state === "failed" ? { backgroundColor: `${palette.danger}29` } : state === "todo" ? { borderWidth: StyleSheet.hairlineWidth, borderColor: palette.border } : null]}>
           {state === "done" ? <Check size={13} color={palette.success} /> : state === "failed" ? <X size={13} color={palette.danger} /> : state === "current" ? <Spinner size={18} color={palette.info} /> : null}
@@ -36,6 +39,7 @@ export function OperationStages({ stages, current, status, detail, testID }: {
           <Text style={[styles.name, { color: state === "todo" ? palette.muted : palette.ink }, state === "current" || state === "failed" ? styles.strong : null]}>{name}</Text>
           {under ? <Text style={[styles.detail, { color: palette.muted }]}>{under}</Text> : null}
         </View>
+        {duration ? <Text testID={`operation-stage-duration-${index}`} style={[styles.duration, { color: state === "current" ? palette.ink : palette.muted }]}>{duration}</Text> : null}
       </View>;
     })}
   </Card>;
@@ -50,4 +54,5 @@ const styles = StyleSheet.create({
   name: { fontSize: 15, lineHeight: 20 },
   strong: { fontWeight: "600" },
   detail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  duration: { fontSize: 12, lineHeight: 20, fontVariant: ["tabular-nums"] },
 });

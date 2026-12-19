@@ -162,8 +162,9 @@ export const START_STEPS = [STARTING_LABEL, CONNECTING_LABEL] as const;
 export function cloudConnectionChip(
   state: WorkspaceConnectionState,
   workspaceState: string | null,
-  options: { woke?: boolean; wakeFloor?: number; starting?: boolean; stopping?: boolean; reattaching?: boolean } = {},
+  options: { woke?: boolean; wakeFloor?: number; starting?: boolean; stopping?: boolean; deleting?: boolean; reattaching?: boolean } = {},
 ): ConnectionChip {
+  if (options.deleting) return { label: "Deleting…", tone: "pending" };
   if (workspaceState === "archived" && !options.woke) return { label: "Archived", tone: "offline" };
   if (state.state === "updateRequired") return { label: "Update required", tone: "offline" };
   if (options.stopping) return { label: STOPPING_LABEL, tone: "pending" };
@@ -368,6 +369,7 @@ const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
 const DEFAULT_AGENTS = [
   { id: "claude", name: cloudAgentLabel("claude") },
   { id: "codex", name: cloudAgentLabel("codex") },
+  { id: "antigravity", name: cloudAgentLabel("antigravity") },
 ];
 /** How long until the list is read again while a lock pane shows: 5 s, then up to 30 s. */
 export const ACCESS_POLL_MS = [5_000, 10_000, 20_000, 30_000] as const;
@@ -719,7 +721,8 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     };
   }, [fileSource]);
 
-  const asleep = cloudAsleep(state, workspaceState);
+  const listDeleting = item ? deletion(item) === "running" : false;
+  const asleep = !listDeleting && cloudAsleep(state, workspaceState);
   // Stopped: its terminals' views keep their picture and nothing else, so looking at one says nothing to anyone.
   useEffect(() => {
     if (asleep) quietCloudTerminals(workspaceKey);
@@ -734,6 +737,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     wakeFloor: wakeFloor.current,
     starting,
     stopping: listStopping,
+    deleting: listDeleting,
     reattaching: managed.reattaching,
   });
   if ((managed.woke || starting) && chip.label === CONNECTING_LABEL) wakeFloor.current = 1;

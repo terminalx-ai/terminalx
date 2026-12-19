@@ -209,9 +209,10 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     inspect();
     takeAttentionSessionRequest(sessionRequest);
   }, [sessionRequest, requestedInspection, inspect]);
-  const stopped = !restarting && item?.workspace.state === "suspended";
-  const saved = item ? lastSavedText(item) : null;
   const deleting = item ? deletion(item) : null;
+  const isArchiving = item ? archiving(item) : false;
+  const stopped = !restarting && !deleting && !isArchiving && item?.workspace.state === "suspended";
+  const saved = item ? lastSavedText(item) : null;
   const [healthAction, setHealthAction] = useState<{ key: string; scope: string; action: HealthAction } | null>(null);
   const healthScope = detailsScope();
   useEffect(() => { setHealthAction(null); }, [workspaceKey, healthScope]);

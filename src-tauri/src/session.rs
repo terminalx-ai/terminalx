@@ -2775,16 +2775,23 @@ impl SessionManager {
                 }
             }
         }
-        let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
-            let agy_cfg =
-                crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
-            (
-                Some(agy_cfg.auth_method.as_str().to_string()),
-                agy_cfg.gcp_project,
-                agy_cfg.gcp_location,
-            )
+        let (auth_method, api_key, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
+            if let Some((_, key)) = env.iter().find(|(k, v)| k.as_str() == "GEMINI_API_KEY" && !v.trim().is_empty()) {
+                (Some("gemini-api-key".to_string()), Some(key.clone()), None, None)
+            } else if let Some((_, key)) = env.iter().find(|(k, v)| k.as_str() == "GOOGLE_API_KEY" && !v.trim().is_empty()) {
+                (Some("agent-platform".to_string()), Some(key.clone()), None, None)
+            } else {
+                let agy_cfg =
+                    crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
+                (
+                    Some(agy_cfg.auth_method.as_str().to_string()),
+                    None,
+                    agy_cfg.gcp_project,
+                    agy_cfg.gcp_location,
+                )
+            }
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
         let effective_model = grant
             .route
@@ -2808,7 +2815,7 @@ impl SessionManager {
             ollama: None,
             custom_route: None,
             auth_method,
-            api_key: None,
+            api_key,
             gcp_project,
             gcp_location,
             system_prompt_append: None,

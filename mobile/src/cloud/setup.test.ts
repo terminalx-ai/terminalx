@@ -27,7 +27,7 @@ describe("the setup steps", () => {
     expect(states(view)).toEqual(["next", "waiting", "waiting", "waiting"]);
     expect(opens(view)).toEqual([true, false, false, false]);
     expect(view.steps[0]!.detail).toBe("Workspaces belong to an organization. Yours is Personal (alex@example.com).");
-    expect(view.steps.slice(1).map((step) => step.detail)).toEqual(["The provider account your workspaces run on.", "What Codex, Claude Code and Cursor sign in with there.", "Pick a size, see the price, start working."]);
+    expect(view.steps.slice(1).map((step) => step.detail)).toEqual(["The provider account your workspaces run on.", "What Codex, Claude Code, Antigravity and Cursor sign in with there.", "Pick a size, see the price, start working."]);
     expect(view.action).toEqual({ step: "organization", label: "Start setup" });
     expect(setupView(null, false, undefined).steps[0]!.detail).toBe("Workspaces belong to an organization.");
   });

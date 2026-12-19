@@ -93,7 +93,7 @@ export const SETUP_TEXT = {
   intro: "A cloud workspace is a machine where your agents keep working while your phone is in your pocket. Four steps set one up.",
   organization: (name: string | null) => (name ? `Workspaces belong to an organization. Yours is ${name}.` : "Workspaces belong to an organization."),
   compute: "The provider account your workspaces run on.",
-  agents: "What Codex, Claude Code and Cursor sign in with there.",
+  agents: "What Codex, Claude Code, Antigravity and Cursor sign in with there.",
   launch: "Pick a size, see the price, start working.",
   launchWaits: "Waits for compute.",
   unread: "Could not be read. Pull down to try again.",
@@ -108,7 +108,7 @@ export const SETUP_TEXT = {
 export const SETUP_TITLES: Record<SetupStepKey, string> = { organization: "Organization", compute: "Connect compute", agents: "Sign your agents in", launch: "Launch a workspace" };
 
 /** The agents a login is stored for, in the order the steps name them. GitHub's is a repository login, not an agent's. */
-const AGENTS: readonly (readonly [string, string])[] = [["codex", "Codex"], ["claude", "Claude Code"], ["cursor", "Cursor"]];
+const AGENTS: readonly (readonly [string, string])[] = [["codex", "Codex"], ["claude", "Claude Code"], ["antigravity", "Antigravity"], ["cursor", "Cursor"]];
 
 /** A provider the organization connects with its own key. One that TerminalX holds the key for is not a step of this setup. */
 const ownCompute = (provider: CloudProvider) => provider.descriptor.credentialSource === "organization";

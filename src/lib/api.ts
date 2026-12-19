@@ -1500,7 +1500,7 @@ export interface CloudProviderSummary {
   descriptor: CloudProviderDescriptor | null;
 }
 
-export type AgentLoginProvider = "codex" | "claude" | "cursor";
+export type AgentLoginProvider = "codex" | "claude" | "cursor" | "antigravity";
 
 // ---- personal agent model routes (PRO-18)
 

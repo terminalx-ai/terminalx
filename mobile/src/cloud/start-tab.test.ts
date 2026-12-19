@@ -21,13 +21,12 @@ const CODEX: RuntimeAgent = { id: "codex", name: "Codex", caps: {} as never, def
 const REPORT: RuntimeAgentsReport = { agents: [CODEX, CLAUDE, { ...CLAUDE, id: "gemini", name: "Gemini", signIn: "signedOut" }], missing: [{ id: "opencode", name: "OpenCode" } as never] };
 
 describe("what the start sheet offers (25.10)", () => {
-  it("offers pickable agents first, then one not signed in and one not installed, both with their reason and not pickable", () => {
+  it("offers pickable installed agents first, then installed agents not signed in, and omits uninstalled agents", () => {
     const agents = startAgents(REPORT);
     expect(agents.map((agent) => [agent.name, agent.blocked, agent.detail])).toEqual([
       ["Codex", null, null],
       ["Claude Code", null, START_WORDS.signedIn],
       ["Gemini", "Not signed in in this workspace", "Not signed in in this workspace"],
-      ["OpenCode", "Not installed in this workspace", "Not installed in this workspace"],
     ]);
     // Bypass permissions is never offered, whoever lists it.
     expect(agents[1]!.modes).toEqual(["plan", "manual", "auto", "acceptEdits"]);

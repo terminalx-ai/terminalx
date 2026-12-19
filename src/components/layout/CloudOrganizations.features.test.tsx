@@ -676,16 +676,16 @@ describe("an organization's states", () => {
     expect(mocks.ask.mock.calls[0][0]).toMatchObject({ title: expect.stringMatching(/^Switch the default organization to .+\?$/), body: expect.stringContaining("will close"), action: "Switch" });
   });
 
-  it("says once what this Mac dropped of a workspace deleted elsewhere, and the notice can be dismissed", async () => {
+  it("records a purge notice when a workspace is deleted elsewhere without rendering it in the sidebar", async () => {
     await standard();
     mocks.api.cloudAgentPurgeWorkspace.mockResolvedValue({ removed: true, unsentCommands: 2, cachedTabs: 1 });
     await act(async () => {
       await catalog.ingestCloudList({ workspaces: [], tombstones: [{ id: "site", orgId: ORG, deletedAt: 5, expiresAt: 6 }] }, ORG);
     });
     mount();
-    const notice = await screen.findByTestId("cloud-tombstone-notice");
-    expect(notice.textContent).toMatch(/“site” was permanently deleted\./);
-    fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(screen.queryByTestId("cloud-tombstone-notice")).toBeNull());
+    expect(screen.queryByTestId("cloud-tombstone-notice")).toBeNull();
+    expect(catalog.getCloudCatalog().notices).toEqual([
+      expect.objectContaining({ workspaceId: "site", name: "site", unsentCommands: 2 }),
+    ]);
   });
 });

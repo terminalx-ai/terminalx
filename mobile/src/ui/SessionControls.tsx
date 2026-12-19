@@ -7,6 +7,7 @@ import type { ContextMode } from "@terminalx/portable/continuation";
 import type { AgentEvent } from "@terminalx/portable/events";
 import type { DeviceScope, ModelLoadoutSlot, NewTabSettings, TabControls } from "../data/host-api";
 import { continueHere, continueInNewTab, oneAtATime, recoveryState, resendLast, resumeLogDetail, retrySafely, settingsView, type ResumeFailure, type ResumeResult } from "../data/session-controls";
+import { connectionProblem, isTransportError, problemText } from "../transport/connection-errors";
 import { findMatchingLoadoutSlot, useFastModeAndLoadouts } from "../data/use-composer-extras";
 import { cacheEpoch, readSaved, writeSaved } from "../data/transcript-cache";
 import { useApp } from "../state/AppProvider";
@@ -129,8 +130,8 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
   const [working, setWorking] = useState(false);
   // One action at a time, also between a tap and the render that disables the buttons: a resume is never sent twice.
   const [gate] = useState(oneAtATime);
-  /** `tone`: an error, news, or a resume that may still be under way on the Mac. `reconnect`: offer to connect again. */
-  const [feedback, setFeedback] = useState<{ tone: "error" | "success" | "pending"; text: string; reconnect?: boolean } | null>(null);
+  /** `tone`: an error, news, or a resume that may still be under way on the Mac. `reconnect`: offer to connect again. `connection`: suppressed while actively connecting/reconnecting. */
+  const [feedback, setFeedback] = useState<{ tone: "error" | "success" | "pending"; text: string; reconnect?: boolean; connection?: boolean } | null>(null);
   const [pickerKind, setPickerKind] = useState<"model" | "retry-model" | "effort" | "mode" | null>(null);
   const [continuing, setContinuing] = useState(false);
 
@@ -195,6 +196,10 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
     return () => { active = false; };
   }, [app.api, connected, host, supported]);
 
+  useEffect(() => {
+    if (connected) setFeedback((current) => (current?.connection ? null : current));
+  }, [connected]);
+
   if (!supported || !tab) return children ? <>{children(null)}</> : null;
   const view = settingsView(tab, models);
   const { kind, offer } = recoveryState(events, asks, tab);
@@ -214,7 +219,13 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
       const error = await action();
       setFeedback(error ? { tone: "error", text: error } : success ? { tone: "success", text: success } : null);
     } catch (cause) {
-      setFeedback({ tone: "error", text: cause instanceof Error ? cause.message : String(cause) });
+      const problem = connectionProblem(cause);
+      if (problem !== null || isTransportError(cause)) {
+        const text = problem ? `Connection problem: ${problemText(problem)}.` : "Connection to your computer was interrupted.";
+        setFeedback({ tone: "error", text, reconnect: true, connection: true });
+      } else {
+        setFeedback({ tone: "error", text: cause instanceof Error ? cause.message : String(cause) });
+      }
     } finally {
       gate.leave();
       setWorking(false);
@@ -245,7 +256,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
   };
   const report = (failure: ResumeFailure) => {
     app.connection.note(failure.pending ? "warning" : "error", failure.pending ? "Session resume not confirmed" : "Session resume failed", resumeLogDetail(failure));
-    setFeedback({ tone: failure.pending ? "pending" : "error", text: failure.text, reconnect: failure.next === "reconnect" });
+    setFeedback({ tone: failure.pending ? "pending" : "error", text: failure.text, reconnect: failure.next === "reconnect", connection: failure.next === "reconnect" });
   };
   const done = (result: { done: true } | { done: false; message: string }) => result.done ? null : result.message;
   // Models the Mac re-reads as a picker opens, as the desktop's does.
@@ -440,7 +451,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
         {offer.continueInNewSession ? <Button label="Continue in new session" kind="secondary" disabled={resumeLocked} onPress={() => setContinuing(true)} /> : null}
       </View>
     </Card> : null}
-    {feedback ? <View style={[styles.feedbackCard, styles.feedback, { backgroundColor: palette.card, borderColor: feedback.tone === "error" ? palette.danger : palette.border }]}>
+    {feedback && !(feedback.connection && !connected && reconnecting) ? <View style={[styles.feedbackCard, styles.feedback, { backgroundColor: palette.card, borderColor: feedback.tone === "error" ? palette.danger : palette.border }]}>
       <Text accessibilityLiveRegion="polite" style={[styles.note, styles.flex, { color: feedback.tone === "error" ? palette.danger : feedback.tone === "pending" ? palette.muted : palette.success }]}>{feedback.text}</Text>
       {feedback.reconnect && !connected ? <Button label="Reconnect" kind="secondary" size="small" onPress={() => app.retryConnection()} /> : null}
     </View> : null}

@@ -879,6 +879,7 @@ fn subscription_label(provider: crate::cloud_workspaces::AgentLoginProvider) -> 
         Codex => "ChatGPT",
         Claude => "Claude",
         Cursor => "Cursor",
+        Antigravity => "Antigravity",
     }
 }
 
@@ -888,6 +889,7 @@ fn agent_label(provider: crate::cloud_workspaces::AgentLoginProvider) -> &'stati
         Codex => "Codex",
         Claude => "Claude Code",
         Cursor => "Cursor",
+        Antigravity => "Antigravity",
     }
 }
 
@@ -923,8 +925,8 @@ pub async fn cloud_agent_login_connect(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::cloud_workspaces::AgentLogin, crate::cloud_workspaces::CloudWorkspaceClientError> {
     use crate::cloud_workspaces::{AgentLoginKind, AgentLoginProvider, CloudWorkspaceClientError, RequestRisk};
-    // Claude Code's and Codex's sign-ins can be lent without their refresh tokens; Cursor keeps none to lend.
-    if source == AgentLoginSource::LocalLogin && provider == AgentLoginProvider::Cursor {
+    // Claude Code's and Codex's sign-ins can be lent without their refresh tokens; Cursor and Antigravity keep none to lend.
+    if source == AgentLoginSource::LocalLogin && matches!(provider, AgentLoginProvider::Cursor | AgentLoginProvider::Antigravity) {
         return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
     }
     static GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

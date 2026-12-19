@@ -99,11 +99,10 @@ export interface StartAgent {
 }
 
 /**
- * The runtime's agents (`runtime.agents`) as the sheet offers them: the
- * ones that can be picked first, in the runtime's order; then one whose login
- * there is known to be missing, and one the workspace has no CLI for, both
- * shown with the reason and not pickable. A login the runtime could not
- * read does not stop a pick.
+ * The runtime's installed agents (`runtime.agents`) as the sheet offers them:
+ * the ones that can be picked first, in the runtime's order; then any installed
+ * agent whose login is known to be missing, with the reason and not pickable.
+ * Agents not installed in this cloud workspace (`report.missing`) are omitted.
  */
 export function startAgents(report: RuntimeAgentsReport): StartAgent[] {
   const installed: StartAgent[] = report.agents.map((agent) => {
@@ -117,8 +116,7 @@ export function startAgents(report: RuntimeAgentsReport): StartAgent[] {
       detail: signedOut ? START_WORDS.notSignedIn : agent.signIn === "signedIn" ? START_WORDS.signedIn : null,
     };
   });
-  const missing: StartAgent[] = (report.missing ?? []).map((agent) => ({ id: agent.id, name: agent.name, models: [], modes: [], blocked: START_WORDS.notInstalled, detail: START_WORDS.notInstalled }));
-  return [...installed.filter((agent) => !agent.blocked), ...installed.filter((agent) => agent.blocked), ...missing];
+  return [...installed.filter((agent) => !agent.blocked), ...installed.filter((agent) => agent.blocked)];
 }
 
 /** What the sheet holds: the agent and its settings. `model` is "" for the agent's own default. */

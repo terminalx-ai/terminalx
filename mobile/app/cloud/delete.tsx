@@ -6,7 +6,7 @@ import { Trash2 } from "lucide-react-native";
 import type { CloudOperation } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { workspaceTitle } from "@mobile/cloud/catalog";
-import { DELETE_ACKNOWLEDGE, DELETE_KEEP_WORK, cleanupFacts, deleteFacts, deleteFailure, deleteRefusal, mayManage, outcomeUnknown } from "@mobile/cloud/launch";
+import { DELETE_ACKNOWLEDGE, DELETE_KEEP_WORK, cleanupFacts, deleteFacts, deleteFailure, deleteRefusal, deleteState, mayManage, outcomeUnknown } from "@mobile/cloud/launch";
 import { accessText } from "@mobile/cloud/words";
 import { ConsentRow } from "@mobile/ui/ConsentRow";
 import { FactRows } from "@mobile/ui/FactRows";
@@ -65,6 +65,9 @@ export default function DeleteWorkspaceScreen() {
     const gone = accessText("deleted");
     // Sent, or already gone from the list: there is nothing left here to confirm.
     return frame(sent ? <EmptyState busy title="Deleting…" detail="Returning to the Cloud tab." /> : <EmptyState icon={(color) => <Trash2 size={34} color={color} strokeWidth={1.6} />} title={gone.title} detail={gone.detail} />);
+  }
+  if (!refusal && deleteState(item.workspace, item.latestOperation) === "deleting") {
+    return frame(<EmptyState busy title="Deleting…" detail="Removing this workspace and its machine." />);
   }
   const { workspace } = item;
   if (!mayManage(workspace)) return frame(<EmptyState title="You cannot delete this workspace" detail="Only this workspace's creator or an organization owner or admin can do that." />);

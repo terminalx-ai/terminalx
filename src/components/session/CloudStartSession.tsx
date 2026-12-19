@@ -6,7 +6,8 @@ import { api, type AccountStatus, type CloudWorkspaceOperation, type CloudWorksp
 import { cloudOrgArg, findCloudWorkspace, liveCloudOrgIds, useCloudCatalog } from "@/lib/cloudCatalog";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { cloudProviderLabel } from "@/lib/cloudProviders";
-import { cloudStartOperation, cloudStartPhase, cloudStartProgressReady, cloudStartSteps } from "@/lib/cloudStartProgress";
+import { cloudStartOperation, cloudStartPhase, cloudStartProgressReady, cloudStartSteps, cloudStartTotalDuration } from "@/lib/cloudStartProgress";
+import { PHASES } from "@/lib/cloudCreate";
 import { privacyEnabled, useDataPrivacy } from "@/lib/dataPrivacy";
 import { managesOrganization } from "@/lib/multiOrg";
 import { parseCloudWorkspaceKey } from "@/types/target";
@@ -69,16 +70,39 @@ export function useCloudStart(
   const scope = useMemo<StartScope | null>(() => scopeKey ? { cancelInFlight: false } : null, [scopeKey]);
   const [update, setUpdate] = useState<{ scope: StartScope; operation?: CloudWorkspaceOperation; busy?: boolean; error?: string } | null>(null);
   const [timing, setTiming] = useState<{ scope: StartScope; reply: CloudWorkspaceStartProgress } | null>(null);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const observedRef = useRef<{ key: string | null; startedAt: number; stages: Record<number, number> }>({
+    key: null,
+    startedAt: Date.now(),
+    stages: {},
+  });
   const current = useRef<StartScope | null>(null);
   useLayoutEffect(() => {
     current.current = scope;
     setUpdate(null);
     setTiming(null);
+    const now = Date.now();
+    observedRef.current = { key: scopeKey, startedAt: now, stages: {} };
+    setClockNow(now);
     return () => { current.current = null; };
-  }, [scope]);
+  }, [scope, scopeKey]);
   const active = scope && update?.scope === scope ? update : null;
   const operationState = active?.operation?.state;
   const displayedPhase: ReturnType<typeof cloudStartPhase> = operationState === "canceled" ? "canceled" : operationState === "cancel-requested" && phase !== "canceled" ? "canceling" : phase;
+  const ticking = !!scope && !!displayedPhase && displayedPhase !== "canceled" && displayedPhase !== "canceling";
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticking]);
+  if (scopeKey && displayedPhase && observedRef.current.key === scopeKey) {
+    const stageIndex = displayedPhase === "resuming"
+      ? (item?.latestOperation?.stage === "ready" ? 2 : item?.latestOperation?.stage === "connecting-relay" ? 1 : 0)
+      : PHASES.findIndex((step) => step.id === displayedPhase);
+    if (stageIndex >= 0 && observedRef.current.stages[stageIndex] === undefined) {
+      observedRef.current.stages[stageIndex] = Date.now();
+    }
+  }
   const canCancel = mayCancel && displayedPhase !== "canceling" && displayedPhase !== "canceled"
     && createOperation?.cancelable && (createOperation.state === "queued" || createOperation.state === "running")
     && (!operationState || operationState === "queued" || operationState === "running");
@@ -173,7 +197,15 @@ export function useCloudStart(
     card: {
       name: cloud?.workspaceName ?? item.workspace.name,
       phase: displayedPhase,
-      steps: cloudStartSteps(item, displayedPhase, cloud?.location.provider ?? cloudProviderLabel(item.workspace.provider), progress),
+      steps: cloudStartSteps(
+        item,
+        displayedPhase,
+        cloud?.location.provider ?? cloudProviderLabel(item.workspace.provider),
+        progress,
+        clockNow,
+        observedRef.current.stages,
+      ),
+      totalDuration: cloudStartTotalDuration(item, displayedPhase, progress, clockNow, observedRef.current.startedAt),
       hasPrompt: launch?.hasPrompt === true,
       cancel: canCancel ? () => void cancel() : undefined,
       cancelBusy: active?.busy === true,

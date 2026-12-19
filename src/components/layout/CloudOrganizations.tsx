@@ -7,7 +7,7 @@ import { OrganizationPresenceCount } from "./WorkspaceFollowingSection";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeftRight, Check, EllipsisVertical, EyeOff, Folder, FolderGit2, FolderPlus, Plus, RefreshCw, Settings, Trash2, X } from "@/icons";
+import { ArrowLeftRight, Check, EllipsisVertical, EyeOff, Folder, FolderGit2, FolderPlus, Plus, RefreshCw, Settings } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openOrganizationSettings } from "@/lib/settingsLinks";
 import { confirmInApp } from "@/lib/confirm";
@@ -30,9 +30,8 @@ import { WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cl
 import { cn } from "@/lib/cn";
 import { api, errorMessage, type OrganizationSummary } from "@/lib/api";
 import { refreshAccount, useAccount } from "@/lib/account";
-import { catalogErrorText, dismissCloudNotice, placeCloudProjects, refreshCloudWorkspaces, useCloudCatalog } from "@/lib/cloudCatalog";
+import { catalogErrorText, placeCloudProjects, refreshCloudWorkspaces, useCloudCatalog } from "@/lib/cloudCatalog";
 import { NEW_SESSION_ADMIN_REASON, NEW_WORKSPACE_ADMIN_REASON } from "@/lib/cloudCollab";
-import { purgeNoticeText } from "@/lib/cloudLifecycle";
 import { bootCloudMirrors } from "@/lib/cloudMirror";
 import { bootCloudSessions } from "@/lib/cloudSessions";
 import {
@@ -92,7 +91,6 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
   return (
     <>
       <OrganizationsTabState />
-      <PurgeNotices />
       {cloud.orgs.map((org) => (
         <OrganizationSection
           key={org.id}
@@ -504,24 +502,5 @@ function RetryButton({ orgId, name }: { orgId: string; name: string }) {
     >
       {retrying ? "Retrying…" : "Retry"}
     </button>
-  );
-}
-
-/** What this Mac dropped of workspaces deleted elsewhere (unsent messages, unsaved edits), said once and dismissed by hand. */
-function PurgeNotices() {
-  const { notices } = useCloudCatalog();
-  if (!notices.length) return null;
-  return (
-    <div className="mb-3 flex min-w-0 flex-col gap-1">
-      {notices.map((notice) => (
-        <div key={notice.workspaceId} className="flex min-w-0 items-start gap-1.5 rounded-md bg-well px-2 py-1.5 text-2xs text-muted-foreground" role="status" data-testid="cloud-tombstone-notice">
-          <Trash2 className="mt-0.5 size-3 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1">{purgeNoticeText(notice)}</span>
-          <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={() => dismissCloudNotice(notice)}>
-            <X />
-          </Button>
-        </div>
-      ))}
-    </div>
   );
 }

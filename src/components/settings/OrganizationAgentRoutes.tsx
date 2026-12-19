@@ -23,7 +23,7 @@ import { credentialCarriesOver, fieldProblem, listedModels, macCheckLine, routeE
  * Mac and sends it once. A helper route is "user managed" until a workspace
  * has run the helper and its credential worked.
  */
-const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
+const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
 
 const inputClass = "h-7 w-full rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
 

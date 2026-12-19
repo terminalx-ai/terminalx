@@ -22,7 +22,7 @@ import { resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { reconnectCloudWorkspace, retainCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
 import { useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import { canTypeInTerminals } from "@/lib/cloudCollab";
-import { isArchived, machineRunning, machineStarting } from "@/lib/cloudLifecycle";
+import { archiving, deletion, isArchived, machineRunning, machineStarting, stopping } from "@/lib/cloudLifecycle";
 import { openCloudVms } from "@/lib/sessions";
 import { openCloudSetup } from "@/lib/cloudSetupFlow";
 
@@ -350,6 +350,9 @@ function vmKeyOf(item: CloudWorkspaceListItem): string {
 }
 
 function vmStateLabel(item: CloudWorkspaceListItem): string {
+  if (deletion(item) === "running") return "Deleting…";
+  if (archiving(item)) return "Archiving…";
+  if (stopping(item)) return "Stopping…";
   if (machineRunning(item)) return "Running";
   if (machineStarting(item)) return "Starting";
   if (item.workspace.state === "suspended") return "Stopped";
@@ -406,9 +409,10 @@ function CloudVm({ active }: { active: boolean }) {
 
   const selectedOrgId = selected?.workspace.orgId ?? null;
   const selectedWorkspaceId = selected?.workspace.id ?? null;
-  const isRunning = selected ? machineRunning(selected) : false;
-  const isStarting = selected ? machineStarting(selected) : false;
-  const isSuspended = selected?.workspace.state === "suspended";
+  const isDeleting = selected ? deletion(selected) === "running" : false;
+  const isRunning = selected ? !isDeleting && machineRunning(selected) : false;
+  const isStarting = selected ? !isDeleting && machineStarting(selected) : false;
+  const isSuspended = !isDeleting && !isStarting && selected?.workspace.state === "suspended";
 
   const [lease, setLease] = useState<CloudLease | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
@@ -567,6 +571,14 @@ function CloudVm({ active }: { active: boolean }) {
               }}
             />
           )
+        ) : selected && isDeleting ? (
+          <Screen>
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
+              <ProcessingMark tone="current" decorative className="size-4" />
+              <p className="text-sm font-medium text-foreground">Deleting {selected.workspace.name}…</p>
+              <span className="max-w-[34ch] leading-relaxed">Removing this Cloud VM and releasing its resources.</span>
+            </div>
+          </Screen>
         ) : selected && isSuspended ? (
           <Screen>
             <Message

@@ -431,6 +431,7 @@ pub enum AgentLoginProvider {
     Codex,
     Claude,
     Cursor,
+    Antigravity,
 }
 
 impl AgentLoginProvider {
@@ -439,11 +440,12 @@ impl AgentLoginProvider {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Cursor => "cursor",
+            Self::Antigravity => "antigravity",
         }
     }
 
     fn parse(value: &str) -> Option<Self> {
-        [Self::Codex, Self::Claude, Self::Cursor].into_iter().find(|provider| provider.as_str() == value)
+        [Self::Codex, Self::Claude, Self::Cursor, Self::Antigravity].into_iter().find(|provider| provider.as_str() == value)
     }
 }
 

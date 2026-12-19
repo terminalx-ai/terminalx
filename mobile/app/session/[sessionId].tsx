@@ -1064,12 +1064,12 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     <Text accessibilityLiveRegion="polite" style={[styles.noticeText, { color: palette.ink }]}>{notice.text}</Text>
     <Button label={notice.action} kind="secondary" disabled={sending} onPress={notice.onPress} style={styles.noticeAction} />
   </Card> : null;
-  const transcriptHeader = <>
+  const transcriptHeader = loading ? null : <>
     {earlierError ? <EmptyState title="Could not load earlier turns" detail={earlierError} /> : null}
     {hasMore ? <Button
       label={loadingEarlier ? "Loading earlier…" : earlierError ? "Retry loading earlier" : "Load earlier"}
       kind="secondary"
-      disabled={!connected || loading || loadingEarlier || !!loadError}
+      disabled={!connected || loadingEarlier || !!loadError}
       onPress={() => void loadEarlier()}
     /> : null}
   </>;
@@ -1835,9 +1835,12 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           </Pressable>
         </View>
       ) : null}
-      {dictation.error ? (
+      {dictation.error && !(state === "connecting" && isTransportError(new Error(dictation.error))) ? (
         <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.danger }]}>
           <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, styles.flex, { color: palette.danger }]}>{dictation.error}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss dictation error" hitSlop={10} onPress={dictation.clearError}>
+            <X size={14} color={palette.muted} />
+          </Pressable>
         </View>
       ) : null}
       {/* Pinned collapsible tasks checklist above the composer, mirroring desktop's running steps panel. */}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WifiOff } from "lucide-react-native";
+import { computeStageTimers, formatHms, operationStageStarts, taskPhaseStarts } from "@terminalx/portable/launchTimer";
 import { CloudApiError, type CloudLifecycle } from "@mobile/cloud/api";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TASK_HEAD, TASK_LEFT, TASK_NOTE, TASK_NOT_PICKED_UP, TASK_PHASES, TASK_UNSURE_LEFT, keptTaskKey, taskProgress, taskSettled, type TaskProgress } from "@mobile/cloud/first-task";
@@ -67,12 +68,34 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
   const api = catalog.api;
   // The operation as last read, with where it stands: a cancel's cleanup is drawn at the stage the launch had reached.
   const [seen, setSeen] = useState<Seen | null>(null);
-  const setLife = useCallback((life: CloudLifecycle) => setSeen((held) => {
-    const last = held?.progress.stage ?? 0;
-    return life.workspace.launch
-      ? { life, kind: "task", progress: taskProgress(life, last, api.serverNow()) }
-      : { life, kind: "operation", progress: launchProgress(life, last) };
-  }), [api]);
+  const [clockNow, setClockNow] = useState(() => api.serverNow());
+  const observedRef = useRef<{ operationId: string; startedAt: number; stages: Record<number, number>; finishedAt: number | null }>({
+    operationId,
+    startedAt: api.serverNow(),
+    stages: { 0: api.serverNow() },
+    finishedAt: null,
+  });
+  if (observedRef.current.operationId !== operationId) {
+    const start = api.serverNow();
+    observedRef.current = { operationId, startedAt: start, stages: { 0: start }, finishedAt: null };
+  }
+  const setLife = useCallback((life: CloudLifecycle) => {
+    const sampleNow = api.serverNow();
+    setClockNow(sampleNow);
+    setSeen((held) => {
+      const last = held?.progress.stage ?? 0;
+      const next: Seen = life.workspace.launch
+        ? { life, kind: "task", progress: taskProgress(life, last, sampleNow) }
+        : { life, kind: "operation", progress: launchProgress(life, last) };
+      if (observedRef.current.stages[next.progress.stage] === undefined) {
+        observedRef.current.stages[next.progress.stage] = sampleNow;
+      }
+      if (next.progress.status !== "running" && observedRef.current.finishedAt === null) {
+        observedRef.current.finishedAt = sampleNow;
+      }
+      return next;
+    });
+  }, [api]);
   const [offline, setOffline] = useState(false);
   /** A refusal of the read, of Cancel or of Retry setup, in words. */
   const [problem, setProblem] = useState<string | null>(null);
@@ -147,6 +170,28 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
   // Where the launch stands, in the page's own words: one phase for both kinds of launch.
   const progress = seen?.progress ?? null;
   const phase = progress?.phase ?? "launching";
+  const stageStatus = progress?.status ?? "running";
+  useEffect(() => {
+    if (stageStatus !== "running") return;
+    const tick = setInterval(() => setClockNow(api.serverNow()), 1_000);
+    return () => clearInterval(tick);
+  }, [api, stageStatus]);
+  const stageStarts = seen?.kind === "task"
+    ? taskPhaseStarts(workspace?.launch?.timings, life?.operation, observedRef.current.stages)
+    : operationStageStarts(life?.operation, observedRef.current.stages);
+  const finishedAt = seen?.kind === "task"
+    ? (workspace?.launch?.timings?.runningAt ?? workspace?.launch?.timings?.failedAt ?? life?.operation.updatedAt ?? observedRef.current.finishedAt)
+    : (life?.operation.updatedAt ?? observedRef.current.finishedAt);
+  const timers = computeStageTimers({
+    stageStarts,
+    current: progress?.stage ?? 0,
+    status: stageStatus,
+    now: clockNow,
+    startedAt: (seen?.kind === "task" ? workspace?.launch?.timings?.requestedAt : null) ?? life?.operation.createdAt ?? observedRef.current.startedAt,
+    finishedAt,
+  });
+  const stageDurations = timers.stages.map((ms) => (ms !== null ? formatHms(ms) : null));
+  const totalTimer = timers.totalMs !== null ? formatHms(timers.totalMs) : null;
   const task = seen?.kind === "task" ? seen.progress : null;
   const recovery = phase === "failed" && life ? launchRecovery(life.workspace, life.operation) : null;
   const head = phase === "launching" ? "Launching…" : phase === "starting" ? TASK_HEAD.starting : phase === "canceling" ? "Canceling…" : phase === "canceled" ? "Launch canceled"
@@ -167,8 +212,11 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
     <ScreenHeader title={name} onBack={onBack} subtitle={<HeaderLine testID="launch-state-line" text={subtitle} />} />
     <ScrollView contentContainerStyle={styles.content}>
       {offline ? <Notice testID="launch-offline" tone="warning" icon={(color) => <WifiOff size={16} color={color} />} text="Offline. The launch carries on without the phone; this page catches up when it is back online." /> : null}
-      <Text testID="launch-head" accessibilityRole="header" style={[styles.head, { color: palette.ink }]}>{head}</Text>
-      <OperationStages testID="launch-stages" stages={task ? TASK_PHASES : LAUNCH_STAGES} current={progress?.stage ?? 0} status={progress?.status ?? "running"} detail={progress?.detail} />
+      <View style={styles.headRow}>
+        <Text testID="launch-head" accessibilityRole="header" style={[styles.head, styles.headTitle, { color: palette.ink }]}>{head}</Text>
+        {totalTimer ? <Text testID="launch-total-timer" accessibilityLabel={`Total time ${totalTimer}`} style={[styles.totalTimer, { color: palette.muted }]}>{totalTimer}</Text> : null}
+      </View>
+      <OperationStages testID="launch-stages" stages={task ? TASK_PHASES : LAUNCH_STAGES} current={progress?.stage ?? 0} status={stageStatus} detail={progress?.detail} durations={stageDurations} />
       {note ? <Text testID="launch-note" style={[styles.note, { color: palette.muted }]}>{note}</Text> : null}
       {task?.notPickedUp ? <Notice testID="launch-not-picked-up" tone="warning" text={TASK_NOT_PICKED_UP} /> : null}
       {left ? <Notice testID="launch-left" tone="warning" text={left} /> : null}
@@ -204,7 +252,10 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
 const styles = StyleSheet.create({
   page: { flex: 1 },
   content: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 16, gap: 10 },
-  head: { fontSize: 17, fontWeight: "600", lineHeight: 22, marginHorizontal: 4, marginTop: 8 },
+  headRow: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginHorizontal: 4, marginTop: 8 },
+  head: { fontSize: 17, fontWeight: "600", lineHeight: 22 },
+  headTitle: { flex: 1, minWidth: 0 },
+  totalTimer: { fontSize: 13, lineHeight: 20, fontWeight: "500", fontVariant: ["tabular-nums"] },
   note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
   foot: { paddingHorizontal: 16, paddingTop: 10, gap: 8 },
 });

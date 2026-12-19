@@ -34,6 +34,8 @@ import { SessionOptions } from "@/components/session/SessionOptions";
 import { StartOnMachineMenu, openMachineDraft } from "@/components/session/MachineNewSession";
 import { AgentLoginsLink } from "@/components/cloud/AgentLoginsLink";
 import { cloudStartError, useCloudProjectChoices } from "@/components/session/CloudNewSession";
+import { useRuntimeModels } from "@/lib/cloudModels";
+import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { Markdown } from "@/components/chat/Markdown";
 import { api, errorMessage, gh, issues as issuesApi, type Issue, type IssueTeam, type JiraStatus, type LinearStatus } from "@/lib/api";
@@ -284,8 +286,13 @@ export function IssuesView({
   // read from a running workspace while an issue is open, where they are chosen: browsing the list keeps nothing up.
   const cloudPlan = cloud?.mayStart ? planCloudStart(cloud.project) : null;
   const modelClient = useCloudModelClient(cloudPlan?.kind === "reuse" && selected ? { orgId: cloudPlan.node.item.workspace.orgId, workspaceId: cloudPlan.node.item.workspace.id } : null);
+  const cloudRuntime = useRuntimeModels(modelClient);
+  const issueHarnesses = useMemo(
+    () => (cloud ? cloudInstalledHarnesses(store.harnesses, cloudRuntime?.agents) : store.harnesses),
+    [cloud, cloudRuntime?.agents, store.harnesses],
+  );
   // The project's default account comes first (#980); a cloud workspace has its own logins.
-  const agentSelection = useSessionAgent(store.harnesses, !cloud, modelClient, undefined, undefined, cloud ? null : projectPath);
+  const agentSelection = useSessionAgent(issueHarnesses, !cloud, modelClient, undefined, undefined, cloud ? null : projectPath);
   const { harness, modelId, effort, mode, accountId } = agentSelection;
   const pipelineLaunch = usePipelineLaunch(projectPath, pipelineDefaults, !cloud && !pipelineOffered ? "Start on a worktree branch to automate this session." : undefined, cloud ? "Cloud workspaces require a person to merge." : undefined, "issue");
   const [startNote, setStartNote] = useState<string | null>(null);

@@ -54,6 +54,8 @@ import { getDraft, setDraft } from "@/lib/drafts";
 import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
+import { useRuntimeModels } from "@/lib/cloudModels";
+import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
@@ -647,6 +649,7 @@ export function NewSessionView({
     && placementChoice && sessionPlacementReady(account, placementChoice.orgId) ? placementChoice.provider : null;
   const cloudModelClient = useCloudModelClient(!selectedProvider && defaultCloudPlan?.kind === "reuse" && cloud?.mayStart
     ? { orgId: defaultCloudPlan.node.item.workspace.orgId, workspaceId: defaultCloudPlan.node.item.workspace.id } : null);
+  const cloudRuntime = useRuntimeModels(cloudModelClient);
   // A machine's agents, models and efforts are its own.
   const modelClient = machine ? machine.client : cloudModelClient;
   const remote = !!cloud || !!machine;
@@ -676,10 +679,15 @@ export function NewSessionView({
   );
   const readiness = useAgentReadinessList(store.harnesses, !remote);
   // Fresh local probes take precedence over discovery cached before an install or removal.
-  const harnesses = machine ? machine.harnesses : store.harnesses.map((item) => {
-    const state = readiness.values?.[item.id]?.state;
-    return state && state !== "unknown" ? { ...item, available: state !== "missing" } : item;
-  });
+  // Cloud VMs only offer agents installed in that VM (from `runtime.agents`, or stock cloud agents before launch).
+  const harnesses = machine
+    ? machine.harnesses
+    : cloud
+      ? cloudInstalledHarnesses(store.harnesses, cloudRuntime?.agents)
+      : store.harnesses.map((item) => {
+        const state = readiness.values?.[item.id]?.state;
+        return state && state !== "unknown" ? { ...item, available: state !== "missing" } : item;
+      });
   const setupCommand = !projectless && !remote ? setupScriptSummary(project?.scripts?.setup) : null;
   // A project's own default account comes first (#980); a chat has none.
   const agentSelection = useSessionAgent(harnesses, !remote, modelClient, undefined, remote ? undefined : readiness.values, projectless || remote ? null : project?.path ?? null);

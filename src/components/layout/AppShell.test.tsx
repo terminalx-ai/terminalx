@@ -169,6 +169,7 @@ const mirrorApi = vi.hoisted(() => ({
   cliToolStatus: vi.fn().mockRejectedValue(new Error("CLI unavailable in test")),
   cloudMirrorStatus: vi.fn(),
   cloudMirrorClaimOwner: vi.fn(),
+  cloudAgentPurgeWorkspace: vi.fn().mockResolvedValue({ removed: true, unsentCommands: 0, cachedTabs: 0 }),
 }));
 // The machine approval host (PRO-342) reads the machine host on mount; with no
 // `invoke` here that read fails, and the store reports it with the real errorMessage.
@@ -1132,6 +1133,29 @@ it("renders the update notice inside the bottom-right notice deck rather than th
     await act(async () => {
       await checkForUpdate();
     });
+  }
+});
+
+it("renders cloud workspace deletion purge notices inside the bottom-right notice deck", async () => {
+  const { dismissCloudNotice, getCloudCatalog, ingestCloudList } = await import("@/lib/cloudCatalog");
+  const { resetPurged } = await import("@/lib/cloudLifecycle");
+  resetPurged();
+  try {
+    const { container } = render(<AppShell />);
+    await act(async () => {
+      await ingestCloudList({ workspaces: [], tombstones: [{ id: "ws-deleted", orgId: "org-1", deletedAt: 1, expiresAt: 2 }] }, "org-1");
+    });
+
+    const notice = await screen.findByTestId("cloud-tombstone-notice");
+    const bottom = container.querySelector('[data-notice-column="bottom"]');
+    const stack = container.querySelector("[data-notice-stack]");
+
+    expect(bottom?.contains(notice)).toBe(true);
+    expect(stack?.contains(notice)).toBe(true);
+    expect(screen.getByTestId("sidebar").contains(notice)).toBe(false);
+  } finally {
+    for (const notice of getCloudCatalog().notices) dismissCloudNotice(notice);
+    resetPurged();
   }
 });
 

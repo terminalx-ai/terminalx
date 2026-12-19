@@ -290,7 +290,7 @@ describe("agent logins in Settings (PRO-79)", () => {
     }));
     render(<OrganizationAgentLogins contextRevision="org-revision" organizationId="org-1" organizationName="Acme Robotics" />);
     await screen.findByTestId("agent-logins-member");
-    await waitFor(() => expect(screen.getAllByTestId("agent-login-member-status")).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByTestId("agent-login-member-status")).toHaveLength(4));
     const status = (agent: string) => screen.getAllByTestId("agent-login-member-status").find((item) => item.dataset.agent === agent)!.textContent;
     expect(status("claude")).toBe("Claude Code: a login your workspaces can use is connected.");
     expect(status("codex")).toBe("Codex: no login your workspaces can use. Either none is connected, or the one stored is limited to workspaces only owners and admins can drive.");

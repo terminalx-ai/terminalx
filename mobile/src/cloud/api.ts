@@ -654,7 +654,7 @@ const workspaceSnapshotsSchema = z.object({
 export type CloudWorkspaceSnapshotItem = z.infer<typeof workspaceSnapshotItemSchema>;
 
 /** The agents and services an organization stores a login for. */
-export type CloudCredentialProvider = "github" | "codex" | "claude" | "cursor";
+export type CloudCredentialProvider = "github" | "codex" | "claude" | "cursor" | "antigravity";
 export type CloudCredentialAuthKind = "personal-access-token" | "api-key" | "oauth-credentials-json";
 const credentialSchema = z.object({
   id: z.string().min(1),

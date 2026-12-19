@@ -117,7 +117,7 @@ export function repositoryOf(typed: string): { cloneUrl: string; fullName: strin
 
 // ── Agent logins ──
 
-const AGENT_NAMES: Record<string, string> = { codex: "Codex", claude: "Claude Code", cursor: "Cursor", github: "GitHub" };
+const AGENT_NAMES: Record<string, string> = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity", cursor: "Cursor", github: "GitHub" };
 /** An agent or service a login is stored for, by name; one this app does not know keeps the server's word. */
 export const credentialName = (provider: string): string => AGENT_NAMES[provider] ?? provider;
 
@@ -495,6 +495,14 @@ export function stopState(workspace: Pick<CloudWorkspace, "state"> | null | unde
   if (!workspace) return null;
   if (workspace.state === "suspending" || (operation?.action === "suspend" && operationActive(operation) && workspace.state !== "suspended")) return "stopping";
   if (workspace.state === "attention-required" && operation?.action === "suspend" && operation.state === "failed") return "failed";
+  return null;
+}
+
+/** What the list says a workspace is doing about deleting. */
+export function deleteState(workspace: Pick<CloudWorkspace, "state"> | null | undefined, operation: { action?: string | null; state: string } | null | undefined): "deleting" | "failed" | null {
+  if (!workspace) return null;
+  if (workspace.state === "deleting" || (operation?.action === "delete" && operationActive(operation))) return "deleting";
+  if (operation?.action === "delete" && operation.state === "failed") return "failed";
   return null;
 }
 
