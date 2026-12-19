@@ -1,9 +1,12 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { appWindow } from "./appWindow";
 import type { DictationContext } from "./dictationContext";
 import { isTranscriptionInputSaving } from "./transcriptionInput";
 import { applyFinal, applyPartial, EMPTY_BUFFER, spokenText, rawSpokenText, type DictationBuffer, type DictationPart } from "./dictationText";
+
+export const OTHER_WINDOW_DICTATION_ERROR = "Dictation is already active in another window.";
 
 /**
  * Dictation into the composer. The Rust side owns the microphone and Apple's
@@ -49,6 +52,8 @@ export interface DictationState {
   level: number;
   /** Elapsed dictation time in whole seconds while active. */
   elapsedSec: number;
+  /** Non-null when another TerminalX window currently owns the active dictation. */
+  externalWindow: string | null;
 }
 
 type DictationBackend = "unknown" | "native" | "web-speech" | "none";
@@ -121,6 +126,7 @@ let state: DictationState = {
   live: true,
   level: 0,
   elapsedSec: 0,
+  externalWindow: null,
 };
 let backend: DictationBackend = "unknown";
 let activeWebRecognition: SpeechRecognitionLike | null = null;
@@ -156,6 +162,8 @@ interface DictationEvent {
   segment?: number;
   /** On `listening`: whether words will appear while the reader speaks. */
   live?: boolean;
+  /** Originating Tauri window label for multi-window event isolation. */
+  window?: string;
 }
 
 /**
@@ -173,8 +181,12 @@ function trace(e: DictationEvent) {
 
 /** The start in flight: the microphone is open (or the start has failed) once it settles. */
 let opening: Promise<void> | null = null;
+/** A cancel/stop currently waiting on the native backend to close. */
+let pendingStop: Promise<void> | null = null;
 /** A stop was asked for and has not finished. */
 let stopping = false;
+/** True while an Escape-cancelled session is still draining trailing native events. */
+let cancelled = false;
 /** True once a structured error event arrived for the current session so `invoke` rejection does not clobber it. */
 let sessionErrored = false;
 let subscribed = false;
@@ -280,14 +292,41 @@ function startAudioLevelMeter(session: number) {
 }
 
 function handleDictationEvent(p: DictationEvent) {
+  const currentWindow = appWindow();
+  if (p.window != null && p.window !== currentWindow) {
+    if (p.kind === "listening" || p.kind === "transcribing") {
+      if (state.externalWindow !== p.window) set({ externalWindow: p.window });
+    } else if (p.kind === "stopped" || p.kind === "error") {
+      if (state.externalWindow === p.window) {
+        set({
+          externalWindow: null,
+          ...(state.error === OTHER_WINDOW_DICTATION_ERROR ? { error: null } : {}),
+        });
+      }
+    }
+    return;
+  }
   trace(p);
+  if (cancelled) {
+    if (p.kind === "stopped" || p.kind === "error") {
+      cancelled = false;
+      stopping = false;
+    }
+    return;
+  }
   switch (p.kind) {
     case "listening":
       // A stop asked for while the microphone was still opening stays a
       // stop. A second one can come mid-dictation, when a local model's
       // stream broke and its words now wait for the end.
       if (!stopping && elapsedTimer == null) startElapsedTimer();
-      set({ phase: stopping ? "finishing" : "listening", error: null, settings: null, live: p.live !== false });
+      set({
+        phase: stopping ? "finishing" : "listening",
+        error: null,
+        settings: null,
+        live: p.live !== false,
+        externalWindow: null,
+      });
       break;
     case "transcribing":
       set({ phase: "finishing" });
@@ -344,6 +383,7 @@ export async function dictationAvailable(): Promise<boolean> {
     if (ok) {
       backend = "native";
       set({ available: true });
+      void subscribe();
       void refreshDictationEngine();
       return true;
     }
@@ -476,10 +516,15 @@ function startWebSpeechDictation(session: number): Promise<void> {
  */
 export function startDictation(target: string, personalization?: DictationContext): number | null {
   if (state.phase !== "idle" || isTranscriptionInputSaving()) return null;
+  if (state.externalWindow != null) {
+    set({ error: OTHER_WINDOW_DICTATION_ERROR, settings: null });
+    return null;
+  }
   // Track identities from the first result, even before optional raw metadata.
   buffer = { ...EMPTY_BUFFER, parts: [] };
   previousPartialAt = null;
   stopping = false;
+  cancelled = false;
   sessionErrored = false;
   stopElapsedTimer();
   stopAudioLevelMeter();
@@ -501,15 +546,20 @@ export function startDictation(target: string, personalization?: DictationContex
     opening = startWebSpeechDictation(session);
     return session;
   }
+  const windowLabel = appWindow();
+  const payload = personalization
+    ? { ...personalization, window: windowLabel }
+    : { target, window: windowLabel };
   opening = (async () => {
     // The listener is in place before the microphone is, so no result can
     // arrive before there is somewhere for it to go.
     await subscribe();
-    if (state.session !== session) return;
+    if (pendingStop) await pendingStop;
+    if (state.session !== session || cancelled) return;
     try {
-      await invoke("dictation_start", { personalization: personalization ?? { target } });
+      await invoke("dictation_start", { personalization: payload });
     } catch (e) {
-      if (state.session !== session) return;
+      if (state.session !== session || cancelled) return;
       stopping = false;
       stopElapsedTimer();
       stopAudioLevelMeter();
@@ -521,6 +571,53 @@ export function startDictation(target: string, personalization?: DictationContex
     }
   })();
   return session;
+}
+
+/** Cancel the active dictation and discard any in-flight recognition without inserting it. */
+export async function cancelDictation() {
+  if (state.phase === "idle") return;
+  const cancelledSession = state.session;
+  cancelled = true;
+  stopping = false;
+  previousPartialAt = null;
+  buffer = EMPTY_BUFFER;
+  stopElapsedTimer();
+  stopAudioLevelMeter();
+  set({
+    phase: "idle",
+    text: "",
+    raw: undefined,
+    parts: undefined,
+    target: null,
+    error: null,
+    settings: null,
+    level: 0,
+    elapsedSec: 0,
+  });
+  const stopTask = (async () => {
+    await opening;
+    if (state.session !== cancelledSession) return;
+    if (backend === "web-speech") {
+      const recognition = activeWebRecognition;
+      activeWebRecognition = null;
+      cancelled = false;
+      try {
+        recognition?.abort();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    try {
+      await invoke("dictation_stop");
+    } catch {
+      /* ignore backend stop errors during cancel */
+    }
+  })();
+  pendingStop = stopTask.finally(() => {
+    if (pendingStop === stopTask) pendingStop = null;
+  });
+  await pendingStop;
 }
 
 /** Stop listening; the last utterance is committed when the recogniser finishes it. */

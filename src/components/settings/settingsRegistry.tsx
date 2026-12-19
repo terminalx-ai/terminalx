@@ -1542,6 +1542,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.project" }, layout: "row",
   }),
   defineSetting({
+    id: "transcription.projectSymbols", hideDescription: true, section: "transcription", title: "Project code symbols",
+    description: "Harvest common exported identifiers from recent non-ignored source files within strict size and secret filters.",
+    searchTerms: ["transcription", "project", "code", "symbols", "identifiers", "vocabulary"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.projectSymbols" }, layout: "row",
+  }),
+  defineSetting({
     id: "transcription.session", hideDescription: true, section: "transcription", title: "Session tools and file identifiers",
     description: "Include the session’s tools and file identifiers in dictation context.",
     searchTerms: ["transcription", "session", "tools", "and", "file", "identifiers"], scope: "user",
@@ -1578,6 +1584,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.guards" }, layout: "row",
   }),
   defineSetting({
+    id: "transcription.identifierRepair", hideDescription: true, section: "transcription", title: "Identifier and filename repair",
+    description: "Conservatively repair spoken project filenames and harvested symbols after recognition, including for streaming models.",
+    searchTerms: ["transcription", "identifier", "filename", "repair", "parakeet", "nemotron", "streaming"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.identifierRepair" }, layout: "row",
+  }),
+  defineSetting({
     id: "transcription.retakes", hideDescription: true, section: "transcription", title: "Unambiguous spoken retakes",
     description: "Apply unambiguous corrections spoken during dictation.",
     searchTerms: ["transcription", "unambiguous", "spoken", "retakes"], scope: "user",
@@ -1600,6 +1612,12 @@ export const SETTINGS_ROWS = [
     description: "Remove spoken filler words from transcription.",
     searchTerms: ["transcription", "filler", "removal"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.fillers" }, layout: "row",
+  }),
+  defineSetting({
+    id: "transcription.hexBridge", hideDescription: true, section: "transcription", title: "Use local Hex integration when installed",
+    description: "Opt into TerminalX's local Hex probe and hook bridge on macOS. Automatically falls back to built-in local transcription when Hex is unavailable.",
+    searchTerms: ["transcription", "hex", "push-to-talk", "ptt", "bridge", "local"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.hexBridge" }, layout: "row",
   }),
   defineSetting({
     id: "transcription.dictionary", hideDescription: true, section: "transcription", title: "Dictionary",

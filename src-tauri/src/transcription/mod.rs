@@ -14,6 +14,7 @@ pub mod noise;
 pub mod commands;
 mod detector_file;
 pub mod context;
+pub mod hex;
 pub mod personalization;
 
 use std::sync::Arc;

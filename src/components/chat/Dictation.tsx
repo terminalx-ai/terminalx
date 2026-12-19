@@ -8,7 +8,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { bindingKind, joinKeycaps, keycaps, useKeymap } from "@/lib/shortcuts";
 import { useHeldShortcut, useShortcut, useShortcutKeys } from "@/lib/hotkeys";
-import { clearDictationError, dictationAvailable, formatDictationElapsed, startDictation, stopDictation, useDictation, type DictationState } from "@/lib/dictation";
+import { cancelDictation, clearDictationError, dictationAvailable, formatDictationElapsed, startDictation, stopDictation, useDictation, type DictationState } from "@/lib/dictation";
 import { anchorAt, insertSpoken, spokenSince, formattedSince, joinSpoken, correctedSegment, type DictationPart, type DictationAnchor } from "@/lib/dictationText";
 import { useTranscriptionInput } from "@/lib/transcriptionInput";
 
@@ -36,7 +36,9 @@ export interface Dictation {
   /** Open the mic for this composer; false when a dictation is already going. `held` is a key being held to talk. */
   start: (opts?: { held?: boolean }) => boolean;
   stop: () => void;
-  /** This dictation runs while a key is held, and stops when it is released. */
+  /** Abort active dictation and discard the in-flight spoken segment. */
+  cancel: () => void;
+  /** This dictation runs while a key or pointer is held, and stops when released. */
   held: boolean;
   /** Snapshot learning at send initiation; call the returned receipt only on success. */
   prepareSend: (text: string) => () => void;
@@ -162,6 +164,8 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
   // last split: nothing when the mic opened, and everything so far once the
   // reader has edited the draft, since those words are then part of their text.
   const anchor = useRef<DictationAnchor>({ before: "", after: "" });
+  const rollback = useRef<{ draft: string; start: number; end: number } | null>(null);
+  const editedMidDictation = useRef(false);
   const taken = useRef("");
   const takenRaw = useRef("");
   const takenParts = useRef(new Map<number, string>());
@@ -214,6 +218,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
       remember();
       if (session.current !== heard.current.session || over.current) return;
       // An edit while results are still settling has uncertain provenance.
+      editedMidDictation.current = true;
       learnable.current = false;
       learning.current = null;
       const at = el.selectionEnd ?? el.value.length;
@@ -274,6 +279,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
       seen.current = draft;
       const at = expected.current.indexOf(draft);
       if (at < 0) {
+        editedMidDictation.current = true;
         learnable.current = false;
         learning.current = null;
         reanchor(state.text, state.raw, state.parts);
@@ -353,12 +359,59 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
       session.current = id;
       over.current = false;
       setHeld(!!opts?.held);
+      const text = current.current;
+      const m = mark.current;
+      const at = m && m.value === text ? { start: m.start, end: m.end } : { start: text.length, end: text.length };
+      rollback.current = { draft: text, start: at.start, end: at.end };
+      editedMidDictation.current = false;
       reanchor("");
       return true;
     },
     [target, reanchor],
   );
   const stop = useCallback(() => void stopDictation(), []);
+  const cancel = useCallback(() => {
+    if (!dictating) return;
+    over.current = true;
+    learnable.current = false;
+    learning.current = null;
+    setHeld(false);
+    const restored = !editedMidDictation.current && rollback.current
+      ? rollback.current
+      : (() => {
+          const base = insertSpoken(anchor.current, "");
+          return { draft: base.text, start: base.caret, end: base.caret };
+        })();
+    rollback.current = null;
+    editedMidDictation.current = false;
+    last.current = restored.draft;
+    seen.current = restored.draft;
+    expected.current = [restored.draft];
+    if (restored.draft !== current.current) {
+      caret.current = restored.end;
+      change.current(restored.draft);
+    } else {
+      caret.current = null;
+    }
+    void cancelDictation();
+    field?.current?.focus();
+  }, [dictating, field]);
+
+  // Escape cancels an active dictation, discarding the in-flight segment without inserting/sending.
+  useEffect(() => {
+    if (!dictating) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (event.altKey && !held) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [dictating, held, cancel]);
+
   const toggle = useCallback(() => {
     if (dictating) stop();
     else start();
@@ -383,7 +436,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     };
   }, []);
 
-  return { state, dictating, available, toggle, start, stop, held: held && dictating, prepareSend };
+  return { state, dictating, available, toggle, start, stop, cancel, held: held && dictating, prepareSend };
 }
 
 /**
@@ -407,7 +460,7 @@ export function useDictationShortcuts(dictation: Dictation, enabled = true) {
       onEnd: () => {
         if (!holding.current) return;
         holding.current = false;
-        dictation.stop();
+        if (dictation.dictating) dictation.stop();
       },
     },
     { enabled },
@@ -475,19 +528,101 @@ export function DictationStatus({ dictation }: { dictation: Dictation }) {
 }
 
 const WAVEFORM_WEIGHTS = [0.65, 1, 0.72] as const;
+/** Press-and-hold duration (ms) on MicButton that transitions from click-toggle into push-to-talk. */
+export const POINTER_PTT_HOLD_MS = 220;
 
 /** Nothing when dictation is unsupported; calm ghost mic button or subtle recording pill beside Send when supported. */
 export function MicButton({ dictation, disabled = false }: { dictation: Dictation; disabled?: boolean }) {
-  const { state, dictating, available, toggle } = dictation;
+  const { state, dictating, available, toggle, start, stop, held } = dictation;
   const input = useTranscriptionInput();
   const keys = useShortcutKeys("composer.dictate");
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerPttRef = useRef<{ pointerId: number; active: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
+  const dictatingRef = useRef(dictating);
+  dictatingRef.current = dictating;
+  const startRef = useRef(start);
+  startRef.current = start;
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+
+  const releasePointer = useCallback((event: PointerEvent) => {
+    const current = pointerPttRef.current;
+    if (!current || event.pointerId !== current.pointerId) return;
+    if (holdTimerRef.current != null) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    pointerPttRef.current = null;
+    window.removeEventListener("pointerup", releasePointer, true);
+    window.removeEventListener("pointercancel", releasePointer, true);
+    if (current.active) {
+      suppressClickRef.current = true;
+      if (dictatingRef.current) stopRef.current();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current != null) {
+        clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      pointerPttRef.current = null;
+      window.removeEventListener("pointerup", releasePointer, true);
+      window.removeEventListener("pointercancel", releasePointer, true);
+    };
+  }, [releasePointer]);
+
   if (available === false) return null;
   const listening = dictating && state.phase === "listening";
+  const otherWindowActive = state.externalWindow != null;
+  const buttonDisabled = (disabled && !dictating) || input.saving || (state.phase !== "idle" && !dictating) || (otherWindowActive && !dictating);
   const elapsedLabel = formatDictationElapsed(state.elapsedSec);
+  const tooltipLabel = otherWindowActive && !dictating
+    ? "Dictation is active in another window"
+    : dictating
+      ? held
+        ? "Release to stop · Esc to cancel"
+        : "Stop dictating · Esc to cancel"
+      : `Dictate · ${state.engine}`;
+
+  const onPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || buttonDisabled || dictating) return;
+    suppressClickRef.current = false;
+    if (holdTimerRef.current != null) clearTimeout(holdTimerRef.current);
+    const pointerId = event.pointerId;
+    pointerPttRef.current = { pointerId, active: false };
+    window.addEventListener("pointerup", releasePointer, true);
+    window.addEventListener("pointercancel", releasePointer, true);
+    const targetEl = event.currentTarget;
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      const current = pointerPttRef.current;
+      if (!current || current.pointerId !== pointerId) return;
+      if (startRef.current({ held: true })) {
+        current.active = true;
+        try {
+          targetEl.setPointerCapture?.(pointerId);
+        } catch {
+          /* ignore synthetic pointer events without active capture */
+        }
+      }
+    }, POINTER_PTT_HOLD_MS);
+  };
+
+  const onClick = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    toggle();
+  };
+
   return (
     // The input it records from is chosen in the composer's options menu (and in Settings), not beside it.
     <div className="flex shrink-0 items-center">
-      <WithTooltip label={dictating ? "Stop dictating" : `Dictate · ${state.engine}`} keys={keys}>
+      <WithTooltip label={tooltipLabel} keys={keys}>
         <Button
           type="button"
           variant="ghost"
@@ -495,14 +630,18 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
           aria-label={dictating ? "Stop dictating" : "Dictate"}
           aria-pressed={dictating}
           aria-busy={dictating && (state.phase === "starting" || state.phase === "finishing")}
-          onClick={toggle}
-          disabled={(disabled && !dictating) || input.saving || (state.phase !== "idle" && !dictating)}
+          onPointerDown={onPointerDown}
+          onClick={onClick}
+          disabled={buttonDisabled}
           data-testid="composer-mic-button"
           data-dictation-phase={dictating ? state.phase : "idle"}
+          data-dictation-ptt={dictating && held ? "true" : undefined}
           className={cn(
             "h-7 shrink-0 rounded-full transition-colors",
             dictating
-              ? "gap-1.5 border border-hairline-strong bg-surface-raised/90 px-2.5 text-foreground hover:bg-surface-hover"
+              ? held
+                ? "gap-1.5 border border-accent/60 bg-accent/10 px-2.5 text-foreground hover:bg-accent/15"
+                : "gap-1.5 border border-hairline-strong bg-surface-raised/90 px-2.5 text-foreground hover:bg-surface-hover"
               : "w-7 text-muted-foreground hover:bg-veil-raised hover:text-foreground",
           )}
         >
@@ -515,6 +654,14 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
                   listening ? "bg-destructive/80" : "bg-muted-foreground/60",
                 )}
               />
+              {held && (
+                <span
+                  data-testid="dictation-ptt-indicator"
+                  className="text-2xs font-medium uppercase tracking-wide text-accent"
+                >
+                  PTT
+                </span>
+              )}
               <span
                 aria-hidden
                 data-testid="dictation-waveform"
