@@ -199,8 +199,11 @@ describe("a resume that fails on the phone (#1290)", () => {
     expect(container.textContent).toContain("Not resumed: the connection to your computer dropped before it could be sent. Reconnect, then try again.");
     expect(container.textContent).not.toContain("Host is disconnected");
     expect(mocks.app.connection.note).toHaveBeenCalledWith("error", "Session resume failed", "Continue here · step connect · code dropped");
-    // Reconnect is offered once the screen shows the connection gone.
+    // Suppressed while actively reconnecting; Reconnect is offered once disconnected.
     mocks.app.connectionStage = "reconnecting";
+    await render([recovery("failed")], 0, false);
+    expect(() => button("Reconnect")).toThrow();
+    mocks.app.connectionStage = "disconnected";
     await render([recovery("failed")], 0, false);
     await click("Reconnect");
     expect(mocks.app.retryConnection).toHaveBeenCalledTimes(1);

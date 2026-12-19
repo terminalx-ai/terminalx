@@ -51,6 +51,7 @@ it("nothing connected yet: each agent says how it can sign in", async () => {
   expect(rows()).toEqual([
     "Codex, Not connected, ChatGPT sign-in or API key",
     "Claude Code, Not connected, API key",
+    "Antigravity, Not connected, API key",
     "Cursor, Not connected, API key",
     "GitHub, Not connected, A token, for private repositories",
   ]);
@@ -69,6 +70,7 @@ it("some connected: the service's four states, with the kind and whose account o
   expect(rows()).toEqual([
     "Codex, Connected, Subscription login · alex@example.com",
     "Claude Code, Sign-in required, API key · Updated 2 Nov",
+    "Antigravity, Not connected, API key",
     "Cursor, Revoked, API key · Updated 14 Oct",
     "GitHub, Connected, Personal access token · Updated 23 Nov",
   ]);
@@ -81,6 +83,7 @@ it("a login the service calls disconnected reads as not connected, and one it do
   expect(rows()).toEqual([
     "Codex, Not connected, ChatGPT sign-in or API key",
     "Claude Code, Not connected, API key",
+    "Antigravity, Not connected, API key",
     "Cursor, Not connected, API key",
     "GitHub, Not connected, A token, for private repositories",
   ]);
@@ -100,7 +103,7 @@ it("reads the list again when the page comes back to the front, without blanking
   let answer!: () => void;
   service.on("GET", "", () => new Promise((resolve) => { answer = () => resolve({ body: { credentials: service.credentials } }); }));
   await act(async () => { for (const run of [...mocks.focus]) run(); });
-  expect(rows()).toHaveLength(4);
+  expect(rows()).toHaveLength(5);
   await act(async () => { answer(); });
   await settle();
   expect(rows()[1]).toBe("Claude Code, Connected, API key · Updated 23 Nov");
@@ -128,7 +131,7 @@ it("could not be read: says so, and Try again reads it", async () => {
   service.restore("GET", "");
   await page.press([...page.container.querySelectorAll<HTMLElement>('[role="button"]')].find((element) => element.textContent === "Try again")!);
   await settle();
-  expect(rows()[3]).toBe("GitHub, Connected, Personal access token · Updated 23 Nov");
+  expect(rows()[4]).toBe("GitHub, Connected, Personal access token · Updated 23 Nov");
 });
 
 it("signed out, or an organization not on the account: nothing is asked", async () => {
