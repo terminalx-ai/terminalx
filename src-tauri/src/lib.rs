@@ -1681,6 +1681,8 @@ pub fn run() {
             transcription::commands::transcription_personalization_reset,
             transcription::commands::transcription_personalization_export,
             transcription::commands::transcription_project_terms,
+            transcription::commands::transcription_project_symbols,
+            transcription::commands::transcription_hex_status,
             transcription::commands::transcription_learn,
             commands::transcription_models,
             commands::transcription_download,

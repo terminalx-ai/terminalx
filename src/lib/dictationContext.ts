@@ -13,7 +13,9 @@ export interface DictationContext {
   sensitive: boolean;
   coding: boolean;
   learn?: boolean;
+  window?: string;
   projectTerms: string[];
+  projectSymbols?: string[];
   session: string[];
   terminal: string[];
   composer: string;
@@ -40,21 +42,32 @@ export function sensitiveSurface(text: string): boolean {
 
 /** Prepare names ahead of recording; never await a filesystem walk at mic start. */
 export function useDictationContext(target: string, cwd?: string, remote = false, draft = "", caret?: number) {
-  const prepared = useRef<{ cwd?: string; terms: string[] }>({ terms: [] });
+  const prepared = useRef<{ cwd?: string; terms: string[]; symbols: string[] }>({ terms: [], symbols: [] });
   const options = useRef<TranscriptionOptions | null>(null);
   useEffect(() => {
     let live = true;
     let generation = 0;
     const prepare = async () => {
       const currentGeneration = ++generation;
-      prepared.current = { terms: [] };
+      prepared.current = { terms: [], symbols: [] };
       try {
         const data = await transcriptionPersonalization.load();
         if (!live || currentGeneration !== generation) return;
         options.current = data.options;
         if (!remote && cwd && data.options.context && data.options.project && !data.options.sensitiveTargets.includes(target)) {
-          const terms = await invoke<string[]>("transcription_project_terms", { cwd });
-          if (live && currentGeneration === generation) prepared.current = { cwd, terms };
+          const [terms, symbols] = await Promise.all([
+            invoke<string[]>("transcription_project_terms", { cwd }),
+            data.options.projectSymbols
+              ? invoke<string[]>("transcription_project_symbols", { cwd }).catch(() => [] as string[])
+              : Promise.resolve([] as string[]),
+          ]);
+          if (live && currentGeneration === generation) {
+            prepared.current = {
+              cwd,
+              terms: Array.isArray(terms) ? terms : [],
+              symbols: Array.isArray(symbols) ? symbols : [],
+            };
+          }
         }
       } catch { /* optional context must not prevent dictation */ }
     };
@@ -92,7 +105,12 @@ export function useDictationContext(target: string, cwd?: string, remote = false
     }
     if (!o.composer) result.composer = "";
     if (!o.terminal) result.terminal = [];
-    if (o.project && prepared.current.cwd === cwd) result.projectTerms = prepared.current.terms;
+    if (o.project && prepared.current.cwd === cwd) {
+      result.projectTerms = prepared.current.terms;
+      if (o.projectSymbols && prepared.current.symbols.length > 0) {
+        result.projectSymbols = prepared.current.symbols;
+      }
+    }
     if (o.project && owner) {
       if (owner.branch) result.projectTerms = [owner.branch, ...result.projectTerms];
       // Open/diff content is intentionally not read: it can contain ignored secrets.

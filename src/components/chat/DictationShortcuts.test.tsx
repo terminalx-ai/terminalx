@@ -44,14 +44,17 @@ vi.mock("@/lib/dictation", async (importOriginal) => {
     stopDictation: vi.fn(async () => {
       if (store.state.phase !== "idle") store.set({ phase: "idle", target: null });
     }),
+    cancelDictation: vi.fn(async () => {
+      if (store.state.phase !== "idle") store.set({ phase: "idle", target: null, text: "" });
+    }),
   };
 });
 
-const { startDictation, stopDictation } = await import("@/lib/dictation");
+const { startDictation, stopDictation, cancelDictation } = await import("@/lib/dictation");
 const { HOLD_DELAY_MS } = await import("@/lib/hotkeys");
 const { setPrefs } = await import("@/lib/prefs");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
-const { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } = await import("./Dictation");
+const { DictationStatus, MicButton, POINTER_PTT_HOLD_MS, useDictationInto, useDictationShortcuts } = await import("./Dictation");
 
 // jsdom is not a Mac, so the macOS default (hold Right Option, or ⇧⌘D) is stored explicitly; `mod` is Ctrl here.
 const MAC_DICTATION = { "composer.dictate": ["hold:AltRight", "mod+shift+d"] };
@@ -80,6 +83,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.mocked(startDictation).mockClear();
   vi.mocked(stopDictation).mockClear();
+  vi.mocked(cancelDictation).mockClear();
   act(() => store.reset());
   setPrefs({ shortcuts: MAC_DICTATION });
 });
@@ -168,5 +172,49 @@ describe("holding Right Option to dictate into the composer", () => {
     expect(startDictation).not.toHaveBeenCalled();
     fireEvent.keyDown(document.body, { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true });
     expect(startDictation).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports press-and-hold pointer push-to-talk on MicButton while keeping quick click as a toggle", () => {
+    render(<Composer />);
+    const mic = screen.getByTestId("composer-mic-button");
+
+    // Quick click (< 220ms) toggles dictation on and leaves it active after release.
+    fireEvent.pointerDown(mic, { button: 0, pointerId: 1 });
+    act(() => void vi.advanceTimersByTime(POINTER_PTT_HOLD_MS - 50));
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    fireEvent.click(mic);
+    expect(startDictation).toHaveBeenCalledTimes(1);
+    expect(stopDictation).not.toHaveBeenCalled();
+    expect(mic.getAttribute("data-dictation-ptt")).toBeNull();
+    expect(screen.queryByTestId("dictation-ptt-indicator")).toBeNull();
+
+    // Clicking again stops toggle dictation.
+    fireEvent.click(mic);
+    expect(stopDictation).toHaveBeenCalledTimes(1);
+
+    // Press-and-hold >= 220ms enters PTT mode with visible indicator and stops on release.
+    fireEvent.pointerDown(mic, { button: 0, pointerId: 2 });
+    act(() => void vi.advanceTimersByTime(POINTER_PTT_HOLD_MS));
+    expect(startDictation).toHaveBeenCalledTimes(2);
+    expect(mic.getAttribute("data-dictation-ptt")).toBe("true");
+    expect(screen.getByTestId("dictation-ptt-indicator").textContent).toBe("PTT");
+
+    // Releasing stops PTT and suppresses the synthetic click so dictation does not restart.
+    fireEvent.pointerUp(window, { pointerId: 2 });
+    fireEvent.click(mic);
+    expect(stopDictation).toHaveBeenCalledTimes(2);
+    expect(startDictation).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels active dictation on Escape", () => {
+    render(<Composer />);
+    const mic = screen.getByTestId("composer-mic-button");
+    fireEvent.click(mic);
+    expect(startDictation).toHaveBeenCalledTimes(1);
+
+    const cancelled = fireEvent.keyDown(window, { key: "Escape" });
+    expect(cancelled).toBe(false); // preventDefault was called
+    expect(cancelDictation).toHaveBeenCalledTimes(1);
+    expect(stopDictation).not.toHaveBeenCalled();
   });
 });

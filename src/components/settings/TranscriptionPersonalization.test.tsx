@@ -147,3 +147,61 @@ it("shows native export errors and makes retry available", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("Export destination is not writable");
   expect((button as HTMLButtonElement).disabled).toBe(false);
 });
+
+it("loads project code symbols when enabled and forwards them with identifier repair and Hex opt-in toggles", async () => {
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "transcription_personalization_save") return args.data;
+    if (command === "transcription_project_terms") return ["skills-lock.json"];
+    if (command === "transcription_project_symbols") return ["SessionManager"];
+    if (command === "transcription_hex_status") {
+      return {
+        installed: false,
+        enabled: false,
+        active: false,
+        source: "none",
+        message: "Hex is not installed on this Mac. Using TerminalX's built-in local transcription.",
+      };
+    }
+    return initial();
+  });
+  render(<TranscriptionPersonalization />);
+  expect((await screen.findByTestId("hex-integration-status")).textContent).toContain("Hex is not installed");
+
+  fireEvent.change(screen.getByLabelText("Test project"), { target: { value: "/project" } });
+  fireEvent.click(screen.getByRole("switch", { name: "Use context from TerminalX" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Use context from TerminalX" }).getAttribute("aria-checked")).toBe("true"));
+  fireEvent.click(screen.getByRole("switch", { name: "Project file names and branch" }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_project_terms", { cwd: "/project" }));
+  expect(mocks.invoke).not.toHaveBeenCalledWith("transcription_project_symbols", expect.anything());
+
+  fireEvent.click(screen.getByRole("switch", { name: "Project code symbols" }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_project_symbols", { cwd: "/project" }));
+
+  fireEvent.click(screen.getByRole("switch", { name: "Identifier and filename repair" }));
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenLastCalledWith(
+      "transcription_personalization_save",
+      expect.objectContaining({ data: expect.objectContaining({ options: expect.objectContaining({ identifierRepair: true }) }) }),
+    ),
+  );
+
+  fireEvent.click(screen.getByRole("switch", { name: "Use local Hex integration when installed" }));
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "transcription_personalization_save",
+      expect.objectContaining({ data: expect.objectContaining({ options: expect.objectContaining({ hexBridge: true }) }) }),
+    ),
+  );
+
+  const start = screen.getByRole("button", { name: "Start test" });
+  await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(start);
+  expect(mocks.start).toHaveBeenCalledWith(
+    "transcription-test",
+    expect.objectContaining({
+      project: "/project",
+      projectTerms: ["skills-lock.json"],
+      projectSymbols: ["SessionManager"],
+    }),
+  );
+});

@@ -49,6 +49,7 @@ const MAX_PROMPT_BYTES: usize = 200;
 pub struct Options {
     pub context: bool,
     pub project: bool,
+    pub project_symbols: bool,
     pub session: bool,
     pub terminal: bool,
     pub composer: bool,
@@ -59,10 +60,12 @@ pub struct Options {
     pub learn: bool,
     pub guards: bool,
     pub noise_guard: bool,
+    pub identifier_repair: bool,
     pub retakes: bool,
     pub normalize: bool,
     pub code: bool,
     pub fillers: bool,
+    pub hex_bridge: bool,
     pub language: Option<String>,
     pub sensitive_targets: Vec<String>,
 }
@@ -365,6 +368,20 @@ pub fn process(
     project: Option<&str>,
     terms: &[String],
 ) -> String {
+    process_with_repair(raw, data, project, terms, terms)
+}
+
+/// Full deterministic post-ASR processing pass. `prompt_terms` feeds Whisper's
+/// prompt-echo guard, while `repair_terms` feeds the opt-in conservative
+/// identifier/filename repair pass (which also benefits streaming models that
+/// expose no native vocabulary bias prompt).
+pub fn process_with_repair(
+    raw: &str,
+    data: &Personalization,
+    project: Option<&str>,
+    prompt_terms: &[String],
+    repair_terms: &[String],
+) -> String {
     if raw.len() > 65536 {
         return raw.to_string();
     }
@@ -372,8 +389,8 @@ pub fn process(
     if data.options.guards {
         // Only exact, long prompt echoes. Never blacklist common spoken phrases
         // without a runtime no-speech signal (the runtime does not expose one).
-        let prompt = terms.join(", ");
-        if terms.len() >= 3 && prompt.len() >= 40 {
+        let prompt = prompt_terms.join(", ");
+        if prompt_terms.len() >= 3 && prompt.len() >= 40 {
             if text.trim() == prompt {
                 return String::new();
             }
@@ -423,7 +440,383 @@ pub fn process(
         }
     }
     pairs.sort_by_key(|(heard, _)| std::cmp::Reverse(heard.len()));
-    replace_entries(&text, &pairs)
+    let mut out = replace_entries(&text, &pairs);
+    if data.options.identifier_repair && !repair_terms.is_empty() {
+        out = repair_identifiers(&out, repair_terms);
+    }
+    out
+}
+
+/// Split a code symbol or filename stem into lowercase spoken word tokens
+/// (e.g. `SessionManager` -> `["session", "manager"]`, `skills-lock` -> `["skills", "lock"]`).
+pub(crate) fn split_identifier_tokens(ident: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for part in ident.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if part.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = part.chars().collect();
+        let mut start = 0;
+        for i in 1..chars.len() {
+            let prev = chars[i - 1];
+            let curr = chars[i];
+            let next = chars.get(i + 1).copied();
+            let boundary = (prev.is_ascii_lowercase() && curr.is_ascii_uppercase())
+                || (prev.is_ascii_uppercase()
+                    && curr.is_ascii_uppercase()
+                    && next.is_some_and(|n| n.is_ascii_lowercase()))
+                || (prev.is_ascii_alphabetic() && curr.is_ascii_digit())
+                || (prev.is_ascii_digit() && curr.is_ascii_alphabetic());
+            if boundary {
+                tokens.push(chars[start..i].iter().collect::<String>().to_ascii_lowercase());
+                start = i;
+            }
+        }
+        tokens.push(chars[start..].iter().collect::<String>().to_ascii_lowercase());
+    }
+    tokens
+}
+
+fn is_common_prose_word(word: &str) -> bool {
+    matches!(
+        word,
+        "a" | "an" | "and" | "are" | "as" | "at" | "be" | "by" | "can" | "do" | "for" | "from"
+            | "get" | "go" | "has" | "have" | "if" | "in" | "into" | "is" | "it" | "let" | "make"
+            | "may" | "more" | "new" | "no" | "not" | "now" | "of" | "off" | "on" | "one" | "only"
+            | "open" | "or" | "out" | "run" | "see" | "set" | "show" | "some" | "start" | "stop"
+            | "take" | "that" | "the" | "then" | "this" | "to" | "try" | "two" | "up" | "use"
+            | "very" | "was" | "we" | "what" | "when" | "will" | "with" | "you" | "your" | "all"
+            | "any" | "but" | "each" | "end" | "add" | "check" | "fix" | "file" | "files"
+            | "list" | "test" | "tests" | "work" | "code" | "data" | "text" | "time" | "name"
+            | "line" | "mode" | "type" | "view" | "page" | "item" | "user" | "path" | "next"
+            | "last" | "first" | "main" | "home" | "back" | "down" | "left" | "right" | "here"
+            | "there" | "just" | "like" | "also" | "need" | "want" | "good" | "best" | "should"
+            | "would" | "could" | "about" | "after" | "before" | "other" | "where" | "which"
+            | "while" | "value" | "state" | "error" | "index" | "default" | "read" | "write"
+            | "send" | "load" | "save" | "build" | "close" | "clear" | "reset" | "update"
+    )
+}
+
+fn is_safe_repair_tokens(tokens: &[String]) -> bool {
+    if !(2..=6).contains(&tokens.len()) {
+        return false;
+    }
+    let total_len: usize = tokens.iter().map(String::len).sum();
+    if total_len < 8 {
+        return false;
+    }
+    let has_substantial_word = tokens.iter().any(|t| t.len() >= 5) || (tokens.len() >= 3 && total_len >= 10);
+    if !has_substantial_word {
+        return false;
+    }
+    // Never rewrite phrases built entirely from common English prose words.
+    tokens.iter().any(|t| !is_common_prose_word(t))
+}
+
+fn edit_distance_is_one(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let diff = a.len().abs_diff(b.len());
+    if diff > 1 {
+        return false;
+    }
+    if a.len() == b.len() {
+        let mut mismatches = 0;
+        for (x, y) in a.iter().zip(&b) {
+            if x != y {
+                mismatches += 1;
+                if mismatches > 1 {
+                    return false;
+                }
+            }
+        }
+        return mismatches == 1;
+    }
+    let (shorter, longer) = if a.len() < b.len() { (&a, &b) } else { (&b, &a) };
+    let (mut i, mut j, mut skipped) = (0, 0, false);
+    while i < shorter.len() && j < longer.len() {
+        if shorter[i] == longer[j] {
+            i += 1;
+            j += 1;
+        } else if !skipped {
+            skipped = true;
+            j += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Clone)]
+struct RepairEntry {
+    tokens: Vec<String>,
+    replacement: String,
+    priority: u8,
+    allow_fuzzy: bool,
+}
+
+fn insert_repair_candidate(
+    map: &mut std::collections::HashMap<Vec<String>, Option<RepairEntry>>,
+    tokens: Vec<String>,
+    replacement: String,
+    priority: u8,
+    allow_fuzzy: bool,
+) {
+    if tokens.is_empty() || replacement.is_empty() {
+        return;
+    }
+    match map.get_mut(&tokens) {
+        None => {
+            map.insert(
+                tokens.clone(),
+                Some(RepairEntry { tokens, replacement, priority, allow_fuzzy }),
+            );
+        }
+        Some(slot) => {
+            let Some(existing) = slot.as_ref() else {
+                return;
+            };
+            if existing.replacement == replacement {
+                if priority > existing.priority {
+                    *slot = Some(RepairEntry { tokens, replacement, priority, allow_fuzzy });
+                }
+            } else if priority > existing.priority {
+                *slot = Some(RepairEntry { tokens, replacement, priority, allow_fuzzy });
+            } else if priority == existing.priority {
+                // Ambiguous mapping at equal priority: refuse to guess.
+                *slot = None;
+            }
+        }
+    }
+}
+
+/// Conservative post-ASR identifier and filename repair using project filenames
+/// and harvested code symbols. Matches spoken spaced/lowercase variants (such
+/// as `"session manager"` -> `"SessionManager"` or `"skills lock"` ->
+/// `"skills-lock.json"`) without rewriting ordinary English prose.
+pub fn repair_identifiers(text: &str, candidates: &[String]) -> String {
+    if text.is_empty() || text.len() > 65536 || candidates.is_empty() {
+        return text.to_string();
+    }
+    let mut exact_map: std::collections::HashMap<Vec<String>, Option<RepairEntry>> =
+        std::collections::HashMap::new();
+    let mut joined_map: std::collections::HashMap<String, Option<(u8, String)>> =
+        std::collections::HashMap::new();
+
+    for cand in candidates.iter().take(256) {
+        let cand = cand.trim();
+        if cand.len() < 4 || cand.len() > 120 || is_sensitive(cand) {
+            continue;
+        }
+        let path = std::path::Path::new(cand);
+        let basename = path.file_name().and_then(|s| s.to_str()).unwrap_or(cand);
+        let has_file_ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+
+        if has_file_ext {
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap().to_ascii_lowercase();
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let stem_tokens = split_identifier_tokens(stem);
+            if !stem_tokens.is_empty() && stem_tokens.len() <= 5 {
+                let mut with_ext = stem_tokens.clone();
+                with_ext.push(ext.clone());
+                insert_repair_candidate(&mut exact_map, with_ext, basename.to_string(), 3, false);
+
+                let mut with_dot_ext = stem_tokens.clone();
+                with_dot_ext.push("dot".into());
+                with_dot_ext.push(ext);
+                insert_repair_candidate(&mut exact_map, with_dot_ext, basename.to_string(), 3, false);
+
+                // Bare stem matching requires a distinctive multi-token filename stem
+                // (e.g. "skills-lock.json" -> ["skills", "lock"]), never bare single words
+                // like "dictation" -> "Dictation.tsx".
+                if is_safe_repair_tokens(&stem_tokens) {
+                    insert_repair_candidate(&mut exact_map, stem_tokens.clone(), basename.to_string(), 1, true);
+                    let joined = stem_tokens.concat();
+                    if joined.len() >= 8 {
+                        match joined_map.get_mut(&joined) {
+                            None => { joined_map.insert(joined, Some((1, basename.to_string()))); }
+                            Some(Some((p, existing))) if *existing != basename => {
+                                if 1 > *p { *p = 1; *existing = basename.to_string(); }
+                                else if *p == 1 { joined_map.insert(joined, None); }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        } else {
+            let tokens = split_identifier_tokens(cand);
+            if is_safe_repair_tokens(&tokens) {
+                insert_repair_candidate(&mut exact_map, tokens.clone(), cand.to_string(), 2, true);
+                let joined = tokens.concat();
+                if joined.len() >= 8 {
+                    match joined_map.get_mut(&joined) {
+                        None => { joined_map.insert(joined, Some((2, cand.to_string()))); }
+                        Some(slot) => match slot.as_ref() {
+                            Some((_, existing)) if existing == cand => {}
+                            Some((p, _)) if 2 > *p => { *slot = Some((2, cand.to_string())); }
+                            Some((p, _)) if *p == 2 => { *slot = None; }
+                            _ => {}
+                        },
+                    }
+                }
+            } else if tokens.len() == 1
+                && cand.len() >= 6
+                && cand.chars().skip(1).any(char::is_uppercase)
+                && !is_common_prose_word(&tokens[0])
+            {
+                // Distinctive single-token mixed-case identifier such as "TerminalX".
+                insert_repair_candidate(&mut exact_map, tokens, cand.to_string(), 2, false);
+            }
+        }
+    }
+
+    let fuzzy_entries: Vec<RepairEntry> = exact_map
+        .values()
+        .flatten()
+        .filter(|e| e.allow_fuzzy && e.tokens.len() >= 2)
+        .cloned()
+        .collect();
+
+    if exact_map.is_empty() && joined_map.is_empty() {
+        return text.to_string();
+    }
+
+    // Extract word spans while keeping surrounding punctuation and whitespace intact.
+    struct WordSpan<'a> {
+        start: usize,
+        end: usize,
+        raw: &'a str,
+        lower: String,
+    }
+    let mut words = Vec::new();
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        while pos < bytes.len() && text[pos..].chars().next().is_some_and(char::is_whitespace) {
+            pos += text[pos..].chars().next().unwrap().len_utf8();
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let token_start = pos;
+        while pos < bytes.len() && text[pos..].chars().next().is_some_and(|c| !c.is_whitespace()) {
+            pos += text[pos..].chars().next().unwrap().len_utf8();
+        }
+        let chunk = &text[token_start..pos];
+        let lead = chunk.len() - chunk.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_').len();
+        let trimmed = chunk[lead..].trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        if !trimmed.is_empty() {
+            let start = token_start + lead;
+            let end = start + trimmed.len();
+            words.push(WordSpan {
+                start,
+                end,
+                raw: trimmed,
+                lower: trimmed.to_ascii_lowercase(),
+            });
+        }
+    }
+
+    if words.is_empty() {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut cursor = 0;
+    let mut i = 0;
+    while i < words.len() {
+        let mut matched: Option<(usize, String)> = None;
+        let max_len = (words.len() - i).min(6);
+        for len in (1..=max_len).rev() {
+            // Require strictly horizontal whitespace between words (never cross punctuation or newlines).
+            let contiguous = (0..len - 1).all(|k| {
+                let between = &text[words[i + k].end..words[i + k + 1].start];
+                !between.is_empty() && between.chars().all(|c| c == ' ' || c == '\t')
+            });
+            if !contiguous {
+                continue;
+            }
+            // Skip spans that are already formatted as code identifiers/paths.
+            if (0..len).any(|k| {
+                let raw = words[i + k].raw;
+                raw.contains(['_', '/']) || raw.contains('.') || raw.chars().skip(1).any(char::is_uppercase)
+            }) {
+                continue;
+            }
+
+            let window_tokens: Vec<String> = (0..len).map(|k| words[i + k].lower.clone()).collect();
+            if let Some(Some(entry)) = exact_map.get(&window_tokens) {
+                matched = Some((len, entry.replacement.clone()));
+                break;
+            }
+            if len == 1 {
+                if let Some(Some((_, repl))) = joined_map.get(&window_tokens[0]) {
+                    matched = Some((1, repl.clone()));
+                    break;
+                }
+            } else {
+                // Conservative fuzzy match: all tokens except at most one (len >= 5, same first
+                // letter, edit distance == 1, not a common prose word) must match exactly.
+                let mut fuzzy_hit: Option<&RepairEntry> = None;
+                let mut ambiguous = false;
+                for entry in &fuzzy_entries {
+                    if entry.tokens.len() != len {
+                        continue;
+                    }
+                    let mut diff_count = 0;
+                    let mut ok = true;
+                    for (spoken, target) in window_tokens.iter().zip(&entry.tokens) {
+                        if spoken == target {
+                            continue;
+                        }
+                        diff_count += 1;
+                        if diff_count > 1
+                            || spoken.len() < 5
+                            || target.len() < 5
+                            || is_common_prose_word(spoken)
+                            || spoken.as_bytes().first() != target.as_bytes().first()
+                            || !edit_distance_is_one(spoken, target)
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok && diff_count == 1 {
+                        if let Some(prev) = fuzzy_hit {
+                            if prev.replacement != entry.replacement {
+                                ambiguous = true;
+                                break;
+                            }
+                        } else {
+                            fuzzy_hit = Some(entry);
+                        }
+                    }
+                }
+                if !ambiguous {
+                    if let Some(hit) = fuzzy_hit {
+                        matched = Some((len, hit.replacement.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some((len, replacement)) = matched {
+            out.push_str(&text[cursor..words[i].start]);
+            out.push_str(&replacement);
+            cursor = words[i + len - 1].end;
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// Collapse only a whole-utterance exact loop, at least four repetitions of
@@ -816,6 +1209,53 @@ mod tests {
         for case in cases.as_array().unwrap() {
             assert_eq!(is_sensitive(case["text"].as_str().unwrap()), case["sensitive"].as_bool().unwrap());
         }
+    }
+
+    #[test]
+    fn identifier_repair_repairs_spoken_symbols_and_filenames_without_corrupting_prose() {
+        let candidates = vec![
+            "SessionManager".to_string(),
+            "useDictationInto".to_string(),
+            "skills-lock.json".to_string(),
+            "src/components/chat/Dictation.tsx".to_string(),
+            "open_file".to_string(),
+            "run_tests".to_string(),
+        ];
+
+        assert_eq!(
+            repair_identifiers("please open the session manager and check skills lock.", &candidates),
+            "please open the SessionManager and check skills-lock.json."
+        );
+        assert_eq!(
+            repair_identifiers("update dictation dot tsx and use dictation into", &candidates),
+            "update Dictation.tsx and useDictationInto"
+        );
+        // Conservative 1-edit fuzzy match on substantial token.
+        assert_eq!(
+            repair_identifiers("fix session manajer quickly", &candidates),
+            "fix SessionManager quickly"
+        );
+        // Joined single-word ASR output.
+        assert_eq!(
+            repair_identifiers("inspect sessionmanager now", &candidates),
+            "inspect SessionManager now"
+        );
+        // Ordinary prose must NEVER be corrupted.
+        assert_eq!(
+            repair_identifiers("open file and run tests before starting dictation now", &candidates),
+            "open file and run tests before starting dictation now"
+        );
+        // Never cross sentence punctuation.
+        assert_eq!(
+            repair_identifiers("check the session. manager said hello", &candidates),
+            "check the session. manager said hello"
+        );
+        // Ambiguous equal-priority symbols refuse to guess.
+        let ambiguous = vec!["SessionManager".to_string(), "session_manager".to_string()];
+        assert_eq!(
+            repair_identifiers("open session manager", &ambiguous),
+            "open session manager"
+        );
     }
 
 }

@@ -47,6 +47,26 @@ pub async fn transcription_project_terms(cwd: String) -> Result<Vec<String>, Str
 }
 
 #[tauri::command]
+pub async fn transcription_project_symbols(cwd: String) -> Result<Vec<String>, String> {
+    let data = personalization::load().map_err(|e| e.to_string())?;
+    if !data.options.context || !data.options.project || !data.options.project_symbols {
+        return Ok(Vec::new());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        context::project_symbols(std::path::Path::new(&cwd))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn transcription_hex_status() -> Result<super::hex::HexStatus, String> {
+    tauri::async_runtime::spawn_blocking(super::hex::status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn transcription_learn(
     request: context::ContextRequest,
     before: String,

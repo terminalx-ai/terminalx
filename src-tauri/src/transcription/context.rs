@@ -1,20 +1,40 @@
-//! Ephemeral per-recording context. Never read file contents or provider logs.
+//! Ephemeral per-recording context. Never read secret/ignored files or provider logs.
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 
 use super::personalization::{self, Personalization};
+
+static SYMBOL_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^[ \t]*(?:(?:pub(?:\([^)]*\))?|export(?:\s+default)?|declare|abstract|final|static|override|open|internal|private|public|async|unsafe|const|let)\s+){0,4}(?:fn|struct|enum|trait|type|mod|function|class|interface|protocol|actor|def|func|fun)\s+([A-Za-z_][A-Za-z0-9_]{4,63})\b",
+    )
+    .unwrap()
+});
+
+static TS_CONST_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^[ \t]*export\s+(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]{4,63})\b",
+    )
+    .unwrap()
+});
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContextRequest {
     pub target: String,
+    pub window: Option<String>,
     pub project: Option<String>,
     pub remote: bool,
     pub sensitive: bool,
     pub coding: bool,
     pub project_terms: Vec<String>,
+    pub project_symbols: Vec<String>,
     pub session: Vec<String>,
     pub terminal: Vec<String>,
     pub composer: String,
@@ -24,10 +44,25 @@ pub struct ContextRequest {
 pub struct RunContext {
     pub data: Personalization,
     pub project: Option<String>,
+    pub window: Option<String>,
     pub bias: Vec<String>,
+    pub repair_terms: Vec<String>,
     pub target: String,
     pub suppressed: bool,
     pub cancelled: Arc<AtomicBool>,
+}
+
+fn sanitize_window_label(label: Option<&str>) -> Option<String> {
+    let trimmed = label?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 impl RunContext {
@@ -36,6 +71,7 @@ impl RunContext {
     }
 
     fn from_data(mut data: Personalization, request: ContextRequest) -> Self {
+        let window = sanitize_window_label(request.window.as_deref());
         let suppressed = request.sensitive
             || data.options.sensitive_targets.contains(&request.target)
             || personalization::is_sensitive(&request.composer)
@@ -45,6 +81,7 @@ impl RunContext {
                 .any(|s| personalization::is_sensitive(s));
         if suppressed {
             return Self {
+                window,
                 target: request.target,
                 suppressed: true,
                 ..Self::default()
@@ -54,14 +91,16 @@ impl RunContext {
             data.options.code = false;
         }
         let mut sources = Vec::new();
+        let mut repair_terms = Vec::new();
         if data.options.context && (!request.remote || data.options.remote_context) {
             // Unstructured drafts/terminal screens can contain pasted ignored-file
             // contents. They may promote already known names, never introduce
-            // arbitrary new words into a prompt. File names and named tools are
-            // supplied separately without reading their contents.
+            // arbitrary new words into a prompt. File names, harvested symbols,
+            // and named tools are supplied separately with strict secret filtering.
             let mut trusted = Vec::new();
             for (enabled, source) in [
                 (data.options.session, &request.session),
+                (data.options.project && data.options.project_symbols, &request.project_symbols),
                 (data.options.project, &request.project_terms),
             ] {
                 if enabled {
@@ -74,7 +113,30 @@ impl RunContext {
                     );
                 }
             }
-            let mut known: std::collections::HashSet<String> =
+            if data.options.identifier_repair {
+                let mut seen_repair = HashSet::new();
+                for term in request
+                    .project_symbols
+                    .iter()
+                    .take(128)
+                    .filter(|_| data.options.project && data.options.project_symbols)
+                    .chain(
+                        request
+                            .project_terms
+                            .iter()
+                            .take(128)
+                            .filter(|_| data.options.project),
+                    )
+                {
+                    if term.len() <= 256
+                        && !personalization::is_sensitive(term)
+                        && seen_repair.insert(term.to_ascii_lowercase())
+                    {
+                        repair_terms.push(term.clone());
+                    }
+                }
+            }
+            let mut known: HashSet<String> =
                 trusted.iter().map(|s| s.to_lowercase()).collect();
             for term in trusted
                 .iter()
@@ -106,7 +168,9 @@ impl RunContext {
         Self {
             data,
             project: request.project,
+            window,
             bias,
+            repair_terms,
             target: request.target,
             suppressed: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -118,7 +182,8 @@ impl RunContext {
 
     pub fn finalize(&self, raw: &str, engine: &str, noise: &super::noise::NoiseResult) -> String {
         let bias = if engine == "apple" || engine.starts_with("whisper-") { &self.bias[..] } else { &[] };
-        noise.apply(personalization::process(raw, &self.data, self.project.as_deref(), bias))
+        let repair = if self.data.options.identifier_repair { &self.repair_terms[..] } else { &[] };
+        noise.apply(personalization::process_with_repair(raw, &self.data, self.project.as_deref(), bias, repair))
     }
 
     pub fn process(&self, raw: &str, app: &AppHandle, engine: &str, diagnostic: bool) -> String {
@@ -130,6 +195,13 @@ impl RunContext {
     pub fn process_with_noise(&self, raw: &str, app: &AppHandle, engine: &str, diagnostic: bool,
         noise: &super::noise::NoiseResult) -> String {
         let bias = if engine == "apple" || engine.starts_with("whisper-") { &self.bias[..] } else { &[] };
+        let diagnostic_terms = if !bias.is_empty() {
+            bias
+        } else if self.data.options.identifier_repair {
+            &self.repair_terms[..self.repair_terms.len().min(32)]
+        } else {
+            &[]
+        };
         let final_text = self.finalize(raw, engine, noise);
         if diagnostic && self.target == "transcription-test" && !self.suppressed && !self.is_cancelled() {
             #[derive(Clone, Serialize)]
@@ -143,7 +215,7 @@ impl RunContext {
                 noise: &'a super::noise::NoiseResult,
             }
             let _ = app.emit("transcription_diagnostic", Diagnostic {
-                target: &self.target, raw, final_text: &final_text, bias_terms: bias, engine, noise,
+                target: &self.target, raw, final_text: &final_text, bias_terms: diagnostic_terms, engine, noise,
             });
         }
         final_text
@@ -190,6 +262,185 @@ pub fn project_terms(root: &Path) -> Vec<String> {
     }
     terms.sort();
     terms
+}
+
+const SYMBOL_WALK_BUDGET: Duration = Duration::from_millis(50);
+const SYMBOL_MAX_CANDIDATE_FILES: usize = 128;
+const SYMBOL_MAX_FILES_READ: usize = 32;
+const SYMBOL_MAX_BYTES_PER_FILE: usize = 16_384;
+const SYMBOL_MAX_TOTAL_BYTES: usize = 262_144;
+const SYMBOL_MAX_RESULTS: usize = 128;
+
+fn is_harvestable_source_file(rel_path: &Path) -> bool {
+    let rel_str = rel_path.to_string_lossy();
+    let lower = rel_str.to_ascii_lowercase();
+    if personalization::is_sensitive(&rel_str)
+        || [
+            ".env",
+            "secret",
+            "credential",
+            "password",
+            "passwd",
+            "token",
+            "private",
+            "keychain",
+            "id_rsa",
+            ".pem",
+            ".key",
+            ".p12",
+            ".pfx",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return false;
+    }
+    rel_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "swift" | "kt"
+                    | "java" | "c" | "cc" | "cpp" | "h" | "hpp" | "rb" | "cs"
+            )
+        })
+}
+
+fn is_valid_harvested_symbol(ident: &str) -> bool {
+    if !(5..=64).contains(&ident.len()) || personalization::is_sensitive(ident) {
+        return false;
+    }
+    let lower = ident.to_ascii_lowercase();
+    if ["secret", "password", "passwd", "token", "apikey", "api_key", "credential", "private_key"]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return false;
+    }
+    // Skip SCREAMING_SNAKE_CASE constants to avoid env-var-like names or shouting into prose.
+    if ident.chars().all(|c| !c.is_ascii_lowercase()) {
+        return false;
+    }
+    let tokens = personalization::split_identifier_tokens(ident);
+    if tokens.len() < 2 {
+        return false;
+    }
+    tokens.iter().filter(|t| t.len() >= 2).count() >= 2
+}
+
+fn extract_symbols_from_source(source: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    for line in source.lines() {
+        if out.len() >= SYMBOL_MAX_RESULTS {
+            break;
+        }
+        if line.len() > 512 || personalization::is_sensitive(line) {
+            continue;
+        }
+        for regex in [&*SYMBOL_DECL_RE, &*TS_CONST_DECL_RE] {
+            for captures in regex.captures_iter(line) {
+                if out.len() >= SYMBOL_MAX_RESULTS {
+                    return;
+                }
+                if let Some(m) = captures.get(1) {
+                    let ident = m.as_str();
+                    if is_valid_harvested_symbol(ident) && seen.insert(ident.to_ascii_lowercase()) {
+                        out.push(ident.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bounded, gitignore-respecting, secret-filtered code symbol harvester.
+/// Extracts common exported/defined PascalCase, camelCase, and snake_case
+/// identifiers from recently touched/root source files within strict time
+/// and byte budgets; never reads `.env`, hidden, ignored, symlinked, or
+/// secret-named files.
+pub fn project_symbols(root: &Path) -> Vec<String> {
+    let deadline = Instant::now() + SYMBOL_WALK_BUDGET;
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .require_git(false)
+        .follow_links(false)
+        .max_depth(Some(6))
+        .filter_entry(|e| {
+            !matches!(
+                e.file_name().to_str(),
+                Some(
+                    "node_modules"
+                        | "target"
+                        | ".git"
+                        | ".raccoon"
+                        | "dist"
+                        | "build"
+                        | ".next"
+                        | "vendor"
+                        | "__pycache__"
+                        | "gen"
+                )
+            )
+        })
+        .build()
+        .flatten()
+    {
+        if files.len() >= SYMBOL_MAX_CANDIDATE_FILES || Instant::now() >= deadline {
+            break;
+        }
+        if entry
+            .file_type()
+            .is_some_and(|t| t.is_file() && !t.is_symlink())
+        {
+            if let Ok(rel) = entry.path().strip_prefix(root) {
+                if is_harvestable_source_file(rel) {
+                    let modified = entry
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    files.push((modified, entry.path().to_path_buf()));
+                }
+            }
+        }
+    }
+    // Prioritize recently touched files first, with deterministic path tie-breaking.
+    files.sort_by(|(a_time, a_path), (b_time, b_path)| {
+        b_time.cmp(a_time).then_with(|| a_path.cmp(b_path))
+    });
+
+    let mut symbols = Vec::new();
+    let mut seen = HashSet::new();
+    let mut total_bytes = 0usize;
+    let mut buf = Vec::with_capacity(SYMBOL_MAX_BYTES_PER_FILE);
+    for (_, path) in files.into_iter().take(SYMBOL_MAX_FILES_READ) {
+        if symbols.len() >= SYMBOL_MAX_RESULTS
+            || total_bytes >= SYMBOL_MAX_TOTAL_BYTES
+            || Instant::now() >= deadline
+        {
+            break;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let remaining = (SYMBOL_MAX_TOTAL_BYTES - total_bytes).min(SYMBOL_MAX_BYTES_PER_FILE);
+        buf.clear();
+        if file.take(remaining as u64).read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        total_bytes += buf.len();
+        if buf.contains(&0) {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(&buf) {
+            extract_symbols_from_source(text, &mut symbols, &mut seen);
+        }
+    }
+    symbols
 }
 
 #[cfg(test)]
@@ -331,6 +582,90 @@ mod tests {
             let raw = "  insert status; ready!\n";
             assert_eq!(run.finalize(raw, engine, &noise), raw, "{engine}");
         }
+    }
+
+    #[test]
+    fn project_symbols_harvests_code_identifiers_and_skips_secrets_and_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::create_dir(dir.path().join("ignored")).unwrap();
+        std::fs::write(
+            dir.path().join("ignored/HiddenModule.ts"),
+            "export class HiddenIgnoredSymbol {}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(".env"), "export const SecretEnvSymbol = 1;\n").unwrap();
+        std::fs::write(
+            dir.path().join("secrets.ts"),
+            "export class SecretFileClass {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("SessionManager.ts"),
+            "export class SessionManager {}\nexport function useDictationInto() {}\nexport const API_KEY = 'sk-123456';\nexport const token_secret_helper = 1;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("dictation_core.rs"),
+            "pub struct DictationEngine;\npub fn project_terms() {}\nfn run() {}\n",
+        )
+        .unwrap();
+
+        let symbols = project_symbols(dir.path());
+        assert!(symbols.contains(&"SessionManager".to_string()), "{symbols:?}");
+        assert!(symbols.contains(&"useDictationInto".to_string()), "{symbols:?}");
+        assert!(symbols.contains(&"DictationEngine".to_string()), "{symbols:?}");
+        assert!(symbols.contains(&"project_terms".to_string()), "{symbols:?}");
+        assert!(!symbols.iter().any(|s| s.contains("HiddenIgnored")));
+        assert!(!symbols.iter().any(|s| s.contains("Secret")));
+        assert!(!symbols.iter().any(|s| s.contains("API_KEY")));
+        assert!(!symbols.iter().any(|s| s.contains("token")));
+        assert!(!symbols.iter().any(|s| s == "run"));
+    }
+
+    #[test]
+    fn streaming_models_use_opt_in_identifier_repair_and_preserve_window_label() {
+        use super::super::noise::{NoiseResult, NoiseStatus};
+        let mut data = Personalization::default();
+        data.options.context = true;
+        data.options.project = true;
+        data.options.project_symbols = true;
+        data.options.identifier_repair = true;
+
+        let request = ContextRequest {
+            target: "tab-1".into(),
+            window: Some("floating".into()),
+            coding: true,
+            project_terms: vec!["skills-lock.json".into(), "src/components/chat/Dictation.tsx".into()],
+            project_symbols: vec!["SessionManager".into()],
+            ..Default::default()
+        };
+        let run = RunContext::from_data(data.clone(), request.clone());
+        assert_eq!(run.window.as_deref(), Some("floating"));
+        assert!(run.bias.contains(&"SessionManager".into()));
+        let noise = NoiseResult::new(NoiseStatus::Disabled);
+
+        for engine in ["parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-0.6b", "whisper-small", "apple"] {
+            assert_eq!(
+                run.finalize("check the session manager and skills lock", engine, &noise),
+                "check the SessionManager and skills-lock.json",
+                "{engine}"
+            );
+        }
+
+        // Turning identifier_repair off leaves streaming output untouched.
+        data.options.identifier_repair = false;
+        let run_off = RunContext::from_data(data.clone(), request.clone());
+        assert_eq!(
+            run_off.finalize("check the session manager and skills lock", "parakeet-unified-en-0.6b", &noise),
+            "check the session manager and skills lock"
+        );
+
+        // Suppressed sensitive surface still keeps its sanitized window label for event routing.
+        let sensitive = RunContext::from_data(data, ContextRequest { sensitive: true, ..request });
+        assert!(sensitive.suppressed);
+        assert_eq!(sensitive.window.as_deref(), Some("floating"));
+        assert!(sensitive.repair_terms.is_empty());
     }
 
 }

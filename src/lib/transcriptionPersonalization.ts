@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export interface TranscriptionOptions {
   context: boolean;
   project: boolean;
+  projectSymbols?: boolean;
   session: boolean;
   terminal: boolean;
   composer: boolean;
@@ -13,12 +14,22 @@ export interface TranscriptionOptions {
   learn: boolean;
   guards: boolean;
   noiseGuard: boolean;
+  identifierRepair?: boolean;
   retakes: boolean;
   normalize: boolean;
   code: boolean;
   fillers: boolean;
+  hexBridge?: boolean;
   language: string | null;
   sensitiveTargets: string[];
+}
+export interface HexStatus {
+  installed: boolean;
+  enabled: boolean;
+  active: boolean;
+  source: "app" | "cli" | "endpoint" | "none";
+  location?: string;
+  message: string;
 }
 export interface TranscriptionEntry {
   id: string;
@@ -56,4 +67,5 @@ export const transcriptionPersonalization = {
     window.dispatchEvent(new Event("transcription-personalization-changed"));
     return saved;
   },
+  hexStatus: () => invoke<HexStatus>("transcription_hex_status"),
 };
