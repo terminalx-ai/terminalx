@@ -653,7 +653,7 @@ function BotCard({
       data-bot={bot.id}
       data-paused={bot.paused ? "true" : "false"}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-3.5">
+      <div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3.5">
         <button
           type="button"
           onClick={() => openBot(bot.id)}
@@ -740,7 +740,7 @@ function BotCard({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
         <Button
           variant="secondary"
           size="sm"

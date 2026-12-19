@@ -744,7 +744,19 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
   .automation-table {
-    min-width: 34rem;
+    min-width: 0;
+  }
+  .automation-table .automation-column-run {
+    width: 15%;
+  }
+  .automation-table .automation-column-trigger {
+    width: 40%;
+  }
+  .automation-table .automation-column-status {
+    width: 22%;
+  }
+  .automation-table .automation-column-timing {
+    width: 23%;
   }
   .automation-table .automation-column-workspace,
   .automation-table .automation-column-result {
@@ -761,7 +773,16 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 }
 @container (max-width: 600px) {
   .automation-table {
-    min-width: 28rem;
+    min-width: 0;
+  }
+  .automation-table .automation-column-run {
+    width: 20%;
+  }
+  .automation-table .automation-column-trigger {
+    width: 50%;
+  }
+  .automation-table .automation-column-status {
+    width: 30%;
   }
   .automation-table .automation-column-timing {
     display: none;
