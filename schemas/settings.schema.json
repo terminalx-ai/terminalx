@@ -158,7 +158,7 @@
           "type": "boolean"
         },
         "experimentalChatTerminalHandoff": {
-          "description": "Show the Chat↔Terminal (--resume) handoff toggle on agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+          "description": "Show the Chat↔Terminal (--resume) handoff toggle on local and cloud agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
           "type": "boolean"
         },
         "experimentalLegacyPtyAgent": {
@@ -283,6 +283,96 @@
             "string",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "mcpGateway": {
+      "additionalProperties": false,
+      "properties": {
+        "accountProfiles": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "endpointUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "description": "Per-account overrides for MCP Gateway enablement, profile name, and endpoint URL. Account overrides take precedence over project and global defaults.",
+          "type": "object"
+        },
+        "defaultProfile": {
+          "description": "Optional default Executor profile name sent to the MCP Gateway and used to select a matching OS Keychain token.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Opt in to injecting an external MCP gateway (such as executor.sh) alongside TerminalX's built-in MCP tools for new Claude Code, Codex, and ACP sessions. Off by default.",
+          "type": "boolean"
+        },
+        "endpointUrl": {
+          "description": "HTTP(S) endpoint URL for the MCP Gateway. Local mode allows loopback http:// or https://; self-hosted and cloud modes require https://. Never embed credentials in the URL.",
+          "type": "string"
+        },
+        "mode": {
+          "description": "How the MCP Gateway is hosted: local (loopback http or https), self-hosted (https required), or cloud (https required).",
+          "enum": [
+            "local",
+            "self_hosted",
+            "cloud"
+          ],
+          "type": "string"
+        },
+        "projectProfiles": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "endpointUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "description": "Per-project overrides for MCP Gateway enablement, profile name, and endpoint URL.",
+          "type": "object"
+        },
+        "serverName": {
+          "description": "MCP server alias exposed to agent harnesses (default executor). Reserved TerminalX names (terminalx, computer, guest_computer, cloud_browser*) cannot be used.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -578,7 +668,6 @@
           ]
         },
         "swarmDefaultTarget": {
-          "description": "Optional default machine target for spawned swarm workers (local, ssh:<id>, or cloud-vm:<id>).",
           "type": [
             "string",
             "null"
@@ -791,7 +880,6 @@
           "type": "boolean"
         },
         "branchSessions": {
-          "description": "Several sessions on one branch: as tabs beside each other in the tab bar, with one row for the branch in the sidebar; or listed under the branch in the sidebar, with the tab bar holding only the open session's tabs. Without the tab bar they are in the sidebar.",
           "enum": [
             "tabs",
             "sidebar"
@@ -1032,6 +1120,10 @@
           ],
           "type": "string"
         },
+        "sidebarProviderIcons": {
+          "description": "Show overlapping provider brand icons on multi-provider sessions in the left sidebar.",
+          "type": "boolean"
+        },
         "sounds": {
           "description": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
           "type": "boolean"
@@ -1041,7 +1133,6 @@
           "type": "boolean"
         },
         "tabStrip": {
-          "description": "A session's agents, terminals and browser pages as a row of tabs under the title bar, in the same order as the sidebar. Off leaves them in the sidebar only.",
           "type": "boolean"
         },
         "terminalFont": {

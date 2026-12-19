@@ -4,7 +4,6 @@ import { SettingsLeaveBoundaryContext, SettingsLeaveGuardContext, useSettingsLea
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { settingsSectionOffered } from "@/lib/settingsSections";
 import { useSharedSetupsOrg } from "@/lib/sharedSetups";
-import { mcpSettingsOffered } from "@/lib/mcpServers";
 import { SettingsFileError } from "./SettingsFile";
 import { useInvites } from "@/lib/myInvites";
 import { CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
@@ -352,10 +351,9 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const orchestratorRuns = switches?.orchestratorRuns === true;
   const localVmTasks = switches?.localVmTasks === true;
   const sharedSetups = useSharedSetupsOrg() !== null;
-  const mcpOffered = mcpSettingsOffered(useAccount().status);
   const offered = useCallback(
     (key: string) => settingsSectionOffered(key as Parameters<typeof settingsSectionOffered>[0]),
-    [orchestratorRuns, localVmTasks, sharedSetups, mcpOffered],
+    [orchestratorRuns, localVmTasks, sharedSetups],
   );
 
   const { status: account } = useAccount();
@@ -372,7 +370,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const pages = useMemo(() => groupSettingsByPage(searchSettings(query).filter((match) =>
     (match.id !== "organizations.billing" || searchBilling)
     && (match.row.section !== "organizations" || match.row.scope !== "organization" || !searchRole || roleManagesOrganizationPage(searchRole, organizationPageForRow(match.id))),
-  )), [query, orchestratorRuns, localVmTasks, searchRole, searchBilling, sharedSetups, mcpOffered]);
+  )), [query, orchestratorRuns, localVmTasks, searchRole, searchBilling, sharedSetups]);
   const results = useMemo(() => pages.flatMap((page) => page.matches), [pages]);
   const searching = !!query.trim();
 

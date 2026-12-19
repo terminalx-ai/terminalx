@@ -250,6 +250,7 @@ pub mod listen;
 mod pairing_fingerprint;
 mod memory_baseline;
 mod mcp;
+pub mod mcp_gateway;
 pub mod mcp_server;
 mod merged_cleanup;
 mod models;
@@ -1838,6 +1839,11 @@ pub fn run() {
             transfer::commands::transfer_write_local_chunk,
             transfer::commands::transfer_commit_apply_local,
             transfer::commands::transfer_cancel_local,
+            mcp_gateway::mcp_gateway_get_config,
+            mcp_gateway::mcp_gateway_save_config,
+            mcp_gateway::mcp_gateway_set_token,
+            mcp_gateway::mcp_gateway_clear_token,
+            mcp_gateway::mcp_gateway_test_connection,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -2057,6 +2063,10 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "transfer_write_local_chunk"
             | "transfer_commit_apply_local"
             | "transfer_cancel_local"
+            | "mcp_gateway_save_config"
+            | "mcp_gateway_set_token"
+            | "mcp_gateway_clear_token"
+            | "mcp_gateway_test_connection"
     )
 }
 
@@ -2131,6 +2141,10 @@ mod navigation_guard_tests {
             "transfer_write_local_chunk",
             "transfer_commit_apply_local",
             "transfer_cancel_local",
+            "mcp_gateway_save_config",
+            "mcp_gateway_set_token",
+            "mcp_gateway_clear_token",
+            "mcp_gateway_test_connection",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

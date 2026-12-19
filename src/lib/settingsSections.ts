@@ -1,7 +1,6 @@
 import { getExperimentalSettings } from "@/lib/experimentalSettings";
 import { getAccount } from "@/lib/account";
 import { sharedSetupsOrg } from "@/lib/sharedSetups";
-import { mcpSettingsOffered } from "@/lib/mcpServers";
 import { isMac, thisComputer } from "@/lib/platform";
 import { getPrefs } from "@/lib/prefs";
 import type { SettingRegistration } from "@/components/settings/settingsRegistry";
@@ -26,7 +25,7 @@ export const SETTINGS_SECTIONS = [
   { id: "prompts", title: "Prompts", description: "Instructions added to the agent for each action, yours and your organization's", terms: ["prompts instructions review pull request checks conflicts branch names shared organization"] },
   { id: "orchestrator", title: "Orchestrator", description: "Runs a lead session splits across workers: approval, limits, budget and worker permissions", terms: ["orchestration run plan pieces lead workers approve bypass deny rules", "queue concurrent budget points dollars window stall"] },
   { id: "environment", title: "Environment", description: "User and repository variables for local agents and shells", terms: ["env dotenv secrets keychain overrides import"] },
-  { id: "mcp", title: "MCP", description: "MCP servers for Claude Code and Codex: add, sign in, import and share", terms: ["model context protocol servers tools oauth bearer token headers import claude codex shared"] },
+  { id: "mcp", title: "MCP", description: "Opt-in Executor MCP Gateway and MCP servers for Claude Code, Codex, and ACP agents", terms: ["model context protocol gateway executor executor.sh servers tools oauth bearer token headers import claude codex acp shared"] },
   { id: "localVms", title: "Local VMs", description: "Set up a local Cua VM and run selected tasks in it", terms: ["vm virtual machine cua lume sandbox guest macos linux environments"] },
   { id: "transcription", title: "Transcription", description: "Dictation, microphone and speech models", terms: ["voice recording audio mute noise personalization language download"] },
   { id: "projects", title: "Project templates", description: "Starting points for new projects: built in or added from a folder", terms: ["template templates quick start create a project new project starter folder vite react agent"] },
@@ -48,7 +47,8 @@ export function settingsSectionOffered(tab: SettingsTab): boolean {
   // PRO-154: Prompts is offered where team.shared-setups.v1 is on for the active organization;
   // Default models is always offered (PRO-219) and shows org sharing when shared setups are active.
   if (tab === "prompts") return sharedSetupsOrg(getAccount().status) !== null;
-  if (tab === "mcp") return mcpSettingsOffered(getAccount().status);
+  // Settings › MCP is always offered for the opt-in Executor MCP Gateway;
+  // org-shared MCP servers remain gated inside McpSettings via mcpSettingsOffered.
   return true;
 }
 
