@@ -20,7 +20,7 @@ import { compareAgentVersions } from "@/lib/agentVersion";
 import type { AgentReadiness } from "@/lib/agentReadiness";
 import {
   agentExecutables, errorMessage, opencode, openrouterUsage,
-  type OpenCodeCatalogProvider, type OpenCodeConnected, type OpenCodeOverview, type OpenRouterUsageSnapshot,
+  type OpenCodeCatalogProvider, type OpenCodeConnected, type OpenCodeCustomSdk, type OpenCodeOverview, type OpenRouterUsageSnapshot,
 } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
@@ -30,6 +30,16 @@ import { AgentConfigFileRow, AgentExecutableRow, shortPath } from "./AgentExecut
 import { RegisteredSetting } from "./settingsRegistry";
 
 const DOCS = "https://opencode.ai/docs";
+const CUSTOM_PROVIDER_ID = "__custom__";
+
+function slugifyProviderId(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+|[-_]+$/g, "")
+    .slice(0, 64);
+}
 
 /** "Add your first provider" (10.15), in the design's order. */
 const POPULAR = ["anthropic", "openai", "openrouter", "ollama"] as const;
@@ -319,17 +329,25 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
             {!searching && !all && <button type="button" onClick={() => setAll(true)} className="flex h-9 items-center gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground">
               View all providers ({overview.catalog.length})<ChevronRight aria-hidden className="size-3.5" />
             </button>}
+            <button type="button" aria-pressed={selected === CUSTOM_PROVIDER_ID} onClick={() => setSelected(CUSTOM_PROVIDER_ID)}
+              className={cn("mt-1 flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-veil-card hover:text-foreground focus-visible:bg-veil-card", selected === CUSTOM_PROVIDER_ID && "bg-selected text-foreground")}>
+              <Plus aria-hidden className="size-3.5 shrink-0" />
+              <span>Add custom provider</span>
+            </button>
             {overview.catalogProblem && <p className="px-2.5 py-1 text-xs text-warning">{overview.catalogProblem}</p>}
           </div>
         </div>
         <div className="min-w-0 flex-1 overflow-y-auto p-5">
-          {current
-            ? <ConnectedDetail key={current.id} provider={current} entry={catalogEntry} authPath={overview.authPath} take={take} onGone={() => { setNote(null); setSelected(null); }}
-              note={note?.provider === current.id ? note.text : null} onNote={(text) => setNote(text ? { provider: current.id, text } : null)} />
-            : catalogEntry
-              ? <ConnectForm key={catalogEntry.id} provider={catalogEntry} take={take} onCancel={() => setSelected(null)}
-                onConnected={(id, text) => { setNote(text ? { provider: id, text } : null); setSelected(id); }} />
-              : <FirstProvider catalog={byId} total={overview.catalog.length} onPick={setSelected} />}
+          {selected === CUSTOM_PROVIDER_ID
+            ? <CustomProviderForm take={take} onCancel={() => setSelected(null)}
+              onConnected={(id, text) => { setNote(text ? { provider: id, text } : null); setSelected(id); }} />
+            : current
+              ? <ConnectedDetail key={current.id} provider={current} entry={catalogEntry} authPath={overview.authPath} take={take} onGone={() => { setNote(null); setSelected(null); }}
+                note={note?.provider === current.id ? note.text : null} onNote={(text) => setNote(text ? { provider: current.id, text } : null)} />
+              : catalogEntry
+                ? <ConnectForm key={catalogEntry.id} provider={catalogEntry} take={take} onCancel={() => setSelected(null)}
+                  onConnected={(id, text) => { setNote(text ? { provider: id, text } : null); setSelected(id); }} />
+                : <FirstProvider catalog={byId} total={overview.catalog.length} onPick={setSelected} />}
         </div>
       </div>
       <div className="flex items-center gap-3 border-t border-hairline px-5 py-3">
@@ -370,7 +388,124 @@ function FirstProvider({ catalog, total, onPick }: { catalog: Map<string, OpenCo
           <Button size="xs" variant="outline" className="shrink-0" aria-label={`Add ${provider.name}`} onClick={() => onPick(provider.id)}>Add</Button>
         </div>)}
     </div>
+    <div className="mt-3 flex items-center gap-3 rounded-lg border border-dashed border-hairline px-3.5 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-xs font-medium">Custom provider</div>
+        <div className="truncate text-xs text-muted-foreground">Any OpenAI-compatible or Anthropic endpoint (vLLM, LM Studio, LiteLLM, etc.)</div>
+      </div>
+      <Button size="xs" variant="outline" className="shrink-0" onClick={() => onPick(CUSTOM_PROVIDER_ID)}>Add custom</Button>
+    </div>
     <p className="mt-2 text-xs text-faint">Or search all {total} providers on the left.</p>
+  </div>;
+}
+
+/** Add any custom OpenAI-compatible or Anthropic provider natively to OpenCode's config. */
+function CustomProviderForm({ take, onCancel, onConnected }: {
+  take: (next: OpenCodeOverview) => void;
+  onCancel: () => void;
+  onConnected: (id: string, note: string | null) => void;
+}) {
+  const [name, setName] = useState("");
+  const [id, setId] = useState("");
+  const [idEdited, setIdEdited] = useState(false);
+  const [sdk, setSdk] = useState<OpenCodeCustomSdk>("@ai-sdk/openai-compatible");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [modelsText, setModelsText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const normalizedId = id.trim().toLowerCase();
+  const ready = Boolean(normalizedId && baseUrl.trim());
+
+  const handleNameChange = (value: string) => {
+    setName(value);
+    if (!idEdited) {
+      setId(slugifyProviderId(value));
+    }
+  };
+
+  const submit = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    const models = modelsText
+      .split(/[\n,]+/)
+      .map((model) => model.trim())
+      .filter(Boolean);
+    try {
+      const result = await opencode.connectCustom({
+        id: normalizedId,
+        name: name.trim() || normalizedId,
+        sdk,
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim() || null,
+        models,
+      });
+      take(result.overview);
+      onConnected(normalizedId, result.check.result === "notChecked" ? result.check.reason : null);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div data-testid="custom-provider-form">
+    <div className="text-sm font-semibold">Add custom provider</div>
+    <p className="mt-1 text-xs text-muted-foreground">
+      Configure any OpenAI-compatible or Anthropic endpoint (such as vLLM, LM Studio, LiteLLM, or a private gateway) directly in OpenCode’s config file.
+    </p>
+    <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-1.5">
+        <label className="text-xs font-medium" htmlFor="custom-provider-name">Display name</label>
+        <input id="custom-provider-name" value={name} onChange={(event) => handleNameChange(event.target.value)} spellCheck={false} autoFocus
+          placeholder="Local vLLM"
+          className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+      </div>
+      <div className="grid gap-1.5">
+        <label className="text-xs font-medium" htmlFor="custom-provider-id">Provider ID</label>
+        <input id="custom-provider-id" value={id} onChange={(event) => { setId(event.target.value); setIdEdited(true); }} spellCheck={false}
+          placeholder="local-vllm"
+          className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+      </div>
+    </div>
+    <div className="mt-3 grid gap-1.5">
+      <label className="text-xs font-medium" htmlFor="custom-provider-sdk">SDK</label>
+      <select id="custom-provider-sdk" value={sdk} onChange={(event) => setSdk(event.target.value as OpenCodeCustomSdk)}
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        <option value="@ai-sdk/openai-compatible">@ai-sdk/openai-compatible (OpenAI-compatible)</option>
+        <option value="@ai-sdk/anthropic">@ai-sdk/anthropic (Anthropic)</option>
+      </select>
+    </div>
+    <div className="mt-3 grid gap-1.5">
+      <label className="text-xs font-medium" htmlFor="custom-provider-base-url">Base URL</label>
+      <input id="custom-provider-base-url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} spellCheck={false}
+        placeholder="http://localhost:8000/v1"
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+      <p className="text-xs text-faint">Use https:// for remote endpoints; plain http:// is allowed for localhost.</p>
+    </div>
+    <div className="mt-3 grid gap-1.5">
+      <label className="text-xs font-medium">API key (optional)</label>
+      <SecretField label="Custom provider API key" value={apiKey} onChange={setApiKey}
+        placeholder="Optional — leave blank for keyless local servers" onSubmit={() => void submit()} />
+    </div>
+    <div className="mt-3 grid gap-1.5">
+      <label className="text-xs font-medium" htmlFor="custom-provider-models">Initial model IDs (optional)</label>
+      <input id="custom-provider-models" value={modelsText} onChange={(event) => setModelsText(event.target.value)} spellCheck={false}
+        placeholder="qwen2.5-coder-32b, llama-3.3-70b"
+        onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) { event.preventDefault(); void submit(); } }}
+        className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+      <p className="text-xs text-faint">Comma-separated model IDs to add to the picker immediately. You can add more later.</p>
+    </div>
+    {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+    <div className="mt-4 flex justify-end gap-2">
+      <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
+      <Button size="sm" disabled={!ready || busy} onClick={() => void submit()}>
+        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save custom provider
+        <kbd aria-hidden className="ml-1 text-2xs opacity-70">{bindingText("mod+enter")}</kbd>
+      </Button>
+    </div>
   </div>;
 }
 

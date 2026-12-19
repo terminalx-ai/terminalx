@@ -210,23 +210,70 @@ pub fn offered(claude: Vec<Model>, codex: Vec<Model>) -> Vec<Model> {
     }));
     let experimental = crate::store::settings::load().experimental;
     if crate::harness::visible_with("opencode", &experimental) {
-        out.extend(opencode(crate::harness::opencode::manage::picker_models()));
+        let oc_live = crate::structured_chat::acp::cached_models(
+            &crate::structured_chat::provider::ProviderKind::OpenCode,
+        );
+        out.extend(opencode(crate::harness::opencode::manage::picker_models(), oc_live));
     }
     out.retain(|m| crate::harness::visible_with(&m.harness, &experimental));
     out
 }
 
-/// OpenCode's picker (PRO-157): only the models added in Settings → Agents,
-/// the first of them the default. With none added there is one entry, which
-/// leaves the choice to OpenCode, as a tab with no model always has.
-fn opencode(added: Vec<crate::harness::opencode::manage::PickerModel>) -> Vec<Model> {
-    if added.is_empty() {
+/// OpenCode's picker (PRO-157): merges user-configured models from Settings →
+/// Agents with live ACP-discovered models when cached (deduped cleanly,
+/// enriching matching configured models with discovered effort levels). With
+/// neither available there is one Default entry, leaving the choice to OpenCode.
+fn opencode(
+    added: Vec<crate::harness::opencode::manage::PickerModel>,
+    live: Vec<crate::structured_chat::provider::DiscoveredModel>,
+) -> Vec<Model> {
+    if added.is_empty() && live.is_empty() {
         return vec![m("opencode", "", "Default", &[], None, true)];
     }
-    added.into_iter().enumerate().map(|(index, model)| Model {
-        description: Some(model.provider_name),
-        ..m("opencode", &model.id, &model.name, &[], None, index == 0)
-    }).collect()
+    let live_by_id: std::collections::HashMap<
+        &str,
+        &crate::structured_chat::provider::DiscoveredModel,
+    > = live.iter().map(|d| (d.id.as_str(), d)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for model in added {
+        if !seen.insert(model.id.clone()) {
+            continue;
+        }
+        let discovered = live_by_id.get(model.id.as_str()).copied();
+        let is_default = out.is_empty();
+        out.push(Model {
+            description: Some(model.provider_name),
+            efforts: discovered.map(|d| d.efforts.clone()).unwrap_or_default(),
+            default_effort: discovered.and_then(|d| d.default_effort.clone()),
+            ..m("opencode", &model.id, &model.name, &[], None, is_default)
+        });
+    }
+    let live_has_default = out.is_empty() && live.iter().any(|d| d.is_default);
+    let mut has_default = !out.is_empty();
+    for d in live {
+        if !seen.insert(d.id.clone()) {
+            continue;
+        }
+        let is_default = !has_default && (d.is_default || !live_has_default);
+        if is_default {
+            has_default = true;
+        }
+        out.push(Model {
+            id: d.id,
+            label: d.label,
+            harness: "opencode".to_string(),
+            efforts: d.efforts,
+            default_effort: d.default_effort,
+            accepts_images: true,
+            is_default,
+            upgrade: None,
+            description: d.description,
+            alias: false,
+            resolved: None,
+        });
+    }
+    out
 }
 
 /// [`offered`], asking each agent in turn: for a phone's picker, which the
@@ -271,16 +318,72 @@ mod tests {
     #[test]
     fn opencode_offers_the_models_added_in_settings() {
         use crate::harness::opencode::manage::PickerModel;
-        let none = opencode(Vec::new());
+        use crate::structured_chat::provider::DiscoveredModel;
+
+        let none = opencode(Vec::new(), Vec::new());
         assert_eq!(none.iter().map(|m| (m.id.as_str(), m.is_default)).collect::<Vec<_>>(), vec![("", true)]);
-        let added = opencode(vec![
-            PickerModel { id: "openrouter/deepseek/deepseek-v4".into(), provider: "openrouter".into(), provider_name: "OpenRouter".into(), model: "deepseek/deepseek-v4".into(), name: "DeepSeek V4".into() },
-            PickerModel { id: "anthropic/claude-opus-4-5".into(), provider: "anthropic".into(), provider_name: "Anthropic".into(), model: "claude-opus-4-5".into(), name: "Claude Opus 4.5".into() },
-        ]);
+
+        let added = opencode(
+            vec![
+                PickerModel { id: "openrouter/deepseek/deepseek-v4".into(), provider: "openrouter".into(), provider_name: "OpenRouter".into(), model: "deepseek/deepseek-v4".into(), name: "DeepSeek V4".into() },
+                PickerModel { id: "anthropic/claude-opus-4-5".into(), provider: "anthropic".into(), provider_name: "Anthropic".into(), model: "claude-opus-4-5".into(), name: "Claude Opus 4.5".into() },
+            ],
+            Vec::new(),
+        );
         assert_eq!(added.iter().map(|m| (m.id.as_str(), m.label.as_str(), m.is_default)).collect::<Vec<_>>(),
             vec![("openrouter/deepseek/deepseek-v4", "DeepSeek V4", true), ("anthropic/claude-opus-4-5", "Claude Opus 4.5", false)]);
         assert_eq!(added[1].description.as_deref(), Some("Anthropic"));
         assert!(added.iter().all(|m| m.harness == "opencode"));
+
+        // Merging live ACP models dedupes by ID, enriches matching configured models with efforts,
+        // and appends newly discovered live models without duplicates.
+        let merged = opencode(
+            vec![
+                PickerModel { id: "anthropic/claude-opus-4-5".into(), provider: "anthropic".into(), provider_name: "Anthropic".into(), model: "claude-opus-4-5".into(), name: "Claude Opus 4.5".into() },
+            ],
+            vec![
+                DiscoveredModel {
+                    id: "anthropic/claude-opus-4-5".into(),
+                    label: "Claude Opus 4.5 (Live)".into(),
+                    description: None,
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    default_effort: Some("high".into()),
+                    is_default: true,
+                },
+                DiscoveredModel {
+                    id: "local-vllm/qwen2.5-coder-32b".into(),
+                    label: "Qwen 2.5 Coder 32B".into(),
+                    description: Some("Local vLLM".into()),
+                    efforts: vec![],
+                    default_effort: None,
+                    is_default: false,
+                },
+            ],
+        );
+        assert_eq!(
+            merged.iter().map(|m| (m.id.as_str(), m.label.as_str(), m.is_default)).collect::<Vec<_>>(),
+            vec![
+                ("anthropic/claude-opus-4-5", "Claude Opus 4.5", true),
+                ("local-vllm/qwen2.5-coder-32b", "Qwen 2.5 Coder 32B", false),
+            ]
+        );
+        assert_eq!(merged[0].efforts, vec!["low", "medium", "high"]);
+        assert_eq!(merged[0].default_effort.as_deref(), Some("high"));
+        assert_eq!(merged[0].description.as_deref(), Some("Anthropic"));
+        assert_eq!(merged[1].description.as_deref(), Some("Local vLLM"));
+
+        // Live ACP models alone (when no settings whitelist exists) are offered directly.
+        let live_only = opencode(
+            Vec::new(),
+            vec![
+                DiscoveredModel { id: "openai/gpt-5".into(), label: "GPT-5".into(), description: None, efforts: vec!["medium".into(), "high".into()], default_effort: Some("medium".into()), is_default: false },
+                DiscoveredModel { id: "anthropic/claude-sonnet-4-5".into(), label: "Claude Sonnet 4.5".into(), description: None, efforts: vec![], default_effort: None, is_default: true },
+            ],
+        );
+        assert_eq!(
+            live_only.iter().map(|m| (m.id.as_str(), m.is_default)).collect::<Vec<_>>(),
+            vec![("openai/gpt-5", false), ("anthropic/claude-sonnet-4-5", true)]
+        );
     }
 
     #[test]

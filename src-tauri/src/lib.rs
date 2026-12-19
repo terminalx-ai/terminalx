@@ -1568,6 +1568,7 @@ pub fn run() {
             agent_config_commands::opencode_overview,
             agent_config_commands::opencode_catalog_models,
             agent_config_commands::opencode_connect,
+            agent_config_commands::opencode_connect_custom,
             agent_config_commands::opencode_disconnect,
             agent_config_commands::opencode_add_model,
             agent_config_commands::opencode_remove_model,
@@ -2032,6 +2033,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "custom_agent_save"
             | "custom_agent_remove"
             | "opencode_connect"
+            | "opencode_connect_custom"
             | "opencode_disconnect"
             | "jira_status"
             | "jira_set_credentials"

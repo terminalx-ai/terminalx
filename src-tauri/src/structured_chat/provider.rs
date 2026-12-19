@@ -746,6 +746,17 @@ pub trait StructuredProvider: Send + Sync {
         Ok(())
     }
 
+    /// Update the active model live without restarting the child process.
+    fn set_model(&self, _model: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Update the active reasoning effort / thinking level live without
+    /// restarting the child process.
+    fn set_effort(&self, _effort: Option<&str>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Current provider-assigned session/thread identifier if established.
     fn provider_session_id(&self) -> Option<String>;
 
