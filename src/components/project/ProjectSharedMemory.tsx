@@ -199,7 +199,7 @@ export function ProjectSharedMemory({ path, reloadKey = 0 }: ProjectSharedMemory
           <h2 id="project-shared-memory-heading" className="text-sm font-semibold text-foreground">
             Shared memory
           </h2>
-          <span className="rounded-full bg-veil-raised px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+          <span className="rounded-full bg-veil-raised px-2 py-0.5 text-2xs tabular-nums text-muted-foreground">
             {totalCount} {totalCount === 1 ? "note" : "notes"} · shared across all agents
           </span>
         </div>
@@ -271,9 +271,9 @@ export function ProjectSharedMemory({ path, reloadKey = 0 }: ProjectSharedMemory
           ) : (
             <>
               No shared memories yet. Save architecture decisions, coding conventions, or checkpoints here — Claude Code, Codex, and local models automatically share and update this store via TerminalX&apos;s built-in{" "}
-              <code className="rounded bg-veil-raised px-1 py-0.5 text-[11px] text-foreground">memory_read</code>,{" "}
-              <code className="rounded bg-veil-raised px-1 py-0.5 text-[11px] text-foreground">memory_search</code>, and{" "}
-              <code className="rounded bg-veil-raised px-1 py-0.5 text-[11px] text-foreground">memory_write</code> MCP tools.
+              <code className="rounded bg-veil-raised px-1 py-0.5 text-2xs text-foreground">memory_read</code>,{" "}
+              <code className="rounded bg-veil-raised px-1 py-0.5 text-2xs text-foreground">memory_search</code>, and{" "}
+              <code className="rounded bg-veil-raised px-1 py-0.5 text-2xs text-foreground">memory_write</code> MCP tools.
             </>
           )}
         </div>
@@ -295,20 +295,20 @@ export function ProjectSharedMemory({ path, reloadKey = 0 }: ProjectSharedMemory
                     <div className="flex flex-wrap items-center gap-1.5">
                       {entry.pinned && (
                         <span
-                          className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+                          className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent"
                           title="Pinned to top and included in failover handoffs"
                         >
                           <Pin className="size-2.5" aria-hidden /> Pinned
                         </span>
                       )}
                       <span className="text-sm font-medium text-foreground">{entry.title}</span>
-                      <span className="rounded-full bg-veil-raised px-2 py-0.5 text-[11px] text-muted-foreground">
+                      <span className="rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
                         {entry.topic}
                       </span>
                       {(entry.tags ?? []).map((tag) => (
                         <span
                           key={tag}
-                          className="rounded-full border border-hairline px-1.5 py-0.5 text-[10px] text-faint"
+                          className="rounded-full border border-hairline px-1.5 py-0.5 text-2xs text-faint"
                         >
                           #{tag}
                         </span>
@@ -350,7 +350,7 @@ export function ProjectSharedMemory({ path, reloadKey = 0 }: ProjectSharedMemory
                   <Markdown text={entry.content} />
                 </div>
 
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-faint">
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-2xs text-faint">
                   <span className="inline-flex items-center gap-1">
                     {author.isAgent && entry.authorAgent && (
                       <AgentMark id={entry.authorAgent} className="size-3 shrink-0" decorative brand />

@@ -222,7 +222,10 @@ export function AgentFailoverSettings() {
                   );
                   const currentModel = target.model ?? "";
                   const selectedModelInfo = harnessModels.find((m) => m.id === currentModel);
-                  const efforts = selectedModelInfo?.efforts ?? [];
+                  const defaultModelInfo = harnessModels.find((m) => m.isDefault) ?? harnessModels[0];
+                  const efforts = selectedModelInfo
+                    ? selectedModelInfo.efforts
+                    : defaultModelInfo?.efforts ?? [];
                   const modelValue = modelDrafts[index] ?? currentModel;
                   const hasCustomSaved =
                     Boolean(currentModel) && !harnessModels.some((m) => m.id === currentModel);
@@ -235,7 +238,7 @@ export function AgentFailoverSettings() {
                       <AgentMark id={target.harness} className="size-3.5 shrink-0" decorative brand />
                       <span className="min-w-[6.5rem] font-medium text-foreground">{label}</span>
                       {unavailable && (
-                        <span className="rounded bg-veil-raised px-1.5 py-0.5 text-[11px] text-faint">
+                        <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">
                           Not installed
                         </span>
                       )}
@@ -246,7 +249,7 @@ export function AgentFailoverSettings() {
                           disabled={busy}
                           onChange={(e) => {
                             const nextModel = e.target.value;
-                            const nextInfo = harnessModels.find((m) => m.id === nextModel);
+                            const nextInfo = harnessModels.find((m) => m.id === nextModel) ?? defaultModelInfo;
                             const nextEffort =
                               nextInfo && target.effort && nextInfo.efforts.includes(target.effort)
                                 ? target.effort

@@ -1456,7 +1456,7 @@ export const SessionView = memo(function SessionView({
             {!calmHeader && machine && cloud && !compact && <MachineRunMenu key={`run-menu:${session.id}`} cloud={cloud} />}
             {/* The Git keys and palette rows live here; the calm header mounts them without the pill. */}
             {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} keysOnly={calmLocalHeader} />}
-            {local && !quick && !compact && session.projectPath && (
+            {local && !quick && !compact && (session.projectPath || session.cwd) && (
               <WithTooltip label="Project shared memory">
                 <Button
                   variant="ghost"
@@ -1705,14 +1705,16 @@ export const SessionView = memo(function SessionView({
             {machine && cloud
               ? <MachineContinueDialog cloud={cloud} source={continuationSource} onClose={() => setContinuationSource(null)} />
               : <ContinuationDialog session={session} source={continuationSource} onClose={() => setContinuationSource(null)} />}
-            {sharedMemoryOpen && session.projectPath && (
-              <ProjectSharedMemoryDialog
-                open={sharedMemoryOpen}
-                onOpenChange={setSharedMemoryOpen}
-                projectPath={session.projectPath}
-                projectName={project?.name}
-              />
-            )}
+          </Suspense>
+        )}
+        {sharedMemoryOpen && (session.projectPath || session.cwd) && (
+          <Suspense fallback={null}>
+            <ProjectSharedMemoryDialog
+              open={sharedMemoryOpen}
+              onOpenChange={setSharedMemoryOpen}
+              projectPath={session.projectPath || session.cwd}
+              projectName={project?.name}
+            />
           </Suspense>
         )}
         {/* Fix errors at work, or what it sent. A failure is a toast with Try again (PRO-394, design 05.17). */}

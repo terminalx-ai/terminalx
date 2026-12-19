@@ -130,8 +130,12 @@ struct TabState {
 pub(crate) struct Memory {
     tabs: HashMap<String, TabState>,
     exhausted: HashMap<String, Exhausted>,
-    failed_targets: HashMap<String, i64>,
+    failed_targets: HashMap<(String, String), i64>,
     session_hops: HashMap<String, Vec<i64>>,
+}
+
+fn target_key(harness: &str, model: &str) -> (String, String) {
+    (harness.to_ascii_lowercase(), model.trim().to_ascii_lowercase())
 }
 
 impl Memory {
@@ -153,13 +157,13 @@ impl Memory {
             .is_some_and(|ex| ex.active(now))
     }
 
-    pub(crate) fn mark_failed(&mut self, harness: &str, now: i64) {
-        self.failed_targets.insert(harness.to_ascii_lowercase(), now);
+    pub(crate) fn mark_failed(&mut self, harness: &str, model: &str, now: i64) {
+        self.failed_targets.insert(target_key(harness, model), now);
     }
 
-    pub(crate) fn is_failed(&self, harness: &str, now: i64) -> bool {
+    pub(crate) fn is_failed(&self, harness: &str, model: &str, now: i64) -> bool {
         self.failed_targets
-            .get(&harness.to_ascii_lowercase())
+            .get(&target_key(harness, model))
             .is_some_and(|at| now - *at < FAILED_TARGET_COOLDOWN_MS)
     }
 
@@ -198,6 +202,7 @@ pub enum FailoverDecision {
 pub fn decide_target(
     settings: &AgentFailoverSettings,
     current_harness: &str,
+    current_model: &str,
     available_harnesses: &HashSet<String>,
     exhausted_by_usage: &HashSet<String>,
     memory: &Memory,
@@ -209,12 +214,17 @@ pub fn decide_target(
         return FailoverDecision::HopLimitReached { hops, max_hops: settings.max_hops };
     }
     let current_lower = current_harness.to_ascii_lowercase();
+    let current_model_lower = current_model.trim().to_ascii_lowercase();
     let mut skipped_exhausted = 0usize;
     let mut skipped_unavailable = 0usize;
 
     for target in &settings.chain {
         let id_lower = target.harness.to_ascii_lowercase();
-        if id_lower.is_empty() || id_lower == current_lower {
+        let target_model_lower = target.model.trim().to_ascii_lowercase();
+        if id_lower.is_empty()
+            || (id_lower == current_lower
+                && (target_model_lower.is_empty() || target_model_lower == current_model_lower))
+        {
             continue;
         }
         if !available_harnesses.contains(&id_lower) {
@@ -222,7 +232,7 @@ pub fn decide_target(
             continue;
         }
         if memory.is_exhausted(&id_lower, now)
-            || memory.is_failed(&id_lower, now)
+            || memory.is_failed(&id_lower, &target.model, now)
             || exhausted_by_usage.contains(&id_lower)
         {
             skipped_exhausted += 1;
@@ -415,7 +425,7 @@ impl SessionManager {
     /// Evaluate and execute cross-agent failover for `(session_id, tab_id)` if
     /// eligible. Safe to call directly from tests.
     pub(crate) fn consider_agent_failover(&self, session_id: &str, tab_id: &str, accounts_already_exhausted: bool) {
-        if let Err(error) = self.try_agent_failover(session_id, tab_id, accounts_already_exhausted, false) {
+        if let Err(error) = self.try_agent_failover(session_id, tab_id, accounts_already_exhausted) {
             log::warn!("automatic agent failover of {session_id}/{tab_id}: {error:#}");
         }
     }
@@ -425,7 +435,6 @@ impl SessionManager {
         session_id: &str,
         tab_id: &str,
         accounts_already_exhausted: bool,
-        retry: bool,
     ) -> Result<()> {
         let settings = crate::store::settings::load_arc().agents.failover.clone();
         if !settings.enabled || settings.chain.is_empty() {
@@ -439,21 +448,18 @@ impl SessionManager {
             let mut memory = self.failover_memory();
             memory.prune(now);
             let tab = memory.tab(&key);
-            if !retry && (!tab.limit_pending || tab.in_flight || tab.handed_off) {
+            if !tab.limit_pending || tab.in_flight || tab.handed_off {
                 return Ok(());
             }
             tab.in_flight = true;
         }
+        let _in_flight = InFlightGuard { manager: self, key: key.clone() };
 
-        let result = self.run_agent_failover(session_id, tab_id, &settings, accounts_already_exhausted, retry);
-
-        let mut memory = self.failover_memory();
-        let tab = memory.tab(&key);
-        tab.in_flight = false;
-        if result.is_ok() {
-            tab.limit_pending = false;
+        let outcome = self.run_agent_failover(session_id, tab_id, &settings, accounts_already_exhausted)?;
+        if matches!(outcome, FailoverRunOutcome::Completed) {
+            self.failover_memory().tab(&key).limit_pending = false;
         }
-        result
+        Ok(())
     }
 
     fn run_agent_failover(
@@ -462,130 +468,140 @@ impl SessionManager {
         tab_id: &str,
         settings: &AgentFailoverSettings,
         accounts_already_exhausted: bool,
-        retry: bool,
-    ) -> Result<()> {
+    ) -> Result<FailoverRunOutcome> {
         let key = key_of(session_id, tab_id);
         let entry = index::get(session_id)?;
         // Orchestration child sessions are managed by their orchestrator.
         if entry.parent.is_some() {
-            return Ok(());
+            return Ok(FailoverRunOutcome::Completed);
         }
         let Some(source_tab) = entry.tab(tab_id).cloned() else {
-            return Ok(());
+            return Ok(FailoverRunOutcome::Completed);
         };
         // Never switch plain terminals, hand-started CLIs, or swarm workers.
         if source_tab.is_terminal()
             || source_tab.by_hand()
             || source_tab.unknown.contains_key(crate::session_ops::TAB_SWARM_WORKER)
         {
-            return Ok(());
+            return Ok(FailoverRunOutcome::Completed);
         }
 
         // Check live runtime state: never interrupt an active turn, ask card, or stop/restart.
+        let mut supports_same_agent_switch = false;
         if let Some(rt_arc) = self.tabs.lock().unwrap().get(&key).cloned() {
             let rt = rt_arc.lock().unwrap();
             let asking = !rt.pending.is_empty() || (rt.status == TabStatus::Waiting && rt.recovery.is_none());
             if rt.turn_open || asking || rt.stopping || rt.stop_in_flight || rt.restart_claim.is_some() {
-                return Ok(());
+                return Ok(FailoverRunOutcome::Deferred);
             }
+            supports_same_agent_switch = matches!(rt.engine, Engine::Cli(_) | Engine::CodexStdio(_));
         }
 
-        // If same-agent multi-account switching is enabled for this harness and
+        // If same-agent multi-account switching supports this tab's engine and
         // has NOT already reported NoneAvailable, let same-agent switching handle it.
         if !accounts_already_exhausted
+            && supports_same_agent_switch
             && self.same_agent_account_switch_can_handle(&source_tab.harness, crate::session_ops::project_key(&entry))
         {
-            return Ok(());
+            return Ok(FailoverRunOutcome::Deferred);
         }
 
-        let now = now_ms();
+        let from_label = crate::harness::agent_name(&source_tab.harness).into_owned();
+        let project_path = if !entry.project_path.trim().is_empty() {
+            entry.project_path.as_str()
+        } else {
+            entry.cwd.as_str()
+        };
+        let source = FailoverSource {
+            session_id,
+            session_title: &entry.title,
+            project_path,
+            tab: &source_tab,
+            from_label: &from_label,
+        };
+
         let available: HashSet<String> = crate::harness::offered()
             .into_iter()
             .filter(|h| h.available)
             .map(|h| h.id.to_ascii_lowercase())
             .collect();
-        let exhausted_by_usage = exhausted_harnesses_from_usage(&self.status.usage.snapshot(&HashSet::new()), now);
 
-        let decision = {
-            let memory = self.failover_memory();
-            decide_target(
-                settings,
-                &source_tab.harness,
-                &available,
-                &exhausted_by_usage,
-                &memory,
-                session_id,
-                now,
-            )
-        };
+        // Try eligible targets in chain order; if a target fails to open or start,
+        // it is marked failed and we move on to the next candidate in the chain.
+        let max_attempts = settings.chain.len().max(1);
+        for _ in 0..max_attempts {
+            let now = now_ms();
+            let exhausted_by_usage =
+                exhausted_harnesses_from_usage(&self.status.usage.snapshot(&HashSet::new()), now);
 
-        let from_label = crate::harness::agent_name(&source_tab.harness).into_owned();
-        match decision {
-            FailoverDecision::Switch(target) => {
-                self.execute_failover_switch(
-                    session_id,
-                    &entry.title,
-                    &source_tab,
-                    &from_label,
-                    &target,
+            let decision = {
+                let memory = self.failover_memory();
+                decide_target(
                     settings,
-                    retry,
+                    &source.tab.harness,
+                    &source.tab.model,
+                    &available,
+                    &exhausted_by_usage,
+                    &memory,
+                    session_id,
+                    now,
                 )
-            }
-            FailoverDecision::HopLimitReached { max_hops, .. } => {
-                self.report_no_failover(
-                    session_id,
-                    tab_id,
-                    &entry.title,
-                    &source_tab.harness,
-                    &from_label,
-                    format!(
-                        "Automatic agent failover paused: reached the limit of {max_hops} automatic switches in this session."
-                    ),
-                    settings.notify,
-                );
-                Ok(())
-            }
-            FailoverDecision::NoneAvailable { skipped_exhausted, skipped_unavailable } => {
-                let text = if skipped_exhausted > 0 {
-                    format!(
-                        "{from_label} hit its usage limit, and no other configured fallback agent currently has quota available."
-                    )
-                } else if skipped_unavailable > 0 {
-                    format!(
-                        "{from_label} hit its usage limit, and no other configured fallback agent is installed on this machine."
-                    )
-                } else {
-                    format!(
-                        "{from_label} hit its usage limit, and no fallback agent is configured to take over."
-                    )
-                };
-                self.report_no_failover(
-                    session_id,
-                    tab_id,
-                    &entry.title,
-                    &source_tab.harness,
-                    &from_label,
-                    text,
-                    settings.notify,
-                );
-                Ok(())
+            };
+
+            match decision {
+                FailoverDecision::Switch(target) => {
+                    match self.execute_failover_switch(&source, &target, settings)? {
+                        SwitchOutcome::Switched => return Ok(FailoverRunOutcome::Completed),
+                        SwitchOutcome::TryNext => continue,
+                    }
+                }
+                FailoverDecision::HopLimitReached { max_hops, .. } => {
+                    self.report_no_failover(
+                        &source,
+                        format!(
+                            "Automatic agent failover paused: reached the limit of {max_hops} automatic switches in this session."
+                        ),
+                        settings.notify,
+                    );
+                    return Ok(FailoverRunOutcome::Completed);
+                }
+                FailoverDecision::NoneAvailable { skipped_exhausted, skipped_unavailable } => {
+                    let text = if skipped_exhausted > 0 {
+                        format!(
+                            "{from_label} hit its usage limit, and no other configured fallback agent currently has quota available."
+                        )
+                    } else if skipped_unavailable > 0 {
+                        format!(
+                            "{from_label} hit its usage limit, and no other configured fallback agent is installed on this machine."
+                        )
+                    } else {
+                        format!(
+                            "{from_label} hit its usage limit, and no fallback agent is configured to take over."
+                        )
+                    };
+                    self.report_no_failover(&source, text, settings.notify);
+                    return Ok(FailoverRunOutcome::Completed);
+                }
             }
         }
+
+        self.report_no_failover(
+            &source,
+            format!("{from_label} hit its usage limit, and every configured fallback agent failed to take over."),
+            settings.notify,
+        );
+        Ok(FailoverRunOutcome::Completed)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn execute_failover_switch(
         &self,
-        session_id: &str,
-        session_title: &str,
-        source_tab: &index::TabEntry,
-        from_label: &str,
+        source: &FailoverSource<'_>,
         target: &AgentFailoverTarget,
         settings: &AgentFailoverSettings,
-        retry: bool,
-    ) -> Result<()> {
-        let source_tab_id = &source_tab.id;
+    ) -> Result<SwitchOutcome> {
+        let session_id = source.session_id;
+        let source_tab_id = &source.tab.id;
+        let from_label = source.from_label;
         let to_label = target_display_label(target);
         let now = now_ms();
 
@@ -597,9 +613,7 @@ impl SessionManager {
             false,
         )?;
         let mode = crate::continuation::ContextMode::parse(&settings.context_mode);
-        let shared_memory_note = index::get(session_id)
-            .ok()
-            .and_then(|entry| crate::project_memory::render_summary(&entry.project_path, 4_000))
+        let shared_memory_note = crate::project_memory::render_summary(source.project_path, 4_000)
             .map(|summary| {
                 format!(
                     "\n\nShared project memory (also accessible anytime via `memory_read`, `memory_search`, and `memory_write` MCP tools):\n{summary}"
@@ -617,32 +631,22 @@ impl SessionManager {
             transport: index::AgentTransport::Pty,
             model: target.model.clone(),
             effort: target.effort.clone(),
-            permission_mode: Some(source_tab.permission_mode.clone()),
+            permission_mode: Some(source.tab.permission_mode.clone()),
         };
         crate::session_ops::select_default_chat_transport(&mut new_tab_req, false);
         let created = match self.add_tab(session_id, &new_tab_req) {
             Ok(tab) => tab,
             Err(error) => {
                 log::warn!("automatic agent failover: failed adding {} tab in {session_id}: {error:#}", target.harness);
-                self.failover_memory().mark_failed(&target.harness, now);
-                append_log(&FailoverLogEntry {
-                    at: now,
-                    session_id: session_id.to_string(),
-                    from_tab_id: source_tab_id.clone(),
-                    to_tab_id: None,
-                    title: Some(session_title.to_string()),
-                    from_harness: source_tab.harness.clone(),
-                    from_label: from_label.to_string(),
-                    to_harness: Some(target.harness.clone()),
-                    to_label: Some(to_label.clone()),
-                    to_model: (!target.model.is_empty()).then(|| target.model.clone()),
-                    outcome: FailoverOutcome::Failed,
-                    reason: format!("Could not open {to_label} tab"),
-                });
-                if !retry {
-                    return self.run_agent_failover(session_id, source_tab_id, settings, true, true);
-                }
-                return Err(error);
+                self.failover_memory().mark_failed(&target.harness, &target.model, now);
+                append_log(&source.log_entry(
+                    now,
+                    None,
+                    Some((target, &to_label)),
+                    FailoverOutcome::Failed,
+                    format!("Could not open {to_label} tab"),
+                ));
+                return Ok(SwitchOutcome::TryNext);
             }
         };
 
@@ -660,33 +664,27 @@ impl SessionManager {
 
         if let Err(error) = delivery {
             log::warn!("automatic agent failover: failed starting/delivering to {}/{}: {error:#}", target.harness, created.id);
-            self.failover_memory().mark_failed(&target.harness, now);
+            // Clean up the newly created tab so a failed failover leaves no orphan tab behind.
+            if let Err(close_err) = self.close_tab(session_id, &created.id) {
+                log::warn!("automatic agent failover: failed cleaning up orphan tab {}: {close_err:#}", created.id);
+            }
+            self.failover_memory().mark_failed(&target.harness, &target.model, now);
             let fail_text = format!(
                 "Automatic failover to {to_label} could not start or receive the handoff."
             );
             let _ = self.publish_external(
                 session_id,
                 source_tab_id,
-                Payload::Status { text: fail_text.clone(), handoff: None },
+                Payload::Status { text: fail_text, handoff: None },
             );
-            append_log(&FailoverLogEntry {
-                at: now,
-                session_id: session_id.to_string(),
-                from_tab_id: source_tab_id.clone(),
-                to_tab_id: Some(created.id.clone()),
-                title: Some(session_title.to_string()),
-                from_harness: source_tab.harness.clone(),
-                from_label: from_label.to_string(),
-                to_harness: Some(target.harness.clone()),
-                to_label: Some(to_label.clone()),
-                to_model: (!target.model.is_empty()).then(|| target.model.clone()),
-                outcome: FailoverOutcome::Failed,
-                reason: format!("{to_label} failed to take over the conversation"),
-            });
-            if !retry {
-                return self.run_agent_failover(session_id, source_tab_id, settings, true, true);
-            }
-            return Ok(());
+            append_log(&source.log_entry(
+                now,
+                Some(created.id),
+                Some((target, &to_label)),
+                FailoverOutcome::Failed,
+                format!("{to_label} failed to take over the conversation"),
+            ));
+            return Ok(SwitchOutcome::TryNext);
         }
 
         // 4. Success: record hop, mark source tab handed off, publish status, log, and notify UI.
@@ -705,27 +703,20 @@ impl SessionManager {
             source_tab_id,
             Payload::Status { text: text.clone(), handoff: None },
         );
-        append_log(&FailoverLogEntry {
-            at: now,
-            session_id: session_id.to_string(),
-            from_tab_id: source_tab_id.clone(),
-            to_tab_id: Some(created.id.clone()),
-            title: Some(session_title.to_string()),
-            from_harness: source_tab.harness.clone(),
-            from_label: from_label.to_string(),
-            to_harness: Some(target.harness.clone()),
-            to_label: Some(to_label.clone()),
-            to_model: (!target.model.is_empty()).then(|| target.model.clone()),
-            outcome: FailoverOutcome::Switched,
-            reason: format!("{from_label} hit its usage limit"),
-        });
+        append_log(&source.log_entry(
+            now,
+            Some(created.id.clone()),
+            Some((target, &to_label)),
+            FailoverOutcome::Switched,
+            format!("{from_label} hit its usage limit"),
+        ));
         self.sink.emit(
             FAILOVER_EVENT,
             &FailoverNotice {
                 session_id: session_id.to_string(),
                 from_tab_id: source_tab_id.clone(),
                 to_tab_id: Some(created.id),
-                from_harness: source_tab.harness.clone(),
+                from_harness: source.tab.harness.clone(),
                 to_harness: Some(target.harness.clone()),
                 to_model: (!target.model.is_empty()).then(|| target.model.clone()),
                 outcome: FailoverOutcome::Switched,
@@ -733,21 +724,11 @@ impl SessionManager {
                 notify: settings.notify,
             },
         );
-        Ok(())
+        Ok(SwitchOutcome::Switched)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn report_no_failover(
-        &self,
-        session_id: &str,
-        tab_id: &str,
-        session_title: &str,
-        from_harness: &str,
-        from_label: &str,
-        text: String,
-        notify: bool,
-    ) {
-        let key = key_of(session_id, tab_id);
+    fn report_no_failover(&self, source: &FailoverSource<'_>, text: String, notify: bool) {
+        let key = key_of(source.session_id, &source.tab.id);
         let now = now_ms();
         {
             let mut memory = self.failover_memory();
@@ -757,28 +738,19 @@ impl SessionManager {
             }
             tab.none_told_at = Some(now);
         }
-        let _ = self.publish_external(session_id, tab_id, Payload::Status { text: text.clone(), handoff: None });
-        append_log(&FailoverLogEntry {
-            at: now,
-            session_id: session_id.to_string(),
-            from_tab_id: tab_id.to_string(),
-            to_tab_id: None,
-            title: Some(session_title.to_string()),
-            from_harness: from_harness.to_string(),
-            from_label: from_label.to_string(),
-            to_harness: None,
-            to_label: None,
-            to_model: None,
-            outcome: FailoverOutcome::NoneAvailable,
-            reason: text.clone(),
-        });
+        let _ = self.publish_external(
+            source.session_id,
+            &source.tab.id,
+            Payload::Status { text: text.clone(), handoff: None },
+        );
+        append_log(&source.log_entry(now, None, None, FailoverOutcome::NoneAvailable, text.clone()));
         self.sink.emit(
             FAILOVER_EVENT,
             &FailoverNotice {
-                session_id: session_id.to_string(),
-                from_tab_id: tab_id.to_string(),
+                session_id: source.session_id.to_string(),
+                from_tab_id: source.tab.id.clone(),
                 to_tab_id: None,
-                from_harness: from_harness.to_string(),
+                from_harness: source.tab.harness.clone(),
                 to_harness: None,
                 to_model: None,
                 outcome: FailoverOutcome::NoneAvailable,
@@ -786,6 +758,61 @@ impl SessionManager {
                 notify,
             },
         );
+    }
+}
+
+struct InFlightGuard<'a> {
+    manager: &'a SessionManager,
+    key: String,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.manager.failover_memory().tab(&self.key).in_flight = false;
+    }
+}
+
+enum FailoverRunOutcome {
+    Deferred,
+    Completed,
+}
+
+enum SwitchOutcome {
+    Switched,
+    TryNext,
+}
+
+struct FailoverSource<'a> {
+    session_id: &'a str,
+    session_title: &'a str,
+    project_path: &'a str,
+    tab: &'a index::TabEntry,
+    from_label: &'a str,
+}
+
+impl FailoverSource<'_> {
+    fn log_entry(
+        &self,
+        at: i64,
+        to_tab_id: Option<String>,
+        target: Option<(&AgentFailoverTarget, &str)>,
+        outcome: FailoverOutcome,
+        reason: String,
+    ) -> FailoverLogEntry {
+        FailoverLogEntry {
+            at,
+            session_id: self.session_id.to_string(),
+            from_tab_id: self.tab.id.clone(),
+            to_tab_id,
+            title: Some(self.session_title.to_string()),
+            from_harness: self.tab.harness.clone(),
+            from_label: self.from_label.to_string(),
+            to_harness: target.map(|(t, _)| t.harness.clone()),
+            to_label: target.map(|(_, label)| label.to_string()),
+            to_model: target.and_then(|(t, _)| (!t.model.is_empty()).then(|| t.model.clone())),
+            outcome,
+            reason,
+        }
     }
 }
 
@@ -815,7 +842,7 @@ mod tests {
         );
         let available: HashSet<String> = ["claude", "codex", "opencode"].into_iter().map(String::from).collect();
         let memory = Memory::default();
-        let decision = decide_target(&settings, "claude", &available, &HashSet::new(), &memory, "s1", 10_000);
+        let decision = decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s1", 10_000);
         assert_eq!(decision, FailoverDecision::Switch(target("codex", "gpt-5.4")));
     }
 
@@ -828,10 +855,23 @@ mod tests {
         let available: HashSet<String> = ["claude", "codex", "antigravity", "opencode"].into_iter().map(String::from).collect();
         let mut memory = Memory::default();
         memory.mark_exhausted("codex", 10_000, Some(50_000));
-        memory.mark_failed("antigravity", 10_000);
+        memory.mark_failed("antigravity", "", 10_000);
         // codex exhausted, gemini unavailable, antigravity recently failed -> picks opencode.
-        let decision = decide_target(&settings, "claude", &available, &HashSet::new(), &memory, "s1", 20_000);
+        let decision = decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s1", 20_000);
         assert_eq!(decision, FailoverDecision::Switch(target("opencode", "")));
+    }
+
+    #[test]
+    fn supports_multiple_models_on_same_harness_when_first_model_fails() {
+        let settings = settings_with(
+            vec![target("opencode", "ollama/qwen3"), target("opencode", "ollama/llama3")],
+            4,
+        );
+        let available: HashSet<String> = ["claude", "opencode"].into_iter().map(String::from).collect();
+        let mut memory = Memory::default();
+        memory.mark_failed("opencode", "ollama/qwen3", 10_000);
+        let decision = decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s1", 20_000);
+        assert_eq!(decision, FailoverDecision::Switch(target("opencode", "ollama/llama3")));
     }
 
     #[test]
@@ -841,11 +881,11 @@ mod tests {
         let mut memory = Memory::default();
         memory.mark_exhausted("codex", 10_000, Some(30_000));
         assert!(matches!(
-            decide_target(&settings, "claude", &available, &HashSet::new(), &memory, "s1", 25_000),
+            decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s1", 25_000),
             FailoverDecision::NoneAvailable { skipped_exhausted: 1, .. }
         ));
         assert_eq!(
-            decide_target(&settings, "claude", &available, &HashSet::new(), &memory, "s1", 35_000),
+            decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s1", 35_000),
             FailoverDecision::Switch(target("codex", ""))
         );
     }
@@ -858,12 +898,12 @@ mod tests {
         memory.record_hop("s1", 1_000);
         memory.record_hop("s1", 2_000);
         assert_eq!(
-            decide_target(&settings, "claude", &available, &HashSet::new(), &memory, "s1", 5_000),
+            decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s1", 5_000),
             FailoverDecision::HopLimitReached { hops: 2, max_hops: 2 }
         );
         // A different session is unaffected.
         assert_eq!(
-            decide_target(&settings, "claude", &available, &HashSet::new(), &memory, "s2", 5_000),
+            decide_target(&settings, "claude", "", &available, &HashSet::new(), &memory, "s2", 5_000),
             FailoverDecision::Switch(target("codex", ""))
         );
     }
@@ -887,7 +927,7 @@ mod tests {
         });
         let exhausted = exhausted_harnesses_from_usage(&snapshot, 20_000);
         assert!(exhausted.contains("codex"));
-        let decision = decide_target(&settings, "claude", &available, &exhausted, &Memory::default(), "s1", 20_000);
+        let decision = decide_target(&settings, "claude", "", &available, &exhausted, &Memory::default(), "s1", 20_000);
         assert_eq!(decision, FailoverDecision::Switch(target("opencode", "")));
     }
 

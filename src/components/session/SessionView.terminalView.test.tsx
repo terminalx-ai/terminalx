@@ -262,6 +262,27 @@ describe("the chat / terminal switch on a local agent tab", () => {
     expect(guard.calls.some(({ command }) => command === "stop_tab" || command === "send_prompt")).toBe(false);
   });
 
+  it("opens the Project Shared Memory modal directly from the session top header button", async () => {
+    guard.strict = false;
+    guard.local = () => null;
+    guard.handlers.load_tab_events = () => [];
+    guard.handlers.project_memory_list = () => ({
+      projectPath: "/Users/me/api",
+      entries: [],
+      topics: [],
+      totalCount: 0,
+    });
+    const local: SessionEntry = {
+      id: "local-memory", projectPath: "/Users/me/api", cwd: "/Users/me/api", title: "Memory session", created: "", modified: "", archived: false, pinned: false, worktreeRemoved: false,
+      tabs: [{ id: "lt-memory", harness: "claude", model: "", permissionMode: "bypassPermissions", status: "idle", created: "", modified: "" }],
+    };
+    upsertSession(local);
+    selectSessionTab(local.id, { kind: "agent", id: "lt-memory" });
+    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
+    fireEvent.click(await screen.findByTestId("session-shared-memory-button"));
+    expect(await screen.findByRole("heading", { name: "Shared memory" })).toBeTruthy();
+  });
+
   it.each([{ harness: "claude", status: "idle" }, { harness: "codex", status: "idle" }, { harness: "codex", status: "in_progress" }] as const)("shows an existing $harness CLI ($status) without a native handoff", async ({ harness, status }) => {
     guard.strict = false;
     guard.local = () => null;

@@ -653,9 +653,17 @@ impl ControlService {
         &self,
         params: &Value,
     ) -> Result<(String, Option<String>, Option<String>, Option<String>), ControlError> {
-        let (session, cwd) = resolve_workspace_cwd(params)?;
+        let (session, cwd) = if let Some(cap) = crate::hooks::caller_capability() {
+            let entry = index::get(&cap.session_id)
+                .map_err(|e| ControlError::invalid(format!("Session not found: {e}")))?;
+            let cwd = PathBuf::from(&entry.cwd);
+            (Some(entry), cwd)
+        } else {
+            resolve_workspace_cwd(params)?
+        };
         if let Some(entry) = session {
-            let tab_id = caller_field(params, "tab");
+            let cap_tab = crate::hooks::caller_capability().map(|c| c.tab_id);
+            let tab_id = cap_tab.as_deref().or_else(|| caller_field(params, "tab"));
             let tab = tab_id.and_then(|id| entry.tab(id)).or_else(|| entry.tabs.first());
             let author_agent = tab.map(|t| t.harness.clone());
             let author_model = tab

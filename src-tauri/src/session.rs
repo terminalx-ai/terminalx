@@ -3187,6 +3187,7 @@ impl SessionManager {
                 }
                 let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
                 let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
+                self.agent_failover_observe(&rt, &payload);
                 self.publish(&mut rt, payload, None);
                 // As on the terminal path: a refused sign-in is reported so a fresh
                 // credential is fetched and the tab is told to sign in; a turn that
@@ -3225,6 +3226,7 @@ impl SessionManager {
                             }
                         }
                     }
+                    self.agent_failover_after_turn(&rt);
                 }
             }
             // A refused sign-in: the agent holding it is set aside first, under

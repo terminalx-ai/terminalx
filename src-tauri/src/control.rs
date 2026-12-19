@@ -3910,8 +3910,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "mcp.swarm_wait",
     "mcp.memory_read",
     "mcp.memory_search",
-    "mcp.memory_write",
-    "mcp.memory_delete",
     "artifacts.list",
     "issues.list",
     "issues.view",
@@ -4496,6 +4494,14 @@ impl Caller {
                     return Ok(());
                 }
             }
+            // Allow interactive non-plan, non-verifier tabs to update shared memory
+            // for their own session's project; plan/verifier tabs stay read-only.
+            if matches!(command, "mcp.memory_write" | "mcp.memory_delete") && !is_verifier && rank >= 1 {
+                let target_session = params["caller"]["session"].as_str();
+                if target_session.is_none_or(|s| s == cap.session_id) {
+                    return Ok(());
+                }
+            }
             if !is_verifier && SESSION_TOOL_COMMANDS.contains(&command) {
                 return Err(deny(format!(
                     "Tab {} in `{}` mode cannot invoke `{command}`: starting, prompting, renaming and archiving sessions need the tab in auto or bypass-permissions mode.",
@@ -4671,6 +4677,13 @@ impl Caller {
                 self.refuse_while_paused("post review comments")?;
                 if self.access != crate::bots::BotAccess::Full {
                     return Err(self.forbidden("post review comments without full access"));
+                }
+                Ok(())
+            }
+            "mcp.memory_write" | "mcp.memory_delete" => {
+                self.refuse_while_paused("modify shared project memory")?;
+                if self.access != crate::bots::BotAccess::Full {
+                    return Err(self.forbidden("modify shared project memory without full access"));
                 }
                 Ok(())
             }
@@ -8947,6 +8960,13 @@ mod tests {
                 assert!(service.execute("status", json!({}), "s01-ok").is_ok(), "{mode} status");
                 assert!(service.execute("projects.list", json!({}), "s01-ok").is_ok(), "{mode} projects.list");
                 assert!(service.execute("permissions.list", json!({}), "s01-ok").is_ok(), "{mode} permissions.list");
+                assert!(service.execute("mcp.memory_read", json!({}), "s01-ok").is_ok(), "{mode} mcp.memory_read");
+                if mode == "plan" {
+                    for mem_mut in ["mcp.memory_write", "mcp.memory_delete"] {
+                        let err = service.execute(mem_mut, json!({"title": "x", "content": "y", "id": "m1"}), "s01-mem").unwrap_err();
+                        assert_eq!(err.code, "forbidden", "plan tab must be denied `{mem_mut}`: {err:?}");
+                    }
+                }
             });
         }
 

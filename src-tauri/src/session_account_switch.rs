@@ -512,12 +512,7 @@ impl SessionManager {
                 self.agent_failover_after_accounts_exhausted(session_id, tab_id);
                 Ok(())
             }
-            Decision::Stay(_) => {
-                if limit_hit {
-                    self.agent_failover_after_accounts_exhausted(session_id, tab_id);
-                }
-                Ok(())
-            }
+            Decision::Stay(_) => Ok(()),
         }
     }
 
@@ -561,6 +556,9 @@ impl SessionManager {
             self.tab_account_changed(session_id);
             if !retry {
                 return self.try_account_switch(session_id, tab_id, true);
+            }
+            if limit_hit {
+                self.agent_failover_after_accounts_exhausted(session_id, tab_id);
             }
             return Ok(());
         }
@@ -608,6 +606,9 @@ impl SessionManager {
         });
         if just.retried {
             self.switch_back(session_id, tab_id, &just, &from_label, &to_label);
+            if just.limit_hit {
+                self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+            }
             return;
         }
         let _ = self.publish_external(session_id, tab_id, Payload::Status { text: format!("{to_label} needs signing in again, so this tab could not continue on it."), handoff: None });
@@ -620,10 +621,18 @@ impl SessionManager {
         });
         match self.try_account_switch(session_id, tab_id, true) {
             Ok(()) if self.switch_memory().tabs.get(&key).is_some_and(|tab| tab.just_switched.is_some()) => {}
-            Ok(()) => self.switch_back(session_id, tab_id, &just, &from_label, &to_label),
+            Ok(()) => {
+                self.switch_back(session_id, tab_id, &just, &from_label, &to_label);
+                if just.limit_hit {
+                    self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+                }
+            }
             Err(error) => {
                 log::warn!("retry the account switch of {session_id}/{tab_id}: {error:#}");
                 self.switch_back(session_id, tab_id, &just, &from_label, &to_label);
+                if just.limit_hit {
+                    self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+                }
             }
         }
     }
