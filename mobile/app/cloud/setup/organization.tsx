@@ -24,6 +24,7 @@ export const ORGANIZATION_TEXT = {
   elsewhere: "To create an organization for a team, use the TerminalX desktop app or the web console. Your account service does not take it from the phone yet.",
   member: "an owner or admin sets it up",
   connected: "compute connected",
+  ready: "compute ready",
 } as const;
 
 /** "Continue with the personal one", or with the organization's name. */
@@ -34,7 +35,11 @@ export function organizationDetail(organization: CloudOrganization, setup: Organ
   const role = organizationRoleName(organization.role);
   const words = [organization.isPersonal ? "Personal" : null, role];
   if (!managesOrganization(organization)) words.push(ORGANIZATION_TEXT.member);
-  else if (setup?.providers.value && connectedCompute(setup.providers.value).connected.length) words.push(ORGANIZATION_TEXT.connected);
+  else if (setup?.providers.value) {
+    const compute = connectedCompute(setup.providers.value);
+    if (compute.connected.length) words.push(ORGANIZATION_TEXT.connected);
+    else if (compute.ready.length) words.push(ORGANIZATION_TEXT.ready);
+  }
   return words.filter(Boolean).join(" · ");
 }
 

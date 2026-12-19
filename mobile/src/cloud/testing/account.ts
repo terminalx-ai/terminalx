@@ -1,6 +1,6 @@
 import { CloudCatalog } from "../catalog";
 import { githubService } from "./github";
-import { agent37, agent37Setup, boat, boatQuote, boatSetup, claudeKey, codexLogin, operation, refuse, server, workspace, type Answer, type Call } from "./server";
+import { agent37, agent37Setup, boat, boatQuote, boatSetup, claudeKey, codexLogin, operation, refuse, server, terminalxCloudSetup, terminalxManagedSetup, workspace, type Answer, type Call } from "./server";
 
 /**
  * A small account service for screen tests: it keeps workspaces, operations,
@@ -132,16 +132,33 @@ export function account(start: { role?: "owner" | "admin" | "member"; workspaces
     if (git) return git;
     if (path === "/cloud-providers") return { body: { providers: state.providers } };
     if (path === "/cloud-workspace-credentials") return state.role === "member" ? refuse("organization_admin_required", 403) : { body: { credentials: state.credentials } };
-    if (path.startsWith("/cloud-workspaces/setup")) return { body: path.endsWith("agent37") ? agent37Setup : boatSetup };
+    if (path.startsWith("/cloud-workspaces/setup")) {
+      const setupFor = path.endsWith("agent37")
+        ? agent37Setup
+        : path.endsWith("terminalx_managed")
+          ? terminalxManagedSetup
+          : path.endsWith("terminalx-cloud")
+            ? terminalxCloudSetup
+            : boatSetup;
+      return { body: setupFor };
+    }
     if (path === "/cloud-workspaces/preflight") return { body: state.preflight };
     if (path === "/cloud-workspaces/quote") {
       const id = `quote_${++made}`;
       const expiresAt = Date.now() + state.quoteHoldsMs;
       state.quotes.set(id, expiresAt);
       const asked = call.body as { machineClassId: string; idleSuspendMinutes: number; provider: string; locationId: string };
-      const size = (asked.provider === "agent37" ? agent37Setup : boatSetup).machineClasses.find((entry) => entry.id === asked.machineClassId)!;
+      const catalogSetup = asked.provider === "agent37"
+        ? agent37Setup
+        : asked.provider === "terminalx_managed"
+          ? terminalxManagedSetup
+          : asked.provider === "terminalx-cloud"
+            ? terminalxCloudSetup
+            : boatSetup;
+      const size = catalogSetup.machineClasses.find((entry) => entry.id === asked.machineClassId)!;
+      const locationLabel = catalogSetup.locations.find((entry) => entry.id === asked.locationId)?.label ?? "Automatic EU placement";
       const base = boatQuote(expiresAt, { id, provider: asked.provider, activeHourlyMicros: state.hourlyMicros, alwaysOnThirtyDayMicros: state.hourlyMicros * 720 });
-      return { body: { ...base, configuration: { ...base.configuration, machineClassId: size.id, machineClassLabel: size.label, vcpu: size.vcpu, memoryMiB: size.memoryMiB, diskGiB: size.diskGiB, idleSuspendMinutes: asked.idleSuspendMinutes, locationId: asked.locationId } } };
+      return { body: { ...base, configuration: { ...base.configuration, machineClassId: size.id, machineClassLabel: size.label, vcpu: size.vcpu, memoryMiB: size.memoryMiB, diskGiB: size.diskGiB, idleSuspendMinutes: asked.idleSuspendMinutes, locationId: asked.locationId, locationLabel } } };
     }
     if (path === "/cloud-workspaces" && method === "POST") {
       const key = call.headers["Idempotency-Key"]!;

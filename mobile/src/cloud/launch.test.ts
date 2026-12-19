@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudApiError, type CloudCredential, type CloudLifecycle, type CloudPreflight, type CloudProvider, type CloudQuote } from "./api";
-import { LAUNCH_RETRY_MS, LaunchAttempt, QUOTE_EXPIRED, SPEND_NOTICE, agentLogins, cleanupFacts, deleteFacts, deleteFailure, deleteRefusal, firstRunSetup, idleChoices, idleValue, launchOrganization, launchProgress, launchProviders, launchRecovery, launchRefusal, mayManage, preflightProblems, pricingNote, problemsTitle, quotedSize, repositoriesRow, repositoryLine, repositoryOf, sizeDetail, sizeValue, stopQuestion, stopState, unanswered } from "./launch";
-import { agent37, agent37Setup, boat, boatQuote, boatSetup, claudeKey, codexLogin, githubToken, lifecycle, refuse, server, terminalxCloud, type Answer, type Call } from "./testing/server";
+import { LAUNCH_RETRY_MS, LaunchAttempt, PLATFORM_SPEND_NOTICE, QUOTE_EXPIRED, SPEND_NOTICE, agentLogins, cleanupFacts, deleteFacts, deleteFailure, deleteRefusal, firstRunSetup, idleChoices, idleValue, launchOrganization, launchProgress, launchProviders, launchRecovery, launchRefusal, mayManage, preflightProblems, pricingNote, problemsTitle, quotedSize, repositoriesRow, repositoryLine, repositoryOf, sizeDetail, sizeValue, spendConfirmation, stopQuestion, stopState, unanswered } from "./launch";
+import { agent37, agent37Setup, boat, boatQuote, boatSetup, claudeKey, codexLogin, githubToken, lifecycle, refuse, server, terminalxCloud, terminalxManaged, type Answer, type Call } from "./testing/server";
 
 // PRO-530: launching, stopping and deleting a cloud workspace from the phone (25.05, 25.06).
 
@@ -13,21 +13,22 @@ const noWait = async () => undefined;
 afterEach(() => { vi.useRealTimers(); });
 
 describe("what can be launched on", () => {
-  it("offers the connected providers that bill directly, in the server's order, and never TerminalX Cloud", () => {
-    const { choices, blocked } = launchProviders(providers(terminalxCloud, boat, agent37));
-    expect(choices.map((provider) => provider.id)).toEqual(["box", "agent37"]);
+  it("offers all available providers in the server's order, including TerminalX-managed compute", () => {
+    const { choices, blocked } = launchProviders(providers(terminalxManaged, terminalxCloud, boat, agent37));
+    expect(choices.map((provider) => provider.id)).toEqual(["terminalx_managed", "terminalx-cloud", "box", "agent37"]);
     expect(blocked).toBeNull();
   });
 
-  it("says nothing is connected when only TerminalX Cloud is available, or a key needs attention", () => {
-    expect(launchProviders(providers(terminalxCloud))).toEqual({ choices: [], blocked: "not-connected" });
-    expect(launchProviders(providers(terminalxCloud, { ...boat, availability: "not-connected" })).blocked).toBe("not-connected");
+  it("allows launching when only a platform-managed provider is available, and blocks when nothing is available", () => {
+    expect(launchProviders(providers(terminalxManaged, { ...boat, availability: "not-connected" }))).toEqual({ choices: [terminalxManaged], blocked: null });
+    expect(launchProviders(providers({ ...boat, availability: "not-connected" })).blocked).toBe("not-connected");
     expect(launchProviders(providers({ ...boat, availability: "attention-required" })).blocked).toBe("not-connected");
     expect(launchProviders([]).blocked).toBe("not-connected");
   });
 
-  it("says launching is paused when every connected provider is closed to new workspaces", () => {
+  it("says launching is paused when every offered provider is closed to new workspaces", () => {
     expect(launchProviders(providers({ ...boat, availability: "disabled-for-create" })).blocked).toBe("paused");
+    expect(launchProviders(providers({ ...terminalxManaged, availability: "disabled-for-create" })).blocked).toBe("paused");
     expect(launchProviders(providers({ ...boat, availability: "disabled-for-create" }, { ...agent37, availability: "not-connected" })).blocked).toBe("not-connected");
   });
 });
@@ -61,8 +62,9 @@ describe("the form's choices", () => {
     const personal = { orgId: "org-p" }, demo = { orgId: "org-d" }, other = { orgId: "org-o" };
     const lists: Record<string, CloudProvider[] | null> = { "org-p": providers({ ...boat, availability: "not-connected" }), "org-d": providers(boat), "org-o": providers(agent37) };
     expect(launchOrganization([personal, demo, other], (orgId) => lists[orgId])).toBe(demo);
-    // TerminalX Cloud alone is not something the phone launches on; a list that did not answer is not known to launch.
-    expect(launchOrganization([personal, demo], (orgId) => ({ "org-p": providers(terminalxCloud), "org-d": null } as Record<string, CloudProvider[] | null>)[orgId])).toBe(personal);
+    // An organization with TerminalX-managed compute available can launch; a list that did not answer is not known to launch.
+    expect(launchOrganization([personal, demo], (orgId) => ({ "org-p": providers({ ...boat, availability: "not-connected" }), "org-d": providers(terminalxManaged) } as Record<string, CloudProvider[] | null>)[orgId])).toBe(demo);
+    expect(launchOrganization([personal, demo], (orgId) => ({ "org-p": providers({ ...boat, availability: "not-connected" }), "org-d": null } as Record<string, CloudProvider[] | null>)[orgId])).toBe(personal);
     expect(launchOrganization([personal], () => undefined)).toBe(personal);
     expect(launchOrganization([], () => undefined)).toBeNull();
   });
@@ -70,7 +72,17 @@ describe("the form's choices", () => {
   it("says who bills in the provider's own line, then the console's sentence on the prices", () => {
     expect(pricingNote(boat as CloudProvider, "estimate")).toBe("Per second, billed by Boat. Prices shown are estimates.");
     expect(pricingNote(boat as CloudProvider, "provider-rate")).toBe("Per second, billed by Boat. Prices come from the provider's live rates.");
+    expect(pricingNote(terminalxManaged as CloudProvider, "estimate")).toBe("Included in your TerminalX plan Hour Pool. Prices shown are estimates.");
     expect(SPEND_NOTICE).toBe("Your cloud provider bills this machine directly, not TerminalX.");
+    expect(spendConfirmation(boat as CloudProvider)).toEqual({ title: "Launch and start spending?", message: SPEND_NOTICE });
+    expect(spendConfirmation(terminalxManaged as CloudProvider)).toEqual({
+      title: "Launch this workspace?",
+      message: "Included in your TerminalX plan Hour Pool. TerminalX manages this workspace under your TerminalX account.",
+    });
+    expect(spendConfirmation({ ...terminalxManaged, descriptor: { ...terminalxManaged.descriptor, billing: "" } } as CloudProvider)).toEqual({
+      title: "Launch this workspace?",
+      message: PLATFORM_SPEND_NOTICE,
+    });
   });
 });
 
@@ -205,6 +217,16 @@ describe("refusals", () => {
 
   it("says each limit in its own words", () => {
     expect(refusal("cloud_workspace_quota_exceeded", 409).text).toBe("This organization has reached its limit on cloud workspaces, stopped ones included. Delete one, then try again.");
+    expect(refusal("COMPUTE_QUOTA_EXCEEDED", 402)).toEqual({
+      text: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
+      fix: "compute",
+      closed: false,
+    });
+    expect(refusal("compute_suspended", 403)).toEqual({
+      text: "TerminalX compute is suspended for this organization.",
+      fix: null,
+      closed: false,
+    });
     expect(refusal("cloud_workspace_policy_denied", 422).text).toBe("That size, region or idle setting is not allowed by this organization’s limits.");
     expect(refusal("terminalx_pro_required", 402).text).toBe("An active TerminalX Pro license is required to start machines TerminalX hosts.");
     expect(refusal("cloud_workspace_rate_limited", 429).text).toBe("Too many requests just now. Try again in a moment.");

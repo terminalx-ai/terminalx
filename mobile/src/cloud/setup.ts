@@ -110,16 +110,25 @@ export const SETUP_TITLES: Record<SetupStepKey, string> = { organization: "Organ
 /** The agents a login is stored for, in the order the steps name them. GitHub's is a repository login, not an agent's. */
 const AGENTS: readonly (readonly [string, string])[] = [["codex", "Codex"], ["claude", "Claude Code"], ["cursor", "Cursor"]];
 
-/** A provider the organization connects with its own key. One that TerminalX holds the key for is not a step of this setup. */
+/** A provider the organization connects with its own key. */
 const ownCompute = (provider: CloudProvider) => provider.descriptor.credentialSource === "organization";
+/** A platform-managed provider (e.g. TerminalX compute) that is ready to launch without an org API key. */
+const platformCompute = (provider: CloudProvider) => provider.descriptor.credentialSource === "platform" && provider.availability === "available";
 const needsAttention = (provider: CloudProvider) => provider.availability === "attention-required" || provider.connection?.state === "attention-required";
 const providerName = (provider: CloudProvider) => provider.displayName.trim() || provider.descriptor.label;
 
-/** The compute an organization has connected and what is wrong with it, from its provider list. */
-export function connectedCompute(providers: readonly CloudProvider[]): { connected: string[]; attention: string[] } {
+/**
+ * The compute an organization can use and what is wrong with its stored keys,
+ * from its provider list:
+ * - `connected`: BYO providers connected with the organization's own key
+ * - `ready`: platform-managed providers (e.g. TerminalX compute) available now
+ * - `attention`: BYO providers whose stored key failed validation
+ */
+export function connectedCompute(providers: readonly CloudProvider[]): { connected: string[]; ready: string[]; attention: string[] } {
   const own = providers.filter(ownCompute);
   return {
     connected: own.filter((provider) => provider.connection && !needsAttention(provider)).map(providerName),
+    ready: providers.filter(platformCompute).map(providerName),
     attention: own.filter(needsAttention).map(providerName),
   };
 }
@@ -206,7 +215,7 @@ export function setupView(organization: CloudOrganization | null, chosen: boolea
   // A list that did not answer is neither done nor missing; a member being refused the logins is no failure of theirs.
   const computeUnread = read && !compute;
   const agentsUnread = read && !agents && !(logins.refused && !manages);
-  const computeDone = !!compute?.connected.length;
+  const computeDone = !!compute?.connected.length || !!compute?.ready.length;
   const keyRejected = !computeDone && !!compute?.attention.length;
   const agentsDone = !!agents?.length;
 
@@ -221,7 +230,16 @@ export function setupView(organization: CloudOrganization | null, chosen: boolea
     return state;
   };
   const computeState = place(computeDone, computeUnread || keyRejected, manages);
-  steps.push(step("compute", computeState, computeDone ? `${compute!.connected.join(", ")} · connected` : computeUnread ? SETUP_TEXT.unread : keyRejected ? SETUP_TEXT.keyRejected(compute!.attention[0]!) : SETUP_TEXT.compute, manages && !computeUnread && computeState !== "waiting", computeUnread || keyRejected));
+  const computeDetailText = compute?.connected.length
+    ? `${compute.connected.join(", ")} · connected`
+    : compute?.ready.length
+      ? `${compute.ready.join(", ")} · ready`
+      : computeUnread
+        ? SETUP_TEXT.unread
+        : keyRejected
+          ? SETUP_TEXT.keyRejected(compute!.attention[0]!)
+          : SETUP_TEXT.compute;
+  steps.push(step("compute", computeState, computeDetailText, manages && !computeUnread && computeState !== "waiting", computeUnread || keyRejected));
   // A member launches once compute is connected, whatever they may read of the logins.
   if (!manages && computeDone) open = read;
   const agentsState = manages ? place(agentsDone, agentsUnread, true) : agentsDone ? "done" : agentsUnread ? "failed" : "waiting";
