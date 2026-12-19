@@ -449,6 +449,13 @@ describe("the steps on their own page", () => {
     await show(<SetupStepsScreen />);
     expect(text()).toContain("No organization is being set up");
   });
+
+  it("leaves the setup page once the organization has a workspace", async () => {
+    choose("org-p");
+    account([entry(personal, [workspace("first", "org-p")])]);
+    await show(<SetupStepsScreen />);
+    expect(mocks.back).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("choosing the organization (25.02)", () => {

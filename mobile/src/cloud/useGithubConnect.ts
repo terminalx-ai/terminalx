@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import * as WebBrowser from "expo-web-browser";
-import type { CloudApi, CloudGithubApp, GithubConnectAttempt, GithubConnectStart } from "./api";
+import { CloudApiError, type CloudApi, type CloudGithubApp, type GithubConnectAttempt, type GithubConnectStart } from "./api";
 import { GITHUB_RETURN_URL, browserFailedOutcome, connectOutcome, expiredOutcome, githubRefusal, githubReturn, returnedAttempt, startRefusal, type ConnectOutcome } from "./github";
 
 /** How often a waiting attempt is asked about (the contract's figure). */
@@ -20,28 +20,32 @@ type GithubApi = Pick<CloudApi, "githubApp" | "startGithubConnect" | "githubConn
 export type GithubAppRead =
   | { status: "loading" }
   | { status: "ready"; app: CloudGithubApp }
-  | { status: "failed" };
+  | { status: "failed"; unsupported?: boolean };
+
+const isUnsupported = (error: unknown): boolean => error instanceof CloudApiError && error.status === 404;
 
 /** The organization's installations and chosen repositories, read when the page opens and again when asked. */
-export function useGithubApp(api: Pick<CloudApi, "githubApp">, orgId: string): { read: GithubAppRead; reload(): Promise<void>; put(app: CloudGithubApp): void } {
+export function useGithubApp(api: Pick<CloudApi, "githubApp"> | null, orgId: string): { read: GithubAppRead; reload(): Promise<void>; put(app: CloudGithubApp): void } {
   // What was read is of one organization: for another, nothing is read yet.
   const [held, setHeld] = useState<{ orgId: string; read: GithubAppRead }>({ orgId, read: { status: "loading" } });
   const turn = useRef(0);
   const reload = useCallback(() => {
+    if (!api || !orgId) return Promise.resolve();
     const mine = ++turn.current;
     const kept = (was: { orgId: string; read: GithubAppRead }) => was.orgId === orgId && was.read.status === "ready";
     // What is shown stays while it is read again; only a first read shows as loading.
     setHeld((was) => (kept(was) ? was : { orgId, read: { status: "loading" } }));
     return api.githubApp(orgId).then(
       (app) => { if (turn.current === mine) setHeld({ orgId, read: { status: "ready", app } }); },
-      () => { if (turn.current === mine) setHeld((was) => (kept(was) ? was : { orgId, read: { status: "failed" } })); },
+      (error: unknown) => { if (turn.current === mine) setHeld((was) => (kept(was) ? was : { orgId, read: { status: "failed", unsupported: isUnsupported(error) } })); },
     );
   }, [api, orgId]);
   useEffect(() => {
+    if (!api || !orgId) return;
     const mine = ++turn.current;
     api.githubApp(orgId).then(
       (app) => { if (turn.current === mine) setHeld({ orgId, read: { status: "ready", app } }); },
-      () => { if (turn.current === mine) setHeld({ orgId, read: { status: "failed" } }); },
+      (error: unknown) => { if (turn.current === mine) setHeld({ orgId, read: { status: "failed", unsupported: isUnsupported(error) } }); },
     );
     return () => { turn.current += 1; };
   }, [api, orgId]);

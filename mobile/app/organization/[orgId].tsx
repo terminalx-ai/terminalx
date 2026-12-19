@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
@@ -13,8 +13,11 @@ import {
 } from "@mobile/cloud/api";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
+import { githubAppRowStatus, repositoryCountLabel } from "@mobile/cloud/github";
+import { storedLogin } from "@mobile/cloud/logins";
 import { connectedCompute, managesOrganization, signedInAgents, type OrganizationSetup, type SetupStepKey } from "@mobile/cloud/setup";
 import { stepHref, useSetupPages } from "@mobile/cloud/setup-routes";
+import { useGithubApp, type GithubAppRead } from "@mobile/cloud/useGithubConnect";
 import { useOrganizationSetups } from "@mobile/cloud/useSetup";
 import { organizationRoleName as roleName } from "@mobile/cloud/words";
 import { organizationDeletionOffered } from "@terminalx/portable/organizationDeletion";
@@ -41,12 +44,24 @@ export default function OrganizationScreen() {
   const organization = snapshot.organizations.find((entry) => entry.organization.orgId === orgId)?.organization ?? null;
   const { store, setups } = useOrganizationSetups(catalog);
   const listed = snapshot.organizations.some((entry) => entry.organization.orgId === orgId) ? orgId : null;
+  const githubApi = catalog && listed && typeof catalog.api.githubApp === "function" ? catalog.api : null;
+  const { read: githubRead, reload: reloadGithub } = useGithubApp(githubApi, listed ?? "");
+  const githubFocused = useRef(false);
   // Read when the page opens and again on coming back from a row's page, which may have changed it.
-  useFocusEffect(useCallback(() => { if (listed) void store?.read(listed); }, [listed, store]));
+  useFocusEffect(useCallback(() => {
+    if (listed) void store?.read(listed);
+    if (githubApi) {
+      if (!githubFocused.current) githubFocused.current = true;
+      else void reloadGithub();
+    }
+  }, [listed, store, githubApi, reloadGithub]));
   const setup = listed ? setups.get(listed) : undefined;
   const manages = !!organization && managesOrganization(organization);
   // A row opens only when its page is in the app: both are other issues' screens (PRO-528, PRO-529).
   const open = (step: SetupStepKey) => (manages && listed && pages(step) ? () => router.push(stepHref(step, listed)) : undefined);
+  const openGithub = manages && listed && pages("agents")
+    ? () => router.push({ pathname: "/agent-logins/[provider]", params: { provider: "github", orgId: listed } })
+    : undefined;
   const canManageMembers =
     !snapshot.saved &&
     !!catalog &&
@@ -72,6 +87,7 @@ export default function OrganizationScreen() {
       <SectionTitle>Cloud workspaces</SectionTitle>
       <Card>
         <SetupRow title="Compute" detail={computeDetail(setup)} onPress={open("compute")} />
+        <SetupRow title="GitHub" detail={githubDetail(githubApi ? githubRead : null, setup)} onPress={openGithub} divided />
         <SetupRow title="Agent logins" detail={loginsDetail(setup)} onPress={open("agents")} divided />
       </Card>
       <Text style={[styles.note, styles.under, { color: palette.muted }]}>Owners and admins manage these. Members use them when they launch a workspace.</Text>
@@ -105,6 +121,26 @@ export function computeDetail(setup: OrganizationSetup | undefined): string | nu
   if (!setup.providers.value) return UNREAD;
   const { connected, attention } = connectedCompute(setup.providers.value);
   return connected.length ? `${connected.join(", ")} · connected` : attention.length ? `${attention.join(", ")} · needs attention` : NOT_CONNECTED;
+}
+
+/** "northwind-labs · 3 repositories", from the organization's GitHub App status (or stored token fallback). */
+export function githubDetail(read: GithubAppRead | null, setup: OrganizationSetup | undefined): string | null {
+  if (read) {
+    if (read.status === "loading") return null;
+    if (read.status === "failed") return UNREAD;
+    if (read.app.configured) {
+      const status = githubAppRowStatus(read.app);
+      if (status.connected) {
+        const suffix = status.repositoryCount > 0 ? repositoryCountLabel(status.repositoryCount) : "connected";
+        return `${status.accounts} · ${suffix}`;
+      }
+      if (status.badge === "attention-required") return `${status.accounts} · suspended`;
+    }
+  }
+  if (!setup?.read || setup.logins.refused) return null;
+  if (!setup.logins.value) return UNREAD;
+  const token = storedLogin(setup.logins.value, "github");
+  return token?.state === "connected" ? "Personal access token · connected" : NOT_CONNECTED;
 }
 
 /** "Codex, Claude Code · connected", from the organization's agent logins; nothing for someone the service does not show them to. */

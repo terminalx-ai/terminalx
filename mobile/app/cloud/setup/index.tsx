@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -36,10 +36,26 @@ export default function SetupStepsScreen() {
   const choice = useSetupChoice(app.ready === false ? undefined : app.session?.user.userId ?? null);
   const { store, setups } = useOrganizationSetups(catalog);
   const wanted = params.orgId ?? choice.orgId;
-  const organization = snapshot.organizations.find((entry) => entry.organization.orgId === wanted)?.organization ?? null;
-  const orgId = wanted && snapshot.organizations.some((entry) => entry.organization.orgId === wanted) ? wanted : null;
+  const orgEntry = snapshot.organizations.find((entry) => entry.organization.orgId === wanted) ?? null;
+  const organization = orgEntry?.organization ?? null;
+  const orgId = organization ? wanted : null;
+  const hasWorkspaces = !!orgEntry && !orgEntry.pending && orgEntry.workspaces.length > 0;
   const read = useCallback(() => Promise.all([catalog?.refresh(), orgId ? store?.read(orgId) : undefined]), [catalog, orgId, store]);
-  useFocusEffect(useCallback(() => { void read(); }, [read]));
+  const [focused, setFocused] = useState(false);
+  const leftRef = useRef(false);
+  useFocusEffect(useCallback(() => {
+    leftRef.current = false;
+    setFocused(true);
+    void read();
+    return () => setFocused(false);
+  }, [read]));
+  // Once the organization has its first workspace, stepping back from that workspace leaves setup for the Cloud tab.
+  useEffect(() => {
+    if (!focused || !hasWorkspaces || leftRef.current) return;
+    leftRef.current = true;
+    if (typeof router.canGoBack === "function" && !router.canGoBack()) router.replace("/cloud");
+    else router.back();
+  }, [focused, hasWorkspaces, router]);
   const pull = usePullRefresh(read);
   const view = organization ? withPages(setupView(organization, true, setups.get(organization.orgId)), pages) : null;
   const offline = snapshot.error === "cloud_workspace_unavailable" || !!view?.stale;

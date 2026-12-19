@@ -29,6 +29,7 @@ vi.mock("expo-router", async () => {
     useRouter: () => ({ push: mocks.push, back: mocks.back, dismissTo: mocks.dismissTo }),
     // The page is in front for as long as it is drawn.
     useFocusEffect: (run: () => void | (() => void)) => { useEffect(() => run(), [run]); },
+    usePreventRemove: () => undefined,
   };
 });
 vi.mock("expo-secure-store", () => ({

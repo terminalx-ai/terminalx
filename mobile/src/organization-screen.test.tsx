@@ -222,5 +222,23 @@ it("shows a member the rows without a way in", async () => {
   await show(<OrganizationScreen />);
   expect(container.textContent).toContain("Boat · connected");
   expect(row("Compute")).toBeNull();
+  expect(row("GitHub")).toBeNull();
   expect(row("Agent logins")).toBeNull();
+});
+
+it("shows the organization's GitHub App status and opens the GitHub App setup screen", async () => {
+  mocks.catalog.api.githubApp = vi.fn(async () => ({
+    configured: true,
+    canManage: true,
+    installations: [{ id: "ghinst_1", installationId: 123, accountLogin: "northwind-labs", accountType: "Organization", repositorySelection: "selected", state: "connected", permissions: {}, updatedAt: 1 }],
+    repositories: [
+      { id: "ghrepo_1", installationId: "ghinst_1", githubRepositoryId: 101, fullName: "northwind-labs/checkout", cloneUrl: "https://github.com/northwind-labs/checkout.git", defaultBranch: "main", private: true, state: "accessible", reason: null, lastVerifiedAt: 1 },
+      { id: "ghrepo_2", installationId: "ghinst_1", githubRepositoryId: 102, fullName: "northwind-labs/api", cloneUrl: "https://github.com/northwind-labs/api.git", defaultBranch: "main", private: true, state: "accessible", reason: null, lastVerifiedAt: 1 },
+    ],
+  }));
+  await show(<OrganizationScreen />);
+  expect(mocks.catalog.api.githubApp).toHaveBeenCalledExactlyOnceWith("org-team");
+  expect(row("GitHub")!.getAttribute("aria-label")).toBe("GitHub, northwind-labs · 2 repositories");
+  await act(async () => row("GitHub")!.click());
+  expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/agent-logins/[provider]", params: { provider: "github", orgId: "org-team" } });
 });
