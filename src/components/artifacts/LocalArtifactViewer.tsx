@@ -1,8 +1,10 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { AtSign, ExternalLink, FolderOpen, ShieldCheck } from "@/icons";
+import { AtSign, Code, ExternalLink, Eye, FolderOpen, ShieldCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
 import { Markdown } from "@/components/chat/Markdown";
+import { ExcalidrawPreview } from "@/components/preview/ExcalidrawPreview";
 import type { ArtifactEditorEntry } from "@/lib/editors";
 import { getSessionStore } from "@/lib/sessions";
 import { getTerminalState } from "@/lib/terminal";
@@ -40,9 +42,11 @@ export function LocalArtifactViewer({
   const [content, setContent] = useState<LocalArtifactContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [addedNotice, setAddedNotice] = useState(false);
+  const [excalidrawMode, setExcalidrawMode] = useState<"preview" | "source">("preview");
 
   useEffect(() => {
     setSelectedVersion(entry.artifact.version ?? null);
+    setExcalidrawMode("preview");
   }, [entry.artifact.slug, entry.artifact.version]);
 
   useEffect(() => {
@@ -154,6 +158,37 @@ export function LocalArtifactViewer({
         )}
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {content?.kind === "excalidraw" && (
+            <Segmented<"preview" | "source">
+              aria-label="Excalidraw view"
+              value={excalidrawMode}
+              onChange={setExcalidrawMode}
+              options={[
+                {
+                  value: "preview",
+                  "aria-label": "Preview",
+                  title: "Preview",
+                  label: (
+                    <>
+                      <Eye aria-hidden className="size-3" />
+                      <span>Preview</span>
+                    </>
+                  ),
+                },
+                {
+                  value: "source",
+                  "aria-label": "JSON Source",
+                  title: "JSON Source",
+                  label: (
+                    <>
+                      <Code aria-hidden className="size-3" />
+                      <span>JSON</span>
+                    </>
+                  ),
+                },
+              ]}
+            />
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -223,6 +258,19 @@ export function LocalArtifactViewer({
           <div className="h-full overflow-y-auto scrollbar-thin px-8 py-6">
             <Markdown text={content.text} className="mx-auto max-w-2xl text-sm" remoteImages={false} webLinksOnly rawHtml={false} />
           </div>
+        ) : content.kind === "excalidraw" && content.text != null ? (
+          excalidrawMode === "preview" ? (
+            <div data-testid="local-artifact-excalidraw" className="h-full w-full">
+              <ExcalidrawPreview content={content.text} title={title} />
+            </div>
+          ) : (
+            <pre
+              data-testid="local-artifact-excalidraw-source"
+              className="h-full overflow-auto scrollbar-thin whitespace-pre-wrap px-6 py-4 font-mono text-xs text-foreground select-text"
+            >
+              {content.text}
+            </pre>
+          )
         ) : (
           <pre className="h-full overflow-auto scrollbar-thin whitespace-pre-wrap px-6 py-4 font-mono text-xs text-foreground select-text">
             {content.text ?? ""}

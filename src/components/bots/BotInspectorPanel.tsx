@@ -217,7 +217,7 @@ export function BotInspectorPanel({
     <aside
       aria-label={`${bot.name} inspector`}
       data-testid="bot-inspector-panel"
-      className="absolute inset-y-0 right-0 z-30 flex h-full min-h-0 w-[min(320px,100%)] shrink-0 flex-col overflow-hidden border-l border-hairline bg-card shadow-xl @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-[320px] @[720px]/bot-chat:bg-card/30 @[720px]/bot-chat:shadow-none"
+      className="absolute inset-y-0 right-0 z-30 flex h-full min-h-0 w-[min(320px,100%)] shrink-0 flex-col overflow-hidden border-l border-hairline bg-background shadow-xl @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-[320px] @[720px]/bot-chat:bg-card/30 @[720px]/bot-chat:shadow-none"
     >
       {/* 4-tab top strip */}
       <div className="flex h-10 shrink-0 items-center border-b border-hairline px-2">

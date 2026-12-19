@@ -14,6 +14,7 @@ import {
 } from "@/lib/removeWorkspaceBehavior";
 import type { SettingsFileLayer } from "@/types/settingsSources";
 import { RegisteredSetting } from "./settingsRegistry";
+import { SettingsCardGroup } from "./SettingsCard";
 import { ValueSource } from "./ValueSource";
 
 const selectClass = "h-8 rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
@@ -127,102 +128,105 @@ export function GitSettingsTab() {
   };
 
   return (
-    <div className="flex flex-col" data-testid="git-settings">
-      <RegisteredSetting
-        setting="git.removeWorkspaceBehavior"
-        titleAccessory={entry ? <ValueSource value={entry} label="When removing a workspace" repository={false} files={files} onReset={(layer) => save(null, layer)} /> : undefined}
-        control={
-          <select
-            aria-label="When removing a workspace"
-            className={selectClass}
-            value={value}
-            disabled={locked}
-            onChange={(event) => void save(event.target.value as RemoveWorkspaceBehavior)}
-          >
-            {REMOVE_WORKSPACE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        }
-      />
-      {entry?.locked && <p className="mt-1 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+    <div className="flex flex-col gap-6" data-testid="git-settings">
+      <SettingsCardGroup title="Workspace Removal">
+        <RegisteredSetting
+          setting="git.removeWorkspaceBehavior"
+          titleAccessory={entry ? <ValueSource value={entry} label="When removing a workspace" repository={false} files={files} onReset={(layer) => save(null, layer)} /> : undefined}
+          control={
+            <select
+              aria-label="When removing a workspace"
+              className={selectClass}
+              value={value}
+              disabled={locked}
+              onChange={(event) => void save(event.target.value as RemoveWorkspaceBehavior)}
+            >
+              {REMOVE_WORKSPACE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          }
+        />
+        {entry?.locked && <p className="px-4 py-2.5 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+      </SettingsCardGroup>
 
-      <RegisteredSetting
-        setting="git.openPrIn"
-        control={
-          <select
-            aria-label="Open pull requests in"
-            className={selectClass}
-            value={prefs.openPrIn}
-            onChange={(event) => setPrefs({ openPrIn: event.target.value as OpenPrTarget })}
-          >
-            <option value="github">GitHub</option>
-            <option value="linear">Linear</option>
-            <option value="graphite">Graphite · Needs the gt CLI</option>
-          </select>
-        }
-      />
+      <SettingsCardGroup title="Pull Requests & Branches">
+        <RegisteredSetting
+          setting="git.openPrIn"
+          control={
+            <select
+              aria-label="Open pull requests in"
+              className={selectClass}
+              value={prefs.openPrIn}
+              onChange={(event) => setPrefs({ openPrIn: event.target.value as OpenPrTarget })}
+            >
+              <option value="github">GitHub</option>
+              <option value="linear">Linear</option>
+              <option value="graphite">Graphite · Needs the gt CLI</option>
+            </select>
+          }
+        />
 
-      <RegisteredSetting
-        setting="git.treatOptionalChecksAsBlocking"
-        control={
-          <Switch
-            aria-label="Treat optional checks as blocking"
-            checked={prefs.treatOptionalChecksAsBlocking}
-            onCheckedChange={(on) => setPrefs({ treatOptionalChecksAsBlocking: on })}
-          />
-        }
-      />
+        <RegisteredSetting
+          setting="git.treatOptionalChecksAsBlocking"
+          control={
+            <Switch
+              aria-label="Treat optional checks as blocking"
+              checked={prefs.treatOptionalChecksAsBlocking}
+              onCheckedChange={(on) => setPrefs({ treatOptionalChecksAsBlocking: on })}
+            />
+          }
+        />
 
-      <RegisteredSetting
-        setting="git.showAutomergeButton"
-        control={
-          <Switch
-            aria-label="Show an automerge button"
-            checked={prefs.showAutomergeButton}
-            onCheckedChange={(on) => setPrefs({ showAutomergeButton: on })}
-          />
-        }
-      />
+        <RegisteredSetting
+          setting="git.showAutomergeButton"
+          control={
+            <Switch
+              aria-label="Show an automerge button"
+              checked={prefs.showAutomergeButton}
+              onCheckedChange={(on) => setPrefs({ showAutomergeButton: on })}
+            />
+          }
+        />
 
-      <RegisteredSetting
-        setting="git.useStackedPrs"
-        control={
-          <Switch
-            aria-label="Use stacked pull requests"
-            checked={prefs.useStackedPrs}
-            onCheckedChange={(on) => setPrefs({ useStackedPrs: on })}
-          />
-        }
-      />
+        <RegisteredSetting
+          setting="git.useStackedPrs"
+          control={
+            <Switch
+              aria-label="Use stacked pull requests"
+              checked={prefs.useStackedPrs}
+              onCheckedChange={(on) => setPrefs({ useStackedPrs: on })}
+            />
+          }
+        />
 
-      <RegisteredSetting
-        setting="git.nameBranchesFromFirstMessage"
-        control={
-          <Switch
-            aria-label="Name branches from the first message"
-            checked={prefs.nameBranchesFromFirstMessage}
-            onCheckedChange={(on) => setPrefs({ nameBranchesFromFirstMessage: on })}
-          />
-        }
-      />
+        <RegisteredSetting
+          setting="git.nameBranchesFromFirstMessage"
+          control={
+            <Switch
+              aria-label="Name branches from the first message"
+              checked={prefs.nameBranchesFromFirstMessage}
+              onCheckedChange={(on) => setPrefs({ nameBranchesFromFirstMessage: on })}
+            />
+          }
+        />
 
-      <RegisteredSetting
-        setting="git.renameSessionWithBranch"
-        control={
-          <Switch
-            aria-label="Rename the session when its branch is named"
-            checked={prefs.renameSessionWithBranch}
-            disabled={!prefs.nameBranchesFromFirstMessage}
-            onCheckedChange={(on) => setPrefs({ renameSessionWithBranch: on })}
-          />
-        }
-      />
+        <RegisteredSetting
+          setting="git.renameSessionWithBranch"
+          control={
+            <Switch
+              aria-label="Rename the session when its branch is named"
+              checked={prefs.renameSessionWithBranch}
+              disabled={!prefs.nameBranchesFromFirstMessage}
+              onCheckedChange={(on) => setPrefs({ renameSessionWithBranch: on })}
+            />
+          }
+        />
 
-      <RegisteredSetting setting="git.branchPrefix">
-        <section className="flex flex-col gap-2 border-b border-hairline py-4" aria-labelledby={prefixGroupId}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span id={prefixGroupId} className="text-xs font-medium">Branch name prefix</span>
+        <RegisteredSetting setting="git.branchPrefix">
+          <section className="flex flex-col gap-2 px-4 py-3.5" aria-labelledby={prefixGroupId}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span id={prefixGroupId} className="text-sm font-medium text-foreground">Branch name prefix</span>
             {prefixEntry && (
               <ValueSource value={prefixEntry} label="Branch name prefix" repository={false} files={files} onReset={(layer) => savePrefix(null, layer)} />
             )}
@@ -279,21 +283,22 @@ export function GitSettingsTab() {
         </section>
       </RegisteredSetting>
 
-      <RegisteredSetting setting="git.createPrInstructions">
-        <section className="flex flex-col gap-2 border-b border-hairline py-4">
-          <label htmlFor="git-create-pr-instructions" className="text-xs font-medium">Create PR instructions</label>
-          <p className="-mt-1 text-xs text-muted-foreground">Extra instructions appended when the agent writes a pull request title and description.</p>
-          <textarea
-            id="git-create-pr-instructions"
-            aria-label="Create PR instructions"
-            rows={3}
-            value={prefs.createPrInstructions}
-            onChange={(event) => setPrefs({ createPrInstructions: event.target.value })}
-            placeholder="e.g. Link the Linear issue and list exact test commands run."
-            className="min-h-20 rounded-md border border-border bg-well px-2.5 py-2 text-xs text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
-          />
-        </section>
-      </RegisteredSetting>
+        <RegisteredSetting setting="git.createPrInstructions">
+          <section className="flex flex-col gap-2 px-4 py-3.5">
+            <label htmlFor="git-create-pr-instructions" className="text-sm font-medium text-foreground">Create PR instructions</label>
+            <p className="-mt-1 text-xs leading-relaxed text-muted-foreground">Extra instructions appended when the agent writes a pull request title and description.</p>
+            <textarea
+              id="git-create-pr-instructions"
+              aria-label="Create PR instructions"
+              rows={3}
+              value={prefs.createPrInstructions}
+              onChange={(event) => setPrefs({ createPrInstructions: event.target.value })}
+              placeholder="e.g. Link the Linear issue and list exact test commands run."
+              className="min-h-20 rounded-md border border-border bg-well px-2.5 py-2 text-xs text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+            />
+          </section>
+        </RegisteredSetting>
+      </SettingsCardGroup>
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
     </div>
   );

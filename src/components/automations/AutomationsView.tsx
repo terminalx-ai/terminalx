@@ -508,7 +508,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           <div className="mx-auto flex w-full max-w-4xl flex-col">
             <header className="shrink-0 border-b border-hairline pb-5">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="flex min-w-[min(100%,18rem)] flex-1 items-center gap-2.5">
               <Button
                 variant="ghost"
                 size="sm"
@@ -555,7 +555,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               </div>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               <WithTooltip label="Refresh runs">
                 <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh runs" onClick={() => void refresh()}>
                   {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
@@ -732,18 +732,18 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin px-6 pt-6 pb-10">
         <div className="mx-auto flex w-full max-w-4xl flex-col">
-          <header className="mb-5 flex shrink-0 flex-wrap items-center gap-3">
-            <div className="min-w-0 flex-1">
+          <header className="mb-5 flex shrink-0 flex-wrap items-center justify-between gap-3">
+            <div className="min-w-[min(100%,14rem)] flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-semibold tracking-tight text-foreground">Automations</h1>
                 {!organizationId && automationStore.loaded && automationStore.automations.length > 0 && (
-                  <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
+                  <span className="tx-status-pill tx-pill-neutral whitespace-nowrap text-2xs tabular-nums">
                     {activeCount} active{pausedCount > 0 ? ` · ${pausedCount} paused` : ""}
                   </span>
                 )}
               </div>
             </div>
-            <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               {(organizationId || automationStore.automations.length > 0) && (
                 <WithTooltip label="Refresh">
                   <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh automations" onClick={() => void refresh()}>
@@ -820,7 +820,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                 data-testid="automations-connect-banner"
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-card/50 px-4 py-2.5"
               >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-xs text-foreground">
+                <div className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-2.5 text-xs text-foreground">
                   <TriangleAlert aria-hidden className="size-4 shrink-0 text-warning" />
                   <span className="min-w-0">Connect an account so the agent can run automations while you’re offline.</span>
                 </div>
@@ -840,7 +840,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               data-testid="automations-chat-setup-card"
               className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-hairline bg-card/60 px-4 py-3.5"
             >
-              <div className="flex min-w-0 flex-1 items-center gap-3.5">
+              <div className="flex min-w-[min(100%,17rem)] flex-1 items-center gap-3.5">
                 <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
                   <Sparkles aria-hidden className="size-4" />
                 </div>
@@ -1254,9 +1254,9 @@ function RunTable({
   return (
     <table aria-label="Automation runs" className="automation-table w-full min-w-[42rem] table-fixed border-collapse text-left text-xs">
       <colgroup>
-        <col className="w-[11%]" />
-        <col className="w-[24%]" />
-        <col className="w-[15%]" />
+        <col className="automation-column-run w-[11%]" />
+        <col className="automation-column-trigger w-[24%]" />
+        <col className="automation-column-status w-[15%]" />
         <col className="automation-column-timing w-[15%]" />
         <col className="automation-column-workspace w-[20%]" />
         <col className="automation-column-result w-[15%]" />

@@ -87,6 +87,84 @@ pub struct Settings {
     /// Terminal scrollback and PTY limits (PRO-192). The runtime reads these
     /// directly so scrollback bounds apply across panes and restart replay.
     pub terminal: TerminalSettings,
+    /// Opt-in Executor (`executor.sh`) MCP Gateway settings. Off by default;
+    /// auth tokens live strictly in the OS Keychain, never in settings.json.
+    pub mcp_gateway: McpGatewaySettings,
+}
+
+pub const MCP_GATEWAY_MODES: [&str; 3] = ["local", "self_hosted", "cloud"];
+pub const DEFAULT_MCP_GATEWAY_MODE: &str = "local";
+pub const DEFAULT_MCP_GATEWAY_ENDPOINT_URL: &str = "http://127.0.0.1:4788/mcp";
+pub const DEFAULT_MCP_GATEWAY_SERVER_NAME: &str = "executor";
+
+/// Per-project or per-account opt-in override for the Executor MCP Gateway.
+/// Contains no secrets; auth tokens are stored in the OS Keychain by profile.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpGatewayProfileOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_trimmed_string")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_trimmed_string")]
+    pub endpoint_url: Option<String>,
+}
+
+impl McpGatewayProfileOverride {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Opt-in Executor (`executor.sh`) MCP Gateway settings (off by default).
+/// Auth tokens are never persisted here; they live in the OS Keychain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpGatewaySettings {
+    /// Opt-in global enable flag (default `false`).
+    pub enabled: bool,
+    /// Deployment mode: `"local"`, `"self_hosted"`, or `"cloud"`.
+    #[serde(deserialize_with = "mcp_gateway_mode")]
+    pub mode: String,
+    /// Gateway MCP HTTP endpoint URL (e.g. `http://127.0.0.1:4788/mcp` for local, `https://...` for self-hosted/cloud).
+    pub endpoint_url: String,
+    /// MCP server alias exposed to harnesses (default `"executor"`).
+    pub server_name: String,
+    /// Optional default Executor profile name.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_trimmed_string")]
+    pub default_profile: Option<String>,
+    /// Per-project overrides keyed by project path.
+    pub project_profiles: std::collections::BTreeMap<String, McpGatewayProfileOverride>,
+    /// Per-account overrides keyed by account id/email.
+    pub account_profiles: std::collections::BTreeMap<String, McpGatewayProfileOverride>,
+}
+
+fn mcp_gateway_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw.as_str().map(str::trim).unwrap_or(DEFAULT_MCP_GATEWAY_MODE);
+    Ok(if MCP_GATEWAY_MODES.contains(&value) { value } else { DEFAULT_MCP_GATEWAY_MODE }.to_string())
+}
+
+fn optional_trimmed_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
+impl Default for McpGatewaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: DEFAULT_MCP_GATEWAY_MODE.into(),
+            endpoint_url: DEFAULT_MCP_GATEWAY_ENDPOINT_URL.into(),
+            server_name: DEFAULT_MCP_GATEWAY_SERVER_NAME.into(),
+            default_profile: None,
+            project_profiles: std::collections::BTreeMap::new(),
+            account_profiles: std::collections::BTreeMap::new(),
+        }
+    }
 }
 
 pub const PORT_FORWARDING_STRATEGIES: [&str; 2] = ["same", "range"];
@@ -1277,6 +1355,7 @@ impl Default for Settings {
             machines: MachinesSettings::default(),
             port_forwarding: PortForwardingSettings::default(),
             terminal: TerminalSettings::default(),
+            mcp_gateway: McpGatewaySettings::default(),
         }
     }
 }
@@ -1321,6 +1400,7 @@ impl std::fmt::Debug for Settings {
             .field("machines", &self.machines)
             .field("port_forwarding", &self.port_forwarding)
             .field("terminal", &self.terminal)
+            .field("mcp_gateway", &self.mcp_gateway)
             .finish()
     }
 }

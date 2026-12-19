@@ -17,6 +17,7 @@ import type { Project, RepositoryScripts } from "@/types/session";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ScriptEditor } from "./ScriptEditor";
 import { EnvironmentTable } from "./EnvironmentSettings";
+import { SettingsHeaderSlotProvider } from "./settingsHeaderActions";
 
 type Kind = "setup" | "archive";
 const KEYS: Record<Kind, string> = { setup: "setupScript", archive: "archiveScript" };
@@ -76,6 +77,7 @@ function ScriptsPage({ project }: { project: Project }) {
   const [trusting, setTrusting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [envSlot, setEnvSlot] = useState<HTMLDivElement | null>(null);
   const trust = resolved?.trust;
   // Only a script whose effective value is the committed one waits for trust; a local override or policy replaces it.
   const untrusted = (kind: Kind) => !!trust?.required && trust.keys.includes(KEYS[kind]) && resolved?.values[KEYS[kind]]?.source === "repositoryShared";
@@ -119,11 +121,16 @@ function ScriptsPage({ project }: { project: Project }) {
       </p>
     </div> : !error && <p role="status" className="text-xs text-muted-foreground">Loading scripts…</p>}
     <section id={environmentId} aria-labelledby={`${environmentId}-title`} className="flex min-w-0 scroll-mt-6 flex-col gap-3">
-      <div>
-        <h4 id={`${environmentId}-title`} className="text-sm font-semibold">Environment variables</h4>
-        <p className="mt-1 text-xs text-muted-foreground">Passed to scripts, agents and terminals in {project.name}, over your personal ones.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <h4 id={`${environmentId}-title`} className="text-sm font-semibold">Environment variables</h4>
+          <p className="mt-1 text-xs text-muted-foreground">Passed to scripts, agents and terminals in {project.name}, over your personal ones.</p>
+        </div>
+        <div ref={setEnvSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
       </div>
-      <EnvironmentTable key={project.path} project={project.path} projects={[project]} emptyText={`No variables set for ${project.name}.`} />
+      <SettingsHeaderSlotProvider value={envSlot}>
+        <EnvironmentTable key={project.path} project={project.path} projects={[project]} emptyText={`No variables set for ${project.name}.`} />
+      </SettingsHeaderSlotProvider>
     </section>
   </section>;
 }

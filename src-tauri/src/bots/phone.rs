@@ -172,12 +172,12 @@ fn home(manager: &SessionManager, id: &str) -> Result<Value> {
     Ok(json!({"bot": bot, "items": list, "chats": chats, "duties": duties, "role": role}))
 }
 
-/// The bot's chats that are not archived, the home chat first and then the newest.
+/// The bot's chats and bot-started sessions that are not archived, the home chat first and then the newest.
 fn chats_of(id: &str) -> Vec<SessionEntry> {
     let mut chats: Vec<SessionEntry> = index::load()
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| !entry.archived && super::chat::session_bot(entry).is_some_and(|reference| reference.id == id))
+        .filter(|entry| !entry.archived && super::chat::acting_bot(entry).as_deref() == Some(id))
         .collect();
     chats.sort_by(|a, b| b.modified.cmp(&a.modified));
     // The newest home chat is the home chat (`chat::home_chat`).

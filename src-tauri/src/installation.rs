@@ -223,10 +223,10 @@ mod tests {
         install_skills_at(home.path()).unwrap();
         let status = skill_status_at(home.path());
         assert!(status.installed);
-        assert_eq!(status.targets.len(), 8);
+        assert_eq!(status.targets.len(), 10);
         for (path, stub) in skill_targets(home.path()) {
             let text = path.to_string_lossy();
-            assert!(["/terminalx-cli/SKILL.md", "/computer-use/SKILL.md", "/local-vm/SKILL.md", "/terminalx-orchestrator/SKILL.md"].iter().any(|name| text.contains(name)));
+            assert!(["/terminalx-cli/SKILL.md", "/computer-use/SKILL.md", "/local-vm/SKILL.md", "/terminalx-orchestrator/SKILL.md", "/terminalx-per-workspace-env/SKILL.md"].iter().any(|name| text.contains(name)));
             assert_eq!(std::fs::read_to_string(path).unwrap(), stub);
         }
         assert_eq!(

@@ -6,6 +6,7 @@ import { Segmented, Switch } from "@/components/ui/controls";
 import { api, errorMessage, type FixedPortMapping, type PortForwardingSettings as PortForwardingConfig, type PortForwardingStrategy } from "@/lib/api";
 import { thisComputer } from "@/lib/platform";
 import { RegisteredSetting } from "./settingsRegistry";
+import { SettingsCardGroup } from "./SettingsCard";
 
 export const DEFAULT_PORT_FORWARDING: PortForwardingConfig = {
   strategy: "same",
@@ -164,9 +165,8 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
   };
 
   return (
-    <div className="flex flex-col" data-testid="port-forwarding-settings">
-      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Port forwarding</div>
-
+    <div className="flex flex-col gap-2" data-testid="port-forwarding-settings">
+      <SettingsCardGroup title="Port forwarding">
       <RegisteredSetting
         setting="integrations.portForwardingOneAtATime"
         control={
@@ -246,8 +246,8 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
       />
 
       <RegisteredSetting setting="integrations.portForwardingFixedMappings">
-        <div className="py-3" data-testid="fixed-mappings-section">
-          <div className="text-xs font-medium">Fixed mappings</div>
+        <div className="px-4 py-3.5" data-testid="fixed-mappings-section">
+          <div className="text-sm font-medium text-foreground">Fixed mappings</div>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             Pin a workspace port to a specific local port on {thisComputer} every time it is forwarded.
           </p>
@@ -352,6 +352,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
           </form>
         </div>
       </RegisteredSetting>
+      </SettingsCardGroup>
 
       {saveError && (
         <p role="alert" className="mt-1 text-xs text-destructive">

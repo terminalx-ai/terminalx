@@ -20,6 +20,7 @@ import { highlightSelectionMatches, openSearchPanel, searchKeymap } from "@codem
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Download } from "@/icons";
 import { Markdown } from "@/components/chat/Markdown";
+import { ExcalidrawPreview } from "@/components/preview/ExcalidrawPreview";
 import { Button } from "@/components/ui/button";
 import { api, fs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -30,7 +31,7 @@ import { codeMirrorThemeExtension } from "@/lib/codeThemesEditor";
 import { useTheme } from "@/lib/theme";
 import { syncTufteSidenotes } from "@/lib/tufteSidenotes";
 import { diffLines } from "@/lib/diff";
-import { clearJump, editorLinkContext, getEditors, isMarkdown, setEditorDirty, setViewMode, type FileEditorEntry } from "@/lib/editors";
+import { clearJump, editorLinkContext, getEditors, isExcalidraw, isMarkdown, setEditorDirty, setViewMode, type FileEditorEntry } from "@/lib/editors";
 import { changedSince, fileErrorText, isConflict, stashBuffer, takeStashedBuffer, useFileSource, type FileState } from "@/lib/workspaceFiles";
 import { useShortcut, useShortcutKeys } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
@@ -183,7 +184,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const readOnly = !!source?.readOnly || !!attachment || !!entry.readOnly;
   const abs = `${entry.root}/${entry.rel}`;
   const markdown = isMarkdown(entry.rel);
-  const preview = markdown && entry.viewMode === "preview";
+  const excalidraw = isExcalidraw(entry.rel);
+  const previewable = markdown || excalidraw;
+  const preview = previewable && entry.viewMode === "preview";
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const dirtyRef = useRef(dirty);
@@ -545,9 +548,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   }, [codeTheme, resolvedMode, codeThemeSlot]);
 
   useEffect(() => {
-    if (!preview || status !== "ready") return;
+    if (!preview || !markdown || status !== "ready") return;
     syncTufteSidenotes(previewContainerRef.current, markdownStyle === "tufte");
-  }, [preview, status, docText, markdownStyle]);
+  }, [preview, markdown, status, docText, markdownStyle]);
 
   // Jump to a line when asked (from search results or the tree).
   useEffect(() => {
@@ -625,7 +628,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           path={attachment.path}
           name={entry.name}
           sentAt={attachment.sentAt}
-          markdown={markdown && !embedded}
+          markdown={previewable && !embedded}
           viewMode={entry.viewMode}
           onViewModeChange={(mode) => setViewMode(entry.id, mode)}
           copyContents={() => {
@@ -640,7 +643,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         path={abs}
         relativePath={entry.rel}
         change={change}
-        markdown={markdown && !embedded}
+        markdown={previewable && !embedded}
         viewMode={entry.viewMode}
         onViewModeChange={(mode) => setViewMode(entry.id, mode)}
         cloud={cloud}
@@ -704,21 +707,27 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         <div className="p-4 text-sm text-muted-foreground">Open the cloud workspace to read {entry.name}. Unsaved changes are kept until then.</div>
       )}
       {preview && status === "ready" && (
-        // Focusable, so ⌥⌘C copies the file while reading its preview.
-        <div tabIndex={-1} className="min-h-0 flex-1 overflow-auto scrollbar-thin py-4 pr-6 pl-12 outline-none select-text">
-          <div
-            ref={previewContainerRef}
-            data-markdown-style={markdownStyle}
-            className={cn("prose-preview", markdownStyle !== "tufte" && "max-w-[624px]")}
-          >
-            <Markdown
-              text={docText}
-              linkContext={cloud ? undefined : linkContext}
-              webLinksOnly
-              remoteImages={false}
-            />
+        excalidraw ? (
+          <div tabIndex={-1} className="min-h-0 flex-1 overflow-hidden outline-none">
+            <ExcalidrawPreview content={docText} title={entry.name} />
           </div>
-        </div>
+        ) : (
+          // Focusable, so ⌥⌘C copies the file while reading its preview.
+          <div tabIndex={-1} className="min-h-0 flex-1 overflow-auto scrollbar-thin py-4 pr-6 pl-12 outline-none select-text">
+            <div
+              ref={previewContainerRef}
+              data-markdown-style={markdownStyle}
+              className={cn("prose-preview", markdownStyle !== "tufte" && "max-w-[624px]")}
+            >
+              <Markdown
+                text={docText}
+                linkContext={cloud ? undefined : linkContext}
+                webLinksOnly
+                remoteImages={false}
+              />
+            </div>
+          </div>
+        )
       )}
       <div ref={host} className={cn("editor-pane min-h-0 flex-1 overflow-auto scrollbar-thin select-text", (status !== "ready" || preview) && "hidden")} />
       {find && createPortal(<FindBar handle={find} />, find.dom)}

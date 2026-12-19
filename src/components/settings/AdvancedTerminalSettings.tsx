@@ -27,7 +27,7 @@ function nextPresetId(): string {
  * Settings › Advanced controls for Terminal scrollback (1–64 MB), New tab
  * presets (name + command), and Default for new tabs (PRO-192).
  */
-export function AdvancedTerminalSettings() {
+export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean } = {}) {
   const prefs = usePrefs();
   const { harnesses } = useSessionStore();
 
@@ -159,17 +159,17 @@ export function AdvancedTerminalSettings() {
         }
       />
       {scrollbackError && (
-        <p role="alert" className="-mt-2 mb-2 text-xs text-destructive">
+        <p role="alert" className={inCard ? "px-4 py-2.5 text-xs text-destructive" : "-mt-2 mb-2 text-xs text-destructive"}>
           {scrollbackError}
         </p>
       )}
 
       <RegisteredSetting setting="advanced.newTabPresets">
-        <div className="border-b border-hairline py-3.5" data-testid="new-tab-presets-editor">
-          <div className="flex items-start justify-between gap-3">
+        <div className={inCard ? "px-4 py-3.5" : "border-b border-hairline py-3.5"} data-testid="new-tab-presets-editor">
+          <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-xs font-medium text-foreground">New tab presets</div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium text-foreground"}>New tab presets</div>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                 Saved commands shown under Presets in the + new-tab menu. Each preset opens in a new terminal tab.
               </p>
             </div>

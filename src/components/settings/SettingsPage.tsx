@@ -4,7 +4,6 @@ import { SettingsLeaveBoundaryContext, SettingsLeaveGuardContext, useSettingsLea
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { settingsSectionOffered } from "@/lib/settingsSections";
 import { useSharedSetupsOrg } from "@/lib/sharedSetups";
-import { mcpSettingsOffered } from "@/lib/mcpServers";
 import { SettingsFileError } from "./SettingsFile";
 import { useInvites } from "@/lib/myInvites";
 import { CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
@@ -295,7 +294,7 @@ const projectNavClass = (selected: boolean) => cn(
 );
 
 const subTabClass = (active: boolean) => cn(
-  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   active
     ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -352,10 +351,9 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const orchestratorRuns = switches?.orchestratorRuns === true;
   const localVmTasks = switches?.localVmTasks === true;
   const sharedSetups = useSharedSetupsOrg() !== null;
-  const mcpOffered = mcpSettingsOffered(useAccount().status);
   const offered = useCallback(
     (key: string) => settingsSectionOffered(key as Parameters<typeof settingsSectionOffered>[0]),
-    [orchestratorRuns, localVmTasks, sharedSetups, mcpOffered],
+    [orchestratorRuns, localVmTasks, sharedSetups],
   );
 
   const { status: account } = useAccount();
@@ -372,7 +370,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const pages = useMemo(() => groupSettingsByPage(searchSettings(query).filter((match) =>
     (match.id !== "organizations.billing" || searchBilling)
     && (match.row.section !== "organizations" || match.row.scope !== "organization" || !searchRole || roleManagesOrganizationPage(searchRole, organizationPageForRow(match.id))),
-  )), [query, orchestratorRuns, localVmTasks, searchRole, searchBilling, sharedSetups, mcpOffered]);
+  )), [query, orchestratorRuns, localVmTasks, searchRole, searchBilling, sharedSetups]);
   const results = useMemo(() => pages.flatMap((page) => page.matches), [pages]);
   const searching = !!query.trim();
 
@@ -868,7 +866,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 scrollbar-thin">
               {/* Search stays pinned at the top of the scrollable rail on every tab; results render in the wide main pane. */}
               {!narrowSearchOpen && (
-                <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-chrome/95 px-3 pb-3 pt-4">
+                <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-chrome px-3 pb-3 pt-4">
                   {renderSearchField(false)}
                 </div>
               )}
@@ -1121,7 +1119,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   role="tablist"
                   aria-label={`${activePrimarySpec.label} sections`}
                   className={cn(
-                    "mx-auto flex w-full flex-wrap items-center gap-1.5 px-5 py-3 min-[720px]:px-10 min-[720px]:pr-14",
+                    "mx-auto flex w-full flex-wrap items-center gap-1 px-5 py-3 min-[720px]:px-10 min-[720px]:pr-12",
                     !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
                   )}
                 >
@@ -1225,7 +1223,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                                         </button>
                                       </div>
                                       <div role="gridcell" ref={slotRef(match.id)} data-result-control="" className="flex max-w-full min-w-0 shrink-0 items-center justify-end overflow-hidden empty:hidden [&>*]:max-w-full [&>*]:min-w-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} />
-                                      {current && <Return aria-hidden className="mt-1 size-3.5 shrink-0 text-faint" />}
+                                      <Return aria-hidden className={cn("mt-1 size-3.5 shrink-0 text-faint", !current && "invisible")} />
                                     </div>
                                   );
                                 })}

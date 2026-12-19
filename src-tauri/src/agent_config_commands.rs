@@ -196,6 +196,21 @@ pub async fn opencode_connect(provider: String, key: String, base_url: Option<St
     blocking(move || manage::connect_in(&paths()?, &provider, &key, base_url.as_deref())).await
 }
 
+/// Connect an arbitrary custom OpenCode provider (OpenAI-compatible or Anthropic SDK)
+/// with an optional API key and initial model IDs; new OpenCode tabs use it.
+#[tauri::command]
+pub async fn opencode_connect_custom(
+    id: String,
+    name: String,
+    sdk: String,
+    base_url: String,
+    api_key: Option<String>,
+    models: Vec<String>,
+) -> CmdResult<manage::ConnectResult> {
+    let input = manage::CustomProviderInput { id, name, sdk, base_url, api_key, models };
+    blocking(move || manage::connect_custom_provider(&input)).await
+}
+
 #[tauri::command]
 pub async fn opencode_disconnect(provider: String) -> CmdResult<manage::Overview> {
     blocking(move || manage::disconnect_in(&paths()?, &provider)).await

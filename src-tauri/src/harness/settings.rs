@@ -92,7 +92,7 @@ impl HarnessId {
             HarnessId::Claude => Support { model: Apply::Live, effort: Apply::Live, fast_mode: Apply::Live },
             HarnessId::Codex => Support { model: Apply::Restart, effort: Apply::Restart, fast_mode: Apply::Unsupported },
             HarnessId::Acp(_) | HarnessId::Custom(_) => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
-            HarnessId::OpenCode => Support { model: Apply::Live, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
+            HarnessId::OpenCode => Support { model: Apply::Live, effort: Apply::Live, fast_mode: Apply::Unsupported },
             HarnessId::Other(_) => Support { model: Apply::Unsupported, effort: Apply::Unsupported, fast_mode: Apply::Unsupported },
         }
     }
@@ -704,12 +704,14 @@ mod tests {
     fn every_harness_says_how_it_takes_a_change() {
         assert_eq!(HarnessId::parse("claude").settings(), Support { model: Apply::Live, effort: Apply::Live, fast_mode: Apply::Live });
         assert_eq!(HarnessId::parse("codex").settings(), Support { model: Apply::Restart, effort: Apply::Restart, fast_mode: Apply::Unsupported });
-        for headless in ["cursor", "opencode"] {
-            let support = HarnessId::parse(headless).settings();
-            assert_eq!(support.of(Setting::Model), Apply::Live);
-            assert_eq!(support.of(Setting::Effort), Apply::Unsupported, "{headless} has no effort setting");
-            assert_eq!(support.of(Setting::FastMode), Apply::Unsupported, "{headless} has no Fast mode");
-        }
+        let cursor = HarnessId::parse("cursor").settings();
+        assert_eq!(cursor.of(Setting::Model), Apply::Live);
+        assert_eq!(cursor.of(Setting::Effort), Apply::Unsupported, "cursor has no effort setting");
+        assert_eq!(cursor.of(Setting::FastMode), Apply::Unsupported, "cursor has no Fast mode");
+        let opencode = HarnessId::parse("opencode").settings();
+        assert_eq!(opencode.of(Setting::Model), Apply::Live);
+        assert_eq!(opencode.of(Setting::Effort), Apply::Live, "opencode supports live effort switching via ACP");
+        assert_eq!(opencode.of(Setting::FastMode), Apply::Unsupported, "opencode has no Fast mode");
         assert_eq!(HarnessId::parse("something-newer").settings().model, Apply::Unsupported);
     }
 

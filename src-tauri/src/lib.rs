@@ -159,6 +159,7 @@ mod media_types;
 mod attachments;
 pub mod artifacts;
 pub mod artifact_preview;
+pub mod environment_recipes;
 pub mod enterprise_secrets;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
@@ -249,6 +250,7 @@ pub mod listen;
 mod pairing_fingerprint;
 mod memory_baseline;
 mod mcp;
+pub mod mcp_gateway;
 pub mod mcp_server;
 mod merged_cleanup;
 mod models;
@@ -1568,6 +1570,7 @@ pub fn run() {
             agent_config_commands::opencode_overview,
             agent_config_commands::opencode_catalog_models,
             agent_config_commands::opencode_connect,
+            agent_config_commands::opencode_connect_custom,
             agent_config_commands::opencode_disconnect,
             agent_config_commands::opencode_add_model,
             agent_config_commands::opencode_remove_model,
@@ -1682,6 +1685,8 @@ pub fn run() {
             transcription::commands::transcription_personalization_reset,
             transcription::commands::transcription_personalization_export,
             transcription::commands::transcription_project_terms,
+            transcription::commands::transcription_project_symbols,
+            transcription::commands::transcription_hex_status,
             transcription::commands::transcription_learn,
             commands::transcription_models,
             commands::transcription_download,
@@ -1837,6 +1842,11 @@ pub fn run() {
             transfer::commands::transfer_write_local_chunk,
             transfer::commands::transfer_commit_apply_local,
             transfer::commands::transfer_cancel_local,
+            mcp_gateway::mcp_gateway_get_config,
+            mcp_gateway::mcp_gateway_save_config,
+            mcp_gateway::mcp_gateway_set_token,
+            mcp_gateway::mcp_gateway_clear_token,
+            mcp_gateway::mcp_gateway_test_connection,
             skills_sync::skills_lock_status,
             skills_sync::skills_lock_sync,
             design_context::project_context_files,
@@ -2028,6 +2038,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "custom_agent_save"
             | "custom_agent_remove"
             | "opencode_connect"
+            | "opencode_connect_custom"
             | "opencode_disconnect"
             | "jira_status"
             | "jira_set_credentials"
@@ -2059,6 +2070,10 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "transfer_write_local_chunk"
             | "transfer_commit_apply_local"
             | "transfer_cancel_local"
+            | "mcp_gateway_save_config"
+            | "mcp_gateway_set_token"
+            | "mcp_gateway_clear_token"
+            | "mcp_gateway_test_connection"
             | "skills_lock_sync"
     )
 }
@@ -2134,6 +2149,10 @@ mod navigation_guard_tests {
             "transfer_write_local_chunk",
             "transfer_commit_apply_local",
             "transfer_cancel_local",
+            "mcp_gateway_save_config",
+            "mcp_gateway_set_token",
+            "mcp_gateway_clear_token",
+            "mcp_gateway_test_connection",
             "skills_lock_sync",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");

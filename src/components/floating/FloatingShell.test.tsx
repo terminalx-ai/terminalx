@@ -137,8 +137,16 @@ beforeEach(() => {
       case "floating_hide":
       case "floating_open_in_main":
       case "chat_window_open_in_main":
+      case "dictation_start":
+      case "dictation_stop":
       case "frontend_log":
         return null;
+      case "dictation_available":
+        return true;
+      case "transcription_preferences":
+        return { model: "apple" };
+      case "transcription_models":
+        return [];
       default:
         throw new Error(`Unexpected command: ${command}`);
     }
@@ -341,6 +349,37 @@ describe("the floating chat window", () => {
     act(() => mocks.listeners.get("floating_visible")?.({ payload: false }));
     act(() => mocks.listeners.get("floating_visible")?.({ payload: true }));
     expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("half a thought");
+  });
+
+  it("isolates floating-window dictation from main-window dictation events", async () => {
+    await mount();
+    const dictation = await import("@/lib/dictation");
+    await dictation.dictationAvailable();
+    await waitFor(() => expect(mocks.listeners.has("dictation")).toBe(true));
+
+    // Main window dictates: floating window ignores partials/listening and marks externalWindow.
+    act(() => {
+      mocks.listeners.get("dictation")?.({ payload: { kind: "listening", window: "main" } });
+      mocks.listeners.get("dictation")?.({ payload: { kind: "partial", text: "main-only speech", window: "main" } });
+    });
+    expect(dictation.startDictation("floating-tab")).toBeNull();
+    expect(called("dictation_start")).toEqual([]);
+
+    // Once main finishes, floating can start dictation tagged with window="floating".
+    act(() => {
+      mocks.listeners.get("dictation")?.({ payload: { kind: "stopped", window: "main" } });
+    });
+    expect(dictation.startDictation("floating-tab")).toBe(1);
+    await waitFor(() =>
+      expect(called("dictation_start")).toEqual([
+        { personalization: { target: "floating-tab", window: "floating" } },
+      ]),
+    );
+    act(() => {
+      mocks.listeners.get("dictation")?.({ payload: { kind: "listening", window: "floating" } });
+      mocks.listeners.get("dictation")?.({ payload: { kind: "partial", text: "floating speech", window: "floating" } });
+      mocks.listeners.get("dictation")?.({ payload: { kind: "stopped", window: "floating" } });
+    });
   });
 });
 

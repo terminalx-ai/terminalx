@@ -52,6 +52,24 @@ beforeEach(() => {
         connected = [...connected.filter((p) => p.id !== entry.id), { id: entry.id, name: entry.name, auth: "api", maskedKey: "sk-or-••••••••8c1e", baseUrl: null, models: [], unlisted: false, catalogModels: entry.modelCount }];
         return { overview: overview(), check: entry.id === "openrouter" ? { result: "accepted" } : { result: "notChecked", reason: "Groq couldn’t be reached to check the key: offline" } };
       }
+      case "opencode_connect_custom": {
+        if (refuse) throw refuse;
+        const id = args.id as string;
+        const name = (args.name as string) || id;
+        const apiKey = args.apiKey as string | null;
+        const models = (args.models as string[]) ?? [];
+        connected = [...connected.filter((p) => p.id !== id), {
+          id,
+          name,
+          auth: apiKey ? "api" : "config",
+          maskedKey: apiKey ? "sk-cu••••••••cdef" : null,
+          baseUrl: args.baseUrl as string,
+          models,
+          unlisted: false,
+          catalogModels: 0,
+        }];
+        return { overview: overview(), check: { result: "accepted" } };
+      }
       case "opencode_add_model":
         connected = connected.map((p) => p.id === args.provider ? { ...p, models: [...p.models, args.model as string] } : p);
         return overview();
@@ -214,5 +232,64 @@ describe("Agents › OpenCode (PRO-157, designs 10.14–10.16)", () => {
     authProblem = "~/.local/share/opencode/auth.json isn’t valid JSON, so TerminalX won’t change it: saving would drop OpenCode’s other sign-ins. Run `opencode auth list` or fix the file, then try again.";
     show();
     expect((await screen.findByTestId("opencode-auth-problem")).textContent).toBe(authProblem);
+  });
+
+  it("adds a keyless custom OpenAI-compatible provider with initial models", async () => {
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Add custom provider" }));
+
+    const form = within(dialog().getByTestId("custom-provider-form"));
+    expect((form.getByRole("button", { name: /Save custom provider/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(form.getByLabelText("Display name"), { target: { value: "Local vLLM" } });
+    expect((form.getByLabelText("Provider ID") as HTMLInputElement).value).toBe("local-vllm");
+    fireEvent.change(form.getByLabelText("Base URL"), { target: { value: "http://localhost:8000/v1" } });
+    fireEvent.change(form.getByLabelText("Initial model IDs (optional)"), { target: { value: "qwen2.5-coder-32b, llama-3.3-70b" } });
+    fireEvent.click(form.getByRole("button", { name: /Save custom provider/ }));
+
+    await waitFor(() => expect(dialog().getByTestId("connected-provider")).toBeTruthy());
+    expect(invoke).toHaveBeenCalledWith("opencode_connect_custom", {
+      id: "local-vllm",
+      name: "Local vLLM",
+      sdk: "@ai-sdk/openai-compatible",
+      baseUrl: "http://localhost:8000/v1",
+      apiKey: null,
+      models: ["qwen2.5-coder-32b", "llama-3.3-70b"],
+    });
+    const detail = within(dialog().getByTestId("connected-provider"));
+    expect(detail.getByText("Local vLLM")).toBeTruthy();
+    expect(detail.getByText("No key needed")).toBeTruthy();
+    expect(detail.getByText("2 in the picker")).toBeTruthy();
+    expect(refreshModels).toHaveBeenCalled();
+  });
+
+  it("adds a keyed custom Anthropic provider and surfaces backend validation errors", async () => {
+    refuse = "Non-local base URLs must use https:// (plain http:// is only allowed for localhost).";
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Configure providers" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Add custom" }));
+
+    const form = within(dialog().getByTestId("custom-provider-form"));
+    fireEvent.change(form.getByLabelText("Display name"), { target: { value: "Private Gateway" } });
+    fireEvent.change(form.getByLabelText("Provider ID"), { target: { value: "corp_gw" } });
+    fireEvent.change(form.getByLabelText("SDK"), { target: { value: "@ai-sdk/anthropic" } });
+    fireEvent.change(form.getByLabelText("Base URL"), { target: { value: "http://gateway.example.com/v1" } });
+    fireEvent.change(form.getByLabelText("Custom provider API key"), { target: { value: "sk-custom-secret" } });
+    fireEvent.click(form.getByRole("button", { name: /Save custom provider/ }));
+    expect((await form.findByRole("alert")).textContent).toBe(refuse);
+
+    refuse = null;
+    fireEvent.change(form.getByLabelText("Base URL"), { target: { value: "https://gateway.example.com/v1" } });
+    fireEvent.click(form.getByRole("button", { name: /Save custom provider/ }));
+    await waitFor(() => expect(dialog().getByTestId("connected-provider")).toBeTruthy());
+    expect(invoke).toHaveBeenCalledWith("opencode_connect_custom", {
+      id: "corp_gw",
+      name: "Private Gateway",
+      sdk: "@ai-sdk/anthropic",
+      baseUrl: "https://gateway.example.com/v1",
+      apiKey: "sk-custom-secret",
+      models: [],
+    });
+    expect(within(dialog().getByTestId("connected-provider")).getByText("sk-cu••••••••cdef")).toBeTruthy();
   });
 });

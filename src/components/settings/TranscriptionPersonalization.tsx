@@ -9,15 +9,15 @@ import { Switch } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
 import { startDictation, stopDictation, useDictation } from "@/lib/dictation";
 import { useSessionStore } from "@/lib/sessions";
-import { transcriptionPersonalization as api, type TranscriptionDiagnostic, type TranscriptionEntry, type TranscriptionOptions, type TranscriptionPersonalizationData } from "@/lib/transcriptionPersonalization";
+import { transcriptionPersonalization as api, type HexStatus, type TranscriptionDiagnostic, type TranscriptionEntry, type TranscriptionOptions, type TranscriptionPersonalizationData } from "@/lib/transcriptionPersonalization";
 
 import { TranscriptionNoiseGuard } from "./TranscriptionNoiseGuard";
 
 const TEST_TARGET = "transcription-test";
 const field = "w-full rounded-md border border-hairline-strong bg-well px-2 py-1.5 text-xs";
 type ToggleKey = Exclude<keyof TranscriptionOptions, "language" | "sensitiveTargets">;
-const contextOptions: ToggleKey[] = ["context", "project", "session", "terminal", "composer", "remoteContext"];
-const cleanupOptions: ToggleKey[] = ["noiseGuard", "guards", "retakes", "normalize", "code", "fillers"];
+const contextOptions: ToggleKey[] = ["context", "project", "projectSymbols", "session", "terminal", "composer", "remoteContext"];
+const cleanupOptions: ToggleKey[] = ["noiseGuard", "guards", "identifierRepair", "retakes", "normalize", "code", "fillers"];
 const groups: [TranscriptionEntry["kind"], ToggleKey][] = [["vocabulary", "dictionary"], ["replacement", "replacements"], ["snippet", "snippets"], ["learned", "learn"]];
 
 export function TranscriptionPersonalization() {
@@ -31,7 +31,9 @@ export function TranscriptionPersonalization() {
   const store = useSessionStore();
   const [testProject, setTestProject] = useState(store.lastProject ?? "");
   const [projectTerms, setProjectTerms] = useState<string[]>([]);
+  const [projectSymbols, setProjectSymbols] = useState<string[]>([]);
   const [contextLoading, setContextLoading] = useState(false);
+  const [hexStatus, setHexStatus] = useState<HexStatus | null>(null);
   const dictation = useDictation();
   const ownsRecording = useRef(false);
   const acceptDiagnostics = useRef(false);
@@ -44,6 +46,9 @@ export function TranscriptionPersonalization() {
     let live = true;
     let unlisten: (() => void) | undefined;
     void api.load().then((value) => { if (live) setData(value); }).catch((e) => { if (live) setError(errorMessage(e)); });
+    void api.hexStatus().then((value) => {
+      if (live && value && typeof value === "object" && "installed" in value && typeof value.installed === "boolean") setHexStatus(value);
+    }).catch(() => { /* optional probe */ });
     void listen<TranscriptionDiagnostic>("transcription_diagnostic", ({ payload }) => {
       if (live && acceptDiagnostics.current && payload.target === TEST_TARGET) setDiagnostic(payload);
     }).then((off) => { if (live) { unlisten = off; setDiagnosticReady(true); } else off(); }).catch((e) => { if (live) setError(errorMessage(e)); });
@@ -53,18 +58,41 @@ export function TranscriptionPersonalization() {
   useEffect(() => {
     let live = true;
     setProjectTerms([]);
+    setProjectSymbols([]);
     if (!testProject || !data?.options.context || !data.options.project) { setContextLoading(false); return; }
     setContextLoading(true);
-    void invoke<string[]>("transcription_project_terms", { cwd: testProject }).then((terms) => { if (live) setProjectTerms(terms); }).catch((e) => { if (live) setError(errorMessage(e)); }).finally(() => { if (live) setContextLoading(false); });
+    const loadSymbols = data.options.projectSymbols
+      ? invoke<string[]>("transcription_project_symbols", { cwd: testProject }).catch(() => [] as string[])
+      : Promise.resolve([] as string[]);
+    void Promise.all([
+      invoke<string[]>("transcription_project_terms", { cwd: testProject }),
+      loadSymbols,
+    ]).then(([terms, symbols]) => {
+      if (!live) return;
+      setProjectTerms(Array.isArray(terms) ? terms : []);
+      setProjectSymbols(Array.isArray(symbols) ? symbols : []);
+    }).catch((e) => { if (live) setError(errorMessage(e)); }).finally(() => { if (live) setContextLoading(false); });
     return () => { live = false; };
-  }, [testProject, data?.options.context, data?.options.project]);
+  }, [testProject, data?.options.context, data?.options.project, data?.options.projectSymbols]);
+
+  async function refreshHexStatus() {
+    try {
+      const value = await api.hexStatus();
+      if (value && typeof value === "object" && "installed" in value && typeof value.installed === "boolean") setHexStatus(value);
+    } catch { /* optional probe */ }
+  }
 
   async function persist(next: TranscriptionPersonalizationData) {
     if (saving.current) return false;
     saving.current = true;
     setBusy(true);
     setError(null);
-    try { setData(await api.save(next)); return true; }
+    try {
+      const saved = await api.save(next);
+      setData(saved);
+      if (next.options.hexBridge !== data?.options.hexBridge) void refreshHexStatus();
+      return true;
+    }
     catch (e) { setError(errorMessage(e)); return false; }
     finally { saving.current = false; setBusy(false); }
   }
@@ -113,7 +141,7 @@ export function TranscriptionPersonalization() {
     <div><div className="text-sm font-medium">Personalisation</div><p className="mt-1 text-xs text-muted-foreground">Stored on {thisComputer}. Features start off; enable only what you want. Context is rebuilt for each recording and is not saved.</p></div>
     {error && <div className="flex items-center gap-2"><p role="alert" className="text-xs text-destructive">{error}</p><Button size="xs" variant="outline" disabled={busy} onClick={() => void reload()}>Reload settings</Button></div>}
     {!data ? <p className="text-xs text-muted-foreground">Loading personalisation…</p> : <>
-      <div>{contextOptions.map(row)}<p className="text-xs text-muted-foreground">Whisper uses a bounded prompt; Apple uses contextual strings. Other models use dictionary repair after recognition. Context source switches require “Use context” above. Draft and terminal text can promote known file, tool and dictionary terms; arbitrary text and file contents are excluded.</p></div>
+      <div>{contextOptions.map(row)}<p className="text-xs text-muted-foreground">Whisper uses a bounded prompt; Apple uses contextual strings. Streaming models (Parakeet, Nemotron) benefit from project filenames and harvested symbols when “Identifier and filename repair” is enabled below. Context source switches require “Use context” above, respect .gitignore, and exclude secrets.</p></div>
       <RegisteredSetting setting="transcription.sensitiveTargets"><details><summary className="cursor-pointer text-sm font-medium">Sensitive tabs</summary><p className="my-2 text-xs text-muted-foreground">Exclude these tabs from context, personalisation and learning.</p>
         {store.sessions.filter((s) => !s.archived).flatMap((session) => session.tabs.map((tab) => <RegisteredSetting setting="transcription.sensitiveTab" instance={tab.id} key={tab.id} label={`${session.title} / ${tab.title || tab.harness}`} control={<Switch aria-label={`Exclude ${session.title} / ${tab.title || tab.harness}`} checked={data.options.sensitiveTargets.includes(tab.id)} disabled={busy} onCheckedChange={(value) => void persist({ ...data, options: { ...data.options, sensitiveTargets: value ? [...data.options.sensitiveTargets, tab.id] : data.options.sensitiveTargets.filter((id) => id !== tab.id) } })} />} />))}
       </details></RegisteredSetting>
@@ -137,11 +165,20 @@ export function TranscriptionPersonalization() {
       </form>}
       <RegisteredSetting setting="transcription.transfer"><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void exportData()}>Export JSON</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => importInput.current?.click()}>Import JSON</Button><input ref={importInput} hidden type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importData(file); }} /><p className="w-full text-xs text-muted-foreground">Import replaces settings and entries with the selected export.</p></div></RegisteredSetting>
       <div><div className="text-sm font-medium">Clean-up</div>{cleanupOptions.map(row)}<TranscriptionNoiseGuard /></div>
+      <div>
+        <div className="text-sm font-medium">Local Hex integration</div>
+        {row("hexBridge")}
+        <p data-testid="hex-integration-status" className="text-xs text-muted-foreground">
+          {hexStatus
+            ? `${hexStatus.message}${hexStatus.location ? ` (${hexStatus.location})` : ""}`
+            : "Optional local bridge for Hex on macOS. Automatically falls back to TerminalX’s built-in local transcription when Hex is not installed."}
+        </p>
+      </div>
       <RegisteredSetting setting="transcription.language" control={<select aria-label="Language" className={field} disabled={busy} value={data.options.language ?? ""} onChange={(e) => void persist({ ...data, options: { ...data.options, language: e.target.value || null } })}><option value="">Automatic</option>{[["en", "English"], ["es", "Spanish"], ["fr", "French"], ["de", "German"], ["it", "Italian"], ["pt", "Portuguese"], ["ja", "Japanese"], ["ko", "Korean"], ["zh", "Chinese"], ["hi", "Hindi"], ["ar", "Arabic"], ["ru", "Russian"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>} />
       <RegisteredSetting setting="transcription.test"><div><div className="text-sm font-medium">Test dictation</div><p className="my-2 text-xs text-muted-foreground">Uses your microphone and selected engine. Results stay here and are not saved or sent to an agent.</p>
         <label className="mb-2 block text-xs">Test project<select className={field} disabled={active} value={testProject} onChange={(e) => setTestProject(e.target.value)}><option value="">Global dictionary only</option>{store.projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}</select></label>
         <p className="mb-2 text-xs text-muted-foreground">Project tests include enabled file-name context and scoped entries. Session, terminal and draft context are available when dictating into their composer.</p>
-        <Button size="sm" variant="outline" disabled={busy || contextLoading || !diagnosticReady || (dictation.phase !== "idle" && !active) || dictation.phase === "finishing"} onClick={() => { if (active) void stopDictation(); else { setDiagnostic(null); acceptDiagnostics.current = true; startDictation(TEST_TARGET, { target: TEST_TARGET, project: testProject || null, coding: true, remote: false, sensitive: false, projectTerms, session: [], terminal: [], composer: "" }); } }}>{active ? (dictation.phase === "finishing" ? "Transcribing…" : "Stop test") : "Start test"}</Button>
+        <Button size="sm" variant="outline" disabled={busy || contextLoading || !diagnosticReady || (dictation.phase !== "idle" && !active) || dictation.phase === "finishing"} onClick={() => { if (active) void stopDictation(); else { setDiagnostic(null); acceptDiagnostics.current = true; startDictation(TEST_TARGET, { target: TEST_TARGET, project: testProject || null, coding: true, remote: false, sensitive: false, projectTerms, ...(projectSymbols.length > 0 ? { projectSymbols } : {}), session: [], terminal: [], composer: "" }); } }}>{active ? (dictation.phase === "finishing" ? "Transcribing…" : "Stop test") : "Start test"}</Button>
         {dictation.error && <p role="alert" className="mt-2 text-xs text-destructive">{dictation.error}</p>}
         {diagnostic && <div className="mt-3 space-y-2 text-xs"><p className="text-muted-foreground">Engine: {diagnostic.engine}</p><div className="grid grid-cols-2 gap-2"><div><div className="font-medium">Raw transcript</div><pre className="whitespace-pre-wrap break-words rounded bg-well p-2 font-sans">{diagnostic.raw || "(empty)"}</pre></div><div><div className="font-medium">Final transcript</div><pre className="whitespace-pre-wrap break-words rounded bg-well p-2 font-sans">{diagnostic.finalText || "(empty)"}</pre></div></div><p>Noise guard: {diagnostic.noise?.status ?? "disabled"}{diagnostic.noise && diagnostic.noise.elapsedUs > 0 ? ` (${(diagnostic.noise.elapsedUs / 1000).toFixed(1)} ms)` : ""}</p><p className="break-words">Bias terms: {diagnostic.biasTerms.join(", ") || "None"}</p><Button size="xs" variant="ghost" onClick={() => { acceptDiagnostics.current = false; setDiagnostic(null); }}>Clear result</Button></div>}
       </div></RegisteredSetting>

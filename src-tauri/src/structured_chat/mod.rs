@@ -691,6 +691,85 @@ impl StructuredChatEngine {
         Ok(false)
     }
 
+    /// Update the active model live for a structured session (updating both its
+    /// saved launch config and any currently running provider driver without
+    /// restarting the tab).
+    pub fn set_model(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        model: &str,
+    ) -> anyhow::Result<bool> {
+        let key = tab_key(session_id, tab_id);
+        let entry = match self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            Some(e) => e,
+            None => return Ok(false),
+        };
+        let trimmed = model.trim();
+        entry
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model = (!trimmed.is_empty() && trimmed != "default").then(|| trimmed.to_string());
+        let driver = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(d) = driver {
+            if d.is_alive() {
+                d.set_model(model)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Update the active reasoning effort / thinking level live for a structured
+    /// session (updating both its saved launch config and any currently running
+    /// provider driver without restarting the tab).
+    pub fn set_effort(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        effort: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        let key = tab_key(session_id, tab_id);
+        let entry = match self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            Some(e) => e,
+            None => return Ok(false),
+        };
+        entry
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effort = effort.map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned);
+        let driver = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(d) = driver {
+            if d.is_alive() {
+                d.set_effort(effort)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Stop and remove a structured session cleanly.
     pub fn stop_session(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);

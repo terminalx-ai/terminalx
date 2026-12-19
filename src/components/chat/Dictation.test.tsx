@@ -516,4 +516,31 @@ describe("a local model's words in the composer (#754)", () => {
     expect(box().value).toBe("Fix the build. Second run");
     expect(screen.queryByTestId("dictation-status")).toBeNull();
   });
+
+  it("cancels active dictation on Escape and discards the in-flight segment without inserting", async () => {
+    await open("Existing draft");
+    await listen(true);
+    await send(partial("accidental spoken words"));
+    expect(box().value).toBe("Existing draft accidental spoken words");
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(box().value).toBe("Existing draft");
+
+    // Trailing final from the cancelled recording must be ignored.
+    await send(final("accidental spoken words."), { kind: "stopped" });
+    expect(box().value).toBe("Existing draft");
+  });
+
+  it("cancels a non-streaming finishing dictation on Escape and discards its late final", async () => {
+    await open("Keep this");
+    await listen(false);
+    await stop();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    await send(final("should never be inserted"), { kind: "stopped" });
+    expect(box().value).toBe("Keep this");
+  });
 });

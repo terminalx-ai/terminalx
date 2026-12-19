@@ -45,8 +45,8 @@ export const SETTINGS_SECTIONS = {
   swarm: { title: "Swarm", group: "Agents & environment", entry: "swarm.enabledByDefault", subtitle: "Persistent Swarm defaults for new sessions and consecutive tasks." },
   orchestrator: { title: "Orchestrator", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a lead session splits a goal across workers." },
   environment: { title: "Environment", group: "Agents & environment", entry: "environment.variables", subtitle: `Variables for new agent and shell tabs, kept in ${secretStoreShort}.` },
-  // PRO-239, designs 10.09–10.18: offered while an organization reports organization.mcp-servers.v1.
-  mcp: { title: "MCP", group: "Agents & environment", entry: "mcp.servers", subtitle: "Servers your agents can call. TerminalX writes them into each agent’s own config and checks they answer." },
+  // PRO-239, designs 10.09–10.18 + opt-in Executor MCP Gateway.
+  mcp: { title: "MCP", group: "Agents & environment", entry: "mcp.gatewayEnabled", subtitle: "Opt-in Executor MCP Gateway and MCP servers your agents can call alongside TerminalX’s built-in tools." },
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
   transcription: { title: "Transcription", group: "Agents & environment", entry: "transcription.model", subtitle: "Dictation: the model, your microphone and your words." },
   integrations: { title: "Connections", group: "Agents & environment", entry: "integrations.github", subtitle: "GitHub, Linear, and cloud workspace port forwarding." },
@@ -128,10 +128,10 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
       <div className={cn(SETTING_ROW_CLASS, "gap-2 py-4", disabled && "opacity-60")}>
         <div className={cn("flex gap-4", stacked ? "flex-col" : "items-center justify-between")}>
           <div className="min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-foreground">
-              <span id={labelId} className="min-w-0">{label}</span>
-              {accessory}
-              {titleAccessory}
+            <div className="min-w-0 text-sm font-medium leading-5 text-foreground">
+              <span id={labelId}>{label}</span>
+              {accessory && <span className="ml-1.5 inline-flex align-middle">{accessory}</span>}
+              {titleAccessory && <span className="ml-1.5 inline-flex align-middle">{titleAccessory}</span>}
               {!definition.hideRowMenu && <SettingRowActions id={definition.id as SettingId} title={definition.title} label={label} userKeys={keys.length ? keys : undefined} />}
             </div>
             {description && <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</div>}
@@ -636,6 +636,48 @@ export const SETTINGS_ROWS = [
     description: `Variables for new local agent and shell tabs. Repository values override user values. All values are stored in ${secretStoreShort} on ${thisComputer}.`,
     searchTerms: ["environment", "variables", "env", "dotenv", "secrets", "keychain", "repository", "overrides", "import"], scope: "user",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names and revisions)` }, layout: "content",
+  }),
+  defineSetting({
+    id: "mcp.gatewayEnabled", section: "mcp", title: "Enable Executor MCP Gateway",
+    description: "Opt in to injecting an external MCP gateway (such as executor.sh) alongside TerminalX's built-in MCP tools for new Claude Code, Codex, and ACP sessions. Off by default.",
+    searchTerms: ["mcp", "gateway", "executor", "executor.sh", "enable", "opt-in", "tools"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.enabled" },
+  }),
+  defineSetting({
+    id: "mcp.gatewayMode", section: "mcp", title: "Gateway mode",
+    description: "How the MCP Gateway is hosted: local (loopback http or https), self-hosted (https required), or cloud (https required).",
+    searchTerms: ["mcp", "gateway", "executor", "mode", "local", "self_hosted", "cloud"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.mode" },
+  }),
+  defineSetting({
+    id: "mcp.gatewayEndpointUrl", section: "mcp", title: "Gateway endpoint URL",
+    description: "HTTP(S) endpoint URL for the MCP Gateway. Local mode allows loopback http:// or https://; self-hosted and cloud modes require https://. Never embed credentials in the URL.",
+    searchTerms: ["mcp", "gateway", "executor", "endpoint", "url", "http", "https"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.endpointUrl" },
+  }),
+  defineSetting({
+    id: "mcp.gatewayServerName", section: "mcp", title: "Gateway server name",
+    description: "MCP server alias exposed to agent harnesses (default executor). Reserved TerminalX names (terminalx, computer, guest_computer, cloud_browser*) cannot be used.",
+    searchTerms: ["mcp", "gateway", "executor", "server", "name", "alias"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.serverName" },
+  }),
+  defineSetting({
+    id: "mcp.gatewayDefaultProfile", section: "mcp", title: "Default gateway profile",
+    description: "Optional default Executor profile name sent to the MCP Gateway and used to select a matching OS Keychain token.",
+    searchTerms: ["mcp", "gateway", "executor", "profile", "default"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.defaultProfile" },
+  }),
+  defineSetting({
+    id: "mcp.gatewayProjectProfiles", section: "mcp", title: "Project gateway overrides",
+    description: "Per-project overrides for MCP Gateway enablement, profile name, and endpoint URL.",
+    searchTerms: ["mcp", "gateway", "executor", "project", "profile", "override"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.projectProfiles" }, layout: "content", hideDescription: true,
+  }),
+  defineSetting({
+    id: "mcp.gatewayAccountProfiles", section: "mcp", title: "Account gateway overrides",
+    description: "Per-account overrides for MCP Gateway enablement, profile name, and endpoint URL. Account overrides take precedence over project and global defaults.",
+    searchTerms: ["mcp", "gateway", "executor", "account", "profile", "override"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mcpGateway.accountProfiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
     id: "mcp.servers", section: "mcp", title: "MCP servers",
@@ -1542,6 +1584,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.project" }, layout: "row",
   }),
   defineSetting({
+    id: "transcription.projectSymbols", hideDescription: true, section: "transcription", title: "Project code symbols",
+    description: "Harvest common exported identifiers from recent non-ignored source files within strict size and secret filters.",
+    searchTerms: ["transcription", "project", "code", "symbols", "identifiers", "vocabulary"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.projectSymbols" }, layout: "row",
+  }),
+  defineSetting({
     id: "transcription.session", hideDescription: true, section: "transcription", title: "Session tools and file identifiers",
     description: "Include the session’s tools and file identifiers in dictation context.",
     searchTerms: ["transcription", "session", "tools", "and", "file", "identifiers"], scope: "user",
@@ -1578,6 +1626,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.guards" }, layout: "row",
   }),
   defineSetting({
+    id: "transcription.identifierRepair", hideDescription: true, section: "transcription", title: "Identifier and filename repair",
+    description: "Conservatively repair spoken project filenames and harvested symbols after recognition, including for streaming models.",
+    searchTerms: ["transcription", "identifier", "filename", "repair", "parakeet", "nemotron", "streaming"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.identifierRepair" }, layout: "row",
+  }),
+  defineSetting({
     id: "transcription.retakes", hideDescription: true, section: "transcription", title: "Unambiguous spoken retakes",
     description: "Apply unambiguous corrections spoken during dictation.",
     searchTerms: ["transcription", "unambiguous", "spoken", "retakes"], scope: "user",
@@ -1600,6 +1654,12 @@ export const SETTINGS_ROWS = [
     description: "Remove spoken filler words from transcription.",
     searchTerms: ["transcription", "filler", "removal"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.fillers" }, layout: "row",
+  }),
+  defineSetting({
+    id: "transcription.hexBridge", hideDescription: true, section: "transcription", title: "Use local Hex integration when installed",
+    description: "Opt into TerminalX's local Hex probe and hook bridge on macOS. Automatically falls back to built-in local transcription when Hex is unavailable.",
+    searchTerms: ["transcription", "hex", "push-to-talk", "ptt", "bridge", "local"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/transcription-personalization.json#options.hexBridge" }, layout: "row",
   }),
   defineSetting({
     id: "transcription.dictionary", hideDescription: true, section: "transcription", title: "Dictionary",

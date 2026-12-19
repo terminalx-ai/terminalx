@@ -58,32 +58,34 @@ export function ProjectOverview({ path }: { path: string }) {
   const projectSessions = store.sessions.filter((session) => session.projectPath === path && !session.archived);
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-card scrollbar-thin" data-testid="project-overview">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-8 pb-16 pt-12">
-        <header className="flex items-start gap-4">
-          {project ? <ProjectGlyph project={project} size={36} /> : null}
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-2xl font-semibold leading-tight tracking-tight text-foreground">{name}</h1>
-            <div className="mt-1.5 flex min-w-0 items-center gap-2 text-sm text-faint">
-              {identity?.repo ? (
-                <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="truncate transition-colors hover:text-foreground">
-                  github.com/{identity.repo}
-                </button>
-              ) : (
-                <span className="min-w-0 truncate font-mono text-xs" title={path}>{path.replace(/^\/Users\/[^/]+/, "~")}</span>
-              )}
-              {overview?.defaultBranch ? (
-                <>
-                  <span aria-hidden className="shrink-0">·</span>
-                  <span className="flex shrink-0 items-center gap-1 rounded-full bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground shadow-hairline">
-                    <GitBranch className="size-3" />
-                    {overview.defaultBranch}
-                  </span>
-                </>
-              ) : null}
+    <div className="@container h-full min-h-0 overflow-y-auto bg-card scrollbar-thin" data-testid="project-overview">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-16 pt-12 @min-[520px]:px-8">
+        <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+          <div className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-4">
+            {project ? <ProjectGlyph project={project} size={36} /> : null}
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-2xl font-semibold leading-tight tracking-tight text-foreground">{name}</h1>
+              <div className="mt-1.5 flex min-w-0 items-center gap-2 text-sm text-faint">
+                {identity?.repo ? (
+                  <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="truncate transition-colors hover:text-foreground">
+                    github.com/{identity.repo}
+                  </button>
+                ) : (
+                  <span className="min-w-0 truncate font-mono text-xs" title={path}>{path.replace(/^\/Users\/[^/]+/, "~")}</span>
+                )}
+                {overview?.defaultBranch ? (
+                  <>
+                    <span aria-hidden className="shrink-0">·</span>
+                    <span className="flex shrink-0 items-center gap-1 rounded-full bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground shadow-hairline">
+                      <GitBranch className="size-3" />
+                      {overview.defaultBranch}
+                    </span>
+                  </>
+                ) : null}
+              </div>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <WithTooltip label={revealInFileManager}>
               <Button variant="ghost" size="icon-sm" aria-label={revealInFileManager} onClick={() => void revealItemInDir(path)}>
                 <FolderOpen />
@@ -107,7 +109,7 @@ export function ProjectOverview({ path }: { path: string }) {
 
         {error ? <div role="alert" className="rounded-xl bg-destructive/10 px-4 py-2.5 text-sm text-destructive">{error}</div> : null}
 
-        <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <section aria-label="At a glance" className="grid grid-cols-2 gap-3 @min-[520px]:grid-cols-4">
           <Stat value={overview?.recentCommits} label="Commits" hint="On the default branch, last 30 days" icon={GitCommitHorizontal} loading={loading} />
           <Stat value={prs?.open} label="Open PRs" icon={GitPullRequest} loading={loading} />
           <Stat value={prs?.merged} label="Merged PRs" hint="Last 30 days" icon={GitMerge} loading={loading} />

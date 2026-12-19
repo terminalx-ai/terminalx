@@ -396,3 +396,74 @@ it("filters multiple local artifacts and recovers cleanly from no-match queries"
   fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
   expect(screen.getByTestId("artifact-card-benchmark-report")).toBeTruthy();
 });
+
+it("renders Excalidraw thumbnail cards and Preview/JSON Source toggle in LocalArtifactViewer", async () => {
+  const diagramJson = JSON.stringify({
+    type: "excalidraw",
+    version: 2,
+    elements: [
+      { id: "r1", type: "rectangle", x: 0, y: 0, width: 120, height: 60 },
+    ],
+  });
+  const excalidrawRecord: LocalArtifactRecord = {
+    id: "system-diagram",
+    slug: "system-diagram",
+    title: "System Diagram",
+    sessionId: "sess-1",
+    kind: "excalidraw",
+    contentType: "application/vnd.excalidraw+json",
+    latestVersion: 1,
+    updatedAt: new Date().toISOString(),
+    versions: [
+      {
+        version: 1,
+        filename: "system-diagram.v1.excalidraw",
+        path: "/home/.raccoon/artifacts/sess-1/system-diagram/v1/system-diagram.v1.excalidraw",
+        sizeBytes: diagramJson.length,
+        contentType: "application/vnd.excalidraw+json",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  };
+  storedArtifacts = [excalidrawRecord];
+  storedContents.set("system-diagram:v1", {
+    slug: "system-diagram",
+    title: "System Diagram",
+    version: 1,
+    kind: "excalidraw",
+    contentType: "application/vnd.excalidraw+json",
+    path: excalidrawRecord.versions[0].path,
+    sizeBytes: diagramJson.length,
+    createdAt: excalidrawRecord.updatedAt,
+    text: diagramJson,
+  });
+
+  // Card thumbnail
+  const { unmount } = render(<LocalArtifactsTab sessionId="sess-1" cwd="/repo" tabId="tab-1" active />);
+  expect(await screen.findByTestId("artifact-preview-excalidraw-system-diagram")).toBeTruthy();
+  expect(screen.getByTestId("excalidraw-thumbnail")).toBeTruthy();
+  unmount();
+
+  // Full viewer with Preview / JSON Source toggle
+  const entry: ArtifactEditorEntry = {
+    id: '["sess-1","artifact","system-diagram"]',
+    sessionId: "sess-1",
+    root: "/repo",
+    workspaceRoot: "/repo",
+    rel: "system-diagram",
+    name: "System Diagram",
+    kind: "artifact",
+    dirty: false,
+    viewMode: "preview",
+    artifact: { sessionId: "sess-1", slug: "system-diagram", title: "System Diagram", version: 1 },
+  };
+  render(<LocalArtifactViewer entry={entry} visible />);
+  expect(await screen.findByTestId("local-artifact-excalidraw")).toBeTruthy();
+  expect(screen.getByTestId("excalidraw-svg")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("radio", { name: "JSON Source" }));
+  expect(screen.getByTestId("local-artifact-excalidraw-source").textContent).toContain('"type":"excalidraw"');
+
+  fireEvent.click(screen.getByRole("radio", { name: "Preview" }));
+  expect(screen.getByTestId("local-artifact-excalidraw")).toBeTruthy();
+});

@@ -6,6 +6,7 @@
 pub mod autopair;
 pub mod deploy;
 pub mod environment_driver;
+pub mod exe_dev_driver;
 pub mod federation;
 pub mod host_key;
 pub mod remote_auth;

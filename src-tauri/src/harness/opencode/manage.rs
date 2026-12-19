@@ -67,6 +67,27 @@ impl Paths {
 pub const OLLAMA: &str = "ollama";
 const OLLAMA_URL: &str = "http://localhost:11434/v1";
 
+/// SDK packages accepted for custom OpenCode providers.
+pub const CUSTOM_PROVIDER_SDKS: &[&str] = &[
+    "@ai-sdk/openai-compatible",
+    "@ai-sdk/anthropic",
+];
+
+/// Input for configuring an arbitrary custom OpenCode provider natively in
+/// `opencode.json` (and optionally storing its API key in `auth.json`).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProviderInput {
+    pub id: String,
+    pub name: String,
+    pub sdk: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
 
 /// One provider of the catalogue.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -710,6 +731,145 @@ pub fn connect_in(paths: &Paths, id: &str, key: &str, base_url: Option<&str>) ->
         entry.entry("whitelist").or_insert_with(|| json!([]));
         Ok(())
     })?;
+    Ok(ConnectResult { overview: overview_in(paths, false), check })
+}
+
+fn sanitize_custom_provider_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return Err("Enter a provider ID, such as litellm or local-vllm.".into());
+    }
+    if id.len() > 64 {
+        return Err("Provider ID must be 64 characters or fewer.".into());
+    }
+    if !id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Provider ID must start with a letter or digit and use only letters, digits, hyphens, or underscores.".into());
+    }
+    Ok(id)
+}
+
+fn valid_custom_sdk(raw: &str) -> Result<&'static str, String> {
+    let sdk = raw.trim();
+    CUSTOM_PROVIDER_SDKS
+        .iter()
+        .copied()
+        .find(|allowed| *allowed == sdk)
+        .ok_or_else(|| "SDK must be @ai-sdk/openai-compatible or @ai-sdk/anthropic.".to_owned())
+}
+
+fn valid_display_name(raw: &str, fallback_id: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Ok(fallback_id.to_owned());
+    }
+    if name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err("Provider name must be a single line of 120 characters or fewer.".into());
+    }
+    Ok(name.to_owned())
+}
+
+/// Configure an arbitrary custom OpenCode provider in `~/.config/opencode/opencode.json`
+/// (and optionally store its API key in `~/.local/share/opencode/auth.json` with 0600 perms).
+pub fn connect_custom_provider(input: &CustomProviderInput) -> Result<ConnectResult, String> {
+    let paths = Paths::user().ok_or_else(|| "No home directory.".to_owned())?;
+    connect_custom_provider_in(&paths, input)
+}
+
+/// [`connect_custom_provider`] against explicit [`Paths`].
+pub fn connect_custom_provider_in(paths: &Paths, input: &CustomProviderInput) -> Result<ConnectResult, String> {
+    let id = sanitize_custom_provider_id(&input.id)?;
+    let name = valid_display_name(&input.name, &id)?;
+    let sdk = valid_custom_sdk(&input.sdk)?;
+    let base_url = input.base_url.trim();
+    if base_url.is_empty() {
+        return Err("Enter a base URL, such as http://localhost:8000/v1 or https://api.example.com/v1.".into());
+    }
+    valid_url(base_url)?;
+
+    let api_key = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+
+    let mut models = Vec::new();
+    for raw in &input.models {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let model = valid_model(trimmed)?.to_owned();
+        if !models.contains(&model) {
+            models.push(model);
+        }
+    }
+
+    // Refuse before anything is written: a broken config or unreadable key file leaves both files as they were.
+    let config = read_config(paths);
+    if let Some(problem) = config.problem {
+        return Err(problem);
+    }
+    if api_key.is_some() {
+        read_auth(paths)?;
+    } else if id != OLLAMA {
+        let in_catalog = known_provider(&id)
+            || catalog_value(paths, false).ok().is_some_and(|catalog| catalog.contains_key(&id));
+        if in_catalog {
+            return Err(format!(
+                "Provider ID \"{id}\" belongs to a built-in catalogue provider. Choose a distinct custom ID (for example \"{id}-custom\") or provide an API key."
+            ));
+        }
+    }
+
+    let synthetic = CatalogProvider {
+        id: id.clone(),
+        name: name.clone(),
+        env: Vec::new(),
+        api: None,
+        doc: None,
+        model_count: models.len(),
+        local: false,
+        base_url: Some(base_url.to_owned()),
+    };
+    let check = check_key(&synthetic, Some(sdk), api_key.unwrap_or(""), Some(base_url))?;
+
+    if let Some(key) = api_key {
+        update_auth(paths, |auth| {
+            auth.insert(id.clone(), json!({"type": "api", "key": key}));
+        })?;
+    }
+
+    edit_config(paths, |config| {
+        let entry = provider_entry(config, &id)?;
+        entry.insert("npm".into(), json!(sdk));
+        entry.insert("name".into(), json!(name));
+        entry
+            .entry("options")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("The provider’s \"options\" is not an object.")?
+            .insert("baseURL".into(), json!(base_url));
+        let whitelist = entry
+            .entry("whitelist")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or("The provider’s \"whitelist\" is not a list.")?;
+        for model in &models {
+            if !whitelist.iter().any(|item| item.as_str() == Some(model.as_str())) {
+                whitelist.push(json!(model));
+            }
+        }
+        if !models.is_empty() {
+            let model_map = entry
+                .entry("models")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("The provider’s \"models\" is not an object.")?;
+            for model in &models {
+                model_map.entry(model.clone()).or_insert_with(|| json!({}));
+            }
+        }
+        Ok(())
+    })?;
+
     Ok(ConnectResult { overview: overview_in(paths, false), check })
 }
 
@@ -1581,6 +1741,108 @@ mod tests {
         server.join().unwrap();
         assert!(err.contains("redirect"), "expected redirect refusal, got: {err}");
         never_asked(&sink_listener, "redirect target");
+    }
+
+    #[test]
+    fn custom_provider_supports_keyless_and_keyed_endpoints_and_preserves_safety() {
+        let (_dir, paths) = paths();
+        let (url, served) = gateway_for(2);
+
+        // 1. Keyless local OpenAI-compatible provider with initial models.
+        let keyless = connect_custom_provider_in(
+            &paths,
+            &CustomProviderInput {
+                id: " Local-VLLM ".into(),
+                name: "Local vLLM".into(),
+                sdk: "@ai-sdk/openai-compatible".into(),
+                base_url: url.clone(),
+                api_key: None,
+                models: vec!["qwen2.5-coder-32b".into(), "  ".into(), "llama-3.3-70b".into(), "qwen2.5-coder-32b".into()],
+            },
+        )
+        .unwrap();
+        assert!(matches!(keyless.check, KeyCheck::Accepted));
+        assert!(!paths.auth_file().exists(), "keyless custom provider must not write auth.json");
+        let found = keyless.overview.connected.iter().find(|p| p.id == "local-vllm").unwrap();
+        assert_eq!((found.name.as_str(), found.auth.as_str(), found.masked_key.as_deref()), ("Local vLLM", "config", None));
+        assert_eq!(found.base_url.as_deref(), Some(url.as_str()));
+        assert_eq!(found.models, vec!["qwen2.5-coder-32b", "llama-3.3-70b"]);
+        assert_eq!(
+            keyless.overview.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["local-vllm/qwen2.5-coder-32b", "local-vllm/llama-3.3-70b"]
+        );
+
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
+        assert_eq!(config["provider"]["local-vllm"]["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(config["provider"]["local-vllm"]["name"], "Local vLLM");
+        assert_eq!(config["provider"]["local-vllm"]["options"]["baseURL"], url);
+        assert_eq!(config["provider"]["local-vllm"]["whitelist"], json!(["qwen2.5-coder-32b", "llama-3.3-70b"]));
+        assert_eq!(config["provider"]["local-vllm"]["models"], json!({"qwen2.5-coder-32b": {}, "llama-3.3-70b": {}}));
+
+        // 2. Keyed Anthropic-compatible custom provider writes 0600 auth.json atomically.
+        let keyed = connect_custom_provider_in(
+            &paths,
+            &CustomProviderInput {
+                id: "corp_gateway".into(),
+                name: "".into(),
+                sdk: "@ai-sdk/anthropic".into(),
+                base_url: url.clone(),
+                api_key: Some("sk-custom-0123456789abcdef".into()),
+                models: vec!["claude-custom-1".into()],
+            },
+        )
+        .unwrap();
+        assert!(matches!(keyed.check, KeyCheck::Accepted));
+        let requests = served.join().unwrap();
+        assert!(!requests[0].contains("Authorization:"), "keyless probe sends no auth header: {}", requests[0]);
+        assert!(requests[1].contains("x-api-key: sk-custom-0123456789abcdef"), "anthropic SDK probe sends x-api-key: {}", requests[1]);
+
+        let auth: Value = serde_json::from_str(&std::fs::read_to_string(paths.auth_file()).unwrap()).unwrap();
+        assert_eq!(auth["corp_gateway"], json!({"type": "api", "key": "sk-custom-0123456789abcdef"}));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(paths.auth_file()).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let gw = keyed.overview.connected.iter().find(|p| p.id == "corp_gateway").unwrap();
+        assert_eq!((gw.name.as_str(), gw.auth.as_str()), ("corp_gateway", "api"));
+        assert!(gw.masked_key.is_some());
+
+        // 3. Invalid inputs are refused before touching any files.
+        assert!(connect_custom_provider_in(&paths, &CustomProviderInput {
+            id: "../bad".into(), name: "Bad".into(), sdk: "@ai-sdk/openai-compatible".into(), base_url: url.clone(), api_key: None, models: vec![],
+        }).is_err());
+        assert!(connect_custom_provider_in(&paths, &CustomProviderInput {
+            id: "good-id".into(), name: "Good".into(), sdk: "@ai-sdk/invalid".into(), base_url: url.clone(), api_key: None, models: vec![],
+        }).is_err());
+        assert!(connect_custom_provider_in(&paths, &CustomProviderInput {
+            id: "good-id".into(), name: "Good".into(), sdk: "@ai-sdk/openai-compatible".into(), base_url: "http://remote.example.com/v1".into(), api_key: None, models: vec![],
+        }).is_err());
+        assert!(connect_custom_provider_in(&paths, &CustomProviderInput {
+            id: "openrouter".into(), name: "OR".into(), sdk: "@ai-sdk/openai-compatible".into(), base_url: url.clone(), api_key: None, models: vec![],
+        }).is_err(), "keyless custom provider cannot shadow a built-in catalogue ID");
+
+        // 4. JSONC comment refusal safety is preserved.
+        let (_dir2, commented_paths) = self::paths();
+        std::fs::create_dir_all(&commented_paths.config_dir).unwrap();
+        let jsonc = commented_paths.config_dir.join("opencode.jsonc");
+        let original = "{\n  // keep my comment\n  \"provider\": {}\n}\n";
+        std::fs::write(&jsonc, original).unwrap();
+        let err = connect_custom_provider_in(
+            &commented_paths,
+            &CustomProviderInput {
+                id: "my-litellm".into(),
+                name: "LiteLLM".into(),
+                sdk: "@ai-sdk/openai-compatible".into(),
+                base_url: "http://127.0.0.1:4000/v1".into(),
+                api_key: Some("sk-litellm-0123456789".into()),
+                models: vec!["gpt-4o".into()],
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("has comments"), "expected JSONC refusal, got: {err}");
+        assert_eq!(std::fs::read_to_string(&jsonc).unwrap(), original);
+        assert!(!commented_paths.auth_file().exists(), "refused config must not write auth.json");
     }
 
     #[test]

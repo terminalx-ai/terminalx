@@ -230,3 +230,68 @@ fn a_bot_whose_session_is_in_a_turn_is_listed_as_working_and_as_nothing_once_it_
     .unwrap();
     assert!(line(&atlas.id)["working"].is_null());
 }
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn bots_home_includes_active_bot_started_sessions_without_displacing_home_chat() {
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let atlas = crate::bots::chat::hire(&*sink, "cto", "Atlas").unwrap();
+    let iris = crate::bots::chat::hire(&*sink, "ux-designer", "Iris").unwrap();
+    let atlas_home = crate::bots::chat::home_chat(&*sink, &atlas.id).unwrap();
+    let iris_home = crate::bots::chat::home_chat(&*sink, &iris.id).unwrap();
+
+    // A project session started by Atlas's home chat inherits `botStarted` (no `bot` key).
+    let mut started = atlas_home.clone();
+    started.id = "started-by-atlas".into();
+    started.kind = index::SessionKind::Project;
+    started.title = "Swarm: Native Stack Integrations".into();
+    started.modified = "2099-01-01T00:00:00Z".into();
+    started.unknown.clear();
+    started.parent = Some(index::ParentRef { session_id: atlas_home.id.clone(), tab_id: None });
+    started.tabs[0].id = "started-tab".into();
+    crate::bots::chat::inherit(&mut started);
+    assert_eq!(crate::bots::chat::session_bot(&started), None);
+    assert_eq!(crate::bots::chat::acting_bot(&started).as_deref(), Some(atlas.id.as_str()));
+    index::update(|sessions| {
+        sessions.push(started.clone());
+        Ok(())
+    })
+    .unwrap();
+
+    // An archived botStarted session must stay hidden.
+    let mut archived = started.clone();
+    archived.id = "archived-by-atlas".into();
+    archived.archived = true;
+    archived.tabs[0].id = "archived-tab".into();
+    index::update(|sessions| {
+        sessions.push(archived);
+        Ok(())
+    })
+    .unwrap();
+
+    // A session started by Iris must not leak into Atlas's home.
+    let mut other = iris_home.clone();
+    other.id = "started-by-iris".into();
+    other.kind = index::SessionKind::Project;
+    other.title = "Iris work".into();
+    other.unknown.clear();
+    other.parent = Some(index::ParentRef { session_id: iris_home.id.clone(), tab_id: None });
+    other.tabs[0].id = "iris-started-tab".into();
+    crate::bots::chat::inherit(&mut other);
+    index::update(|sessions| {
+        sessions.push(other);
+        Ok(())
+    })
+    .unwrap();
+
+    let home = call(&manager, "home", &json!({"id": atlas.id})).unwrap();
+    let chats = home["chats"].as_array().unwrap();
+    let ids: Vec<&str> = chats.iter().map(|c| c["sessionId"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec![atlas_home.id.as_str(), "started-by-atlas"]);
+    assert_eq!(chats[0]["home"], true, "the real home chat remains first");
+    assert_eq!(chats[1]["home"], false, "botStarted session is not marked home");
+    assert_eq!(chats[1]["title"], "Swarm: Native Stack Integrations");
+    assert_eq!(chats[1]["tabId"], "started-tab");
+    assert_eq!(home_chat_of(&atlas.id).unwrap().0, atlas_home.id);
+}

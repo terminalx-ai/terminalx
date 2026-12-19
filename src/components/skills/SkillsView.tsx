@@ -956,7 +956,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin px-6 pt-6 pb-16" data-testid="customizations-view">
+    <div className="@container min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin px-6 pt-6 pb-16" data-testid="customizations-view">
       <div className="mx-auto flex w-full max-w-4xl flex-col" data-testid="customizations-column">
         {/* Top bar: Title on left, Marketplace | Installed pill toggle on right */}
         <header className="flex min-h-8 flex-wrap items-center justify-between gap-3">
@@ -1715,7 +1715,7 @@ function CatalogSection({
     <section aria-label={category.title}>
       <h2 className="text-base font-semibold text-foreground">{category.title}</h2>
       <p className="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted-foreground">{category.subtitle}</p>
-      <div className="mt-3 grid grid-cols-1 gap-x-8 gap-y-0.5 sm:grid-cols-2">
+      <div className="mt-3 grid grid-cols-1 gap-x-8 gap-y-0.5 @min-[580px]:grid-cols-2">
         {shown.map((item) => (
           <PluginCard
             key={item.name}
@@ -1770,8 +1770,8 @@ function FeaturedCard({
     { name: "stripe", icon: "CreditCard", tint: "text-[#7a73ff]" },
   ];
   return (
-    <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-hairline bg-veil-card/50 sm:grid-cols-[1.1fr_1fr]">
-      <div className="relative hidden min-h-[184px] items-center justify-center bg-gradient-to-br from-accent/20 via-veil-raised/30 to-transparent p-6 sm:flex">
+    <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-hairline bg-veil-card/50 @min-[560px]:grid-cols-[1.1fr_1fr]">
+      <div className="relative hidden min-h-[184px] items-center justify-center bg-gradient-to-br from-accent/20 via-veil-raised/30 to-transparent p-6 @min-[560px]:flex">
         <div className="grid grid-cols-3 gap-4">
           {clusterLogos.map((glyph, index) => (
             <PluginLogo
@@ -2753,7 +2753,7 @@ function PluginDetailPage({
                               onClick={() => openCommandByName(row.command, row.description)}
                               className="cursor-pointer transition-colors hover:bg-surface-hover/60"
                             >
-                              <td className="px-4 py-3 align-middle">
+                              <td className="px-4 py-3 align-top">
                                 <button
                                   type="button"
                                   onClick={(event) => {
@@ -2765,7 +2765,7 @@ function PluginDetailPage({
                                   {row.command}
                                 </button>
                               </td>
-                              <td className="px-4 py-3 align-top text-sm leading-relaxed text-foreground/90">
+                              <td className="px-4 py-3 align-top text-sm leading-relaxed text-foreground/90 [&_.prose-chat_p:first-child]:mt-0! [&_.prose-chat_p:last-child]:mb-0!">
                                 <Markdown text={row.description} webLinksOnly remoteImages={false} />
                               </td>
                             </tr>
@@ -2798,7 +2798,7 @@ function PluginDetailPage({
                                   onClick={() => openCommandByName(row.skill, row.description)}
                                   className="cursor-pointer transition-colors hover:bg-surface-hover/60"
                                 >
-                                  <td className="px-4 py-3.5 align-middle">
+                                  <td className="px-4 py-3.5 align-top">
                                     <button
                                       type="button"
                                       onClick={(event) => {
@@ -2810,7 +2810,7 @@ function PluginDetailPage({
                                       {row.skill}
                                     </button>
                                   </td>
-                                  <td className="px-4 py-3.5 align-top text-sm leading-relaxed text-foreground/90">
+                                  <td className="px-4 py-3.5 align-top text-sm leading-relaxed text-foreground/90 [&_.prose-chat_p:first-child]:mt-0! [&_.prose-chat_p:last-child]:mb-0!">
                                     <Markdown text={row.description} webLinksOnly remoteImages={false} />
                                   </td>
                                 </tr>

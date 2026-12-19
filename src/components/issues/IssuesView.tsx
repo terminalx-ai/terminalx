@@ -765,14 +765,15 @@ export function IssuesView({
   }
 
   return (
-    <div ref={root} className="flex h-full min-h-0 outline-none" tabIndex={-1} onKeyDown={onViewKeyDown} data-testid="issues-view">
-      <div ref={listColumn} className="@container flex min-w-0 flex-1 flex-col border-r border-hairline">
+    <div ref={root} className="@container/issues h-full min-h-0 outline-none" tabIndex={-1} onKeyDown={onViewKeyDown} data-testid="issues-view">
+      <div className="flex h-full min-h-0 flex-col @min-[640px]/issues:flex-row">
+      <div ref={listColumn} className="@container flex min-h-0 min-w-0 flex-1 flex-col border-b border-hairline @min-[640px]/issues:border-b-0 @min-[640px]/issues:border-r">
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-2 pt-3">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="secondary" size="sm" className="gap-1.5">
+              <Button variant="secondary" size="sm" className="max-w-full gap-1.5">
                 {cloud ? <Cloud /> : <FolderGit2 />}
-                {project?.name ?? "Choose project"}
+                <span className="truncate">{project?.name ?? "Choose project"}</span>
                 <ChevronDown className="text-faint" />
               </Button>
             </DropdownMenuTrigger>
@@ -824,15 +825,15 @@ export function IssuesView({
               ...(jiraOffered ? [{ value: "jira" as const, label: "Jira" }] : []),
             ]}
           />
-          <div className="ml-auto flex min-w-0 max-w-full items-center gap-1">
-            <div className="flex h-7 min-w-0 items-center gap-1 rounded-md bg-well px-2">
-              <Search className="size-3.5 text-faint" />
+          <div className="flex min-w-[min(100%,13rem)] flex-1 items-center gap-1">
+            <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-well px-2">
+              <Search className="size-3.5 shrink-0 text-faint" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search"
                 aria-label="Search issues"
-                className="w-28 min-w-0 bg-transparent text-xs outline-none placeholder:text-faint sm:w-36"
+                className="w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-faint"
               />
             </div>
             {/* A narrow list column keeps the icon alone, so the toolbar stays on its side. */}
@@ -996,7 +997,7 @@ export function IssuesView({
         </div>
       </div>
 
-      <div ref={detailPane} className="flex w-[46%] min-w-[18rem] max-w-[40rem] flex-col outline-none" tabIndex={-1} data-testid="issue-detail">
+      <div ref={detailPane} className="flex h-[44%] min-h-[13rem] min-w-0 flex-col outline-none @min-[640px]/issues:h-auto @min-[640px]/issues:min-h-0 @min-[640px]/issues:w-[46%] @min-[640px]/issues:min-w-[18rem] @min-[640px]/issues:max-w-[40rem]" tabIndex={-1} data-testid="issue-detail">
         {composing && projectPath && provider !== "jira" ? (
           <NewIssueForm
             key={`${projectPath}\n${provider}`}
@@ -1214,6 +1215,7 @@ export function IssuesView({
             </div>
           </div>
         )}
+      </div>
       </div>
       {takenBy && (
         <TakenIssueDialog

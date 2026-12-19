@@ -2699,11 +2699,8 @@ impl SessionManager {
         if !env.contains_key("PATH") {
             env.insert("PATH".to_string(), crate::binpath::login_path());
         }
-        let mcp_servers = resolve_structured_acp_mcp_servers(
-            &provider,
-            store::settings::load_arc().experimental.agent_tools_mcp,
-            &env,
-        );
+        let loaded_settings = store::settings::load_arc();
+        let project_key = crate::session_ops::project_key(entry);
         let account_key = grant
             .account
             .clone()
@@ -2711,6 +2708,69 @@ impl SessionManager {
                 (grant.codex_auth.is_some() || !grant.env.is_empty()).then(|| "cloud".to_string())
             })
             .unwrap_or_else(|| "local".to_string());
+        let mut mcp_servers = resolve_structured_acp_mcp_servers(
+            &provider,
+            loaded_settings.experimental.agent_tools_mcp,
+            &env,
+        );
+        if !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+            let gw_account = grant.account.as_deref().or(asked);
+            match provider {
+                ProviderKind::Claude => {
+                    match crate::mcp_gateway::prepare_claude_for_launch(
+                        &loaded_settings.mcp_gateway,
+                        project_key,
+                        gw_account,
+                    ) {
+                        Ok(Some(inj)) => {
+                            extra_args.extend(inj.extra_args);
+                            for (k, v) in inj.env {
+                                env.insert(k, v);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::warn!("prepare MCP Gateway for structured Claude launch: {err:#}");
+                        }
+                    }
+                }
+                ProviderKind::Codex => {
+                    match crate::mcp_gateway::prepare_codex_for_launch(
+                        &loaded_settings.mcp_gateway,
+                        project_key,
+                        gw_account,
+                    ) {
+                        Ok(Some(inj)) => {
+                            extra_args.extend(inj.extra_args);
+                            for (k, v) in inj.env {
+                                env.insert(k, v);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::warn!("prepare MCP Gateway for structured Codex launch: {err:#}");
+                        }
+                    }
+                }
+                ProviderKind::Pi => {}
+                _ => {
+                    match crate::mcp_gateway::prepare_acp_for_launch(
+                        &loaded_settings.mcp_gateway,
+                        project_key,
+                        gw_account,
+                    ) {
+                        Ok(Some(gw_entry)) => mcp_servers.push(gw_entry),
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::warn!(
+                                "prepare MCP Gateway for structured {} ACP launch: {err:#}",
+                                provider.as_str()
+                            );
+                        }
+                    }
+                }
+            }
+        }
         let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
             let agy_cfg =
                 crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
@@ -6768,11 +6828,21 @@ impl SessionManager {
         let plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
         // The built-in TerminalX MCP server, as Claude Code and Codex get it
         // (Experimental › Agent tools over MCP).
-        let mcp_servers = store::settings::load().experimental.agent_tools_mcp
+        let loaded_settings = store::settings::load();
+        let mut mcp_servers = loaded_settings.experimental.agent_tools_mcp
             .then(|| std::env::current_exe().ok())
             .flatten()
             .map(|exe| crate::mcp_server::acp_mcp_servers(&exe))
             .unwrap_or_default();
+        match crate::mcp_gateway::prepare_acp_for_launch(
+            &loaded_settings.mcp_gateway,
+            crate::session_ops::project_key(entry),
+            crate::session_ops::tab_account(&tab),
+        ) {
+            Ok(Some(gw_entry)) => mcp_servers.push(gw_entry),
+            Ok(None) => {}
+            Err(err) => log::warn!("prepare MCP Gateway for ACP launch: {err:#}"),
+        }
         rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode).with_mcp_servers(mcp_servers));
         // Leave a remote model pending until the handshake actually asks
         // the provider for it. The next reply rechecks its privacy ticket.
@@ -8758,6 +8828,11 @@ impl SessionManager {
             Engine::OpenCode(o) => o.model = Some(model.into()),
             // Experimental Codex names the model on each turn it starts.
             Engine::CodexStdio(e) => e.set_model(&after.model),
+            Engine::StructuredStdio(_) => {
+                if let Err(error) = self.structured_chat.set_model(session_id, tab_id, &after.model) {
+                    log::warn!("live structured set_model failed for {session_id}/{tab_id}: {error:#}");
+                }
+            }
             _ => {}
         }
         drop(rt);
@@ -9515,6 +9590,11 @@ impl SessionManager {
             }
             Engine::Acp(_) | Engine::OpenCode(_) => {}
             Engine::CodexStdio(e) => e.set_effort(after.effort.as_deref()),
+            Engine::StructuredStdio(state) if state.provider.is_acp() => {
+                if let Err(error) = self.structured_chat.set_effort(session_id, tab_id, after.effort.as_deref()) {
+                    log::warn!("live structured set_effort failed for {session_id}/{tab_id}: {error:#}");
+                }
+            }
             _ => respawn = !turn_open,
         }
         if respawn {
@@ -9922,6 +10002,7 @@ impl SessionManager {
         let guest = crate::local_vm::guest::launch_config(&rt.session_id, &rt.tab_id, &tab.harness)?;
         #[cfg(not(unix))]
         let guest = crate::cloud_config::LaunchConfig::default();
+        let is_guest = !guest.args.is_empty() || !guest.env.is_empty();
         // Its desktop tools (`computer_targets.rs`): a guest worker's own
         // binding, else the computer the tab chose, else the Local VM while
         // the reader has it on (`container_vm.rs`).
@@ -9935,6 +10016,7 @@ impl SessionManager {
         // the login shell's profile has run.
         crate::cloud_grants::record_launch(&pane, &grant);
         on.record(&pane, &tab.harness, &rt.session_id, &rt.tab_id, asked.is_some());
+        let gateway_account = grant.account.clone().or_else(|| asked.clone());
         // Set again after the login shell's profile, which could export its
         // own: an added account's directory (`cloud_grants::env_prefix`).
         let after_profile = grant.after_profile.clone();
@@ -9961,7 +10043,38 @@ impl SessionManager {
         }
         // The cloud desktop's browser, only while the workspace offers it (PRO-209).
         let browser = crate::cloud_browser::launch_args(&tab.harness, &exe.to_string_lossy(), &token, &rt.session_id, &rt.tab_id);
-        let spawned = crate::cloud_grants::env_prefix(&format!("{}{}{}{}{}", launch.command, config.args, computer.args, browser, prompt.args), &unset, &after_profile);
+        // Opt-in Executor MCP Gateway (additive, never injected into bound Local VM guests).
+        let gateway_args = if is_guest || crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+            String::new()
+        } else {
+            let gw_settings = &store::settings::load_arc().mcp_gateway;
+            let project = crate::session_ops::project_key(entry);
+            match kind {
+                CliKind::Claude => match crate::mcp_gateway::prepare_claude_for_launch(gw_settings, project, gateway_account.as_deref()) {
+                    Ok(Some(inj)) => {
+                        env.extend(inj.env);
+                        inj.shell_args
+                    }
+                    Ok(None) => String::new(),
+                    Err(err) => {
+                        log::warn!("prepare MCP Gateway for Claude PTY launch: {err:#}");
+                        String::new()
+                    }
+                },
+                CliKind::Codex => match crate::mcp_gateway::prepare_codex_for_launch(gw_settings, project, gateway_account.as_deref()) {
+                    Ok(Some(inj)) => {
+                        env.extend(inj.env);
+                        inj.shell_args
+                    }
+                    Ok(None) => String::new(),
+                    Err(err) => {
+                        log::warn!("prepare MCP Gateway for Codex PTY launch: {err:#}");
+                        String::new()
+                    }
+                },
+            }
+        };
+        let spawned = crate::cloud_grants::env_prefix(&format!("{}{}{}{}{}{}", launch.command, config.args, computer.args, browser, gateway_args, prompt.args), &unset, &after_profile);
         let usage_account = (kind == CliKind::Claude).then(crate::status::usage::claude_account_identity).flatten();
         let tail = Arc::new(launch.tail);
         // Kept up with the file this tab's tail follows, wherever it moves,

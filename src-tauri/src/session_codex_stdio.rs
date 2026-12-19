@@ -717,6 +717,20 @@ impl SessionManager {
             with_server(&mut native.args, browser);
             env.push((crate::hooks::SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()));
         }
+        if !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+            let gw_settings = &store::settings::load_arc().mcp_gateway;
+            let gw_account = grant.account.as_deref().or(asked.as_deref());
+            match crate::mcp_gateway::prepare_codex_for_launch(gw_settings, project.as_deref(), gw_account) {
+                Ok(Some(inj)) => {
+                    with_server(&mut native.args, inj.extra_args);
+                    env.extend(inj.env);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log::warn!("prepare MCP Gateway for experimental Codex stdio launch: {err:#}");
+                }
+            }
+        }
         // In a workspace Codex signs in with the workspace's credential, in a
         // home of its own with no Raccoon hooks; on a Mac, the reader's home.
         if grant.codex_auth.is_some() {

@@ -20,7 +20,9 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+pub const OTHER_WINDOW_ACTIVE_ERROR: &str = "Dictation is already active in another window.";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +47,9 @@ pub struct DictationEvent {
     /// only once they stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live: Option<bool>,
+    /// Originating window label (`"main"`, `"floating"`, `"chat-..."`) for multi-window isolation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
 }
 
 /// Every event, into the log before it goes out. Dictation goes wrong in the
@@ -52,8 +57,9 @@ pub struct DictationEvent {
 /// expected — and the only way to tell that from a composer that mishandled it
 /// is a record of what was actually emitted. Run the binary with `RUST_LOG=debug`
 /// to see it, next to the webview's own line for the same event.
-fn trace(kind: &str, text: Option<&str>, message: Option<&str>, segment: Option<u64>) {
+fn trace(kind: &str, text: Option<&str>, message: Option<&str>, segment: Option<u64>, window: Option<&str>) {
     let segment = segment.map_or_else(String::new, |index| format!(" segment={index}"));
+    let window = window.map_or_else(String::new, |label| format!(" window={label}"));
     let detail = match (text, message) {
         (Some(t), _) => {
             format!(" len={}", t.chars().count())
@@ -61,41 +67,83 @@ fn trace(kind: &str, text: Option<&str>, message: Option<&str>, segment: Option<
         (None, Some(m)) => format!(" {m}"),
         (None, None) => String::new(),
     };
-    log::debug!("dictation emit {kind}{segment}{detail}");
+    log::debug!("dictation emit {kind}{window}{segment}{detail}");
 }
 
-fn emit(app: &AppHandle, kind: &'static str, text: Option<String>, message: Option<String>) {
-    emit_segment(app, kind, text, message, None);
+#[cfg(target_os = "macos")]
+fn resolve_owner_window(app: &AppHandle, requested: Option<&str>) -> Option<String> {
+    if let Some(label) = requested.filter(|s| !s.is_empty()) {
+        return Some(label.to_string());
+    }
+    app.webview_windows()
+        .into_iter()
+        .find(|(_, win)| win.is_focused().unwrap_or(false))
+        .map(|(label, _)| label)
+}
+
+fn emit(app: &AppHandle, window: Option<&str>, kind: &'static str, text: Option<String>, message: Option<String>) {
+    emit_segment(app, window, kind, text, message, None);
 }
 
 // Only macOS dictation requests access through the system privacy services.
 #[cfg(target_os = "macos")]
-fn emit_privacy_error(app: &AppHandle, message: String, settings: &'static str) {
-    trace("error", None, Some(&message), None);
-    let _ = app.emit(
-        "dictation",
-        DictationEvent { kind: "error", text: None, raw: None, message: Some(message), settings: Some(settings), segment: None, live: None },
+fn emit_privacy_error(app: &AppHandle, window: Option<&str>, message: String, settings: &'static str) {
+    emit_event(
+        app,
+        DictationEvent {
+            kind: "error",
+            text: None,
+            raw: None,
+            message: Some(message),
+            settings: Some(settings),
+            segment: None,
+            live: None,
+            window: window.map(str::to_string),
+        },
     );
 }
 
 /// The microphone is open and the engine is ready to hear it.
 // The listening engines are currently implemented only by macOS dictation.
 #[cfg(target_os = "macos")]
-fn emit_listening(app: &AppHandle, live: bool) {
-    trace("listening", None, Some(if live { "live" } else { "words at stop" }), None);
-    let _ = app.emit("dictation", DictationEvent { kind: "listening", text: None, raw: None, message: None, settings: None, segment: None, live: Some(live) });
+fn emit_listening(app: &AppHandle, window: Option<&str>, live: bool) {
+    emit_event(
+        app,
+        DictationEvent {
+            kind: "listening",
+            text: None,
+            raw: None,
+            message: None,
+            settings: None,
+            segment: None,
+            live: Some(live),
+            window: window.map(str::to_string),
+        },
+    );
 }
 
-fn emit_segment(app: &AppHandle, kind: &'static str, text: Option<String>, message: Option<String>, segment: Option<u64>) {
-    emit_recognition(app, kind, text, None, message, segment);
+fn emit_segment(app: &AppHandle, window: Option<&str>, kind: &'static str, text: Option<String>, message: Option<String>, segment: Option<u64>) {
+    emit_recognition(app, window, kind, text, None, message, segment);
 }
 
-fn emit_recognition(app: &AppHandle, kind: &'static str, text: Option<String>, raw: Option<String>, message: Option<String>, segment: Option<u64>) {
-    emit_event(app, DictationEvent { kind, text, raw, message, settings: None, segment, live: None });
+fn emit_recognition(app: &AppHandle, window: Option<&str>, kind: &'static str, text: Option<String>, raw: Option<String>, message: Option<String>, segment: Option<u64>) {
+    emit_event(
+        app,
+        DictationEvent {
+            kind,
+            text,
+            raw,
+            message,
+            settings: None,
+            segment,
+            live: None,
+            window: window.map(str::to_string),
+        },
+    );
 }
 
 fn emit_event(app: &AppHandle, event: DictationEvent) {
-    trace(event.kind, event.text.as_deref(), event.message.as_deref(), event.segment);
+    trace(event.kind, event.text.as_deref(), event.message.as_deref(), event.segment, event.window.as_deref());
     let _ = app.emit("dictation", event);
 }
 
@@ -514,9 +562,9 @@ mod mac {
     fn settle(raw: &str, noise: &crate::transcription::noise::NoiseResult, process: impl FnOnce(&str) -> String) -> DictationEvent {
         let text = process(raw);
         if raw.trim().is_empty() && noise.status != crate::transcription::noise::NoiseStatus::NoSpeech {
-            return DictationEvent { kind: "error", text: None, raw: None, message: Some(NOT_RECOGNISED.into()), settings: None, segment: None, live: None };
+            return DictationEvent { kind: "error", text: None, raw: None, message: Some(NOT_RECOGNISED.into()), settings: None, segment: None, live: None, window: None };
         }
-        DictationEvent { kind: "final", text: Some(text), raw: Some(raw.to_string()), message: None, settings: None, segment: Some(0), live: None }
+        DictationEvent { kind: "final", text: Some(text), raw: Some(raw.to_string()), message: None, settings: None, segment: Some(0), live: None, window: None }
     }
 
     /// The two privacy services dictation can need. The gateway makes the
@@ -688,12 +736,12 @@ mod mac {
         }
     }
 
-    fn emit_permission_denied(app: &AppHandle, kind: permission::Kind) -> String {
+    fn emit_permission_denied(app: &AppHandle, window: Option<&str>, kind: permission::Kind) -> String {
         let (message, settings) = match kind {
             permission::Kind::Microphone => (MIC_DENIED, "microphone"),
             permission::Kind::SpeechRecognition => (SPEECH_DENIED, "speechRecognition"),
         };
-        emit_privacy_error(app, message.into(), settings);
+        emit_privacy_error(app, window, message.into(), settings);
         message.into()
     }
 
@@ -761,6 +809,8 @@ mod mac {
         /// The last local dictation's worker. The next one waits for it, so
         /// two never hold one model's stream at once.
         local_worker: Mutex<Option<JoinHandle<()>>>,
+        /// Originating window label for the active or pending dictation.
+        owner_window: Mutex<Option<String>>,
     }
 
     impl Default for Dictation {
@@ -786,6 +836,7 @@ mod mac {
                 last_restart: Mutex::new(now.checked_sub(RESTART_INTERVAL).unwrap_or(now)),
                 personalization: Mutex::new(crate::transcription::context::RunContext::default()),
                 local_worker: Mutex::new(None),
+                owner_window: Mutex::new(None),
             }
         }
     }
@@ -906,14 +957,43 @@ mod mac {
             self.active.lock().unwrap().is_some()
         }
 
+        pub fn owner_window(&self) -> Option<String> {
+            self.owner_window.lock().unwrap().clone()
+        }
+
+        fn check_window_conflict(&self, requested: Option<&str>) -> Result<(), String> {
+            let current = self.owner_window.lock().unwrap();
+            if let (Some(active), Some(req)) = (current.as_deref(), requested) {
+                if active != req {
+                    return Err(OTHER_WINDOW_ACTIVE_ERROR.into());
+                }
+            }
+            Ok(())
+        }
+
+        #[allow(dead_code)]
+        pub fn start_for_window(
+            self: &Arc<Self>,
+            window: &tauri::Window,
+            app: AppHandle,
+            transcription: Arc<Transcription>,
+            mut context: crate::transcription::context::RunContext,
+        ) -> Result<(), String> {
+            context.window = Some(window.label().to_string());
+            self.start(app, transcription, context)
+        }
+
         fn is_start_cancelled(&self, start_gen: u64) -> bool {
             self.stopping.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != start_gen
         }
 
-        pub fn start(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, context: crate::transcription::context::RunContext) -> Result<(), String> {
+        pub fn start(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, mut context: crate::transcription::context::RunContext) -> Result<(), String> {
+            let owner = resolve_owner_window(&app, context.window.as_deref());
+            context.window = owner.clone();
             if self.is_active() || self.pending_start.swap(true, Ordering::SeqCst) {
-                return Ok(());
+                return self.check_window_conflict(owner.as_deref());
             }
+            *self.owner_window.lock().unwrap() = owner.clone();
             let model = transcription.effective_model();
             // macOS `tccd` terminates a process with SIGABRT if it requests
             // microphone or speech access without a real `.app` bundle on disk
@@ -924,14 +1004,16 @@ mod mac {
             // before touching `AVCaptureDevice` or `SFSpeechRecognizer`.
             if let Err(err) = check_macos_tcc_readiness(model == APPLE) {
                 self.pending_start.store(false, Ordering::SeqCst);
+                *self.owner_window.lock().unwrap() = None;
                 let msg = err.user_message();
-                emit(&app, "error", None, Some(msg.clone()));
+                emit(&app, owner.as_deref(), "error", None, Some(msg.clone()));
                 return Err(msg);
             }
             {
                 let closing = self.shutting_down.lock().unwrap();
                 if *closing {
                     self.pending_start.store(false, Ordering::SeqCst);
+                    *self.owner_window.lock().unwrap() = None;
                     return Err("Dictation is shutting down.".into());
                 }
                 *self.personalization.lock().unwrap() = context;
@@ -946,11 +1028,13 @@ mod mac {
             let continuation_app = app.clone();
             let continuation_model = model.clone();
             let continuation_transcription = transcription.clone();
+            let continuation_owner = owner.clone();
             let continue_after_prompt = move |result: Result<(), permission::Kind>| {
                 if me.is_start_cancelled(start_gen) {
                     if me.pending_start.swap(false, Ordering::SeqCst) {
                         me.clear_personalization();
-                        emit(&continuation_app, "stopped", None, None);
+                        *me.owner_window.lock().unwrap() = None;
+                        emit(&continuation_app, continuation_owner.as_deref(), "stopped", None, None);
                     }
                     return;
                 }
@@ -959,13 +1043,15 @@ mod mac {
                         if let Err(error) = me.begin(continuation_app.clone(), continuation_transcription, &continuation_model, start_gen) {
                             me.pending_start.store(false, Ordering::SeqCst);
                             me.clear_personalization();
-                            emit(&continuation_app, "error", None, Some(error));
+                            *me.owner_window.lock().unwrap() = None;
+                            emit(&continuation_app, continuation_owner.as_deref(), "error", None, Some(error));
                         }
                     }
                     Err(kind) => {
                         me.pending_start.store(false, Ordering::SeqCst);
                         me.clear_personalization();
-                        emit_permission_denied(&continuation_app, kind);
+                        *me.owner_window.lock().unwrap() = None;
+                        emit_permission_denied(&continuation_app, continuation_owner.as_deref(), kind);
                     }
                 }
             };
@@ -973,11 +1059,13 @@ mod mac {
                 permission::Start::Ready => self.begin(app, transcription, &model, start_gen).inspect_err(|_| {
                     self.pending_start.store(false, Ordering::SeqCst);
                     self.clear_personalization();
+                    *self.owner_window.lock().unwrap() = None;
                 }),
                 permission::Start::Denied(kind) => {
                     self.pending_start.store(false, Ordering::SeqCst);
                     self.clear_personalization();
-                    let message = emit_permission_denied(&app, kind);
+                    *self.owner_window.lock().unwrap() = None;
+                    let message = emit_permission_denied(&app, owner.as_deref(), kind);
                     Err(message)
                 }
                 permission::Start::Pending => Ok(()),
@@ -1023,10 +1111,11 @@ mod mac {
         /// tell the reader and put everything back.
         fn watch_capture(self: &Arc<Self>, app: AppHandle, opening: audio::Opening) {
             let me = self.clone();
+            let owner = self.owner_window();
             let spawned = std::thread::Builder::new().name("mic-opening".into()).spawn(move || {
                 let outcome = opening.recv().unwrap_or_else(|_| Err("The microphone stopped before it started.".into()));
                 if let Err(message) = outcome {
-                    emit(&app, "error", None, Some(message));
+                    emit(&app, owner.as_deref(), "error", None, Some(message));
                     me.finish(&app);
                 }
             });
@@ -1040,10 +1129,12 @@ mod mac {
         fn start_local(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, id: &str, start_gen: u64) -> Result<(), String> {
             let closing = self.shutting_down.lock().unwrap();
             if *closing { return Err("Dictation is shutting down.".into()); }
+            let owner = self.owner_window();
             if self.is_start_cancelled(start_gen) {
                 if self.pending_start.swap(false, Ordering::SeqCst) {
                     self.clear_personalization();
-                    emit(&app, "stopped", None, None);
+                    *self.owner_window.lock().unwrap() = None;
+                    emit(&app, owner.as_deref(), "stopped", None, None);
                 }
                 return Ok(());
             }
@@ -1070,7 +1161,8 @@ mod mac {
                     }
                     if self.pending_start.swap(false, Ordering::SeqCst) {
                         self.clear_personalization();
-                        emit(&app, "stopped", None, None);
+                        *self.owner_window.lock().unwrap() = None;
+                        emit(&app, owner.as_deref(), "stopped", None, None);
                     }
                     return Ok(());
                 }
@@ -1111,11 +1203,12 @@ mod mac {
         /// `listening` goes out once the model is ready, so the row above the
         /// composer can say from the start whether words will appear live.
         fn run_local(self: &Arc<Self>, app: &AppHandle, transcription: &Transcription, id: &str, path: &Path, frames: Receiver<Vec<f32>>, context: crate::transcription::context::RunContext) {
+            let owner = context.window.clone().or_else(|| self.owner_window());
             let mut local = match transcription.engine.open(id, path, &context) {
                 Ok(local) => local,
                 Err(error) => {
                     if !context.is_cancelled() {
-                        emit(app, "error", None, Some(format!("{error:#}")));
+                        emit(app, owner.as_deref(), "error", None, Some(format!("{error:#}")));
                         self.finish(app);
                     }
                     return;
@@ -1127,7 +1220,7 @@ mod mac {
             let streams = local.streams();
             let mut stream = live::begin(id, streams, || local.stream());
             if !self.stopping.load(Ordering::SeqCst) {
-                emit_listening(app, stream.is_some());
+                emit_listening(app, owner.as_deref(), stream.is_some());
             }
             let heard = live::listen(
                 frames,
@@ -1135,12 +1228,12 @@ mod mac {
                 &context.cancelled,
                 |raw| {
                     let text = context.process(raw, app, id, false);
-                    emit_recognition(app, "partial", Some(text), Some(raw.to_string()), None, Some(0));
+                    emit_recognition(app, owner.as_deref(), "partial", Some(text), Some(raw.to_string()), None, Some(0));
                 },
                 |reason| {
                     log::warn!("dictation: live words from {id} stopped ({reason}); the whole recording is transcribed at stop instead");
                     if !self.stopping.load(Ordering::SeqCst) {
-                        emit_listening(app, false);
+                        emit_listening(app, owner.as_deref(), false);
                     }
                 },
             );
@@ -1152,7 +1245,7 @@ mod mac {
                 let status = if context.data.options.noise_guard { crate::transcription::noise::NoiseStatus::NoAudio }
                     else { crate::transcription::noise::NoiseStatus::Disabled };
                 context.process_with_noise("", app, id, true, &crate::transcription::noise::NoiseResult::new(status));
-                emit(app, "error", None, Some(NO_AUDIO.into()));
+                emit(app, owner.as_deref(), "error", None, Some(NO_AUDIO.into()));
             } else {
                 let result = match heard.ending {
                     live::Ending::Streamed(text) => Ok(text),
@@ -1167,10 +1260,11 @@ mod mac {
                         let noise = transcription.engine.noise.evaluate(context.data.options.noise_guard,
                             detector_path.as_deref(), &samples, &context.cancelled);
                         if context.is_cancelled() { return; }
-                        let event = settle(&raw, &noise, |raw| context.process_with_noise(raw, app, id, true, &noise));
+                        let mut event = settle(&raw, &noise, |raw| context.process_with_noise(raw, app, id, true, &noise));
+                        event.window = owner.clone();
                         emit_event(app, event);
                     }
-                    Err(e) => emit(app, "error", None, Some(format!("{e:#}"))),
+                    Err(e) => emit(app, owner.as_deref(), "error", None, Some(format!("{e:#}"))),
                 }
             }
             if !context.is_cancelled() { self.finish(app); }
@@ -1181,11 +1275,13 @@ mod mac {
         fn start_apple(self: &Arc<Self>, app: AppHandle, start_gen: u64) -> Result<(), String> {
             let me = self.clone();
             let app_on_main = app.clone();
+            let owner = self.owner_window();
             app.run_on_main_thread(move || {
                 if let Err(error) = me.begin_apple_on_main(app_on_main.clone(), start_gen) {
                     me.pending_start.store(false, Ordering::SeqCst);
                     me.clear_personalization();
-                    emit(&app_on_main, "error", None, Some(error));
+                    *me.owner_window.lock().unwrap() = None;
+                    emit(&app_on_main, owner.as_deref(), "error", None, Some(error));
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -1214,6 +1310,7 @@ mod mac {
             let produced = self.produced.clone();
             let segments = self.segments.clone();
             let me = self.clone();
+            let owner = self.owner_window();
             RcBlock::new(move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
                 if gen_ref.load(Ordering::SeqCst) != generation {
                     return;
@@ -1237,14 +1334,14 @@ mod mac {
                             Route::Local => None,
                         });
                         log::debug!("dictation Apple final stopping={is_stopping} generation={generation} task_state={task_state:?}");
-                        emit_recognition(&app, "final", Some(text), Some(raw), None, segment);
+                        emit_recognition(&app, owner.as_deref(), "final", Some(text), Some(raw), None, segment);
                         if is_stopping {
                             me.finish(&app);
                         } else {
                             me.schedule_apple_restart(app.clone(), generation);
                         }
                     } else {
-                        emit_recognition(&app, "partial", Some(text), Some(raw), None, segment);
+                        emit_recognition(&app, owner.as_deref(), "partial", Some(text), Some(raw), None, segment);
                     }
                 }
                 if !error.is_null() && !handled_final {
@@ -1258,7 +1355,7 @@ mod mac {
                     } else if is_no_speech_error(&domain, code) {
                         me.schedule_apple_restart(app.clone(), generation);
                     } else {
-                        emit(&app, "error", None, Some(err.localizedDescription().to_string()));
+                        emit(&app, owner.as_deref(), "error", None, Some(err.localizedDescription().to_string()));
                         me.finish(&app);
                     }
                 }
@@ -1270,14 +1367,16 @@ mod mac {
             let app_h = app.clone();
             let fallback = self.clone();
             let fallback_app = app.clone();
+            let owner = self.owner_window();
             if let Err(error) = app.run_on_main_thread(move || unsafe { me.restart_apple_on_main(app_h, generation) }) {
-                emit(&fallback_app, "error", None, Some(format!("Speech recognition could not continue: {error}")));
+                emit(&fallback_app, owner.as_deref(), "error", None, Some(format!("Speech recognition could not continue: {error}")));
                 fallback.finish(&fallback_app);
             }
         }
 
         unsafe fn restart_apple_on_main(self: &Arc<Self>, app: AppHandle, generation: u64) {
             let generation_matches = self.generation.load(Ordering::SeqCst) == generation;
+            let owner = self.owner_window();
             let (capture_present, recognizer) = {
                 let active = self.active.lock().unwrap();
                 match active.as_ref() {
@@ -1302,7 +1401,7 @@ mod mac {
                     return;
                 }
                 RestartDecision::Fail => {
-                    emit(&app, "error", None, Some(RESTART_LIMIT.into()));
+                    emit(&app, owner.as_deref(), "error", None, Some(RESTART_LIMIT.into()));
                     self.finish(&app);
                     return;
                 }
@@ -1346,10 +1445,12 @@ mod mac {
         fn begin_apple_on_main(self: &Arc<Self>, app: AppHandle, start_gen: u64) -> Result<(), String> {
             let closing = self.shutting_down.lock().unwrap();
             if *closing { return Err("Dictation is shutting down.".into()); }
+            let owner = self.owner_window();
             if self.is_start_cancelled(start_gen) {
                 if self.pending_start.swap(false, Ordering::SeqCst) {
                     self.clear_personalization();
-                    emit(&app, "stopped", None, None);
+                    *self.owner_window.lock().unwrap() = None;
+                    emit(&app, owner.as_deref(), "stopped", None, None);
                 }
                 return Ok(());
             }
@@ -1377,7 +1478,8 @@ mod mac {
                     }
                     if self.pending_start.swap(false, Ordering::SeqCst) {
                         self.clear_personalization();
-                        emit(&app, "stopped", None, None);
+                        *self.owner_window.lock().unwrap() = None;
+                        emit(&app, owner.as_deref(), "stopped", None, None);
                     }
                     return Ok(());
                 }
@@ -1431,7 +1533,8 @@ mod mac {
                         }
                         if self.pending_start.swap(false, Ordering::SeqCst) {
                             self.clear_personalization();
-                            emit(&app, "stopped", None, None);
+                            *self.owner_window.lock().unwrap() = None;
+                            emit(&app, owner.as_deref(), "stopped", None, None);
                         }
                         return Ok(());
                     }
@@ -1442,7 +1545,7 @@ mod mac {
                     });
                     self.pending_start.store(false, Ordering::SeqCst);
                 }
-                emit_listening(&app, true);
+                emit_listening(&app, owner.as_deref(), true);
                 // Only once `active` holds the capture, so a failure can undo it.
                 self.watch_capture(app, opening);
                 Ok(())
@@ -1458,6 +1561,7 @@ mod mac {
             self.stopping.store(true, Ordering::SeqCst);
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.clear_personalization();
+            *self.owner_window.lock().unwrap() = None;
             let active = self.active.lock().unwrap().take();
             if let Some(mut active) = active {
                 // Close the frame channel before joining a worker blocked on it.
@@ -1487,13 +1591,17 @@ mod mac {
         pub fn stop(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
             self.stopping.store(true, Ordering::SeqCst);
             if !self.is_active() {
-                if self.pending_start.swap(false, Ordering::SeqCst) {
+                let owner = if self.pending_start.swap(false, Ordering::SeqCst) {
                     self.generation.fetch_add(1, Ordering::SeqCst);
                     self.clear_personalization();
-                }
-                emit(&app, "stopped", None, None);
+                    self.owner_window.lock().unwrap().take()
+                } else {
+                    self.owner_window()
+                };
+                emit(&app, owner.as_deref(), "stopped", None, None);
                 return Ok(());
             }
+            let owner = self.owner_window();
             // Closing the capture ends the frame channel: the Apple pump ends,
             // and a local worker moves on to the words' end.
             let local = {
@@ -1503,7 +1611,7 @@ mod mac {
                 matches!(a.route, Route::Local)
             };
             if local {
-                emit(&app, "transcribing", None, None);
+                emit(&app, owner.as_deref(), "transcribing", None, None);
                 return Ok(());
             }
             let me = self.clone();
@@ -1540,6 +1648,7 @@ mod mac {
                 guard.take()
             };
             if let Some(mut a) = taken {
+                let owner = self.owner_window.lock().unwrap().take();
                 self.clear_personalization();
                 if let Some(target) = a.restore_volume.take() {
                     volume::restore(target);
@@ -1553,7 +1662,7 @@ mod mac {
                     && !self.produced.load(Ordering::SeqCst)
                     && !self.heard.load(Ordering::SeqCst)
                 {
-                    emit(app, "error", None, Some(NO_AUDIO.into()));
+                    emit(app, owner.as_deref(), "error", None, Some(NO_AUDIO.into()));
                 }
                 let app = app.clone();
                 let _ = app.clone().run_on_main_thread(move || {
@@ -1561,7 +1670,7 @@ mod mac {
                         unsafe { task.cancel() };
                     }
                     drop(a);
-                    emit(&app, "stopped", None, None);
+                    emit(&app, owner.as_deref(), "stopped", None, None);
                 });
             }
         }
@@ -2005,6 +2114,50 @@ mod mac {
                 Err(TccPreflightError::MissingUsageKey { key: MIC_USAGE_KEY })
             );
         }
+
+        #[test]
+        fn multi_window_event_isolation_and_conflict_guard() {
+            use super::{Dictation, DictationEvent, OTHER_WINDOW_ACTIVE_ERROR};
+
+            let scoped = DictationEvent {
+                kind: "partial",
+                text: Some("hello".into()),
+                raw: None,
+                message: None,
+                settings: None,
+                segment: Some(0),
+                live: None,
+                window: Some("floating".into()),
+            };
+            let json = serde_json::to_value(&scoped).unwrap();
+            assert_eq!(json["window"], "floating");
+
+            let unscoped = DictationEvent { window: None, ..scoped };
+            assert!(serde_json::to_value(&unscoped).unwrap().get("window").is_none());
+
+            let dictation = Dictation::default();
+            *dictation.owner_window.lock().unwrap() = Some("main".into());
+            assert_eq!(dictation.owner_window().as_deref(), Some("main"));
+            assert_eq!(dictation.check_window_conflict(Some("main")), Ok(()));
+            assert_eq!(
+                dictation.check_window_conflict(Some("floating")),
+                Err(OTHER_WINDOW_ACTIVE_ERROR.into())
+            );
+            assert_eq!(dictation.check_window_conflict(None), Ok(()));
+
+            let engine = crate::transcription::engine::Engine::default();
+            dictation.shutdown(&engine);
+            assert_eq!(dictation.owner_window(), None);
+            assert_eq!(dictation.check_window_conflict(Some("floating")), Ok(()));
+        }
+
+        #[test]
+        fn floating_capability_allows_microphone_and_speech_privacy_settings() {
+            let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let raw = std::fs::read_to_string(manifest_dir.join("capabilities/floating.json")).unwrap();
+            assert!(raw.contains("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"));
+            assert!(raw.contains("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"));
+        }
     }
 }
 
@@ -2029,8 +2182,8 @@ impl Dictation {
     pub fn is_active(&self) -> bool {
         false
     }
-    pub fn start(self: &std::sync::Arc<Self>, app: AppHandle, _t: std::sync::Arc<crate::transcription::Transcription>, _context: crate::transcription::context::RunContext) -> Result<(), String> {
-        emit(&app, "error", None, Some("Dictation is only available on macOS.".into()));
+    pub fn start(self: &std::sync::Arc<Self>, app: AppHandle, _t: std::sync::Arc<crate::transcription::Transcription>, context: crate::transcription::context::RunContext) -> Result<(), String> {
+        emit(&app, context.window.as_deref(), "error", None, Some("Dictation is only available on macOS.".into()));
         Err("Dictation is only available on macOS.".into())
     }
     pub fn stop(self: &std::sync::Arc<Self>, _app: AppHandle) -> Result<(), String> {

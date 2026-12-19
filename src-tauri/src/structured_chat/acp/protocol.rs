@@ -88,6 +88,8 @@ pub struct AcpProtocol {
     supports_image_prompt: bool,
     advertised_modes: Vec<String>,
     active_native_mode: Option<String>,
+    model_config_id: String,
+    thinking_config_id: String,
     discovered_models: Vec<DiscoveredModel>,
     last_assistant_text: String,
     last_usage_flushed_text: Option<String>,
@@ -129,6 +131,8 @@ impl AcpProtocol {
             supports_image_prompt: false,
             advertised_modes: Vec::new(),
             active_native_mode: None,
+            model_config_id: "model".to_string(),
+            thinking_config_id: "thinking_level".to_string(),
             discovered_models: Vec::new(),
             last_assistant_text: String::new(),
             last_usage_flushed_text: None,
@@ -342,6 +346,61 @@ impl AcpProtocol {
         }
         self.active_native_mode = Some(native_mode.clone());
         self.build_set_mode(&native_mode)
+    }
+
+    /// Update the active model live without restarting the child.
+    ///
+    /// Updates `config.model` so future session opens/rebuilds carry it, and
+    /// returns a `session/set_config_option` JSON-RPC request if the session is
+    /// already open and `model` is a concrete model ID.
+    pub fn set_model(&mut self, model: &str) -> Option<Value> {
+        let trimmed = model.trim();
+        if trimmed.is_empty() || trimmed == "default" {
+            self.config.model = None;
+            return None;
+        }
+        self.config.model = Some(trimmed.to_string());
+        if !self.session_opened || self.session_id.is_none() {
+            return None;
+        }
+        let config_id = self.model_config_id.clone();
+        self.build_set_config_option(&config_id, trimmed)
+    }
+
+    /// Update the active reasoning effort / thinking level live without
+    /// restarting the child.
+    ///
+    /// Updates `config.effort` so future session opens/rebuilds carry it, and
+    /// returns a `session/set_config_option` JSON-RPC request if the session is
+    /// already open and `effort` is a non-empty level.
+    pub fn set_effort(&mut self, effort: Option<&str>) -> Option<Value> {
+        let trimmed = effort.map(str::trim).filter(|e| !e.is_empty());
+        self.config.effort = trimmed.map(str::to_owned);
+        let value = trimmed?;
+        if !self.session_opened || self.session_id.is_none() {
+            return None;
+        }
+        let config_id = self.thinking_config_id.clone();
+        self.build_set_config_option(&config_id, value)
+    }
+
+    fn update_config_option_ids(&mut self, cfg_opts: &[Value]) {
+        if let Some(id) = cfg_opts
+            .iter()
+            .find(|o| o["category"].as_str() == Some("model"))
+            .and_then(|o| o["id"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            self.model_config_id = id.to_string();
+        }
+        if let Some(id) = cfg_opts
+            .iter()
+            .find(|o| o["category"].as_str() == Some("thought_level"))
+            .and_then(|o| o["id"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            self.thinking_config_id = id.to_string();
+        }
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -945,6 +1004,7 @@ impl AcpProtocol {
                                 .as_array()
                                 .map(Vec::as_slice)
                                 .unwrap_or(&[]);
+                            self.update_config_option_ids(cfg_opts);
                             let (thinking_levels, current_thinking) =
                                 extract_thinking_config(cfg_opts);
                             let current_model = models
@@ -979,7 +1039,8 @@ impl AcpProtocol {
                                 .clone()
                                 .filter(|m| !m.trim().is_empty() && m != "default")
                             {
-                                if let Some(frame) = self.build_set_config_option("model", &model) {
+                                let model_id = self.model_config_id.clone();
+                                if let Some(frame) = self.build_set_config_option(&model_id, &model) {
                                     out.outbound_frames.push(frame);
                                 }
                             }
@@ -989,13 +1050,9 @@ impl AcpProtocol {
                                 .clone()
                                 .filter(|e| !e.trim().is_empty())
                             {
-                                let thought_id = cfg_opts
-                                    .iter()
-                                    .find(|o| o["category"].as_str() == Some("thought_level"))
-                                    .and_then(|o| o["id"].as_str())
-                                    .unwrap_or("thinking_level");
+                                let thought_id = self.thinking_config_id.clone();
                                 if let Some(frame) =
-                                    self.build_set_config_option(thought_id, &effort)
+                                    self.build_set_config_option(&thought_id, &effort)
                                 {
                                     out.outbound_frames.push(frame);
                                 }
@@ -1034,6 +1091,7 @@ impl AcpProtocol {
                                 .as_array()
                                 .map(Vec::as_slice)
                                 .unwrap_or(&[]);
+                            self.update_config_option_ids(cfg_opts);
                             let (thinking_levels, current_thinking) =
                                 extract_thinking_config(cfg_opts);
                             let current_model = models
@@ -1364,6 +1422,7 @@ impl AcpProtocol {
                             .as_array()
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
+                        self.update_config_option_ids(cfg_opts);
                         let (thinking_levels, current_thinking) = extract_thinking_config(cfg_opts);
                         let current_model =
                             models.iter().find(|m| m.is_default).map(|m| m.id.clone());
