@@ -802,7 +802,7 @@ export function AutomationEditor({
     <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl" : "max-w-3xl")}>
       {/* Row 1: Borderless large inline Title + amber Required pill + Cancel/Create actions */}
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
-        <div className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5">
+        <div className="flex min-h-9 min-w-[min(100%,14rem)] flex-1 flex-wrap items-center gap-2.5">
           <input
             autoFocus
             aria-label="Name"
@@ -826,7 +826,7 @@ export function AutomationEditor({
             <span className="tx-status-pill tx-pill-waiting shrink-0 text-2xs">Unsaved</span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button type="button" variant="secondary" size="default" className="rounded-full px-4" onClick={() => void requestClose()}>
             Cancel
           </Button>

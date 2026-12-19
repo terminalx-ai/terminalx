@@ -377,9 +377,9 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
       {/* Calm Onyx Header */}
       <header className="shrink-0 border-b border-hairline px-6 py-2.5" data-testid="cloud-vms-header">
         <div className="mx-auto flex min-h-8 w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+          <div className="flex min-w-[min(100%,15rem)] flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <h1 className="shrink-0 text-sm font-semibold text-foreground">Cloud VMs</h1>
-            <p className="text-xs text-faint">
+            <p className="min-w-0 text-xs text-faint">
               Interactive Linux desktops, agents, and multiplayer workspaces
             </p>
           </div>
@@ -740,7 +740,7 @@ function CloudVmCard({
       data-workspace={workspace.id}
       data-state={workspace.state}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-3">
+      <div className="flex min-w-[min(100%,15rem)] flex-1 items-start gap-3">
         {/* Cloud VM Icon + Status Dot */}
         <button
           type="button"
