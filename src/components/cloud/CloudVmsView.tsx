@@ -321,11 +321,12 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
 
   const handlePrimaryNewVm = useCallback(() => {
     if (signedIn && computeReady) {
-      openNewCloudWorkspace(true);
+      if (selectedOrg) openNewCloudWorkspace(true, { organizationId: selectedOrg.id });
+      else openNewCloudWorkspace(true);
       return;
     }
     openCloudSetup(setupTarget);
-  }, [signedIn, computeReady, setupTarget]);
+  }, [signedIn, computeReady, selectedOrg, setupTarget]);
 
   const handleWake = useCallback(async (item: CloudWorkspaceListItem) => {
     setError(null);

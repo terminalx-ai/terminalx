@@ -255,7 +255,7 @@ export function CloudCreateWorkspace({
 
   return (
     <form
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 flex-auto flex-col"
       data-testid="cloud-create-form"
       onSubmit={(event) => {
         event.preventDefault();
@@ -263,8 +263,26 @@ export function CloudCreateWorkspace({
         if (!quoted && !busy && Object.keys(errors).length === 0 && !pending) void showPrice();
       }}
     >
-      <DialogScrollArea aria-label="Workspace settings" className="flex flex-1 flex-col gap-3 py-0.5">
-        {loadError && <p role="alert" className="text-xs text-muted-foreground">Cloud workspaces are unavailable ({loadError}). <Button type="button" size="xs" variant="outline" onClick={loadProviders}>Try again</Button></p>}
+      <DialogScrollArea aria-label="Workspace settings" className="flex flex-auto flex-col gap-3 py-0.5">
+        {loadError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-well px-3 py-2 text-xs text-muted-foreground"
+          >
+            <span>Cloud workspaces are unavailable ({loadError}).</span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                loadProviders();
+                if (repositoriesError) loadRepositories();
+              }}
+            >
+              Try again
+            </Button>
+          </div>
+        )}
         {providers && usable.length === 0 && (
           <NoProvider providers={providers} organizationId={organizationId} onAllowed={showProviders} />
         )}
@@ -419,7 +437,7 @@ export function CloudCreateWorkspace({
           </div>
         )}
       </DialogScrollArea>
-      <div className="mt-3 shrink-0 border-t border-hairline pt-3" data-testid="cloud-create-footer">
+      <div className="mt-3 shrink-0 border-t border-hairline pt-3 pb-0.5" data-testid="cloud-create-footer">
         {quoted ? (
           <QuotedCreate quote={quoted.quote} providerLabel={form.provider ? cloudProviderLabel(providers?.find((item) => item.id === form.provider) ?? form.provider) : ""} busy={busy} onConfirm={() => void submit(false)} onBack={() => setQuoted(null)} />
         ) : (
