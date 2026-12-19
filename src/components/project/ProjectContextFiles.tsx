@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { FileText, FolderOpen, Palette, Sparkles } from "@/icons";
 import { Markdown } from "@/components/chat/Markdown";
@@ -71,6 +71,13 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
   const [viewerContent, setViewerContent] = useState<string | null>(null);
   const [viewerLoading, setViewerLoading] = useState(false);
   const [viewerError, setViewerError] = useState<string | null>(null);
+  const viewerRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      viewerRequestIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -87,10 +94,19 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
     };
   }, [path, reloadKey]);
 
+  const handleCloseViewer = () => {
+    viewerRequestIdRef.current += 1;
+    setViewerFile(null);
+    setViewerLoading(false);
+    setViewerError(null);
+    setViewerContent(null);
+  };
+
   const handleOpen = (file: ProjectContextFile) => {
     // Register in the shared file viewer store AND open the inline preview dialog
     // so clicking from ProjectOverview immediately shows the document.
     openFile(`checkout:${path}`, path, file.relativePath, undefined, path);
+    const requestId = ++viewerRequestIdRef.current;
     setViewerFile(file);
     setViewerMode("preview");
     setViewerContent(null);
@@ -98,12 +114,15 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
     setViewerLoading(true);
     void Promise.resolve(fs.readText(file.path))
       .then((loaded) => {
+        if (viewerRequestIdRef.current !== requestId) return;
         setViewerContent(loaded?.content ?? "");
       })
       .catch((cause) => {
+        if (viewerRequestIdRef.current !== requestId) return;
         setViewerError(errorMessage(cause));
       })
       .finally(() => {
+        if (viewerRequestIdRef.current !== requestId) return;
         setViewerLoading(false);
       });
   };
@@ -130,7 +149,7 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
               <button
                 type="button"
                 onClick={() => handleOpen(file)}
-                className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-veil-raised"
+                className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-3 py-2 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <Icon
                   aria-hidden
@@ -166,7 +185,7 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
         })}
       </ul>
 
-      <Dialog open={viewerFile !== null} onOpenChange={(open) => !open && setViewerFile(null)}>
+      <Dialog open={viewerFile !== null} onOpenChange={(open) => !open && handleCloseViewer()}>
         <DialogContent className="flex max-h-[80vh] max-w-2xl flex-col gap-4 overflow-hidden">
           {viewerFile && (
             <>

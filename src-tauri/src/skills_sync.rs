@@ -735,6 +735,68 @@ fn truncate_output(bytes: &[u8]) -> String {
     text
 }
 
+fn drain_capped_pipe<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    cap: usize,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let Some(mut reader) = pipe else {
+            return Vec::new();
+        };
+        let mut captured = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if captured.len() < cap {
+                        let take = (cap - captured.len()).min(n);
+                        captured.extend_from_slice(&buf[..take]);
+                    }
+                    // Continue draining remaining bytes to EOF so the child never
+                    // deadlocks on a full OS pipe buffer.
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        captured
+    })
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to start `{label}`"))?;
+
+    let cap = MAX_SYNC_OUTPUT_BYTES + 1;
+    let stdout_handle = drain_capped_pipe(child.stdout.take(), cap);
+    let stderr_handle = drain_capped_pipe(child.stderr.take(), cap);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            bail!("`{label}` timed out after {} seconds", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    Ok((status, stdout_bytes, stderr_bytes))
+}
+
 /// Run an explicit opt-in `npx --yes skills <subcommand>` sync in `project`.
 /// Never invokes a shell; executes `npx` directly with allowlisted arguments.
 pub fn run_sync(project: &Path, subcommand: Option<&str>) -> Result<SkillsSyncResult> {
@@ -761,38 +823,9 @@ pub fn run_sync(project: &Path, subcommand: Option<&str>) -> Result<SkillsSyncRe
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to start `{} --yes skills {}`", npx.display(), sub))?;
-
-    let deadline = Instant::now() + SYNC_TIMEOUT;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!(
-                "`npx skills {sub}` timed out after {} seconds",
-                SYNC_TIMEOUT.as_secs()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-
-    let mut stdout_bytes = Vec::new();
-    if let Some(out) = child.stdout.take() {
-        let _ = out
-            .take((MAX_SYNC_OUTPUT_BYTES + 1) as u64)
-            .read_to_end(&mut stdout_bytes);
-    }
-    let mut stderr_bytes = Vec::new();
-    if let Some(err) = child.stderr.take() {
-        let _ = err
-            .take((MAX_SYNC_OUTPUT_BYTES + 1) as u64)
-            .read_to_end(&mut stderr_bytes);
-    }
+    let label = format!("npx --yes skills {sub}");
+    let (status, stdout_bytes, stderr_bytes) =
+        run_command_with_timeout(&mut cmd, SYNC_TIMEOUT, &label)?;
 
     // Refresh skills discovery cache after sync so newly installed skills show up.
     let _ = crate::skills::discover(canonical_project.to_str(), true);
@@ -801,7 +834,7 @@ pub fn run_sync(project: &Path, subcommand: Option<&str>) -> Result<SkillsSyncRe
     Ok(SkillsSyncResult {
         ok: status.success(),
         subcommand: sub.to_string(),
-        command: format!("npx --yes skills {sub}"),
+        command: label,
         exit_code: status.code(),
         stdout: truncate_output(&stdout_bytes),
         stderr: truncate_output(&stderr_bytes),
@@ -1122,5 +1155,33 @@ mod tests {
         let status = inspect_with_home(project.path(), Some(home.path()));
         assert_eq!(status.missing_count, 1);
         assert_eq!(status.skills[0].status, SkillSyncState::Missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drains_large_stdout_and_stderr_without_deadlocking() {
+        // Emit >128 KiB to both stdout and stderr (well past OS pipe buffers and
+        // MAX_SYNC_OUTPUT_BYTES) to confirm concurrent draining prevents deadlock
+        // and truncates output cleanly.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "head -c 131072 /dev/zero | tr '\\0' 'A'; head -c 131072 /dev/zero | tr '\\0' 'B' >&2",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        let (status, stdout_bytes, stderr_bytes) =
+            run_command_with_timeout(&mut cmd, Duration::from_secs(10), "large-output-test")
+                .expect("command with >128 KiB stdout/stderr must complete without deadlock");
+
+        assert!(status.success());
+        assert_eq!(stdout_bytes.len(), MAX_SYNC_OUTPUT_BYTES + 1);
+        assert_eq!(stderr_bytes.len(), MAX_SYNC_OUTPUT_BYTES + 1);
+        let stdout_text = truncate_output(&stdout_bytes);
+        let stderr_text = truncate_output(&stderr_bytes);
+        assert!(stdout_text.ends_with("(output truncated)"));
+        assert!(stderr_text.ends_with("(output truncated)"));
     }
 }

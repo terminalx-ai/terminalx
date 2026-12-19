@@ -96,7 +96,11 @@ describe("ProjectContextFiles", () => {
     expect(screen.getByText("CLAUDE.md")).toBeTruthy();
     expect(screen.getByText("AGENTS.md")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /DESIGN\.md/i }));
+    const designButton = screen.getByRole("button", { name: /DESIGN\.md/i });
+    expect(designButton.className).toContain("focus-visible:ring-2");
+    expect(designButton.className).toContain("outline-none");
+
+    fireEvent.click(designButton);
 
     expect(mocks.openFile).toHaveBeenCalledWith(
       "checkout:/repos/web",
@@ -113,5 +117,46 @@ describe("ProjectContextFiles", () => {
     // Switching to Source view renders raw markdown source.
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     expect(screen.getByText(/# Design System/)).toBeTruthy();
+  });
+
+  it("ignores stale fs.readText responses when closing or switching files quickly", async () => {
+    mocks.invoke.mockResolvedValue(sampleFiles);
+
+    let resolveFirst!: (value: { content: string; mtime: number; truncated: boolean }) => void;
+    const firstRead = new Promise<{ content: string; mtime: number; truncated: boolean }>((resolve) => {
+      resolveFirst = resolve;
+    });
+    mocks.readText.mockImplementation((filePath: string) => {
+      if (filePath.endsWith("DESIGN.md")) return firstRead;
+      return Promise.resolve({
+        content: "# Claude Guide\n\nFresh second file content.",
+        mtime: 2,
+        truncated: false,
+      });
+    });
+
+    render(<ProjectContextFiles path="/repos/web" />);
+    await screen.findByTestId("project-context-files");
+
+    const designBtn = screen.getByRole("button", { name: /DESIGN\.md/i });
+    const claudeBtn = screen.getByRole("button", { name: /CLAUDE\.md/i });
+
+    // Click slow file A, close dialog while A is still in flight, then open fast file B.
+    fireEvent.click(designBtn);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(claudeBtn);
+
+    expect(await screen.findByText(/Fresh second file content\./)).toBeTruthy();
+
+    // Now resolve the stale file A read — it must NOT overwrite file B.
+    resolveFirst({
+      content: "# Stale Design\n\nShould never appear.",
+      mtime: 1,
+      truncated: false,
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Fresh second file content\./)).toBeTruthy();
+    });
+    expect(screen.queryByText(/Should never appear\./)).toBeNull();
   });
 });
