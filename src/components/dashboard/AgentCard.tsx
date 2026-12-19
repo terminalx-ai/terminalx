@@ -54,6 +54,7 @@ export function AgentCard({
   const cardRef = useRef<HTMLElement>(null);
   const ref = useRef<HTMLButtonElement>(null);
   const quick = isQuickChat(session);
+  const wsLabel = quick ? "" : workspaceName(session);
   const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
   const stoppable = session.tabs.filter((t) => t.status === "in_progress" || t.status === "waiting");
 
@@ -123,34 +124,36 @@ export function AgentCard({
           </DropdownMenuTrigger>
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {quick ? (
-            // No branch or worktree to name: where it runs instead.
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd}>
-              <FolderOpen className="size-2.5 shrink-0" />
-              <span className="truncate">{quickChatPlace(session)}</span>
-            </span>
-          ) : (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
-              <GitBranch className="size-2.5 shrink-0" />
-              <span className="truncate font-mono">{workspaceName(session)}</span>
-            </span>
-          )}
-          {session.issue && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void openExternalWebUrl(session.issue!.url);
-              }}
-              title={session.issue.title}
-              className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <CircleDot className="size-2.5" />
-              <span className="font-mono">{session.issue.identifier}</span>
-            </button>
-          )}
-        </div>
+        {(quick || wsLabel || session.issue) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {quick ? (
+              // No branch or worktree to name: where it runs instead.
+              <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd}>
+                <FolderOpen className="size-2.5 shrink-0" />
+                <span className="truncate">{quickChatPlace(session)}</span>
+              </span>
+            ) : wsLabel ? (
+              <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
+                <GitBranch className="size-2.5 shrink-0" />
+                <span className="truncate font-mono">{wsLabel}</span>
+              </span>
+            ) : null}
+            {session.issue && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void openExternalWebUrl(session.issue!.url);
+                }}
+                title={session.issue.title}
+                className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <CircleDot className="size-2.5" />
+                <span className="font-mono">{session.issue.identifier}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* A session's card is its detail view: it names the state behind the label too. */}
         <SessionStatus session={session} detail />
