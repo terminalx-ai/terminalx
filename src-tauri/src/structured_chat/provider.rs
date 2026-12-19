@@ -541,6 +541,10 @@ pub enum StructuredEvent {
         task_id: String,
         tool_use_id: Option<String>,
         running: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
     },
     /// Unpersisted live stdout/stderr chunk for a running command tool.
     CommandOutputDelta {

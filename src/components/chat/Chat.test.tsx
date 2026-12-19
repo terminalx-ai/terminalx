@@ -1321,7 +1321,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const list = screen.getByTestId("chat-background-tasks-list");
-    const taskButtons = within(list).getAllByRole("button");
+    const taskButtons = [...list.querySelectorAll<HTMLButtonElement>('[data-testid^="chat-background-task-item-"]')];
     expect(taskButtons).toHaveLength(2);
     expect(taskButtons[0].getAttribute("title")).toBe("Vitest watch runner (src/components/chat)");
     expect(taskButtons[1].getAttribute("title")).toBe("CI status watcher · every 2m");
@@ -1332,6 +1332,8 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
       expect(btn.className).toContain("-ml-1.5");
       expect(btn.className).not.toContain("-mx-1.5");
     }
+    expect(within(list).getByTestId("chat-background-task-kill-bg-vitest")).toBeTruthy();
+    expect(within(list).getByTestId("chat-background-task-panel-bg-vitest")).toBeTruthy();
 
     // Restores normal bottom padding once all background tasks complete.
     rerender(

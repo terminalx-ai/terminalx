@@ -836,6 +836,45 @@ export const api = {
   // sessions
   listSessions: () => invoke<SessionEntry[]>("list_sessions"),
   sessionRowStatuses: (ids: string[]) => invoke<Record<string, import("@terminalx/portable/sessionStatus").SessionStatusInput>>("session_row_statuses", { ids }),
+  readBackgroundTaskOutput: (params: {
+    sessionId: string;
+    tabId?: string | null;
+    taskId: string;
+    outputFile?: string | null;
+    offset?: number;
+  }) =>
+    invoke<{
+      content: string;
+      offset: number;
+      truncated: boolean;
+      running?: boolean | null;
+      outputFile?: string | null;
+      command?: string | null;
+    }>("read_background_task_output", {
+      sessionId: params.sessionId,
+      tabId: params.tabId ?? null,
+      taskId: params.taskId,
+      outputFile: params.outputFile ?? null,
+      offset: params.offset ?? 0,
+    }),
+  killBackgroundTask: (params: {
+    sessionId: string;
+    tabId?: string | null;
+    taskId: string;
+    command?: string | null;
+    outputFile?: string | null;
+  }) =>
+    invoke<{
+      killed: boolean;
+      pids: number[];
+      dismissed: boolean;
+    }>("kill_background_task", {
+      sessionId: params.sessionId,
+      tabId: params.tabId ?? null,
+      taskId: params.taskId,
+      command: params.command ?? null,
+      outputFile: params.outputFile ?? null,
+    }),
   /** Card snippets for the agent dashboard; every session when no ids are given. */
   sessionSummaries: (sessionIds?: string[]) => invoke<SessionSummary[]>("session_summaries", { sessionIds: sessionIds ?? null }),
   statsUsageSnapshot: () => invoke<StatsUsageState>("stats_usage_snapshot"),

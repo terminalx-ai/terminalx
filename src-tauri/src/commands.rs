@@ -2672,6 +2672,44 @@ pub async fn session_row_statuses(state: State<'_, AppState>, ids: Vec<String>) 
     github_work(move || sessions.row_statuses(ids).map_err(err)).await.map_err(err)?
 }
 
+#[tauri::command]
+pub async fn read_background_task_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: Option<String>,
+    task_id: String,
+    output_file: Option<String>,
+    offset: Option<u64>,
+) -> CmdResult<crate::background_tasks::BackgroundTaskOutput> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        sessions
+            .read_background_task_output(&session_id, tab_id.as_deref(), &task_id, output_file.as_deref(), offset.unwrap_or(0))
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn kill_background_task(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: Option<String>,
+    task_id: String,
+    command: Option<String>,
+    output_file: Option<String>,
+) -> CmdResult<crate::background_tasks::KillBackgroundTaskResult> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        sessions
+            .kill_background_task(&session_id, tab_id.as_deref(), &task_id, command.as_deref(), output_file.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Personal local section metadata, read independently of agent processes.
 #[tauri::command]
 pub async fn local_sections() -> CmdResult<index::local_sections::SectionState> {

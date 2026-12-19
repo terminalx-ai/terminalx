@@ -2,7 +2,7 @@ import type { ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDown, ChevronRight, TriangleAlert } from "@/icons";
+import { ArrowDown, ChevronRight, PanelRight, TriangleAlert, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
@@ -28,8 +28,10 @@ import { PromptMap } from "./PromptMap";
 import { ReadingAloudBar } from "./ReadingAloudBar";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
-import { showPanelOverview } from "@/lib/panelTab";
+import { showPanelBackgroundTask } from "@/lib/panelTab";
 import { extractBackgroundTasksFromTranscript } from "@/lib/rightPanelOverview";
+import type { RightPanelBackgroundTask } from "@/components/layout/RightPanelNewTabHub";
+import { InlineBackgroundTaskOutput, useBackgroundTaskKillState } from "@/components/session/BackgroundTaskOutputView";
 import { SignalLine, useRowSignal } from "@/components/ui/StatusSignal";
 import { useTerminals } from "@/lib/terminal";
 
@@ -324,31 +326,23 @@ export const Chat = memo(function Chat({
   const boardTurn = streamingBoard ? turns.at(-1) : board?.turn;
   const liveSteps = useMemo(() => stepsForLiveTurn(turns, extractTurnSteps), [turns]);
   const terminalsState = useTerminals();
+  const { isKilled: isBackgroundTaskKilled, isKilling: isBackgroundTaskKilling, killTask: killBackgroundTask } = useBackgroundTaskKillState(sessionId);
   const quietSignal = useRowSignal(sessionId, false);
-  const activeBackgroundTasks = useMemo<Transcript["tasks"]>(() => {
-    const merged: Transcript["tasks"] = [...(transcript.tasks ?? [])];
-    const seen = new Set(merged.map((t) => t.id));
-    const terminalTasks = sessionId
+  const activeBackgroundTasks = useMemo<RightPanelBackgroundTask[]>(() => {
+    const terminalTasks: RightPanelBackgroundTask[] = sessionId
       ? terminalsState.panes
           .filter((pane) => pane.sessionId === sessionId && !pane.hidden && !pane.exited)
           .map((pane, idx) => ({
             id: pane.id,
+            paneId: pane.id,
             label: pane.title?.trim() || `Shell ${idx + 1}`,
             status: "running" as const,
             kind: "shell" as const,
           }))
       : [];
-    for (const task of extractBackgroundTasksFromTranscript(transcript, terminalTasks)) {
-      if (task.status !== "running" || seen.has(task.id)) continue;
-      seen.add(task.id);
-      merged.push({
-        id: task.id,
-        kind: task.kind ?? "shell",
-        label: task.label,
-      });
-    }
-    return merged;
-  }, [transcript, terminalsState.panes, sessionId]);
+    const extracted = extractBackgroundTasksFromTranscript(transcript, terminalTasks);
+    return extracted.filter((task) => task.status === "running" && !isBackgroundTaskKilled(task.id));
+  }, [transcript, terminalsState.panes, sessionId, isBackgroundTaskKilled]);
   /** Each drawn turn's height as last measured, by key; one never drawn is taken to be `ESTIMATED_TURN_PX`. */
   const heights = useRef(new Map<string, number>());
   /** The turns drawn while the reader is off the bottom, and the scroller's height. */
@@ -1016,7 +1010,14 @@ export const Chat = memo(function Chat({
           })}
           <div data-spacer aria-hidden style={{ height: turnTops[turns.length] - turnTops[end] }} />
           {activeBackgroundTasks.length > 0 && (
-            <RunningTasksIndicator tasks={activeBackgroundTasks} onOpenOverview={showPanelOverview} />
+            <RunningTasksIndicator
+              sessionId={sessionId}
+              tabId={tabId}
+              tasks={activeBackgroundTasks}
+              onOpenTask={showPanelBackgroundTask}
+              onKillTask={(task) => void killBackgroundTask(task, tabId)}
+              isKillingTask={isBackgroundTaskKilling}
+            />
           )}
           {quietSignal && (
             <div className="mb-4" role="status" aria-live="polite" data-testid="chat-status-signal">
@@ -1273,13 +1274,30 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
 
 /** Subtle status line below the last reply when background tasks/processes are still running for this session. */
 function RunningTasksIndicator({
+  sessionId,
+  tabId,
   tasks,
-  onOpenOverview,
+  onOpenTask,
+  onKillTask,
+  isKillingTask,
 }: {
-  tasks: Transcript["tasks"];
-  onOpenOverview?: () => void;
+  sessionId?: string;
+  tabId?: string;
+  tasks: RightPanelBackgroundTask[];
+  onOpenTask?: (taskId: string) => void;
+  onKillTask?: (task: RightPanelBackgroundTask) => void;
+  isKillingTask?: (taskId: string) => boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(() => new Set());
+  const toggleTask = (taskId: string) => {
+    setExpandedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  };
   const count = tasks.length;
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
   return (
@@ -1296,23 +1314,76 @@ function RunningTasksIndicator({
         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <ul className="mt-1 space-y-0.5 pl-3 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
+        <ul className="mt-1 space-y-1 pl-2 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
           {tasks.map((task) => {
-            const taskText = task.label?.trim() || task.kind?.trim() || task.id;
+            const taskText = task.label?.trim() || task.command?.trim() || task.kind?.trim() || task.id;
+            const expanded = expandedTaskIds.has(task.id);
+            const killing = isKillingTask?.(task.id) ?? false;
             return (
-              <li key={task.id} className="flex min-w-0 items-center gap-2">
-                <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
-                {onOpenOverview ? (
+              <li key={task.id} className="min-w-0">
+                <div className="group/task-row flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    title={taskText}
-                    onClick={onOpenOverview}
-                    className="-ml-1.5 max-w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    title={task.command && task.command !== taskText ? `${taskText}\n$ ${task.command}` : taskText}
+                    aria-expanded={!task.paneId ? expanded : undefined}
+                    data-testid={`chat-background-task-item-${task.id}`}
+                    onClick={() => {
+                      if (task.paneId) {
+                        onOpenTask?.(task.id);
+                      } else {
+                        toggleTask(task.id);
+                      }
+                    }}
+                    className="-ml-1.5 inline-flex min-w-0 flex-1 items-center gap-1.5 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
-                    {taskText}
+                    {!task.paneId ? (
+                      <ChevronRight
+                        aria-hidden
+                        className={cn("size-3 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")}
+                      />
+                    ) : (
+                      <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
+                    )}
+                    <span className="min-w-0 truncate">{taskText}</span>
+                    {task.command && task.command !== taskText && (
+                      <span className="hidden min-w-0 truncate text-faint sm:inline">— {task.command}</span>
+                    )}
                   </button>
-                ) : (
-                  <span title={taskText} className="min-w-0 truncate font-mono text-2xs">{taskText}</span>
+                  {onOpenTask && (
+                    <button
+                      type="button"
+                      data-testid={`chat-background-task-panel-${task.id}`}
+                      aria-label={`Open ${taskText} in right panel`}
+                      title="Open live output in right panel"
+                      onClick={() => onOpenTask(task.id)}
+                      className="flex size-5 shrink-0 items-center justify-center rounded text-faint opacity-75 transition-colors hover:bg-surface-hover hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    >
+                      <PanelRight aria-hidden className="size-3" />
+                    </button>
+                  )}
+                  {onKillTask && (
+                    <button
+                      type="button"
+                      data-testid={`chat-background-task-kill-${task.id}`}
+                      aria-label={`Kill ${taskText}`}
+                      title="Kill background task"
+                      disabled={killing}
+                      onClick={() => onKillTask(task)}
+                      className="flex size-5 shrink-0 items-center justify-center rounded text-faint opacity-75 transition-colors hover:bg-destructive/15 hover:text-destructive hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"
+                    >
+                      {killing ? <ProcessingMark size={12} tone="destructive" decorative /> : <X aria-hidden className="size-3" />}
+                    </button>
+                  )}
+                </div>
+                {!task.paneId && expanded && (
+                  <InlineBackgroundTaskOutput
+                    sessionId={sessionId}
+                    tabId={tabId}
+                    task={task}
+                    onOpenInPanel={onOpenTask ? () => onOpenTask(task.id) : undefined}
+                    onKill={onKillTask ? () => onKillTask(task) : undefined}
+                    killing={killing}
+                  />
                 )}
               </li>
             );

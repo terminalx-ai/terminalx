@@ -2,24 +2,42 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@/types/events";
 
-const rows = vi.hoisted(() => ({ read: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, { status: "idle" }]))) }));
-vi.mock("./api", () => ({ api: { sessionRowStatuses: rows.read } }));
-vi.mock("@/lib/sessions", () => ({ getSessions: () => ({ sessions: [] }), patchTab: vi.fn() }));
+const sessionsStore = vi.hoisted(() => ({
+  sessions: [] as { id: string; tabs: { id: string; status: "idle" | "in_progress" | "completed" | "waiting" }[] }[],
+}));
+const rows = vi.hoisted(() => ({
+  read: vi.fn(
+    async (ids: string[]): Promise<Record<string, { tabs: { status: "idle" | "in_progress" | "completed" | "waiting"; activity?: string | null }[] }>> =>
+      Object.fromEntries(ids.map((id) => [id, { tabs: [{ status: "idle", activity: null }] }])),
+  ),
+}));
+vi.mock("./api", () => ({ api: { sessionRowStatuses: rows.read, adoptAgentTitle: vi.fn() } }));
+vi.mock("@/lib/sessions", () => ({
+  getSessions: () => sessionsStore,
+  patchTab: vi.fn((sessionId: string, tabId: string, patch: { status?: "idle" | "in_progress" | "completed" | "waiting" }) => {
+    const s = sessionsStore.sessions.find((item) => item.id === sessionId);
+    const t = s?.tabs.find((item) => item.id === tabId);
+    if (t && patch.status) t.status = patch.status;
+  }),
+  refreshWorkspaces: vi.fn(),
+}));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 
-const { useSessionRowStatus } = await import("./sessionRowStatus");
-const { applyEvent } = await import("./agentEvents");
+const { useSessionRowStatus, syncSessionTabStatus } = await import("./sessionRowStatus");
+const { applyEvent, setTabStatus } = await import("./agentEvents");
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  rows.read.mockClear();
+  sessionsStore.sessions = [];
 });
 
 const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0); }); };
 
 it("reads the drawn rows again as soon as a session's background tasks change, not at the next 10 s poll", async () => {
   vi.useFakeTimers();
-  renderHook(() => useSessionRowStatus([{ id: "bg-row", status: "idle" } as never]));
+  renderHook(() => useSessionRowStatus([{ id: "bg-row", tabs: [{ status: "idle" }] } as never]));
   await flush();
   expect(rows.read).toHaveBeenCalledTimes(1);
 
@@ -33,4 +51,60 @@ it("reads the drawn rows again as soon as a session's background tasks change, n
   act(() => applyEvent({ ...event, id: "e2", seq: 2, sessionId: "not-drawn" }));
   await flush();
   expect(rows.read).toHaveBeenCalledTimes(2);
+});
+
+it("drops the Working animation immediately when a session moves to idle instead of waiting for the 10 s poll", async () => {
+  vi.useFakeTimers();
+  sessionsStore.sessions = [{ id: "idle-row", tabs: [{ id: "t1", status: "in_progress" }] }];
+  rows.read.mockResolvedValueOnce({
+    "idle-row": { tabs: [{ status: "in_progress", activity: null }] },
+  });
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "idle-row", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  expect(result.current.icon).toBe("working");
+
+  // Transition to idle: the cached row status clears working synchronously (0 ms), before any poll returns.
+  rows.read.mockResolvedValueOnce({
+    "idle-row": { tabs: [{ status: "idle", activity: null }] },
+  });
+  act(() => setTabStatus("idle-row", "t1", "idle"));
+  expect(result.current.icon).not.toBe("working");
+
+  // And an authoritative refresh runs right away instead of waiting 10 s.
+  await flush();
+  expect(rows.read).toHaveBeenCalledTimes(2);
+  expect(result.current.icon).not.toBe("working");
+});
+
+it("does not flash back to Working if an in-flight poll resolves with stale in_progress after moving to idle", async () => {
+  vi.useFakeTimers();
+  let resolveStale!: (value: Record<string, { tabs: { status: "idle" | "in_progress"; activity: null }[] }>) => void;
+  rows.read
+    .mockResolvedValueOnce({ "race-row": { tabs: [{ status: "in_progress", activity: null }] } })
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+    .mockResolvedValueOnce({ "race-row": { tabs: [{ status: "idle", activity: null }] } });
+
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "race-row", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  expect(result.current.icon).toBe("working");
+
+  // Kick off the 10 s poll while still in_progress.
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(rows.read).toHaveBeenCalledTimes(2);
+
+  // Before the poll returns, the session moves to idle.
+  act(() => syncSessionTabStatus("race-row", [{ status: "idle" }]));
+  expect(result.current.icon).not.toBe("working");
+
+  // Stale in-flight response resolves with in_progress — must NOT regress the row back to working.
+  await act(async () => {
+    resolveStale({ "race-row": { tabs: [{ status: "in_progress", activity: null }] } });
+    await Promise.resolve();
+  });
+  expect(result.current.icon).not.toBe("working");
+
+  // Follow-up authoritative poll runs immediately and keeps idle.
+  await flush();
+  expect(rows.read).toHaveBeenCalledTimes(3);
+  expect(result.current.icon).not.toBe("working");
 });

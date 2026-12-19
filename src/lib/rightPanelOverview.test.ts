@@ -585,12 +585,16 @@ describe("rightPanelOverview extractors", () => {
         label: "Start terminalx-server API daemon",
         status: "error",
         kind: "shell",
+        command: "cargo run --bin terminalx-server",
+        output: "Command exited with code 1.\nAddress already in use",
       },
       {
         id: "cmd:daemon-text-only",
         label: "Start background worker",
         status: "error",
         kind: "shell",
+        command: "pnpm worker",
+        output: "Command exited with code 127.\ncommand not found",
       },
     ]);
     expect(failedOnly.filter((t) => t.status === "running")).toHaveLength(0);
@@ -678,19 +682,117 @@ describe("rightPanelOverview extractors", () => {
         label: "Start terminalx-server API daemon",
         status: "running",
         kind: "shell",
+        command: "PORT=4040 cargo run --bin terminalx-server",
       },
     ]);
     expect(retried.filter((t) => t.status === "running")).toHaveLength(2);
     expect(retried.find((t) => t.label === "Start background worker")?.status).toBe("error");
 
-    // Even when transcript.tasks already includes the running task ID, earlier failed attempts are still superseded.
+    // Even when transcript.tasks already includes the running task ID, earlier failed attempts are still superseded
+    // and the task is enriched with its full command from the launch tool call.
     const transcriptWithLiveTask = {
       ...buildTranscript(retriedEvents, false),
       tasks: [{ id: "conv/task-api-2", kind: "shell", label: "Start terminalx-server API daemon" }],
     };
     const fromTranscript = extractBackgroundTasksFromTranscript(transcriptWithLiveTask, []);
-    expect(fromTranscript.filter((t) => t.label === "Start terminalx-server API daemon")).toHaveLength(1);
+    const enriched = fromTranscript.filter((t) => t.label === "Start terminalx-server API daemon");
+    expect(enriched).toHaveLength(1);
+    expect(enriched[0].command).toBe("PORT=4040 cargo run --bin terminalx-server");
     expect(fromTranscript.filter((t) => t.status === "running")).toHaveLength(2);
+  });
+
+  it("extracts command, outputFile, and polled output for Claude background Bash tasks and respects TaskStop", () => {
+    const events: AgentEvent[] = [
+      {
+        id: "e1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 1,
+        ts: "2026-12-19T09:00:00Z",
+        payload: { type: "user_message", text: "Start the web app", queued: false },
+      },
+      {
+        id: "e2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 2,
+        ts: "2026-12-19T09:00:01Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "toolu_web",
+          name: "Bash",
+          toolType: "shell",
+          input: {
+            command: "npm run start",
+            description: "Start web app",
+            run_in_background: true,
+          },
+        },
+      },
+      {
+        id: "e3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 3,
+        ts: "2026-12-19T09:00:02Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "toolu_web",
+          result: {
+            text: "Command running in background with ID: bweb123. Output is being written to: /tmp/tasks/bweb123.output",
+            isError: false,
+            structured: { backgroundTaskId: "bweb123" },
+          },
+        },
+      },
+      {
+        id: "e4",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 4,
+        ts: "2026-12-19T09:00:05Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "toolu_out",
+          name: "TaskOutput",
+          toolType: "other",
+          input: { task_id: "bweb123" },
+        },
+      },
+      {
+        id: "e5",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 5,
+        ts: "2026-12-19T09:00:06Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "toolu_out",
+          result: {
+            text: "Local: http://localhost:3000/",
+            isError: false,
+          },
+        },
+      },
+    ];
+
+    const tasks = extractOverviewBackgroundTasks(events, []);
+    expect(tasks).toEqual([
+      {
+        id: "bweb123",
+        label: "Start web app",
+        status: "running",
+        kind: "shell",
+        command: "npm run start",
+        outputFile: "/tmp/tasks/bweb123.output",
+        output: "Local: http://localhost:3000/",
+      },
+    ]);
   });
 });
 

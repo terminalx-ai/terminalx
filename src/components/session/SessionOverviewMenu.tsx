@@ -46,7 +46,7 @@ import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { useLocalArtifacts, type LocalArtifactRecord } from "@/lib/localArtifacts";
 import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import { showRunView, useRun } from "@/lib/orchestration";
-import { showPanelTab, type PanelTab } from "@/lib/panelTab";
+import { showPanelBackgroundTask, showPanelTab, type PanelTab } from "@/lib/panelTab";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { sessionPrs } from "@/lib/sessionPrs";
@@ -54,8 +54,7 @@ import { openTarget, setActiveTab } from "@/lib/sessions";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getSwarmSnapshot, listSwarms, type SwarmSnapshot } from "@/lib/swarmClient";
 import { useActiveSwarmId } from "@/lib/swarmCommand";
-import { runTerminalOpen } from "@/lib/errorToasts";
-import { activateLatestTerminal, useTerminals, type TerminalPane } from "@/lib/terminal";
+import { useTerminals, type TerminalPane } from "@/lib/terminal";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent, Goal } from "@/types/events";
 import type { Run } from "@/types/orchestration";
@@ -926,16 +925,15 @@ export function SessionOverviewMenu({
         return;
       }
       if (task.paneId && local && !cloud) {
-        setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+        showPanelBackgroundTask(task.paneId);
       } else if (local && !cloud) {
-        setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
-        void runTerminalOpen(session.id, () => activateLatestTerminal(session.id, session.cwd), "Couldn't open terminal");
+        showPanelBackgroundTask(task.id);
       } else {
         setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
       }
       closeMenu();
     },
-    [onSelectTask, local, cloud, session.id, session.cwd, openPanel, closeMenu],
+    [onSelectTask, local, cloud, closeMenu],
   );
 
   const handleSelectGoal = useCallback(

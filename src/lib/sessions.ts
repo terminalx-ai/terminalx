@@ -3,6 +3,7 @@ import { forgetClosedTabViews } from "@/lib/tabViews";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
 import { keepMessageTime } from "@/lib/messageActivity";
 import { syncSessionActivity } from "@/lib/idleUpdate";
+import { syncSessionTabStatus } from "@/lib/sessionRowStatus";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -397,7 +398,12 @@ export function upsertSession(s: SessionEntry) {
   if (s.worktreeRemoved && i >= 0 && !state.sessions[i].worktreeRemoved) void closeSessionShells(s.id);
   const sessions = i >= 0 ? state.sessions.map((x) => (x.id === s.id ? s : x)) : [...state.sessions, s];
   const closed = i >= 0 ? state.sessions[i].tabs.filter((tab) => !s.tabs.some((kept) => kept.id === tab.id)).map((tab) => tab.id) : [];
+  const tabStatusChanged =
+    prev != null &&
+    (prev.tabs.length !== s.tabs.length ||
+      prev.tabs.some((tab, idx) => s.tabs[idx]?.status !== tab.status));
   set({ sessions });
+  if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
   if (closed.length) queueMicrotask(() => dropTabTerminals(closed));
   // A quick chat has no project, so there are no workspaces to catch up on.

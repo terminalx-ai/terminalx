@@ -119,6 +119,16 @@ export interface RightPanelBackgroundTask {
   label: string;
   status: "running" | "done" | "error";
   kind?: "shell" | "schedule";
+  /** Full shell command line launched for this task, when known. */
+  command?: string;
+  /** Output log file path reported by the agent (e.g. Claude background Bash `.output` file). */
+  outputFile?: string;
+  /** Transcript-captured output (launch output and/or subsequent TaskOutput/manage_task polls). */
+  output?: string;
+  /** Working directory specified on the command tool call, when known. */
+  cwd?: string;
+  /** TerminalX PTY pane id when this task corresponds to a live terminal pane. */
+  paneId?: string;
 }
 
 export interface RightPanelGoalSummary {
@@ -253,6 +263,7 @@ export interface RightPanelNewTabHubProps {
   onOpenHubTab: (tab: Exclude<RightPanelHubTabId, "hub">) => void;
   onOpenTerminal?: () => void;
   onFocusBackgroundTask?: (paneId: string) => void;
+  onKillBackgroundTask?: (task: RightPanelBackgroundTask) => void;
   onOpenSubagent?: (worker: SwarmWorker) => void;
   onOpenArtifact?: (artifact: RightPanelArtifactSummary) => void;
   onOpenUpload?: (upload: RightPanelUploadSummary) => void;
@@ -361,6 +372,7 @@ export function RightPanelNewTabHub({
   onOpenHubTab,
   onOpenTerminal,
   onFocusBackgroundTask,
+  onKillBackgroundTask,
   onOpenSubagent,
   onOpenArtifact,
   onOpenUpload,
@@ -933,30 +945,46 @@ export function RightPanelNewTabHub({
           {(!collapsedSections.tasks || Boolean(normalizedQuery)) && displayedTasks.length > 0 && (
             <>
               {displayedTasks.map((task) => (
-                <button
-                  key={task.id}
-                  type="button"
-                  onClick={() => (onFocusBackgroundTask ? onFocusBackgroundTask(task.id) : onOpenTerminal?.())}
-                  title={task.label}
-                  className={ITEM_ROW_CLASS}
-                >
-                  {task.status === "error" ? (
-                    <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
-                  ) : task.kind === "schedule" ? (
-                    <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  ) : task.status === "running" ? (
-                    <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <div key={task.id} className="group/task flex min-w-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => (onFocusBackgroundTask ? onFocusBackgroundTask(task.id) : onOpenTerminal?.())}
+                    title={task.command && task.command !== task.label ? `${task.label}\n$ ${task.command}` : task.label}
+                    className={cn(ITEM_ROW_CLASS, "min-w-0 flex-1")}
+                  >
+                    {task.status === "error" ? (
+                      <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+                    ) : task.kind === "schedule" ? (
+                      <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : task.status === "running" ? (
+                      <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{task.label}</span>
+                    {task.status === "running" && (
+                      <span
+                        aria-label="Running"
+                        className="size-1.5 shrink-0 rounded-full bg-add"
+                      />
+                    )}
+                  </button>
+                  {task.status === "running" && onKillBackgroundTask && (
+                    <button
+                      type="button"
+                      data-testid={`hub-task-kill-${task.id}`}
+                      aria-label={`Kill ${task.label}`}
+                      title="Kill background task"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onKillBackgroundTask(task);
+                      }}
+                      className="flex size-6 shrink-0 items-center justify-center rounded-md text-faint opacity-0 transition-[opacity,background-color,color] hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 group-hover/task:opacity-100 group-focus-within/task:opacity-100"
+                    >
+                      <X aria-hidden className="size-3" />
+                    </button>
                   )}
-                  <span className="min-w-0 flex-1 truncate">{task.label}</span>
-                  {task.status === "running" && (
-                    <span
-                      aria-label="Running"
-                      className="size-1.5 shrink-0 rounded-full bg-add"
-                    />
-                  )}
-                </button>
+                </div>
               ))}
               {!normalizedQuery && filteredTasks.length > 4 && (
                 <button

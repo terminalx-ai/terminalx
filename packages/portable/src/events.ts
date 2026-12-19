@@ -137,6 +137,8 @@ export interface BackgroundTask {
   id: string;
   label?: string;
   kind?: string;
+  command?: string;
+  outputFile?: string;
 }
 
 export type Delta =

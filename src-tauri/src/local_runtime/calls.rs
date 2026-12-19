@@ -182,6 +182,22 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         let sessions: Vec<_> = stored.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
         return Ok(serde_json::to_value(manager.row_statuses_among(&sessions, &stored))?);
     }
+    if method == "readBackgroundTaskOutput" {
+        let session_id = string(&params, "sessionId")?;
+        let tab_id = params["tabId"].as_str();
+        let task_id = string(&params, "taskId")?;
+        let output_file = params["outputFile"].as_str();
+        let offset = params["offset"].as_u64().unwrap_or(0);
+        return Ok(serde_json::to_value(manager.read_background_task_output(session_id, tab_id, task_id, output_file, offset)?)?);
+    }
+    if method == "killBackgroundTask" {
+        let session_id = string(&params, "sessionId")?;
+        let tab_id = params["tabId"].as_str();
+        let task_id = string(&params, "taskId")?;
+        let command = params["command"].as_str();
+        let output_file = params["outputFile"].as_str();
+        return Ok(serde_json::to_value(manager.kill_background_task(session_id, tab_id, task_id, command, output_file)?)?);
+    }
     if method == "running" { return Ok(serde_json::to_value(manager.running_tabs())?); }
     if method == "permissions" { return Ok(serde_json::to_value(manager.pending_permissions())?); }
     match method {
