@@ -316,6 +316,8 @@ pub mod release_hardening;
 pub mod resident_agents;
 pub mod skills;
 mod skill_install;
+pub mod skills_sync;
+pub mod design_context;
 pub mod structured_chat;
 pub mod swarm_board;
 pub mod swarm_host;
@@ -1835,6 +1837,9 @@ pub fn run() {
             transfer::commands::transfer_write_local_chunk,
             transfer::commands::transfer_commit_apply_local,
             transfer::commands::transfer_cancel_local,
+            skills_sync::skills_lock_status,
+            skills_sync::skills_lock_sync,
+            design_context::project_context_files,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -2054,6 +2059,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "transfer_write_local_chunk"
             | "transfer_commit_apply_local"
             | "transfer_cancel_local"
+            | "skills_lock_sync"
     )
 }
 
@@ -2128,6 +2134,7 @@ mod navigation_guard_tests {
             "transfer_write_local_chunk",
             "transfer_commit_apply_local",
             "transfer_cancel_local",
+            "skills_lock_sync",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

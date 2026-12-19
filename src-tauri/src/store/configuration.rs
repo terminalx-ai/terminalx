@@ -52,11 +52,15 @@ pub const REGISTRY: &[Key] = &[
     Key { key: SETUP_SCRIPT, repository_configurable: true, managed_lockable: true, requires_trust: true },
     Key { key: ARCHIVE_SCRIPT, repository_configurable: true, managed_lockable: true, requires_trust: true },
     Key { key: ARCHIVE_TIMEOUT, repository_configurable: true, managed_lockable: true, requires_trust: false },
+    Key { key: SKILLS_SYNC, repository_configurable: true, managed_lockable: true, requires_trust: true },
 ];
 pub const REMOVE_WORKSPACE_BEHAVIOR: &str = "removeWorkspaceBehavior";
 pub const SETUP_SCRIPT: &str = "setupScript";
 pub const ARCHIVE_SCRIPT: &str = "archiveScript";
 pub const ARCHIVE_TIMEOUT: &str = "archiveTimeoutMinutes";
+pub const SKILLS_SYNC: &str = "skillsSync";
+pub const SKILLS_SYNC_SUBCOMMANDS: &[&str] = &["experimental_install", "install"];
+pub const DEFAULT_SKILLS_SYNC_SUBCOMMAND: &str = "experimental_install";
 /// The archive timeouts Settings offers; anything else in a file is ignored.
 pub const ARCHIVE_TIMEOUT_CHOICES: &[u64] = &[1, 2, 5, 10, 15, 30];
 pub const DEFAULT_ARCHIVE_TIMEOUT_MINUTES: u64 = 5;
@@ -91,6 +95,15 @@ fn valid_sparse_checkout(value: &Value) -> bool {
     let mut seen = std::collections::BTreeSet::new();
     folders.len() <= SPARSE_CHECKOUT_MAX_FOLDERS
         && folders.iter().all(|folder| folder.as_str().is_some_and(|folder| valid_sparse_folder(folder) && seen.insert(folder)))
+}
+
+fn valid_skills_sync(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else { return false };
+    obj.iter().all(|(key, val)| match key.as_str() {
+        "autoSyncOnWorktreeCreate" => val.is_boolean(),
+        "subcommand" => val.as_str().is_some_and(|sub| SKILLS_SYNC_SUBCOMMANDS.contains(&sub)),
+        _ => false,
+    })
 }
 
 #[derive(Clone, Serialize)]
@@ -286,6 +299,7 @@ fn valid(key: &str, value: &Value, layer: Layer) -> bool {
         })),
         SETUP_SCRIPT | ARCHIVE_SCRIPT => value.as_str().is_some_and(|s| s.len() <= SCRIPT_LIMIT && !s.contains('\0')),
         ARCHIVE_TIMEOUT => value.as_u64().is_some_and(|minutes| ARCHIVE_TIMEOUT_CHOICES.contains(&minutes)),
+        SKILLS_SYNC => valid_skills_sync(value),
         _ => false
     }
 }
@@ -299,7 +313,7 @@ fn refusal(key: &str, value: &Value, layer: Layer) -> Option<&'static str> {
         Layer::Managed => r.managed_lockable,
         // A folder list names one repository's folders; a user-wide one would
         // narrow every repository's workspaces to folders it may not have.
-        Layer::User => r.key != "environment" && r.key != "sparseCheckout" && !per_repository(r.key),
+        Layer::User => r.key != "environment" && r.key != "sparseCheckout" && r.key != SKILLS_SYNC && !per_repository(r.key),
         _ => true,
     });
     if !allowed { Some("isn’t a setting") }
@@ -636,6 +650,61 @@ pub fn sparse_checkout(project: &Path) -> Result<Option<Vec<String>>> {
     folders.iter().map(|folder| folder.as_str().map(str::to_owned).context("Invalid sparse checkout folder.")).collect::<Result<Vec<_>>>().map(Some)
 }
 
+/// Opt-in `npx skills` lockfile sync settings for a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillsSyncConfig {
+    pub auto_sync_on_worktree_create: bool,
+    pub subcommand: String,
+}
+
+impl Default for SkillsSyncConfig {
+    fn default() -> Self {
+        Self {
+            auto_sync_on_worktree_create: false,
+            subcommand: DEFAULT_SKILLS_SYNC_SUBCOMMAND.to_string(),
+        }
+    }
+}
+
+impl Resolution {
+    /// Resolved `skillsSync` config if present and explicitly trusted (or managed).
+    /// Fails closed when the repository sets `skillsSync` without user trust.
+    pub fn skills_sync(&self) -> Result<Option<SkillsSyncConfig>> {
+        let Some(entry) = self.values.get(SKILLS_SYNC) else { return Ok(None) };
+        let untrusted = self
+            .trust
+            .as_ref()
+            .is_some_and(|trust| trust.required && trust.keys.iter().any(|k| k == SKILLS_SYNC));
+        ensure!(
+            !untrusted,
+            "This repository's skillsSync setting is not trusted yet. Review and trust repository configuration before running automatic skills sync."
+        );
+        let obj = entry.value.as_object().context("Invalid skillsSync configuration.")?;
+        let auto_sync_on_worktree_create = obj
+            .get("autoSyncOnWorktreeCreate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let subcommand = obj
+            .get("subcommand")
+            .and_then(Value::as_str)
+            .filter(|sub| SKILLS_SYNC_SUBCOMMANDS.contains(sub))
+            .unwrap_or(DEFAULT_SKILLS_SYNC_SUBCOMMAND)
+            .to_string();
+        Ok(Some(SkillsSyncConfig {
+            auto_sync_on_worktree_create,
+            subcommand,
+        }))
+    }
+}
+
+/// Opt-in `skillsSync` settings for a repository or worktree. Returns `Ok(None)`
+/// when unset, and fails closed when set by an untrusted repository.
+pub fn skills_sync(project: &Path) -> Result<Option<SkillsSyncConfig>> {
+    let resolved = resolve(Some(project.to_str().context("Repository path must be UTF-8.")?))?;
+    resolved.skills_sync()
+}
+
 /// The archive command a repository's removal hook runs, and how long it may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveScript {
@@ -902,6 +971,24 @@ pub fn repository_schema() -> Value {
             ARCHIVE_TIMEOUT => json!({
                 "type": "integer", "enum": ARCHIVE_TIMEOUT_CHOICES, "default": DEFAULT_ARCHIVE_TIMEOUT_MINUTES,
                 "description": "Minutes the archive script may run before it is stopped.",
+            }),
+            SKILLS_SYNC => json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "autoSyncOnWorktreeCreate": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Whether creating a new worktree automatically runs npx skills sync when skills-lock.json is present. Requires repository trust.",
+                    },
+                    "subcommand": {
+                        "type": "string",
+                        "enum": SKILLS_SYNC_SUBCOMMANDS,
+                        "default": DEFAULT_SKILLS_SYNC_SUBCOMMAND,
+                        "description": "The npx skills subcommand executed during sync.",
+                    },
+                },
+                "description": "Opt-in npx skills lockfile synchronization settings for this repository. Shared and local values require the person's trust.",
             }),
             other => panic!("repository key {other} has no schema"),
         };
