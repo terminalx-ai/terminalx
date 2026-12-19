@@ -116,7 +116,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(text()).toContain("A cloud workspace is a machine where your agents keep working while your phone is in your pocket. Four steps set one up.");
     expect(said("organization")).toBe("Step 1 of 4, next: Organization. Workspaces belong to an organization. Yours is Personal (alex@example.com).");
     expect(said("compute")).toBe("Step 2 of 4, not started: Connect compute. The provider account your workspaces run on.");
-    expect(said("agents")).toBe("Step 3 of 4, not started: Sign your agents in. What Codex, Claude Code and Cursor sign in with there.");
+    expect(said("agents")).toBe("Step 3 of 4, not started: Sign your agents in. What Codex, Claude Code, Antigravity and Cursor sign in with there.");
     expect(said("launch")).toBe("Step 4 of 4, not started: Launch a workspace. Pick a size, see the price, start working.");
     // Only the step to do opens; the others wait, with no chevron.
     expect(step("organization").getAttribute("role")).toBe("button");
@@ -155,7 +155,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(text()).toContain("Personal (alex@example.com)");
     expect(said("organization")).toBe("Step 1 of 4, done: Organization. Personal (alex@example.com)");
     expect(said("compute")).toBe("Step 2 of 4, done: Connect compute. Boat · connected");
-    expect(said("agents")).toBe("Step 3 of 4, next: Sign your agents in. What Codex, Claude Code and Cursor sign in with there.");
+    expect(said("agents")).toBe("Step 3 of 4, next: Sign your agents in. What Codex, Claude Code, Antigravity and Cursor sign in with there.");
     expect(said("launch")).toContain("not started");
     // Finished steps stay open to change; the one that waits does not.
     expect(step("compute").getAttribute("role")).toBe("button");
