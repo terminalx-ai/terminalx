@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { CloudOff } from "lucide-react-native";
 import { View } from "react-native";
@@ -81,7 +81,15 @@ export default function AgentLoginScreen() {
   const signedIn = device.phase === "done" ? device.credential : null;
   useEffect(() => { if (signedIn) put(signedIn); }, [put, signedIn]);
 
-  const title = (name: string, sub?: string | null, options: { leavable?: boolean } = {}) => <Stack.Screen options={{ title: name, headerLargeTitle: false, headerBackVisible: options.leavable !== false, gestureEnabled: options.leavable !== false, headerTitle: () => <LoginHeaderTitle title={name} organization={sub} /> }} />;
+  const title = (name: string, sub?: string | null, options: { leavable?: boolean } = {}) => <Stack.Screen options={{ title: name, headerShown: true, headerLargeTitle: false, headerBackVisible: options.leavable !== false, gestureEnabled: options.leavable !== false, headerTitle: () => <LoginHeaderTitle title={name} organization={sub} /> }} />;
+
+  const githubApp = isGithub && githubRead.status === "ready" && githubRead.app.configured ? githubRead.app : null;
+  const githubAppReady = githubApp !== null;
+  const githubTransientFailure = isGithub && githubRead.status === "failed" && !githubRead.unsupported;
+  const inGithubTokenSubmode = githubAppReady && replace !== "1" && githubMode !== "app";
+  usePreventRemove(inGithubTokenSubmode, () => {
+    setGithubMode("app");
+  });
 
   if (!catalog || !organization) return <>{title("Agent login")}<EmptyState title="Organization unavailable" detail={catalog ? "It is no longer on this account. Go back to see your organizations." : "Sign in to see your organizations."} /></>;
   if (!agent || !api) return <>{title("Agent login")}<EmptyState title="Login unavailable" detail="Update the app to manage this login." /></>;
@@ -100,9 +108,18 @@ export default function AgentLoginScreen() {
   </LoginPage></>;
   if (logins.status === "loading" || device.phase === "looking" || (githubApi && githubRead.status === "loading")) return <>{title(agent.name)}<EmptyState busy title="Reading agent logins" detail={organization.name} /></>;
 
+  if (githubTransientFailure && replace !== "1" && githubMode === "app") return <>
+    {title(agent.name, organization.name)}
+    <LoginPage testID="github-app-failed">
+      <EmptyState title="GitHub could not be read" detail={LOGINS_UNREAD.detail} icon={(color) => <CloudOff size={28} color={color} />} />
+      <View style={{ paddingHorizontal: 8, gap: 10 }}>
+        <Button testID="github-retry" label="Try again" kind="secondary" onPress={() => { void reloadGithub(); }} />
+        <Button testID="use-github-token" label="Use a personal access token instead" kind="secondary" onPress={() => setGithubMode("token-form")} />
+      </View>
+    </LoginPage>
+  </>;
+
   const stored = storedLogin(logins.credentials, agent.provider);
-  const githubApp = isGithub && githubRead.status === "ready" && githubRead.app.configured ? githubRead.app : null;
-  const githubAppReady = githubApp !== null;
 
   if (githubApp && replace !== "1" && githubMode === "app") {
     return (

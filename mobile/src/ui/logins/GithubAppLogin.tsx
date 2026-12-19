@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, usePreventRemove } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { ChevronRight, ExternalLink, KeyRound } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { CloudApi, CloudCredential, CloudGithubApp } from "@mobile/cloud/api";
-import { WORDS, chooseableInstallations } from "@mobile/cloud/github";
+import { WORDS, chooseableInstallations, repositoryCountLabel } from "@mobile/cloud/github";
 import { loginDetail, type LoginAgent } from "@mobile/cloud/logins";
 import { useGithubConnect } from "@mobile/cloud/useGithubConnect";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
@@ -54,13 +54,20 @@ export function GithubAppLogin({
   const insets = useSafeAreaInsets();
   const connect = useGithubConnect(api, orgId, onReload);
   const [choosing, setChoosing] = useState<string | null>(null);
+  const chooseBackRef = useRef<(() => void) | null>(null);
+
+  usePreventRemove(choosing !== null, () => {
+    (chooseBackRef.current ?? (() => setChoosing(null)))();
+  });
 
   const installations = chooseableInstallations(app);
   const accessibleCount = app.repositories.filter((repository) => repository.state === "accessible").length;
   const activeConnect = connect.state.phase === "starting" || connect.state.phase === "waiting" || connect.state.phase === "checking";
   const over = connect.state.phase === "ended" ? connect.state : null;
+  const showOutcomeRetry = !!over && !over.outcome.connected && !!over.outcome.again && app.configured && app.canManage;
 
   const openChoose = (installationId?: string | null) => {
+    if (!app.canManage) return;
     const id = installationId ?? installations[0]?.id;
     if (!id) return;
     Keyboard.dismiss();
@@ -75,7 +82,7 @@ export function GithubAppLogin({
 
   const page: RepositoriesPage = (title, onBack, body, foot, subtitle, options) => (
     <KeyboardAvoidingView style={[styles.flex, { backgroundColor: palette.page }]} behavior={keyboardAvoidingBehavior()}>
-      <Stack.Screen options={{ title, headerShown: false }} />
+      <Stack.Screen options={{ title, headerShown: false, gestureEnabled: false }} />
       <ScreenHeader title={title} subtitle={subtitle ?? organization} onBack={onBack} />
       {options?.scroll === false
         ? <View style={styles.flex}>{body}</View>
@@ -92,6 +99,7 @@ export function GithubAppLogin({
         app={app}
         installationId={choosing}
         page={page}
+        onRegisterBack={(handler) => { chooseBackRef.current = handler; }}
         onBack={() => setChoosing(null)}
         onReload={onReload}
         onSaved={(next) => {
@@ -108,7 +116,9 @@ export function GithubAppLogin({
       <Stack.Screen
         options={{
           title: agent.name,
+          headerShown: true,
           headerLargeTitle: false,
+          gestureEnabled: true,
           headerTitle: () => <LoginHeaderTitle title={agent.name} organization={organization} />,
         }}
       />
@@ -118,7 +128,7 @@ export function GithubAppLogin({
         {over ? (
           <>
             <Notice testID="github-outcome" tone={over.outcome.tone} text={over.outcome.text} />
-            {over.outcome.connected ? (
+            {over.outcome.connected && app.canManage ? (
               <>
                 <Button
                   testID="choose-repositories"
@@ -127,9 +137,9 @@ export function GithubAppLogin({
                 />
                 <Help>{WORDS.connectedHelp}</Help>
               </>
-            ) : over.outcome.again && app.configured && app.canManage ? (
+            ) : showOutcomeRetry ? (
               <>
-                <Button testID="connect-again" label={over.outcome.again} onPress={connect.connect} />
+                <Button testID="connect-again" label={over.outcome.again!} onPress={connect.connect} />
                 <Button
                   testID="connect-installed"
                   label={WORDS.existing}
@@ -145,7 +155,7 @@ export function GithubAppLogin({
         {activeConnect ? (
           <GithubConnectCard connect={connect} />
         ) : installations.length === 0 ? (
-          !over ? <GithubConnectCard connect={connect} /> : null
+          !over ? (app.canManage ? <GithubConnectCard connect={connect} /> : <Notice testID="github-ask" tone="info" text={WORDS.ask} />) : null
         ) : (
           <>
             <SectionTitle>Connected accounts</SectionTitle>
@@ -157,26 +167,42 @@ export function GithubAppLogin({
                 const detail = installation.state === "suspended"
                   ? "Suspended on GitHub"
                   : count > 0
-                    ? `${count} ${count === 1 ? "repository" : "repositories"} chosen`
+                    ? `${repositoryCountLabel(count)} chosen`
                     : "No repositories chosen";
                 const divided = index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null;
+                const rowBody = (
+                  <>
+                    <View style={styles.grow}>
+                      <Text style={[styles.installName, { color: palette.ink }]}>{installation.accountLogin}</Text>
+                      <Text style={[styles.installDetail, { color: palette.muted }]}>{detail}</Text>
+                    </View>
+                    <StateBadge state={installation.state === "suspended" ? "attention-required" : "connected"} />
+                    {app.canManage ? <ChevronRight size={18} color={palette.faint} /> : null}
+                  </>
+                );
                 return (
                   <View key={installation.id} style={divided}>
-                    <Pressable
-                      testID={`github-installation-${installation.id}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${installation.accountLogin}, ${detail}`}
-                      onPress={() => openChoose(installation.id)}
-                      style={({ pressed }) => [styles.installRow, pressed ? { backgroundColor: palette.raised } : null]}
-                    >
-                      <View style={styles.grow}>
-                        <Text style={[styles.installName, { color: palette.ink }]}>{installation.accountLogin}</Text>
-                        <Text style={[styles.installDetail, { color: palette.muted }]}>{detail}</Text>
+                    {app.canManage ? (
+                      <Pressable
+                        testID={`github-installation-${installation.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${installation.accountLogin}, ${detail}`}
+                        onPress={() => openChoose(installation.id)}
+                        style={({ pressed }) => [styles.installRow, pressed ? { backgroundColor: palette.raised } : null]}
+                      >
+                        {rowBody}
+                      </Pressable>
+                    ) : (
+                      <View
+                        testID={`github-installation-${installation.id}`}
+                        accessible
+                        accessibilityLabel={`${installation.accountLogin}, ${detail}`}
+                        style={styles.installRow}
+                      >
+                        {rowBody}
                       </View>
-                      <StateBadge state={installation.state === "suspended" ? "attention-required" : "connected"} />
-                      <ChevronRight size={18} color={palette.faint} />
-                    </Pressable>
-                    {installation.manageUrl ? (
+                    )}
+                    {app.canManage && installation.manageUrl ? (
                       <Pressable
                         testID={`manage-github-${installation.id}`}
                         accessibilityRole="button"
@@ -196,14 +222,14 @@ export function GithubAppLogin({
                 );
               })}
             </Card>
-            {!over?.outcome.connected ? (
+            {app.canManage && !over?.outcome.connected ? (
               <Button
                 testID="choose-repositories"
                 label={accessibleCount > 0 ? `Choose repositories (${accessibleCount})` : "Choose repositories"}
                 onPress={() => openChoose()}
               />
             ) : null}
-            {app.canManage ? (
+            {app.canManage && !showOutcomeRetry ? (
               <>
                 <Button
                   testID="connect-another-github"
@@ -222,38 +248,42 @@ export function GithubAppLogin({
           </>
         )}
 
-        <SectionTitle>Personal access token (optional)</SectionTitle>
-        {storedToken ? (
-          <Card>
-            <ProviderRow
-              testID="github-saved-token-row"
-              name="Personal access token"
-              letter="G"
-              description={loginDetail(agent, storedToken)}
-              badge={credentialBadge(storedToken.state)}
-              onPress={onManageToken}
-            />
-          </Card>
-        ) : (
-          <Card>
-            <Pressable
-              testID="use-github-token"
-              accessibilityRole="button"
-              accessibilityLabel="Use a personal access token instead"
-              onPress={onUseToken}
-              style={({ pressed }) => [styles.tokenFallbackRow, pressed ? { backgroundColor: palette.raised } : null]}
-            >
-              <KeyRound size={18} color={palette.muted} />
-              <View style={styles.grow}>
-                <Text style={[styles.installName, { color: palette.ink }]}>Use a personal access token instead</Text>
-                <Text style={[styles.installDetail, { color: palette.muted }]}>
-                  Only needed for typed repository URLs outside the GitHub App.
-                </Text>
-              </View>
-              <ChevronRight size={18} color={palette.faint} />
-            </Pressable>
-          </Card>
-        )}
+        {app.canManage ? (
+          <>
+            <SectionTitle>Personal access token (optional)</SectionTitle>
+            {storedToken ? (
+              <Card>
+                <ProviderRow
+                  testID="github-saved-token-row"
+                  name="Personal access token"
+                  letter="G"
+                  description={loginDetail(agent, storedToken)}
+                  badge={credentialBadge(storedToken.state)}
+                  onPress={onManageToken}
+                />
+              </Card>
+            ) : (
+              <Card>
+                <Pressable
+                  testID="use-github-token"
+                  accessibilityRole="button"
+                  accessibilityLabel="Use a personal access token instead"
+                  onPress={onUseToken}
+                  style={({ pressed }) => [styles.tokenFallbackRow, pressed ? { backgroundColor: palette.raised } : null]}
+                >
+                  <KeyRound size={18} color={palette.muted} />
+                  <View style={styles.grow}>
+                    <Text style={[styles.installName, { color: palette.ink }]}>Use a personal access token instead</Text>
+                    <Text style={[styles.installDetail, { color: palette.muted }]}>
+                      Only needed for typed repository URLs outside the GitHub App.
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color={palette.faint} />
+                </Pressable>
+              </Card>
+            )}
+          </>
+        ) : null}
       </LoginPage>
     </>
   );

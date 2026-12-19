@@ -22,10 +22,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("expo-router", async () => {
   const { useEffect } = await import("react");
   return {
-    Stack: { Screen: ({ options }: { options: { title?: string; headerTitle?: () => ReactNode } }) => <div data-testid="screen-header" data-title={options.title}>{options.headerTitle?.()}</div> },
+    Stack: { Screen: ({ options }: { options: { title?: string; headerShown?: boolean; gestureEnabled?: boolean; headerTitle?: () => ReactNode } }) => <div data-testid="screen-header" data-title={options.title} data-header-shown={String(options.headerShown ?? "")} data-swipe={String(options.gestureEnabled ?? "")}>{options.headerTitle?.()}</div> },
     useLocalSearchParams: () => mocks.params,
     useRouter: () => ({ push: mocks.push, back: mocks.back, dismissTo: mocks.dismissTo }),
     useFocusEffect: (run: () => void) => { useEffect(() => run(), [run]); },
+    usePreventRemove: () => undefined,
   };
 });
 vi.mock("expo-secure-store", () => ({
@@ -124,10 +125,15 @@ describe("GitHub App authentication flow in Agent logins", () => {
 
     // Choose repositories right from the same screen and save them.
     await press("choose-repositories");
+    expect(page.byId("screen-header")!.dataset.headerShown).toBe("false");
+    expect(page.byId("screen-header")!.dataset.swipe).toBe("false");
     await press("grant-northwind-labs/checkout");
     await press("grant-northwind-labs/api");
     await press("save-repositories");
 
+    // Native header and swipe gesture are restored after closing ChooseRepositories.
+    expect(page.byId("screen-header")!.dataset.headerShown).toBe("true");
+    expect(page.byId("screen-header")!.dataset.swipe).toBe("true");
     expect(page.byId("github-installation-" + NORTHWIND)!.textContent).toContain("2 repositories chosen");
   });
 
@@ -188,5 +194,32 @@ describe("GitHub App authentication flow in Agent logins", () => {
     await page.show(<AgentLoginsScreen key="connected" />);
     await pass();
     expect(page.byId("agent-login-github")!.getAttribute("aria-label")).toBe("GitHub, Connected, GitHub App · northwind-labs · 2 repositories");
+  });
+
+  it("shows a retryable error instead of silently forcing PAT when /github-app fails transiently", async () => {
+    const service = await setup((made) => {
+      made.state.answer = (call) => (call.path === "/github-app" ? "offline" : undefined);
+    });
+    await page.show(<AgentLoginScreen />);
+    await pass();
+    expect(page.byId("github-app-failed")).not.toBeNull();
+    expect(page.byLabel("GitHub personal access token")).toBeNull();
+
+    service.state.answer = null;
+    await press("github-retry");
+    expect(page.byId("github-app-login")).not.toBeNull();
+    expect(page.byId("github-connect")).not.toBeNull();
+  });
+
+  it("does not render duplicate connect-installed buttons when a follow-up connect attempt fails", async () => {
+    const service = await setup((made) => {
+      made.github.connectInstallation();
+    });
+    await page.show(<AgentLoginScreen />);
+    await pass();
+    await press("connect-another-github");
+    service.github.finish("ghattempt_1", { canceled: "confirmation_page" });
+    await endSheet({ type: "success", url: `${GITHUB_RETURN_URL}?attemptId=ghattempt_1` });
+    expect(page.container.querySelectorAll('[data-testid="connect-installed"]')).toHaveLength(1);
   });
 });

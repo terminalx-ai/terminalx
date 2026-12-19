@@ -168,6 +168,9 @@ export function repositoriesView(app: Pick<CloudGithubApp, "configured" | "canMa
 /** The installations an owner or admin can choose repositories from. */
 export const chooseableInstallations = (app: Pick<CloudGithubApp, "installations">): CloudGithubInstallation[] => app.installations.filter(live);
 
+/** "1 repository" or "3 repositories". */
+export const repositoryCountLabel = (count: number): string => `${count} ${count === 1 ? "repository" : "repositories"}`;
+
 /** Summary of an organization's GitHub App connection for list rows (Agent logins and Organization settings). */
 export function githubAppRowStatus(app: Pick<CloudGithubApp, "configured" | "installations" | "repositories">): {
   connected: boolean;
@@ -198,7 +201,7 @@ export function githubAppRowStatus(app: Pick<CloudGithubApp, "configured" | "ins
       detail: `GitHub App · ${accounts} · suspended`,
     };
   }
-  const repoPart = repositoryCount > 0 ? ` · ${repositoryCount} ${repositoryCount === 1 ? "repository" : "repositories"}` : "";
+  const repoPart = repositoryCount > 0 ? ` · ${repositoryCountLabel(repositoryCount)}` : "";
   return {
     connected: true,
     badge: "connected",

@@ -43,7 +43,7 @@ export default function AgentLoginsScreen() {
     <EmptyState title={LOGINS_UNREAD.title} detail={LOGINS_UNREAD.detail} icon={(color) => <CloudOff size={28} color={color} />} />
     <View style={{ paddingHorizontal: 8 }}><Button label="Try again" kind="secondary" onPress={() => { void reload(); }} /></View>
   </LoginPage></>;
-  if (logins.status === "loading") return <>{header}<EmptyState busy title="Reading agent logins" detail={organization.name} /></>;
+  if (logins.status === "loading" || (githubApi && githubRead.status === "loading")) return <>{header}<EmptyState busy title="Reading agent logins" detail={organization.name} /></>;
 
   const githubApp = githubRead.status === "ready" && githubRead.app.configured ? githubRead.app : null;
   const githubStatus = githubApp ? githubAppRowStatus(githubApp) : null;

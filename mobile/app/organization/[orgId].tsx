@@ -13,7 +13,7 @@ import {
 } from "@mobile/cloud/api";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
-import { githubAppRowStatus } from "@mobile/cloud/github";
+import { githubAppRowStatus, repositoryCountLabel } from "@mobile/cloud/github";
 import { storedLogin } from "@mobile/cloud/logins";
 import { connectedCompute, managesOrganization, signedInAgents, type OrganizationSetup, type SetupStepKey } from "@mobile/cloud/setup";
 import { stepHref, useSetupPages } from "@mobile/cloud/setup-routes";
@@ -131,16 +131,14 @@ export function githubDetail(read: GithubAppRead | null, setup: OrganizationSetu
     if (read.app.configured) {
       const status = githubAppRowStatus(read.app);
       if (status.connected) {
-        const suffix = status.repositoryCount > 0
-          ? `${status.repositoryCount} ${status.repositoryCount === 1 ? "repository" : "repositories"}`
-          : "connected";
+        const suffix = status.repositoryCount > 0 ? repositoryCountLabel(status.repositoryCount) : "connected";
         return `${status.accounts} · ${suffix}`;
       }
       if (status.badge === "attention-required") return `${status.accounts} · suspended`;
     }
   }
-  if (!setup?.read || setup.logins.refused) return read ? NOT_CONNECTED : null;
-  if (!setup.logins.value) return read ? NOT_CONNECTED : UNREAD;
+  if (!setup?.read || setup.logins.refused) return null;
+  if (!setup.logins.value) return UNREAD;
   const token = storedLogin(setup.logins.value, "github");
   return token?.state === "connected" ? "Personal access token · connected" : NOT_CONNECTED;
 }

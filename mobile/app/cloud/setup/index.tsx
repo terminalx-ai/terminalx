@@ -53,7 +53,8 @@ export default function SetupStepsScreen() {
   useEffect(() => {
     if (!focused || !hasWorkspaces || leftRef.current) return;
     leftRef.current = true;
-    router.back();
+    if (typeof router.canGoBack === "function" && !router.canGoBack()) router.replace("/cloud");
+    else router.back();
   }, [focused, hasWorkspaces, router]);
   const pull = usePullRefresh(read);
   const view = organization ? withPages(setupView(organization, true, setups.get(organization.orgId)), pages) : null;
